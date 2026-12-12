@@ -1,5 +1,6 @@
 'use client';
 
+import { BoardCanvas } from './BoardCanvas';
 import type { FormEvent } from 'react';
 import { WHITEBOARD_COLORS, WHITEBOARD_TEXT_ANCHORS } from '@openmaic/dsl';
 import { isSameWhiteboardSaveTarget } from '@/lib/edit/whiteboard-visual-save';
@@ -160,7 +161,7 @@ export function WhiteboardEpisodeEditor() {
 
   return (
     <section aria-label={t('edit.whiteboard.objects')} className="h-full w-full overflow-auto p-5">
-      <div className="mx-auto max-w-4xl space-y-4">
+      <div className="mx-auto max-w-screen-2xl space-y-4">
         <p className="text-sm text-muted-foreground" role="status">
           {t('edit.whiteboard.localDraft')}
         </p>
@@ -188,52 +189,72 @@ export function WhiteboardEpisodeEditor() {
             {t('edit.whiteboard.locked')}
           </p>
         )}
-        {items.length === 0 ? (
-          <p className="text-sm">{t('edit.whiteboard.empty')}</p>
-        ) : (
-          <div className="flex flex-col gap-5 lg:flex-row">
-            <div className="flex max-h-72 flex-col gap-2 overflow-auto lg:w-52">
-              {items.map(({ step, op, opIndex }) => {
-                const selected =
-                  selection?.stepId === step.id &&
-                  selection.objectId === whiteboardEditObjectId(op) &&
-                  selection.opIndex === opIndex;
-                return (
-                  <button
-                    key={step.id + ':' + opIndex}
-                    className="rounded-md border border-input px-2 py-1.5 text-start text-sm aria-pressed:bg-accent disabled:opacity-50"
-                    type="button"
-                    aria-pressed={selected}
-                    disabled={disabled}
-                    onClick={() =>
-                      select({ stepId: step.id, objectId: whiteboardEditObjectId(op), opIndex })
-                    }
-                  >
-                    <span className="block truncate">{step.title}</span>
-                    <span className="block truncate text-muted-foreground">
-                      {t('edit.whiteboard.operation.' + op.op)} · {whiteboardEditObjectId(op)}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-            {operation ? (
-              <PropertyPanel
-                key={JSON.stringify([selection, operation])}
-                operation={operation}
-                disabled={disabled}
-              />
+        <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_19rem]">
+          <BoardCanvas key={scene.id} content={content} disabled={disabled} />
+          <aside className="min-w-0 space-y-3 rounded-xl border p-3">
+            {items.length === 0 ? (
+              <p className="text-sm">{t('edit.whiteboard.empty')}</p>
             ) : (
-              <p className="text-sm text-muted-foreground">{t('edit.whiteboard.selectObject')}</p>
+              <div className="flex flex-col-reverse gap-4">
+                <details>
+                  <summary className="cursor-pointer text-sm font-medium">
+                    {t('edit.whiteboard.objects')} · {items.length}
+                  </summary>
+                  <div className="mt-2 flex max-h-72 flex-col gap-2 overflow-auto">
+                    {items.map(({ step, op, opIndex }) => {
+                      const selected =
+                        selection?.stepId === step.id &&
+                        selection.objectId === whiteboardEditObjectId(op) &&
+                        selection.opIndex === opIndex;
+                      return (
+                        <button
+                          key={step.id + ':' + opIndex}
+                          className="rounded-md border border-input px-2 py-1.5 text-start text-sm aria-pressed:bg-accent disabled:opacity-50"
+                          type="button"
+                          aria-pressed={selected}
+                          disabled={disabled}
+                          onClick={() =>
+                            select({
+                              stepId: step.id,
+                              objectId: whiteboardEditObjectId(op),
+                              opIndex,
+                            })
+                          }
+                        >
+                          <span className="block truncate">{step.title}</span>
+                          <span className="block truncate text-muted-foreground">
+                            {t('edit.whiteboard.operation.' + op.op)} · {whiteboardEditObjectId(op)}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </details>
+                {operation ? (
+                  <PropertyPanel
+                    key={JSON.stringify([selection, operation])}
+                    operation={operation}
+                    disabled={disabled}
+                  />
+                ) : (
+                  <p className="text-sm text-muted-foreground">
+                    {t('edit.whiteboard.selectObject')}
+                  </p>
+                )}
+              </div>
             )}
-          </div>
-        )}
+          </aside>
+        </div>
         <WhiteboardSequencePanel
           key={scene.stageId + ':' + scene.id}
           source={scene}
           content={content}
           disabled={disabled}
         />
+        <details>
+          <summary className="cursor-pointer">{t('edit.whiteboard.reflow')}</summary>
+          <WhiteboardDraftRepair />
+        </details>
         {failure && (
           <p role="alert" className="text-sm text-destructive">
             {t(

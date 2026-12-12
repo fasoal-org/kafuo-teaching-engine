@@ -560,6 +560,33 @@ describe('registered whiteboard visual Save', () => {
     }
   }
 
+  it('allows a writable standalone edit session to select, move and undo ink locally', async () => {
+    liveStore.setState({ mode: 'edit' });
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    try {
+      await act(async () =>
+        root.render(createElement(EditShell, { scene: native, hideCommandBar: true })),
+      );
+      const ink = container.querySelector('svg g[aria-label="The board"]')!;
+      await act(async () => {
+        ink.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      });
+      expect(edit().selection).toEqual(first);
+      await act(async () => {
+        ink.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, shiftKey: true }),
+        );
+      });
+      expect(edit().history?.present.program.steps[0]?.ops[0]).toMatchObject({ x: 45 });
+      await act(async () => edit().undo());
+      expect(edit().history?.present.program.steps[0]?.ops[0]).toMatchObject({ x: 35 });
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      await act(async () => root.unmount());
+      liveStore.setState({ mode: 'playback' });
+    }
+  });
   it('sends one exact CAS and confirms the saved bytes and revision through a reload', async () => {
     await withDraft(async ({ container, button, save }) => {
       expect(sceneRev('stage', native.id)).toBe(revision);

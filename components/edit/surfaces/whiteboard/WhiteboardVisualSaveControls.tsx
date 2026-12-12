@@ -168,45 +168,48 @@ export function WhiteboardVisualSaveControls({
         )}
       </div>
       {sentence && (
-        <form onSubmit={saveNarration}>
-          <fieldset
-            className="space-y-2"
-            disabled={locked || busy || needsReload || changed || delta.kind !== 'visual'}
-          >
-            <legend className="mb-2 text-sm font-medium">
-              {t('edit.whiteboard.saveVisual.narration')}
-            </legend>
-            <label className="block space-y-1 text-sm">
-              <span>{t('edit.whiteboard.timeline.sentence')}</span>
-              <select
-                value={sentence.id}
-                onChange={(event) => setSentenceChoice(event.target.value)}
-                className="block w-full rounded-md border border-input bg-background px-2 py-1.5"
-              >
-                {sentences.map(({ id, text }) => (
-                  <option key={id} value={id} dir="auto">
-                    {text}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="block space-y-1 text-sm">
-              <span>{t('edit.whiteboard.saveVisual.narrationText')}</span>
-              <textarea
-                name="narration"
-                key={`${sentence.id}:${sentence.text}`}
-                defaultValue={sentence.text}
-                dir="auto"
-                required
-                maxLength={6000}
-                className="block w-full rounded-md border border-input bg-background px-2 py-1.5"
-              />
-            </label>
-            <button type="submit" className={actionClass}>
-              {t('edit.whiteboard.saveVisual.narrationAction')}
-            </button>
-          </fieldset>
-        </form>
+        <details className="rounded-lg border p-3">
+          <summary className="cursor-pointer text-sm font-medium">
+            {t('edit.whiteboard.saveVisual.narration')}
+          </summary>
+          <form onSubmit={saveNarration}>
+            <fieldset
+              className="space-y-2"
+              disabled={locked || busy || needsReload || changed || delta.kind !== 'visual'}
+            >
+              <legend className="sr-only">{t('edit.whiteboard.saveVisual.narration')}</legend>
+              <label className="block space-y-1 text-sm">
+                <span>{t('edit.whiteboard.timeline.sentence')}</span>
+                <select
+                  value={sentence.id}
+                  onChange={(event) => setSentenceChoice(event.target.value)}
+                  className="block w-full rounded-md border border-input bg-background px-2 py-1.5"
+                >
+                  {sentences.map(({ id, text }) => (
+                    <option key={id} value={id} dir="auto">
+                      {text}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="block space-y-1 text-sm">
+                <span>{t('edit.whiteboard.saveVisual.narrationText')}</span>
+                <textarea
+                  name="narration"
+                  key={`${sentence.id}:${sentence.text}`}
+                  defaultValue={sentence.text}
+                  dir="auto"
+                  required
+                  maxLength={6000}
+                  className="block w-full rounded-md border border-input bg-background px-2 py-1.5"
+                />
+              </label>
+              <button type="submit" className={actionClass}>
+                {t('edit.whiteboard.saveVisual.narrationAction')}
+              </button>
+            </fieldset>
+          </form>
+        </details>
       )}
       {message && (
         <p

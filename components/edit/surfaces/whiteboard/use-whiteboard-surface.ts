@@ -1,5 +1,6 @@
 'use client';
 
+import { whiteboardSaveIsAvailable } from '@/lib/edit/whiteboard-visual-save';
 import { useEffect } from 'react';
 import { isWhiteboardEpisodeContent, type WhiteboardEpisodeContent } from '@openmaic/dsl';
 import type { SurfaceState } from '@/lib/edit/scene-editor-surface';
@@ -14,13 +15,14 @@ import { useWhiteboardEditSession } from './whiteboard-edit-session';
 import type { WhiteboardObjectSelection } from './whiteboard-edit-properties';
 
 export function useWhiteboardWorkspace() {
-  const { editPinned } = useWorkbenchPanelState();
+  const editing = useStageStore((s) => s.mode === 'edit');
+  const { hosted, editPinned } = useWorkbenchPanelState();
   const stage = useStageStore((state) => state.stage);
   const owned = useStageStore((state) => state.isOwner && !state.readOnly);
   const current = useStageStore((state) => state.getCurrentScene());
   const locked = useStageEditingLocked(stage?.id);
   const scene =
-    editPinned &&
+    (editPinned || (!hosted && editing && whiteboardSaveIsAvailable())) &&
     stage?.teachingMode === 'whiteboard' &&
     owned &&
     stageDocumentWriteAccess(stage.id) === 'writable' &&

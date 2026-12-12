@@ -22,13 +22,15 @@ import type { ResolvedRegenerationGrant } from '../regeneration-grant';
 import { listRunningSceneRegenerations } from '../scene-regeneration-store';
 import { isDevelopmentTeachingModel } from '../book-coverage';
 import { checkWhiteboardEpisode, flowWhiteboardEpisode } from './checker';
-import { validateEpisodeEdit } from './edit';
+import { keepsTeachingOrder } from '@/lib/edit/scene-defaults';
+import { episodeOrder, validateEpisodeEdit } from './edit';
 import { rebuildCachedWhiteboardNarration } from './cached-narration-repair';
 
 const value = z.string().trim().min(1).max(3000);
 export const draftRepairSchema = z
   .object({
     revision: z.number().int().nonnegative().safe(),
+    order: z.array(value).min(1).max(500).optional(),
     edits: z
       .array(
         z
@@ -44,11 +46,37 @@ export const draftRepairSchema = z
       )
       .max(24),
   })
-  .strict();
+  .strict()
+  .refine((r) => !r.order || !r.edits.length);
 type Repair = z.infer<typeof draftRepairSchema>;
 
 function invalid(message: string): never {
   throw new TeachingPackageError('INVALID_REQUEST', message);
+}
+
+export function orderedDraft(
+  scenes: AppScene[],
+  outlines: AppDocumentOutline['outlines'],
+  order: string[],
+) {
+  const byId = new Map(scenes.map((s) => [s.id, s]));
+  const plans = new Map(outlines.map((o) => [o.id, o]));
+  if (
+    order.length !== scenes.length ||
+    new Set(order).size !== order.length ||
+    outlines.length !== order.length ||
+    new Set(scenes.map((s) => s.outlineId)).size !== order.length
+  )
+    invalid('Incomplete order.');
+  const sorted = order.map((id, i) => {
+    const scene = byId.get(id);
+    if (!scene?.outlineId || !plans.has(scene.outlineId)) invalid('Unknown scene.');
+    return { ...scene, order: i + 1 };
+  });
+  const sortedPlans = sorted.map((s) => ({ ...plans.get(s.outlineId!)!, order: s.order }));
+  if (!keepsTeachingOrder(sorted)) invalid('Teaching phase changed.');
+  episodeOrder(sorted, sortedPlans);
+  return { scenes: sorted, outlines: sortedPlans };
 }
 
 export async function repairDraft({ pool, grant }: ResolvedRegenerationGrant, request: Repair) {
@@ -100,7 +128,12 @@ export async function repairDraft({ pool, grant }: ResolvedRegenerationGrant, re
   )
     invalid('A complete draft without protected quotations is required.');
   await assertCurrent(pool);
-  const scenes = structuredClone(doc.scenes);
+  const copy = structuredClone(doc.scenes);
+  const { scenes, outlines } = request.order
+    ? orderedDraft(copy, outline.outlines, request.order)
+    : { scenes: copy, outlines: outline.outlines };
+  const originalBoards = doc.scenes.filter((s) => s.type === 'whiteboard-episode');
+  let compact = false;
   const seen = new Set<string>();
   for (const edit of request.edits) {
     const scene = scenes.find((s) => s.id === edit.sceneId);
@@ -127,7 +160,21 @@ export async function repairDraft({ pool, grant }: ResolvedRegenerationGrant, re
   const prior: WhiteboardEpisodeContent[] = [];
   for (const scene of scenes) {
     if (scene.type !== 'whiteboard-episode') continue;
-    scene.content = flowWhiteboardEpisode(scene.content, prior);
+    if (request.order && originalBoards[prior.length]?.id !== scene.id) compact = true;
+    if (compact) {
+      const ops = scene.content.program.steps.flatMap((step) => step.ops);
+      const ids = new Set(ops.flatMap((op) => ('id' in op ? [op.id] : [])));
+      if (
+        ops.some(
+          (op) =>
+            ['erase', 'widget', 'transform'].includes(op.op) ||
+            (op.op === 'connector' && (!ids.has(op.from) || !ids.has(op.to))),
+        )
+      )
+        invalid('Unsafe layout change.');
+    }
+    if (!request.order || compact)
+      scene.content = flowWhiteboardEpisode(scene.content, prior, compact);
     const checked = checkWhiteboardEpisode(scene.content, { predecessors: prior });
     if (checked.verdict === 'fail') invalid('Invalid board layout.');
     const retained = scene.generationIssues?.filter(
@@ -145,7 +192,7 @@ export async function repairDraft({ pool, grant }: ResolvedRegenerationGrant, re
   }
   const first = scenes.find((s) => s.type === 'whiteboard-episode')?.outlineId;
   if (!first) invalid('No episodes.');
-  validateEpisodeEdit(scenes, outline.outlines, first, doc.scenes);
+  validateEpisodeEdit(scenes, outlines, first, doc.scenes);
   for (const edit of request.edits) {
     if (edit.kind !== 'sentence') continue;
     const index = scenes.findIndex((s) => s.id === edit.sceneId);
@@ -177,10 +224,10 @@ export async function repairDraft({ pool, grant }: ResolvedRegenerationGrant, re
       },
     );
   }
-  validateEpisodeEdit(scenes, outline.outlines, first, doc.scenes);
+  validateEpisodeEdit(scenes, outlines, first, doc.scenes);
   let changed = 0;
   for (const [index, scene] of scenes.entries()) {
-    if (scene.type !== 'whiteboard-episode') continue;
+    if (scene.type !== 'whiteboard-episode' && !request.order) continue;
     if (JSON.stringify(scene) !== JSON.stringify(doc.scenes[index])) changed++;
     if (changed) {
       delete scene.visualValidation;
@@ -188,6 +235,6 @@ export async function repairDraft({ pool, grant }: ResolvedRegenerationGrant, re
     }
     if (!validateAppScene(scene).valid) invalid('Invalid saved episode.');
   }
-  if (changed) await store.saveDocument({ ...doc, scenes });
+  if (changed) await store.saveDocument({ ...doc, outline: { ...outline, outlines }, scenes });
   return { changed };
 }

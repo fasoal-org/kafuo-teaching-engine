@@ -10,6 +10,7 @@ import {
   beginStageInsertion,
   drainStageDocumentWrites,
 } from '@/lib/store/stage';
+import { useWhiteboardEditSession } from './whiteboard-edit-session';
 import { whiteboardSaveIsAvailable } from '@/lib/edit/whiteboard-visual-save';
 import { useI18n } from '@/lib/hooks/use-i18n';
 
@@ -22,7 +23,10 @@ type Field = {
   cues: string[];
 };
 
-export function WhiteboardDraftRepair() {
+export function WhiteboardDraftRepair({ order }: { order?: string[] } = {}) {
+  const dirty = useWhiteboardEditSession(
+    (s) => !!s.history && s.history.present !== s.source?.content,
+  );
   const { t } = useI18n();
   const stage = useStageStore((s) => s.stage);
   const scenes = useStageStore((s) => s.scenes);
@@ -38,7 +42,7 @@ export function WhiteboardDraftRepair() {
   )
     return <p className="m-6">{t('edit.whiteboard.unavailable')}</p>;
   const fields: Field[] = [];
-  for (const scene of scenes) {
+  for (const scene of order ? [] : scenes) {
     if (scene.type !== 'whiteboard-episode') continue;
     const base = { sceneId: scene.id, order: scene.order };
     for (const step of scene.content.program.steps) {
@@ -69,6 +73,10 @@ export function WhiteboardDraftRepair() {
   }
   const matches = fields.filter((f) => search.trim() && f.previousText.includes(search.trim()));
   async function save(form: HTMLFormElement, stageId: string) {
+    if (dirty) {
+      setStatus(t('edit.whiteboard.saveFirst'));
+      return;
+    }
     if (busy || isStageEditingLocked(stageId)) return;
     const values = new FormData(form);
     const edits = matches.flatMap(({ order: _order, cues, ...f }, i) => {
@@ -111,7 +119,7 @@ export function WhiteboardDraftRepair() {
           headers: { ...headers, 'content-type': 'application/json' },
           credentials: 'same-origin',
           redirect: 'error',
-          body: JSON.stringify({ revision: manifest.rev, edits }),
+          body: JSON.stringify({ revision: manifest.rev, edits, order }),
         },
       );
       const result = await response.json();
@@ -127,6 +135,23 @@ export function WhiteboardDraftRepair() {
       setBusy(false);
     }
   }
+  if (order)
+    return (
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          void save(e.currentTarget, stage.id);
+        }}
+      >
+        <button
+          disabled={busy || dirty}
+          className="w-full rounded-md bg-primary px-2 py-2 text-primary-foreground disabled:opacity-50"
+        >
+          {t('edit.whiteboard.saveOrder')}
+        </button>
+        <p role="status">{dirty ? t('edit.whiteboard.saveFirst') : status}</p>
+      </form>
+    );
   return (
     <form
       className="mx-auto h-full max-w-2xl space-y-4 overflow-auto p-6"

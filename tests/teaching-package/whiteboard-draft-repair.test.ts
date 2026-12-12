@@ -4,6 +4,7 @@ import { flowWhiteboardEpisode } from '@/lib/server/teaching-package/whiteboard-
 import {
   draftRepairSchema,
   repairDraft,
+  orderedDraft,
 } from '@/lib/server/teaching-package/whiteboard-episode/draft-repair';
 
 function episode(id: string, ops: WhiteboardOp[]): WhiteboardEpisodeContent {
@@ -57,5 +58,42 @@ it('refuses an unrelated stage before preparing a draft', async () => {
   };
   await expect(repairDraft(input as never, { revision: 1, edits: [] })).rejects.toMatchObject({
     code: 'NOT_FOUND',
+  });
+});
+
+it('reorders scenes with outlines and rejects duplicate, missing, or forward references', () => {
+  const plans = [
+    { id: 'a', type: 'whiteboard-episode', predecessorEpisodeIds: [] },
+    { id: 'b', type: 'whiteboard-episode', predecessorEpisodeIds: ['a'] },
+    { id: 'q', type: 'quiz' },
+  ] as Parameters<typeof orderedDraft>[1];
+  const scenes = plans.map(({ id, type }, i) => ({
+    id,
+    type,
+    outlineId: id,
+    order: i + 1,
+    content: id === 'q' ? { type: 'quiz', questions: [] } : episode(id, []),
+  })) as Parameters<typeof orderedDraft>[0];
+  const next = orderedDraft(scenes, plans, ['a', 'q', 'b']);
+  expect(next.scenes.map((s) => s.id)).toEqual(['a', 'q', 'b']);
+  expect(next.outlines.map((o) => [o.id, o.order])).toEqual([
+    ['a', 1],
+    ['q', 2],
+    ['b', 3],
+  ]);
+  for (const order of [
+    ['a', 'a', 'b'],
+    ['a', 'b'],
+    ['b', 'a', 'q'],
+    ['a', 'b', 'x'],
+  ])
+    expect(() => orderedDraft(scenes, plans, order)).toThrow();
+});
+it('can move a later chapter up without rewriting its text', () => {
+  const board = episode('b', [{ op: 'write', id: 'txt', x: 150, y: 2000, text: 'نص' }]);
+  expect(flowWhiteboardEpisode(board, [], true).program.steps[0]?.ops[0]).toMatchObject({
+    text: 'نص',
+    x: 150,
+    y: 80,
   });
 });
