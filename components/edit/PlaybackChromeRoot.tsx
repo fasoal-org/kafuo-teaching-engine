@@ -332,13 +332,13 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
       comparingEpisode ? (currentScene?.id ?? '') : '',
     );
     const authorPreview = useAuthorWhiteboardPreview(
-      isOwner &&
-        !learnerDelivery &&
+      !learnerDelivery &&
         !comparingEpisode &&
         !whiteboardPreview &&
         currentScene?.type === 'whiteboard-episode'
         ? currentScene
         : null,
+      !isOwner,
     );
     const staffPreview = comparison ?? authorPreview;
     const nativeRun =
@@ -567,7 +567,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
         content: scene.content,
         scope: evidenceScope,
         plan: participation,
-        openRun: (request, signal) => openAuthorWhiteboardRun(evidenceScope, request, signal),
+        openRun: (request, signal) => openAuthorWhiteboardRun(evidenceScope, request, signal, !isOwner),
         presentHold(action, resume) {
           const hold = { actionId: action.id, resume };
           nativeHold.current = hold;
@@ -615,7 +615,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
           };
         },
       };
-    }, [authorPreview, bindWidgetInput, comparison, comparisonWhiteboard]);
+    }, [authorPreview, bindWidgetInput, comparison, comparisonWhiteboard, isOwner]);
     const [nativeAudio] = useState(createAudioPlayer);
     const [signedAudio] = useState(createSignedStepAudio);
     const [comparisonAudio] = useState(createComparisonWhiteboardAudio);
@@ -2937,7 +2937,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
           teachingModel: staffPreview?.teachingModel ?? whiteboardPreview?.teachingModel,
           followCamera: signedStep ? true : staffPreview ? false : whiteboardPreview?.followCamera,
           evidenceScope:
-            authorPreview?.evidenceScope ??
+            (isOwner ? authorPreview?.evidenceScope : undefined) ??
             (!signedStep && !staffPreview && currentScene
               ? whiteboardPreview?.evidenceScopeForScene?.(currentScene.id)
               : undefined),

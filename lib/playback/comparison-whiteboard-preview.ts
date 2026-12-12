@@ -177,9 +177,10 @@ export function useComparisonWhiteboardPreview(
   return loaded && loaded.partition === partition ? loaded.preview : null;
 }
 
-export function useAuthorWhiteboardPreview(scene: WhiteboardScene | null) {
+export function useAuthorWhiteboardPreview(scene: WhiteboardScene | null, readOnly = false) {
   const [loaded, setLoaded] = useState<{
     source: WhiteboardScene;
+    readOnly: boolean;
     revision: number | undefined;
     preview:
       | (NonNullable<ReturnType<typeof parseStaffWhiteboardPreview>> & {
@@ -212,7 +213,7 @@ export function useAuthorWhiteboardPreview(scene: WhiteboardScene | null) {
           if (saved && savedScene) {
             revision = saved.rev;
             const query = new URLSearchParams({
-              whiteboardAuthorPreview: '1',
+              [readOnly ? 'whiteboardStaffPreview' : 'whiteboardAuthorPreview']: '1',
               revision: String(revision),
             });
             const route = `/api/persistence/documents/${encodeURIComponent(stageId)}/scenes/${encodeURIComponent(sceneId)}`;
@@ -245,10 +246,11 @@ export function useAuthorWhiteboardPreview(scene: WhiteboardScene | null) {
         if (!request.signal.aborted)
           setLoaded((previous) =>
             previous?.source === scene &&
+            previous.readOnly === readOnly &&
             previous.revision === revision &&
             previous.preview?.artifact.sha256 === preview?.artifact.sha256
               ? previous
-              : { source: scene, revision, preview },
+              : { source: scene, readOnly, revision, preview },
           );
       })();
     };
@@ -258,20 +260,21 @@ export function useAuthorWhiteboardPreview(scene: WhiteboardScene | null) {
       window.removeEventListener('focus', load);
       active?.abort();
     };
-  }, [scene]);
-  return loaded?.source === scene ? loaded.preview : null;
+  }, [scene, readOnly]);
+  return loaded?.source === scene && loaded.readOnly === readOnly ? loaded.preview : null;
 }
 
 export async function openAuthorWhiteboardRun(
   scope: WhiteboardEvidenceScope,
   request: WhiteboardPreviewRunRequest,
   signal: AbortSignal,
+  readOnly = false,
 ) {
   const { stageId, sceneId, stageRev } = scope;
   const { identity, runIndex } = request;
   if (stageId !== identity.stageId || sceneId !== identity.sceneId) return null;
   const query = new URLSearchParams({
-    whiteboardAuthorPreview: '1',
+    [readOnly ? 'whiteboardStaffPreview' : 'whiteboardAuthorPreview']: '1',
     revision: String(stageRev),
     run: String(runIndex),
   });

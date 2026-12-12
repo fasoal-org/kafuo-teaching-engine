@@ -806,10 +806,11 @@ export async function handlePersistenceRequest(
     whiteboardExport === 'fallback' ? readWhiteboardCompletionHeader(request.headers) : null;
   const exportValues = [...stateExport, ...pdfExport, ...fallbackExport];
   const connectionString = process.env.DATABASE_URL;
-  if (query.has('whiteboardAuthorPreview')) {
+  const staffPreview = query.has('whiteboardStaffPreview');
+  if (staffPreview || query.has('whiteboardAuthorPreview')) {
     const headers = { 'Cache-Control': 'private, no-store' };
     const unavailable = () => new Response(null, { status: 404, headers });
-    const preview = query.getAll('whiteboardAuthorPreview');
+    const preview = query.getAll(staffPreview ? 'whiteboardStaffPreview' : 'whiteboardAuthorPreview');
     const revisions = query.getAll('revision');
     const revision = Number(revisions[0]);
     const runs = query.getAll('run');
@@ -832,13 +833,7 @@ export async function handlePersistenceRequest(
       return unavailable();
 
     const grant = readEditorGrant(request.headers, action.stageId);
-    if (
-      !grant ||
-      grant.capability !== 'write' ||
-      grant.purpose === 'preview' ||
-      grant.purpose === 'learner'
-    )
-      return unavailable();
+    if (!grant) return unavailable();
 
     try {
       const { pool } = await getServerPersistenceProvider(connectionString, deps.poolFactory);
@@ -849,6 +844,7 @@ export async function handlePersistenceRequest(
         sceneId,
         revision,
         runIndex,
+        staffPreview ? 'staff' : 'author',
       );
       return result ? Response.json(result, { headers }) : unavailable();
     } catch {

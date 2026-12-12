@@ -1780,6 +1780,18 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
       });
       expect((await fetchNarration(recorded.audioUrl, author)).status).toBe(206);
       expect((await fetchNarration(recorded.audioUrl, '')).status).toBe(404);
+      const readOnlyUrl = url.replace('whiteboardAuthorPreview', 'whiteboardStaffPreview');
+      const viewer = grantCookie(mintAuthoringGrant(target, { purpose: 'preview' }));
+      const readOnly = await readScene(target, readOnlyUrl, viewer);
+      expect(readOnly.status).toBe(200);
+      const saved = await readOnly.json();
+      expect(saved.run.audioId).toBe(recorded.audioUrl);
+      expect(saved).not.toHaveProperty('versionId');
+      await assertUnavailable(readOnlyUrl, author);
+      await assertUnavailable(readOnlyUrl, grantCookie(mintStaffPreviewGrant(target)));
+      await assertUnavailable(readOnlyUrl, '');
+      await assertUnavailable(readOnlyUrl + '&whiteboardAuthorPreview=1', viewer);
+      await assertUnavailable(readOnlyUrl.replace('revision=' + rev, 'revision=' + (rev + 1)), viewer);
       await assertUnavailable(url, '');
       await assertUnavailable(url, grantCookie(mintAuthoringGrant(target)));
       await assertUnavailable(url, grantCookie(mintStaffPreviewGrant(target)));

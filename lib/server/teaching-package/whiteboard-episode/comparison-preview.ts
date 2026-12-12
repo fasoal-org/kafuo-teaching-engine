@@ -112,7 +112,7 @@ async function savedPreview(
   stageId: string,
   sceneId: string,
   teachingModel: { key: string; version: string },
-  mode: 'author' | 'comparison',
+  mode: 'author' | 'comparison' | 'staff',
   runIndex = 0,
   includeArtifact = true,
 ) {
@@ -147,7 +147,7 @@ async function savedPreview(
   if (!input) return null;
   const hasBoundWidget = narration.timeline.participation?.some(({ widgetInput }) => widgetInput);
   if (
-    mode === 'author' &&
+    mode !== 'comparison' &&
     input.delivery.some(({ episodeId, program }) =>
       program.steps.some(({ ops }) =>
         ops.some(
@@ -159,7 +159,7 @@ async function savedPreview(
   )
     return null;
   let delivery = input.delivery;
-  if (mode === 'author' && input.delivery.some(whiteboardProgramHasRaster)) {
+  if (mode !== 'comparison' && input.delivery.some(whiteboardProgramHasRaster)) {
     const resolved = await readRenditionRasterDelivery(
       pool,
       stageId,
@@ -280,13 +280,12 @@ export async function readNativeWhiteboardAuthorPreview(
   sceneId: string,
   revision: number,
   runIndex?: number,
+  access: 'author' | 'staff' = 'author',
 ) {
-  if (
-    grant.capability !== 'write' ||
-    grant.purpose === 'preview' ||
-    grant.purpose === 'learner' ||
-    grant.comparisonRevision !== undefined
-  )
+  const allowed = access === 'staff'
+    ? grant.capability === 'read' && grant.purpose === 'preview'
+    : grant.capability === 'write' && grant.purpose !== 'preview' && grant.purpose !== 'learner';
+  if (!allowed || grant.comparisonRevision !== undefined)
     return null;
   const teachingModel = await readCurrentDraftModel(pool, grant, revision);
   if (!teachingModel) return null;
@@ -297,11 +296,11 @@ export async function readNativeWhiteboardAuthorPreview(
     grant.stageId,
     sceneId,
     teachingModel,
-    'author',
+    access,
     runIndex ?? 0,
     runIndex === undefined,
   );
   return preview && (await readCurrentDraftModel(pool, grant, revision))
-    ? { ...preview, versionId: grant.versionId }
+    ? { ...preview, ...(access === 'author' && { versionId: grant.versionId }) }
     : null;
 }
