@@ -1,5 +1,5 @@
 /**
- * The lesson-plan (outline) call and the slide-content calls get the longer per-attempt
+ * The lesson-plan (outline) call and full-scene content calls get the longer per-attempt
  * limit; every other teaching stage keeps the executor's 110 s default.
  */
 import { describe, expect, it } from 'vitest';
@@ -26,6 +26,12 @@ describe('routedCallOptions', () => {
       timeoutMs: 360_000,
     });
     expect(routedCallOptions('scene-content:slide', undefined)).toEqual({ timeoutMs: 360_000 });
+  });
+
+  it('allows a full Whiteboard program the scene-content budget without changing quiz actions', () => {
+    expect(routedCallOptions('scene-actions', undefined, true)).toEqual({ timeoutMs: 360_000 });
+    expect(routedCallOptions('scene-actions', undefined, false)).toEqual({});
+    expect(routedCallOptions('scene-content:quiz', undefined, true)).toEqual({});
   });
 
   it('keeps the default for every other stage, images passed through', () => {

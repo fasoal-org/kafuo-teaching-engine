@@ -232,6 +232,7 @@ import {
   TeachingModelUnavailableError,
   type TeachingCallContext,
 } from '@/lib/server/teaching-model/execute';
+import { isRenderableText } from '@/lib/server/teaching-model/renderability';
 import type { ResolvedSubjectPolicy } from '@/lib/server/teaching-model/resolve-policy';
 import { isSubjectCode } from '@/lib/server/teaching-model/subject-policy';
 import {
@@ -919,8 +920,28 @@ export const OUTLINE_TIMEOUT_MS = 360_000;
 const SLIDE_CONTENT_STAGE = 'scene-content:slide';
 // Experiment (owner, 2 Dec 2026): chemistry slide calls took 57–66 s on average and up to
 // 86 s; one lesson-350 exercise slide passed 110 s on both GPT and its Qwen fallback and the
-// whole build failed. Slide-content calls get 360 s; every other stage keeps 110 s.
+// whole build failed. Slide-content calls get 360 s.
 export const SLIDE_CONTENT_TIMEOUT_MS = 360_000;
+
+// The native Writer builds the entire scene (drawing program and speech) in
+// one call. Ordinary scene-actions only write narration and keep the default.
+const WHITEBOARD_WRITER_TIMEOUT_MS = 360_000;
+
+// An outer JSON fence is valid Writer transport. Free-text renderability
+// strips the entire fence, hiding even a complete episode. The Writer still
+// validates the original response and owns all program-level corrections.
+const episodeOutput = {
+  kind: 'json' as const,
+  validate(text: string) {
+    const body = /^```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```$/i.exec(text.trim())?.[1] ?? text;
+    if (!isRenderableText(body)) throw new Error('Empty or corrupt whiteboard response');
+    const value: unknown = JSON.parse(body);
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+      throw new Error('Expected a whiteboard JSON object');
+    }
+    return value;
+  },
+};
 
 /**
  * The executor options of one routed teaching call. The whole lesson plan is
@@ -931,10 +952,12 @@ export const SLIDE_CONTENT_TIMEOUT_MS = 360_000;
 export function routedCallOptions(
   stage: string,
   images: ReadonlyArray<unknown> | undefined,
+  whiteboardWriter = false,
 ): { images?: ReadonlyArray<unknown>; timeoutMs?: number } {
   return {
     ...(images !== undefined ? { images } : {}),
     ...(stage === OUTLINE_STAGE ? { timeoutMs: OUTLINE_TIMEOUT_MS } : {}),
+    ...(stage === 'scene-actions' && whiteboardWriter ? { timeoutMs: WHITEBOARD_WRITER_TIMEOUT_MS } : {}),
     ...(stage === SLIDE_CONTENT_STAGE ? { timeoutMs: SLIDE_CONTENT_TIMEOUT_MS } : {}),
   };
 }
@@ -1852,6 +1875,7 @@ export async function generateClassroom(
     images?: Array<{ id: string; src: string; width?: number; height?: number }>,
     // §3c: the planning calls pass `routed.planPolicy`; every other stage the generation policy.
     policy: ResolvedSubjectPolicy = routed!.policy,
+    whiteboardWriter = false,
   ): Promise<string> => {
     const withImages = images !== undefined && images.length > 0;
     try {
@@ -1859,6 +1883,7 @@ export async function generateClassroom(
         policy,
         teachingContext(stage),
         {
+          ...(whiteboardWriter ? { output: episodeOutput } : {}),
           messages: [
             { role: 'system', content: systemPrompt },
             {
@@ -1869,7 +1894,7 @@ export async function generateClassroom(
             },
           ],
         },
-        routedCallOptions(stage, withImages ? images : undefined),
+        routedCallOptions(stage, withImages ? images : undefined, whiteboardWriter),
       );
       if (stage === 'scene-actions') {
         const attemptId = result.attemptIds.at(-1) ?? null;
@@ -4039,7 +4064,10 @@ export async function generateClassroom(
           sourceServingMapping[figure.id] === figure.servingPath,
       );
       const sceneIssues: SceneGenerationIssue[] = [];
-      const actionsCall = await getSceneActionsAiCall();
+      const actionsCall = routed
+        ? (system: string, user: string) =>
+            routedCall('scene-actions', system, user, undefined, routed.policy, true)
+        : await getSceneActionsAiCall();
       const holder = { sceneId, scope: null, actionsAttempt: { id: null as string | null } };
       const writerOutline = whiteboardSolutionWriterOutline(safeOutline, input.guideAnswerGuard);
       const result = await contentRefusalScopes.run(holder, () =>

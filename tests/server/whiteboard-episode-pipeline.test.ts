@@ -843,6 +843,21 @@ describe('governed Whiteboard-Only episode pipeline', () => {
     },
   );
 
+  it('passes a complete fenced Writer program through the routed executor and native parser', async () => {
+    const regularReply = callLLM.getMockImplementation()!;
+    callLLM.mockImplementation(
+      async (params: { messages: { content: string }[] }, stage: string) => {
+        const result = await regularReply(params, stage);
+        return stage === 'scene-actions' && params.messages[1]?.content.includes('Episode ID: axis')
+          ? { ...result, text: '```json\n' + result.text + '\n```' }
+          : result;
+      },
+    );
+    const { scenes } = await run();
+    expect(scenes[0]?.content).toMatchObject({ program: { episodeId: 'axis' } });
+    expect((await ledger()).filter((row) => row.scene_id === scenes[0]?.id)).toHaveLength(1);
+  });
+
   it('does not fall back to a Slide-Based scene when the Writer reply fails validation', async () => {
     const regularReply = callLLM.getMockImplementation()!;
     callLLM.mockImplementation(
