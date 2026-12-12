@@ -2935,7 +2935,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
               : (staffPreview?.artifact ?? whiteboardPreview?.artifact),
           teachingMode: stage?.teachingMode ?? 'whiteboard',
           teachingModel: staffPreview?.teachingModel ?? whiteboardPreview?.teachingModel,
-          followCamera: signedStep ? true : staffPreview ? false : whiteboardPreview?.followCamera,
+          followCamera: signedStep || staffPreview ? true : whiteboardPreview?.followCamera,
           evidenceScope:
             (isOwner ? authorPreview?.evidenceScope : undefined) ??
             (!signedStep && !staffPreview && currentScene

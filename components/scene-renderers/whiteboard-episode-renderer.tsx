@@ -414,7 +414,7 @@ function EpisodePlayer({
         if (message.kind === 'seek') camera.current?.start();
       },
       onPlayback: (next) => {
-        camera.current?.setPaused(next === 'paused');
+        camera.current?.setPaused(next === 'paused' || next === 'finished');
         setMode(next);
         latest.current.onPlayback(next);
       },
@@ -661,7 +661,7 @@ function EpisodePlayer({
         </label>
         {profile.pausedExploration === 'return-to-taught-view' &&
           context.followCamera &&
-          mode === 'paused' &&
+          (mode === 'paused' || mode === 'finished') &&
           view.maxTop > 0 && (
             <label className="flex items-center gap-2 text-sm">
               {t('whiteboard.episodeExplore')}

@@ -138,6 +138,25 @@ export function createWhiteboardEpisodeCamera({
     step.set(entry.opIndex, entry);
   }
   const stepOrder = new Map(episode.program.steps.map(({ id }, index) => [id, index]));
+  // On direct entry, a completed board or an uncued title needs a view
+  // even before the first measured word. Earlier episodes share this SVG.
+  const opening =
+    programs.length > 1
+      ? programs
+          .at(-1)
+          ?.steps.flatMap((step) => step.ops)
+          .find((op) => 'y' in op || op.op === 'line' || op.op === 'ellipse')
+      : undefined;
+  const openingTop = Math.max(
+    0,
+    (opening && 'y' in opening
+      ? opening.y
+      : opening?.op === 'line'
+        ? Math.min(opening.y1, opening.y2)
+        : opening?.op === 'ellipse'
+          ? opening.cy - opening.ry
+          : 0) - 40,
+  );
   let extent = height;
   let shown = 0;
   let taught = 0;
@@ -196,7 +215,7 @@ export function createWhiteboardEpisodeCamera({
       const previousViewPending = pending !== null;
       clearPending();
       due = [];
-      override = exploring ? taught : 0;
+      override = exploring ? taught : openingTop;
       currentMs = 0;
       ordinal = -1;
       taught = override;
@@ -247,6 +266,9 @@ export function createWhiteboardEpisodeCamera({
     size(nextExtent: number) {
       if (disposed || !Number.isFinite(nextExtent) || nextExtent <= 0) return;
       extent = Math.max(height, nextExtent);
+      if (ordinal < 0 && !exploring && openingTop > 0 && shown !== openingTop && !pending) {
+        issue(openingTop);
+      }
       present();
     },
     painted(reply: PaintedViewReply) {

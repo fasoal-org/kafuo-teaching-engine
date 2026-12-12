@@ -151,6 +151,19 @@ describe('the whiteboard episode Camera cue adapter', () => {
 describe('the episode Camera and its independent presentation queue', () => {
   afterEach(() => vi.useRealTimers());
 
+  it('opens a later section at its own first drawing before a word cue arrives', () => {
+    const sent: WhiteboardHostMessage[] = [];
+    const camera = createWhiteboardEpisodeCamera({
+      episode: withTimeline,
+      programs: [program, grouped],
+      send: (m) => sent.push(m),
+      onView: vi.fn(),
+    });
+    camera.start();
+    expect(sent[1]).toMatchObject({ kind: 'view', top: 1960 });
+    camera.dispose();
+  });
+
   function harness() {
     vi.useFakeTimers();
     const sent: WhiteboardHostMessage[] = [];
