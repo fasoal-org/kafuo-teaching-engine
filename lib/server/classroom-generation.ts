@@ -684,13 +684,14 @@ export function episodeSpeechActions(sceneId: string, program: WhiteboardProgram
   return text ? [{ id: 'wb-speech-' + sceneId, type: 'speech', text }] : [];
 }
 
-/** The WR04 pipeline uses this entry point with its existing scene-actions route. */
+/** An inferred chart description cannot override an explicit textbook currency. */
 export function currencyConflict(reference: string, candidate: string): boolean {
   const riyal = /ريال|\b(?:SAR|Saudi riyals?)\b/iu;
   const pound = /جنيه|\b(?:EGP|Egyptian pounds?)\b/iu;
   return riyal.test(reference) && !pound.test(reference) && pound.test(candidate);
 }
 
+/** The WR04 pipeline uses this entry point with its existing scene-actions route. */
 export async function generateClassroomWhiteboardEpisode(
   outline: SceneOutline,
   call: WhiteboardWriterModelCall,
@@ -716,7 +717,7 @@ export async function generateClassroomWhiteboardEpisode(
 
   const chosen = await generateRegisterCompliantActions(
     async (correctiveContext) => {
-      const reference = [...outline.keyPoints, options.sourceContext?.sourceContextText ?? ''].join(' ');
+      const reference = [...(outline.keyPoints ?? []), options.sourceContext?.sourceContextText ?? ''].join(' ');
       const result = await writeWhiteboardEpisode(outline, call, {
         ...options,
         approvedSourceAssets: options.approvedSourceAssets?.map(({ ref, alt }) =>

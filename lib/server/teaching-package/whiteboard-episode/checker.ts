@@ -704,6 +704,8 @@ export function flowWhiteboardEpisode(
   // extends LEFT instead. Use a direction-independent centre for these labels.
   for (const op of drawings) {
     if (op.op !== 'write' || !/[ء-ي]/u.test(op.text)) continue;
+    // The board paints literal SVG text, without a Markdown interpreter.
+    op.text = op.text.replace(/\*\*([^*\n]+)\*\*/gu, '$1');
     const size = op.size ?? 40;
     const width = textFootprint(op).width;
     if (!width) continue;

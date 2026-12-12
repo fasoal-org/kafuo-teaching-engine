@@ -24,12 +24,12 @@ it('places new ink below earlier raster bounds without moving or losing referenc
   ]);
   const next = episode('b', [
     { op: 'refer', ids: ['img'] },
-    { op: 'write', id: 'label', text: 'التكلفة بالريال', size: 32, x: 100, y: 45 },
+    { op: 'write', id: 'label', text: '**التكلفة** بالريال', size: 32, x: 100, y: 45 },
   ]);
   const after = flowWhiteboardEpisode(next, [prev]);
   expect(after.program.steps[0]!.ops).toMatchObject([
     { ids: ['img'] },
-    { anchor: 'middle', y: 880 },
+    { anchor: 'middle', text: 'التكلفة بالريال', y: 880 },
   ]);
   expect(next.program.steps[0]!.ops[1]).toMatchObject({ y: 45 });
   expect(flowWhiteboardEpisode(after, [prev])).toEqual(after);

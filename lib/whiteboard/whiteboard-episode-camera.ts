@@ -157,7 +157,10 @@ export function createWhiteboardEpisodeCamera({
           ? opening.cy - opening.ry
           : 0) - 40,
   );
-  let extent = height;
+  // The runtime measures only ink painted so far. Reserve the opening
+  // viewport so the first word cannot pull the view up to the prior diagram.
+  const minimumExtent = openingTop + height;
+  let extent = minimumExtent;
   let shown = 0;
   let taught = 0;
   let currentMs = 0;
@@ -265,7 +268,7 @@ export function createWhiteboardEpisodeCamera({
     },
     size(nextExtent: number) {
       if (disposed || !Number.isFinite(nextExtent) || nextExtent <= 0) return;
-      extent = Math.max(height, nextExtent);
+      extent = Math.max(minimumExtent, nextExtent);
       if (ordinal < 0 && !exploring && openingTop > 0 && shown !== openingTop && !pending) {
         issue(openingTop);
       }

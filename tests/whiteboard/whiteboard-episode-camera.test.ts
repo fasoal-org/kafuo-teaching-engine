@@ -153,14 +153,17 @@ describe('the episode Camera and its independent presentation queue', () => {
 
   it('opens a later section at its own first drawing before a word cue arrives', () => {
     const sent: WhiteboardHostMessage[] = [];
+    const onView = vi.fn();
     const camera = createWhiteboardEpisodeCamera({
       episode: withTimeline,
       programs: [program, grouped],
       send: (m) => sent.push(m),
-      onView: vi.fn(),
+      onView,
     });
     camera.start();
     expect(sent[1]).toMatchObject({ kind: 'view', top: 1960 });
+    camera.size(2100);
+    expect(onView).toHaveBeenLastCalledWith(expect.objectContaining({ maxTop: 1960 }));
     camera.dispose();
   });
 
