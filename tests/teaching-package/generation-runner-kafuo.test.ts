@@ -166,7 +166,7 @@ async function outlineGates(
 }
 
 /** The successful-run mock: reserve → persist → valid flow scenes. */
-function mockValidRun(stageId = 'stage-run-1') {
+function mockValidRun(_stageId = 'stage-run-1') {
   mocks.generateClassroom.mockImplementation(async (_execution, options) => {
     // Pipeline order, faithfully: outlines → Stage-1 gate → reserve → scenes.
     // `sourceContentUnitIds` alone; the happy path deliberately sends NO
@@ -182,6 +182,7 @@ function mockValidRun(stageId = 'stage-run-1') {
     const reserved = await options.persistence.reserve((id: string) => ({
       id,
       name: 'Generated',
+      ...(_execution.teachingMode ? { teachingMode: _execution.teachingMode } : {}),
       createdAt: 1,
       updatedAt: 1,
     }));
@@ -711,7 +712,9 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
         [undefined, null],
       ] as const) {
         const started = await admit(
-          `li-mode-${randomUUID()}`, `kafuo-mode-${randomUUID()}`, mode,
+          `li-mode-${randomUUID()}`,
+          `kafuo-mode-${randomUUID()}`,
+          mode,
           mode === 'whiteboard' ? 'g5.v16' : undefined,
         );
         await runner.runGenerationAttempt(started.attempt.id, started.execution, started.kafuo);
@@ -733,7 +736,9 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
         [undefined, undefined],
       ] as const) {
         const started = await admit(
-          `li-mode-${randomUUID()}`, `kafuo-mode-${randomUUID()}`, mode,
+          `li-mode-${randomUUID()}`,
+          `kafuo-mode-${randomUUID()}`,
+          mode,
           mode === 'whiteboard' ? 'g5.v16' : undefined,
         );
         mocks.generateClassroom.mockClear();
@@ -747,10 +752,15 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
     it('fails an older model’s Whiteboard-Only attempt before acquiring the content resource', async () => {
       const { readAttemptById } = await import('@/lib/persistence/teaching-package');
       const runner = await freshModules();
-      const started = await admit(`li-mode-${randomUUID()}`, `kafuo-mode-${randomUUID()}`, 'whiteboard');
+      const started = await admit(
+        `li-mode-${randomUUID()}`,
+        `kafuo-mode-${randomUUID()}`,
+        'whiteboard',
+      );
       await runner.runGenerationAttempt(started.attempt.id, started.execution, started.kafuo);
       expect(await readAttemptById(qp(), started.attempt.id)).toMatchObject({
-        status: 'failed', errorCode: 'SCENE_RUNTIME_UNAVAILABLE',
+        status: 'failed',
+        errorCode: 'SCENE_RUNTIME_UNAVAILABLE',
       });
       expect(mocks.acquireContentResource).not.toHaveBeenCalled();
       expect(mocks.generateClassroom).not.toHaveBeenCalled();
