@@ -219,7 +219,7 @@ import {
   normalizeSceneDigits,
   type LessonDigitStyle,
 } from '@/lib/server/teaching-package/learner-first-source';
-import { checkWhiteboardEpisode } from '@/lib/server/teaching-package/whiteboard-episode/checker';
+import { checkWhiteboardEpisode, placeIndependentEpisode } from '@/lib/server/teaching-package/whiteboard-episode/checker';
 import { buildEpisodeDependencyGraph } from '@/lib/server/teaching-package/whiteboard-episode/dependencies';
 import { findDeliveryCueLeaks } from '@/lib/server/speech/delivery-cue-leak';
 import {
@@ -4126,7 +4126,9 @@ export async function generateClassroom(
       number,
       Promise<Awaited<ReturnType<typeof produceWhiteboardCandidate>> | undefined>
     >();
+    let batchStart = 0;
     const queueWhiteboardCandidates = (first: number) => {
+      batchStart = whiteboardPriorContents.length;
       const indices = [first];
       // A declared dependency or a kept/quiz scene needs the real preceding
       // result. Consecutive fresh roots can share one immutable teaching prefix.
@@ -4224,7 +4226,11 @@ export async function generateClassroom(
             );
           }
           whiteboardCandidates.delete(index);
-          const { result, sceneIssues, holder } = candidate;
+          const { result: raw, sceneIssues, holder } = candidate;
+          const result = {
+            ...raw,
+            content: placeIndependentEpisode(raw.content, whiteboardPriorContents.slice(batchStart)),
+          };
           const technical = checkWhiteboardEpisode(result.content, {
             predecessors: whiteboardPriorContents,
           });

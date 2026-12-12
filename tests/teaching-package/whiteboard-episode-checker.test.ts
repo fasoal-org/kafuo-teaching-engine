@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import {
   checkWhiteboardEpisode,
   independentWhiteboardPaint,
+  placeIndependentEpisode,
 } from '@/lib/server/teaching-package/whiteboard-episode/checker';
 import { WHITEBOARD_CHECKER_CODES as CODE } from '@/lib/server/teaching-package/whiteboard-episode/checker-codes';
 
@@ -300,5 +301,33 @@ describe('whiteboard episode technical checker', () => {
     expect(checkWhiteboardEpisode(same, { predecessors: [same] }).findings).toMatchObject([
       { code: CODE.DUPLICATE_EPISODE_ID, path: '/program/episodeId' },
     ]);
+  });
+});
+
+describe('independent episode placement', () => {
+  const first = episode('a', [rect('original', 20, 30)]);
+  it('moves a colliding diagram together without changing speech, IDs or input', () => {
+    const second = episode('b', [
+      rect('box', 20, 30),
+      { op: 'path', id: 'curve', d: 'M20 30L40 50' },
+      { op: 'ellipse', id: 'dot', cx: 40, cy: 50, rx: 4, ry: 4 },
+      { op: 'refer', ids: ['dot'] },
+    ]);
+    const placed = placeIndependentEpisode(second, [first]);
+    expect(placed.program.steps[0]).toMatchObject({
+      say: second.program.steps[0]!.say,
+      ops: [
+        { id: 'box', y: 170 },
+        { id: 'curve', d: 'M20 170L40 190' },
+        { id: 'dot', cy: 190 },
+        { op: 'refer', ids: ['dot'] },
+      ],
+    });
+    expect(second.program.steps[0]!.ops[0]).toMatchObject({ y: 30 });
+  });
+  it('leaves separate drawings and references to shared ink untouched', () => {
+    const separate = episode('b', [rect('box', 400, 30)]);
+    const shared = episode('c', [rect('label', 20, 30), { op: 'refer', ids: ['original'] }]);
+    for (const item of [separate, shared]) expect(placeIndependentEpisode(item, [first])).toBe(item);
   });
 });

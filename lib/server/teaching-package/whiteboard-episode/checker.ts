@@ -8,6 +8,8 @@ import {
   type WhiteboardWidgetOp,
 } from '@openmaic/dsl';
 
+import { SVGPathData } from 'svg-pathdata';
+
 import { getSvgPathRange, parseSvgPath } from '@/lib/export/svg-path-parser';
 import { MIN_OVERLAP_AREA_PX } from '@/lib/server/teaching-package/agent-read/layout';
 import { MATERIAL_OVERLAP_PX } from '@/lib/server/teaching-package/visual-validation/board-layout';
@@ -608,6 +610,65 @@ function conservativePaintBounds(
 
 function disjointPaint(a: BoardBox, b: BoardBox): boolean {
   return a.x + a.width < b.x || b.x + b.width < a.x || a.y + a.height < b.y || b.y + b.height < a.y;
+}
+
+/**
+ * Sibling Writers cannot see one another's ink. Move a self-contained drawing
+ * as a unit only when it hits an earlier sibling in this same batch. Leave
+ * cross-episode geometry, erasures and unsupported drawings for normal review.
+ */
+export function placeIndependentEpisode(
+  content: WhiteboardEpisodeContent,
+  siblings: readonly WhiteboardEpisodeContent[],
+): WhiteboardEpisodeContent {
+  if (!siblings.length) return content;
+  const occupied: BoardBox[] = [];
+  for (const sibling of siblings) {
+    for (const { ops } of sibling.program.steps) {
+      for (const op of ops) {
+        if (!('id' in op)) continue;
+        const footprint = declaredFootprint(op, () => {});
+        if (footprint) occupied.push(footprint.box);
+      }
+    }
+  }
+  const local = new Set<string>();
+  let top = Infinity;
+  let collision = false;
+  for (const { ops } of content.program.steps) {
+    for (const op of ops) {
+      if (op.op === 'refer') {
+        if (op.ids.some((id) => !local.has(id))) return content;
+      } else if (op.op === 'spotlight' || op.op === 'laser') {
+        if (!local.has(op.target)) return content;
+      } else if ('id' in op) {
+        if (op.op === 'connector') {
+          if (!local.has(op.from) || !local.has(op.to)) return content;
+        } else {
+          const footprint = declaredFootprint(op, () => {});
+          if (!footprint || footprint.box.y < 0) return content;
+          top = Math.min(top, footprint.box.y);
+          collision ||= occupied.some((box) => !disjointPaint(box, footprint.box));
+        }
+        local.add(op.id);
+      } else return content;
+    }
+  }
+  if (!collision) return content;
+  const bottom = occupied.reduce((max, box) => Math.max(max, box.y + box.height), 0);
+  const dy = Math.ceil(bottom + 100 - top);
+  const placed = structuredClone(content);
+  for (const { ops } of placed.program.steps) {
+    for (const op of ops) {
+      if (op.op === 'line') {
+        op.y1 += dy;
+        op.y2 += dy;
+      } else if (op.op === 'ellipse') op.cy += dy;
+      else if (op.op === 'path') op.d = new SVGPathData(op.d).translate(0, dy).encode();
+      else if ('y' in op) op.y += dy;
+    }
+  }
+  return placed;
 }
 
 /** Reuse the C1 board replay to prove two adjacent drawings cannot alter live ink. */

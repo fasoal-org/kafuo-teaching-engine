@@ -675,6 +675,10 @@ describe('governed Whiteboard-Only episode pipeline', () => {
       expect(peak).toBe(concurrency === '1' ? 1 : 2);
       expect(finished[0]).toBe(concurrency === '1' ? 'grid-left' : 'grid-right');
       expect(scenes.map(({ outlineId }) => outlineId)).toEqual(outlines.map(({ id }) => id));
+      const right = scenes.find((scene) => scene.outlineId === 'grid-right');
+      expect(right?.content).toMatchObject({
+        program: { steps: [{ ops: [{ id: 'grid-right-line', y1: 180, y2: 180 }] }] },
+      });
       expect(prompts.get('grid-right')).not.toContain('grid-left-line');
       const rows = (await ledger()).filter((row) => row.generation_run === generationRun);
       for (const scene of scenes.filter(({ outlineId }) =>
