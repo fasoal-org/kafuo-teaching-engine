@@ -100,6 +100,11 @@ vi.mock('@/lib/store/settings', () => ({
 }));
 vi.mock('@/lib/hooks/use-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }));
 vi.mock('@/components/stage/scene-sidebar', () => ({ SceneSidebar: () => null }));
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({}),
+  useSearchParams: () => new URLSearchParams(),
+}));
+vi.mock('@/components/stage/scene-renderer', () => ({ SceneRenderer: () => null }));
 vi.mock('@/components/header', () => ({ Header: () => null }));
 vi.mock('@/components/canvas/canvas-area', () => ({
   CanvasArea: (props: Record<string, unknown>) => {
@@ -347,7 +352,11 @@ describe('PlaybackChromeRoot hands the session’s runtime selection to its engi
       });
       await settle();
     });
-    expect(mocks.hidePlaybackSpeed).toBe(false);
+    expect(container.querySelector('[aria-label="whiteboard.contents"]')).not.toBeNull();
+    expect(
+      container.querySelector('[aria-label="whiteboard.prevPart"]')?.hasAttribute('disabled'),
+    ).toBe(true);
+    expect(container.textContent).toContain('whiteboard.previewError');
 
     await act(async () => {
       root.render(

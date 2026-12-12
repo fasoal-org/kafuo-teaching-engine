@@ -1078,6 +1078,13 @@
     }
   },
   "whiteboard": {
+    "contents": "فهرس الدرس",
+    "captions": "نص الشرح",
+    "editLesson": "تعديل الدرس",
+    "prevPart": "الجزء السابق",
+    "nextPart": "الجزء التالي",
+    "checkpoint": "تحقق",
+    "previewError": "تعذّر فتح السبورة. أعد المحاولة أو افتح المعاينة من صفحة الدرس.",
     "episodeTitle": "سبورة الشرح",
     "episodeLoading": "جارٍ تحميل السبورة…",
     "episodeUnavailable": "السبورة غير متاحة.",

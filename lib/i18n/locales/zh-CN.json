@@ -1064,6 +1064,13 @@
     }
   },
   "whiteboard": {
+    "contents": "课程目录",
+    "captions": "字幕",
+    "editLesson": "编辑课程",
+    "prevPart": "上一部分",
+    "nextPart": "下一部分",
+    "checkpoint": "测验",
+    "previewError": "无法打开白板。请重试或从课程页面打开预览。",
     "episodeTitle": "教学白板",
     "episodeLoading": "正在加载白板…",
     "episodeUnavailable": "白板不可用。",

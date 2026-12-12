@@ -116,32 +116,56 @@ export const QuizMathText = memo(function QuizMathText({
   className?: string;
   allowDisplayMode?: boolean;
 }) {
-  const segments = useMemo(() => renderQuizMathText(text), [text]);
-  if (segments.length === 1 && segments[0].type === 'text') {
-    return <span className={className}>{segments[0].value}</span>;
-  }
-
+  // Keep a whole equation (including neutral operators and signs) in one
+  // bidi isolate. Do not split explicit TeX delimiters or their contents.
+  const parts = useMemo(
+    () =>
+      /\$|\\[([]/.test(text)
+        ? [text]
+        : text.split(/([A-Za-z0-9(−+-][A-Za-z0-9 \t=+−*/×÷^().,<>≤≥-]*[A-Za-z0-9)])/g),
+    [text],
+  );
   return (
     <span className={className}>
-      {segments.map((segment, index) => {
-        if (segment.type === 'text') {
-          return <span key={index}>{segment.value}</span>;
-        }
-
-        return (
-          <span
-            key={index}
-            className={cn(
-              allowDisplayMode && segment.displayMode
-                ? 'block my-1 overflow-x-auto [&_.katex-display]:!my-0'
-                : 'inline-block align-baseline [&_.katex-display]:!my-0',
-            )}
-            dangerouslySetInnerHTML={{ __html: segment.html }}
-          />
+      {parts.map((part, i) => {
+        if (!part) return null;
+        const content = renderFragment(part);
+        return i % 2 === 1 && /[=+−*/×÷^(),<>≤≥-]/.test(part) ? (
+          <bdi key={i} dir="ltr">
+            {content}
+          </bdi>
+        ) : (
+          <span key={i}>{content}</span>
         );
       })}
     </span>
   );
+
+  function renderFragment(text: string) {
+    const segments = renderQuizMathText(text);
+    return (
+      <>
+        {segments.map((segment, index) => {
+          if (segment.type === 'text') {
+            return <span key={index}>{segment.value}</span>;
+          }
+
+          return (
+            <span
+              key={index}
+              className={cn(
+                allowDisplayMode && segment.displayMode
+                  ? 'block my-1 overflow-x-auto [&_.katex-display]:!my-0'
+                  : 'inline-block align-baseline [&_.katex-display]:!my-0',
+              )}
+              dir="ltr"
+              dangerouslySetInnerHTML={{ __html: segment.html }}
+            />
+          );
+        })}
+      </>
+    );
+  }
 });
 
 /**
@@ -665,7 +689,7 @@ function SingleChoiceQuestion({
               disabled={disabled}
               onClick={() => !disabled && onChange(opt.value)}
               className={cn(
-                'flex items-center gap-3 px-4 py-3 rounded-xl border text-left transition-all text-sm',
+                'flex items-center gap-3 px-4 py-3 rounded-xl border text-start transition-all text-sm',
                 // Default state
                 !isReview &&
                   !selected &&
@@ -775,7 +799,7 @@ function MultipleChoiceQuestion({
               disabled={disabled}
               onClick={() => toggle(opt.value)}
               className={cn(
-                'flex items-center gap-3 px-4 py-3 rounded-xl border text-left transition-all text-sm',
+                'flex items-center gap-3 px-4 py-3 rounded-xl border text-start transition-all text-sm',
                 !isReview &&
                   !isSelected &&
                   'border-gray-200 dark:border-gray-600 hover:border-violet-200 dark:hover:border-violet-700 hover:bg-violet-50/50 dark:hover:bg-violet-900/30',

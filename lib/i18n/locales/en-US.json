@@ -1078,6 +1078,13 @@
     }
   },
   "whiteboard": {
+    "contents": "Lesson outline",
+    "captions": "Captions",
+    "editLesson": "Edit lesson",
+    "prevPart": "Previous part",
+    "nextPart": "Next part",
+    "checkpoint": "Quiz",
+    "previewError": "Could not open the board. Retry or open the preview from the lesson page.",
     "episodeTitle": "Teaching whiteboard",
     "episodeLoading": "Loading the whiteboard…",
     "episodeUnavailable": "The whiteboard is unavailable.",

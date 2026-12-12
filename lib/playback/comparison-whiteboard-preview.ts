@@ -178,6 +178,11 @@ export function useComparisonWhiteboardPreview(
 }
 
 export function useAuthorWhiteboardPreview(scene: WhiteboardScene | null, readOnly = false) {
+  return useAuthorPreviewState(scene, readOnly).preview;
+}
+
+export function useAuthorPreviewState(scene: WhiteboardScene | null, readOnly = false) {
+  const [attempt, setAttempt] = useState(0);
   const [loaded, setLoaded] = useState<{
     source: WhiteboardScene;
     readOnly: boolean;
@@ -260,8 +265,17 @@ export function useAuthorWhiteboardPreview(scene: WhiteboardScene | null, readOn
       window.removeEventListener('focus', load);
       active?.abort();
     };
-  }, [scene, readOnly]);
-  return loaded?.source === scene && loaded.readOnly === readOnly ? loaded.preview : null;
+  }, [scene, readOnly, attempt]);
+  const result = loaded?.source === scene && loaded.readOnly === readOnly ? loaded : null;
+  return {
+    preview: result?.preview ?? null,
+    loading: !!scene && !result,
+    failed: !!result && !result.preview,
+    retry: () => {
+      setLoaded(null);
+      setAttempt((n) => n + 1);
+    },
+  };
 }
 
 export async function openAuthorWhiteboardRun(

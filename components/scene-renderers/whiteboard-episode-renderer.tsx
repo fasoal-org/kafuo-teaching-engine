@@ -573,11 +573,12 @@ function EpisodePlayer({
         </div>
       )}
       {audioFailed && <div role="status">{t('whiteboard.episodeAudioUnavailable')}</div>}
-      <div className="flex flex-wrap items-center gap-2 p-2">
+      <div className="flex shrink-0 flex-wrap items-center justify-center gap-2 border-t bg-background p-2 sm:gap-4 sm:p-3">
         <Button
           type="button"
           variant="secondary"
           size="sm"
+          className="rounded-full bg-teal-700 px-5 text-white hover:bg-teal-800"
           onClick={playPause}
           disabled={waitingForBoard}
         >
@@ -628,7 +629,7 @@ function EpisodePlayer({
           </label>
         )}
         <label className="flex items-center gap-1 text-sm">
-          {t('whiteboard.episodeControlLanguage')}
+          <span className="sr-only lg:not-sr-only">{t('whiteboard.episodeControlLanguage')}</span>
           <select
             className="rounded border bg-background px-2 py-1"
             value={controls.language}
@@ -642,7 +643,7 @@ function EpisodePlayer({
           </select>
         </label>
         <label className="flex items-center gap-1 text-sm">
-          {t('whiteboard.episodePlaybackSpeed')}
+          <span className="sr-only lg:not-sr-only">{t('whiteboard.episodePlaybackSpeed')}</span>
           <select
             className="rounded border bg-background px-2 py-1"
             value={rate}
