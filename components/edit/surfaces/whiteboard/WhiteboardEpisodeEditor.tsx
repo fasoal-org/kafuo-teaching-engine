@@ -18,6 +18,7 @@ import {
 import { useWhiteboardEditSession } from './whiteboard-edit-session';
 import { useWhiteboardDraftLifecycle } from './use-whiteboard-surface';
 import { WhiteboardSequencePanel } from './timeline/WhiteboardSequencePanel';
+import { WhiteboardDraftRepair } from './WhiteboardDraftRepair';
 import { WhiteboardVisualSaveControls } from './WhiteboardVisualSaveControls';
 
 const controlClass = 'block w-full rounded-md border border-input bg-background px-2 py-1.5';
@@ -144,7 +145,7 @@ export function WhiteboardEpisodeEditor() {
   const { source, history, selection, failure, saveAnchor, select, undo, redo } =
     useWhiteboardEditSession();
   if (!scene) {
-    return <p className="m-6 text-sm text-muted-foreground">{t('edit.whiteboard.unavailable')}</p>;
+    return <WhiteboardDraftRepair />;
   }
   const currentTarget = isSameWhiteboardSaveTarget(saveAnchor, scene);
   const content = currentTarget ? (history?.present ?? scene.content) : scene.content;

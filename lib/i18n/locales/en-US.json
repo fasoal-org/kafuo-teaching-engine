@@ -493,6 +493,17 @@
       "confirm": "Confirm"
     },
     "whiteboard": {
+      "reflow": "Arrange the board vertically",
+      "reflowHelp": "Start new sections below previous drawings. Search to correct text before saving. Only changed sentences are voiced again and may incur a charge.",
+      "find": "Search labels and narration",
+      "field": {
+        "write": "Board text",
+        "image": "Image description",
+        "sentence": "Narration"
+      },
+      "cueChange": "Replacement timing phrase if removed",
+      "applyFlow": "Save corrections and arrange board",
+      "savingFlow": "Validating and saving…",
       "objects": "Board objects",
       "localDraft": "Unsaved changes are cleared when you leave this scene.",
       "unavailable": "Whiteboard editing is available in the draft workspace.",

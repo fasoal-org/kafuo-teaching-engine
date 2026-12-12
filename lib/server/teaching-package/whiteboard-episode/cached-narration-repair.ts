@@ -29,6 +29,7 @@ export interface CachedNarrationRepair {
   stepId: string;
   sentenceId: string;
   previousText: string;
+  cueReplacement?: { from: string; to: string };
   text: string;
   allowSynthesis?: boolean;
 }

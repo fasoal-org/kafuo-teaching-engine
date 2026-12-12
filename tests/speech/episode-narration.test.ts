@@ -778,6 +778,24 @@ describe('TC-04 episode narration assets', () => {
     ]);
   });
 
+  it('permits only an explicitly retargeted unique replacement cue', async () => {
+    const { generateTTSForClassroom } = await import('@/lib/server/classroom-media-generation');
+    const previousText = 'We link the first point.';
+    const scene = editableEpisode(previousText);
+    await generateTTSForClassroom([scene], 'lesson-1', 'http://test');
+    const edit = {
+      stepId: 'step-1',
+      sentenceId: 'prompt-0',
+      previousText,
+      text: 'We join the first point.',
+      cueReplacement: { from: 'link', to: 'join' },
+    };
+    expect(rewriteSavedWhiteboardSentence(scene, edit).kind).toBe('edited');
+    expect(() =>
+      rewriteSavedWhiteboardSentence(scene, { ...edit, text: 'We join and join.' }),
+    ).toThrow(expect.objectContaining({ code: 'cue_changed' }));
+  });
+
   it('keeps no-op identity and refuses a stale sentence or unverified saved run', async () => {
     const { generateTTSForClassroom } = await import('@/lib/server/classroom-media-generation');
     const originalText = 'We link the first point.';

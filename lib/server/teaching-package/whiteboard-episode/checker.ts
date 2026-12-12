@@ -657,6 +657,10 @@ export function placeIndependentEpisode(
   if (!collision) return content;
   const bottom = occupied.reduce((max, box) => Math.max(max, box.y + box.height), 0);
   const dy = Math.ceil(bottom + 100 - top);
+  return translateEpisode(content, dy);
+}
+
+function translateEpisode(content: WhiteboardEpisodeContent, dy: number) {
   const placed = structuredClone(content);
   for (const { ops } of placed.program.steps) {
     for (const op of ops) {
@@ -669,6 +673,115 @@ export function placeIndependentEpisode(
     }
   }
   return placed;
+}
+
+/** Pure drawing episodes can flow down one long board. References and effects
+ * address objects by ID, so the referenced ink stays in its original position.
+ * Leave absolute edits, region erasures and unknown geometry for manual review. */
+export function flowWhiteboardEpisode(
+  content: WhiteboardEpisodeContent,
+  predecessors: readonly WhiteboardEpisodeContent[],
+): WhiteboardEpisodeContent {
+  const result = structuredClone(content);
+  const ops = result.program.steps.flatMap((step) => step.ops);
+  if (ops.some((op) => ['erase', 'widget', 'transform'].includes(op.op))) return content;
+  const drawings = ops.filter((op): op is Drawing => 'id' in op);
+  const ids = new Set(drawings.map((op) => op.id));
+  if (drawings.some((op) => op.op === 'connector' && (!ids.has(op.from) || !ids.has(op.to))))
+    return content;
+  const box = (op: Drawing) => declaredFootprint(op, () => {})?.box;
+  let bottom = -100;
+  for (const previous of predecessors) {
+    for (const { ops } of previous.program.steps) {
+      for (const op of ops) {
+        if (!('id' in op)) continue;
+        const b = box(op);
+        if (b) bottom = Math.max(bottom, b.y + b.height);
+      }
+    }
+  }
+  // The writer specifies left-edge coordinates. SVG start on Arabic text
+  // extends LEFT instead. Use a direction-independent centre for these labels.
+  for (const op of drawings) {
+    if (op.op !== 'write' || !/[ء-ي]/u.test(op.text)) continue;
+    const size = op.size ?? 40;
+    const width = textFootprint(op).width;
+    if (!width) continue;
+    let room = BOARD_WIDTH - 80;
+    if (!op.anchor || op.anchor === 'start') {
+      room = Math.max(0, BOARD_WIDTH - op.x - 40);
+      if (!room) continue;
+      op.x += Math.min(width, room) / 2;
+      op.anchor = 'middle';
+    }
+    if (op.anchor !== 'middle') continue;
+    room = Math.min(room, 2 * Math.min(op.x - 20, BOARD_WIDTH - op.x - 20));
+    // Columns on the same row must not borrow each other's space.
+    for (const peer of drawings) {
+      if (
+        peer === op ||
+        peer.op !== 'write' ||
+        peer.anchor !== 'middle' ||
+        Math.abs(peer.y - op.y) > 8 ||
+        peer.x === op.x
+      )
+        continue;
+      room = Math.min(room, Math.abs(peer.x - op.x) - 24);
+    }
+    if (room > 0 && width > room) {
+      const fit = Math.floor((size * room) / width);
+      if (fit >= 22) op.size = fit;
+      else if (op.text.includes('\n')) {
+        const limit = Math.max(1, Math.floor(room / 12));
+        op.text = op.text
+          .split('\n')
+          .map((line) => {
+            const lines = [''];
+            for (const word of line.split(' ')) {
+              const last = lines.length - 1;
+              if (lines[last] && lines[last]!.length + word.length + 1 > limit) lines.push(word);
+              else lines[last] += (lines[last] ? ' ' : '') + word;
+            }
+            return lines.join('\n');
+          })
+          .join('\n');
+        op.size = 24;
+      }
+    }
+  }
+  // Leave a gutter between a graph label and its axis, or adjacent
+  // equation columns. Preserve the coordinates of the graph itself.
+  for (const op of drawings) {
+    if (op.op !== 'equation' || (op.anchor && op.anchor !== 'start')) continue;
+    const a = textFootprint(op);
+    for (const peer of drawings) {
+      if (peer === op || (peer.op !== 'equation' && peer.op !== 'write')) continue;
+      const b = textFootprint(peer);
+      if (disjointPaint(a, b)) continue;
+      if (
+        peer.op === 'write' &&
+        peer.anchor === 'middle' &&
+        op.latex.length === 1 &&
+        b.x < a.x &&
+        a.x + 65 + b.width < BOARD_WIDTH
+      ) {
+        peer.x = a.x + 65 + b.width / 2;
+      }
+      if (peer.op === 'equation' && b.x - a.x > 400) {
+        const fit = Math.floor(((op.size ?? 40) * (b.x - a.x - 30)) / a.width);
+        if (fit >= 26) op.size = Math.min(op.size ?? 40, fit);
+      }
+    }
+  }
+  let top = Infinity;
+  for (const op of drawings) {
+    if (op.op === 'connector') continue;
+    const b = box(op);
+    if (!b || b.y < 0) return content;
+    top = Math.min(top, b.y);
+  }
+  const dy = Math.ceil(bottom + 100 - top);
+  return dy > 0 ? translateEpisode(result, dy) : result;
 }
 
 /** Reuse the C1 board replay to prove two adjacent drawings cannot alter live ink. */

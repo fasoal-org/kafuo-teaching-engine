@@ -16,6 +16,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 import type { SceneOutline } from '@openmaic/generation';
 import {
   generateClassroom,
+  currencyConflict,
   SPEECH_REGISTER_MAX_ATTEMPTS,
   type ClassroomPersistenceSink,
   type GenerateClassroomInput,
@@ -677,7 +678,7 @@ describe('governed Whiteboard-Only episode pipeline', () => {
       expect(scenes.map(({ outlineId }) => outlineId)).toEqual(outlines.map(({ id }) => id));
       const right = scenes.find((scene) => scene.outlineId === 'grid-right');
       expect(right?.content).toMatchObject({
-        program: { steps: [{ ops: [{ id: 'grid-right-line', y1: 180, y2: 180 }] }] },
+        program: { steps: [{ ops: [{ id: 'grid-right-line', y1: 230, y2: 230 }] }] },
       });
       expect(prompts.get('grid-right')).not.toContain('grid-left-line');
       const rows = (await ledger()).filter((row) => row.generation_run === generationRun);
@@ -1032,4 +1033,11 @@ describe('governed Whiteboard-Only episode pipeline', () => {
       ]);
     }
   });
+});
+
+it('gives explicit source units priority over conflicting figure metadata', () => {
+  expect(currencyConflict('التكلفة بالريال', 'Cost in Egyptian Pounds')).toBe(true);
+  expect(currencyConflict('ثلاثون ريالًا', 'التكلفة بالجنيه المصري')).toBe(true);
+  expect(currencyConflict('تحويل الريال إلى جنيه', 'جنيه')).toBe(false);
+  expect(currencyConflict('التكلفة بالريال', 'السعر بالريال')).toBe(false);
 });

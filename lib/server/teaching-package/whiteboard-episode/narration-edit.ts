@@ -23,6 +23,7 @@ interface WhiteboardSentenceEdit {
   readonly stepId: string;
   readonly sentenceId: string;
   readonly previousText: string;
+  readonly cueReplacement?: { from: string; to: string };
   readonly text: string;
 }
 
@@ -156,7 +157,19 @@ export function rewriteSavedWhiteboardSentence(
   const sentences = step.sentences.map((saved) =>
     saved === sentence ? { ...saved, text: edit.text } : saved,
   );
-  const nextStep = { ...step, say: sentences.map(({ text }) => text).join(' '), sentences };
+  const replacement = edit.cueReplacement;
+  const ops = step.ops.map((op) => {
+    const cue = op.cue;
+    if (!replacement || cue?.sentenceId !== sentence.id || cue.text !== replacement.from) return op;
+    if (
+      whiteboardCueSpans(sentence.text, cue.text).length !== 1 ||
+      whiteboardCueSpans(edit.text, replacement.to).length !== 1
+    ) {
+      throw new WhiteboardNarrationEditError('cue_changed', 'The replacement cue must be unique.');
+    }
+    return { ...op, cue: { ...cue, text: replacement.to } };
+  });
+  const nextStep = { ...step, ops, say: sentences.map(({ text }) => text).join(' '), sentences };
   const nextContent = {
     ...content,
     program: {
@@ -166,7 +179,10 @@ export function rewriteSavedWhiteboardSentence(
   };
   if (
     step.ops.some(
-      ({ cue }) => cue?.sentenceId === sentence.id && !keepsCue(cue, sentence.text, edit.text),
+      ({ cue }, index) =>
+        ops[index] === step.ops[index] &&
+        cue?.sentenceId === sentence.id &&
+        !keepsCue(cue, sentence.text, edit.text),
     )
   ) {
     throw new WhiteboardNarrationEditError(

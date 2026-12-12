@@ -219,7 +219,7 @@ import {
   normalizeSceneDigits,
   type LessonDigitStyle,
 } from '@/lib/server/teaching-package/learner-first-source';
-import { checkWhiteboardEpisode, placeIndependentEpisode } from '@/lib/server/teaching-package/whiteboard-episode/checker';
+import { checkWhiteboardEpisode, flowWhiteboardEpisode } from '@/lib/server/teaching-package/whiteboard-episode/checker';
 import { buildEpisodeDependencyGraph } from '@/lib/server/teaching-package/whiteboard-episode/dependencies';
 import { findDeliveryCueLeaks } from '@/lib/server/speech/delivery-cue-leak';
 import {
@@ -685,6 +685,12 @@ export function episodeSpeechActions(sceneId: string, program: WhiteboardProgram
 }
 
 /** The WR04 pipeline uses this entry point with its existing scene-actions route. */
+export function currencyConflict(reference: string, candidate: string): boolean {
+  const riyal = /ريال|\b(?:SAR|Saudi riyals?)\b/iu;
+  const pound = /جنيه|\b(?:EGP|Egyptian pounds?)\b/iu;
+  return riyal.test(reference) && !pound.test(reference) && pound.test(candidate);
+}
+
 export async function generateClassroomWhiteboardEpisode(
   outline: SceneOutline,
   call: WhiteboardWriterModelCall,
@@ -710,8 +716,11 @@ export async function generateClassroomWhiteboardEpisode(
 
   const chosen = await generateRegisterCompliantActions(
     async (correctiveContext) => {
+      const reference = [...outline.keyPoints, options.sourceContext?.sourceContextText ?? ''].join(' ');
       const result = await writeWhiteboardEpisode(outline, call, {
         ...options,
+        approvedSourceAssets: options.approvedSourceAssets?.map(({ ref, alt }) =>
+          currencyConflict(reference, alt ?? '') ? { ref } : { ref, alt }),
         correctiveContext: [options.correctiveContext, correctiveContext]
           .filter(Boolean)
           .join('\n\n'),
@@ -719,6 +728,10 @@ export async function generateClassroomWhiteboardEpisode(
         normalizeLatex: (latex) => normalizeDigitsInLatex(latex, options.digitStyle),
         hasDeliveryLeak: (text) => findDeliveryCueLeaks(text).length > 0,
       });
+      if (currencyConflict(reference, JSON.stringify(result.content.program))) {
+        throw new TeachingPackageError('SCENE_RUNTIME_UNAVAILABLE',
+          'The whiteboard currency contradicts the cited lesson text', { outlineId: outline.id });
+      }
       // Keep the chosen program and its SCI-02 evidence together through the shared loop.
       // The projected speech checks never edit the program or its cue anchor text.
       const { actions, canvas } = projectWhiteboardNarration(result);
@@ -4126,9 +4139,7 @@ export async function generateClassroom(
       number,
       Promise<Awaited<ReturnType<typeof produceWhiteboardCandidate>> | undefined>
     >();
-    let batchStart = 0;
     const queueWhiteboardCandidates = (first: number) => {
-      batchStart = whiteboardPriorContents.length;
       const indices = [first];
       // A declared dependency or a kept/quiz scene needs the real preceding
       // result. Consecutive fresh roots can share one immutable teaching prefix.
@@ -4229,7 +4240,7 @@ export async function generateClassroom(
           const { result: raw, sceneIssues, holder } = candidate;
           const result = {
             ...raw,
-            content: placeIndependentEpisode(raw.content, whiteboardPriorContents.slice(batchStart)),
+            content: flowWhiteboardEpisode(raw.content, whiteboardPriorContents),
           };
           const technical = checkWhiteboardEpisode(result.content, {
             predecessors: whiteboardPriorContents,
