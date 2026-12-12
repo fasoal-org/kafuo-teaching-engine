@@ -1,3 +1,8 @@
+// @vitest-environment jsdom
+import { act, createElement } from 'react';
+import { createRoot } from 'react-dom/client';
+import { vi } from 'vitest';
+import { BoardScroll } from '@/components/whiteboard/BoardScroll';
 import { expect, it } from 'vitest';
 import type { Scene } from '@/lib/types/stage';
 import { lessonTiming, lessonTime } from '@/components/whiteboard/lesson-flow';
@@ -13,4 +18,36 @@ it('counts measured audio across topics without inventing a quiz duration', () =
 });
 it('falls back to the authorized clip when timing is incomplete', () => {
   expect(lessonTiming([clip(0), clip(1000)], 1)).toBeUndefined();
+});
+
+it('pans while zoomed and bounds wheel review to the written board', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const el = document.createElement('div');
+  const root = createRoot(el);
+  const explore = vi.fn(),
+    pan = vi.fn();
+  try {
+    await act(async () =>
+      root.render(
+        createElement(BoardScroll, {
+          label: 'review',
+          interactive: false,
+          pan,
+          explore,
+          view: { top: 200, maxTop: 400 },
+        }),
+      ),
+    );
+    const surface = el.querySelector('[aria-hidden]')!;
+    surface.dispatchEvent(
+      new WheelEvent('wheel', { bubbles: true, deltaX: 35, deltaY: -1, deltaMode: 2 }),
+    );
+    expect(explore).toHaveBeenCalledWith(0);
+    expect(pan).toHaveBeenCalledWith(35);
+    surface.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 2, deltaMode: 2 }));
+    expect(explore).toHaveBeenLastCalledWith(400);
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
 });

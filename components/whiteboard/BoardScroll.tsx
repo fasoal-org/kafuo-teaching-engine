@@ -9,15 +9,17 @@ import {
 export function BoardScroll({
   view,
   interactive,
+  pan,
   label,
   explore,
 }: {
   view: WhiteboardEpisodeViewState;
   interactive: boolean;
+  pan?: (dx: number) => void;
   label: string;
   explore: (top: number) => void;
 }) {
-  const drag = useRef<{ y: number; top: number } | null>(null);
+  const drag = useRef<{ x: number; y: number; top: number } | null>(null);
   const wheel = useRef<{ time: number; top: number } | null>(null);
   const clamp = (n: number) => Math.min(view.maxTop, Math.max(0, n));
   return (
@@ -25,9 +27,15 @@ export function BoardScroll({
       {!interactive && (
         <div
           aria-hidden="true"
-          className="absolute inset-0 touch-pan-x select-none"
+          className={
+            pan
+              ? 'absolute inset-0 cursor-grab touch-none select-none active:cursor-grabbing'
+              : 'absolute inset-0 touch-pan-x select-none'
+          }
           onWheel={(e) => {
-            if (e.ctrlKey || !e.deltaY) return;
+            if (e.ctrlKey) return;
+            if (e.deltaX) pan?.(e.deltaX);
+            if (!e.deltaY) return;
             const prev = wheel.current;
             const base = prev && e.timeStamp - prev.time < 160 ? prev.top : view.top;
             const delta =
@@ -43,13 +51,15 @@ export function BoardScroll({
           }}
           onPointerDown={(e) => {
             if (e.button !== 0) return;
-            drag.current = { top: view.top, y: e.clientY };
+            drag.current = { top: view.top, y: e.clientY, x: e.clientX };
             e.currentTarget.setPointerCapture(e.pointerId);
           }}
           onPointerMove={(e) => {
             if (!drag.current || !e.currentTarget.hasPointerCapture(e.pointerId)) return;
+            pan?.(drag.current.x - e.clientX);
+            drag.current.x = e.clientX;
             const distance = drag.current.y - e.clientY;
-            if (Math.abs(distance) > 3)
+            if (view.maxTop > 0 && Math.abs(distance) > 3)
               explore(
                 clamp(
                   drag.current.top +
@@ -62,17 +72,19 @@ export function BoardScroll({
           }}
         />
       )}
-      <input
-        type="range"
-        dir="ltr"
-        aria-label={label}
-        min={0}
-        max={view.maxTop}
-        value={clamp(view.top)}
-        step={1}
-        onChange={(e) => explore(e.currentTarget.valueAsNumber)}
-        className="absolute end-1 top-[6%] h-[88%] w-4 cursor-pointer accent-teal-700 [writing-mode:vertical-lr]"
-      />
+      {view.maxTop > 0 && (
+        <input
+          type="range"
+          dir="ltr"
+          aria-label={label}
+          min={0}
+          max={view.maxTop}
+          value={clamp(view.top)}
+          step={1}
+          onChange={(e) => explore(e.currentTarget.valueAsNumber)}
+          className="absolute end-1 top-[6%] h-[88%] w-4 cursor-pointer accent-teal-700 [writing-mode:vertical-lr]"
+        />
+      )}
     </>
   );
 }

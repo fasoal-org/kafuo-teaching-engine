@@ -10,7 +10,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import { Pause, Play, Settings2, RotateCcw } from 'lucide-react';
+import { Pause, Play, Settings2, RotateCcw, ZoomIn, ZoomOut } from 'lucide-react';
 import { BoardScroll } from '@/components/whiteboard/BoardScroll';
 import { lessonTime, type LessonFlow } from '@/components/whiteboard/lesson-flow';
 import { useReducedMotion } from 'motion/react';
@@ -340,6 +340,12 @@ function EpisodePlayer({
   const [seconds, setSeconds] = useState(0);
   const [exploring, setExploring] = useState(false);
   const [settings, setSettings] = useState(false);
+  const [zoom, setZoom] = useState(false);
+  const viewport = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = viewport.current;
+    if (el) el.scrollLeft = zoom ? (el.scrollWidth - el.clientWidth) / 2 : 0;
+  }, [zoom, episode]);
   const [auto, setAuto] = useState(true);
   const [selectedRate, setSelectedRate] = useState<WhiteboardEpisodePlaybackRate>();
   const rate = whiteboardEpisodePlaybackRate(profile, selectedRate ?? context.rate);
@@ -478,144 +484,169 @@ function EpisodePlayer({
   return (
     <div className="flex h-full flex-col" lang={displayLocale} dir={localeDirection(displayLocale)}>
       <div className="relative flex min-h-0 flex-1 flex-col">
-        {fallback ? (
-          <div className="min-h-0 flex-1 overflow-auto">
-            <div className="sticky top-0 z-10 flex justify-start p-2">
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                onClick={() => {
-                  setFailedDelivery(null);
-                  setStill(null);
-                }}
-              >
-                {t('common.retry')}
-              </Button>
-            </div>
-            {fallback.map((band, index) => (
-              <img
-                key={band.top}
-                alt={index === 0 ? t('whiteboard.episodeTitle') : ''}
-                width={band.width}
-                height={band.height}
-                className="block h-auto w-full"
-                src={`data:image/png;base64,${band.pngBase64}`}
-              />
-            ))}
-          </div>
-        ) : context.artifact ? (
-          <WhiteboardRuntimeHost
-            key={context.artifact.sha256}
-            artifact={context.artifact}
-            t={t}
-            episode={episode}
-            predecessors={context.predecessors}
-            failureScope={failureScope}
-            evidenceCapture={
-              evidenceScope
-                ? {
-                    key: JSON.stringify(evidenceScope),
-                    post: (episodes, evidence) =>
-                      postWhiteboardEvidence(evidenceScope, context.artifact!, episodes, evidence),
-                  }
+        <div
+          ref={viewport}
+          dir="ltr"
+          className="min-h-0 flex-1 overflow-hidden [container-type:size]"
+        >
+          <div
+            dir={localeDirection(displayLocale)}
+            className="relative flex h-full flex-col"
+            style={
+              zoom && !fallback
+                ? { width: 'max(100%,min(200%,1200px,calc(177cqh + 40px)))' }
                 : undefined
             }
-            onTransport={(send) => {
-              transport.current = send;
-              if (!send && restrictedControls) {
-                setAttached(false);
-                latest.current.register(null);
-              }
-              if (!send && camera.current) {
-                camera.current.dispose();
-                camera.current = null;
-                setView({ top: 0, maxTop: 0 });
-              }
-            }}
-            onLoaded={() => {
-              setFailedDelivery(null);
-              const send = transport.current;
-              if (send && context.followCamera) {
-                // Replay boards carry no authored cues. Their transient effects do not change
-                // Camera geometry and need no place in the authored-program validation.
-                const previous = (context.predecessors ?? []).map(({ program }) => ({
-                  ...program,
-                  steps: program.steps.map((step) => ({
-                    ...step,
-                    ops: step.ops.filter(({ op }) => op !== 'spotlight' && op !== 'laser'),
-                  })),
-                }));
-                const contents = [...previous, episode.program].map((program) => ({
-                  type: 'whiteboard-episode',
-                  formatVersion: WHITEBOARD_EPISODE_FORMAT_VERSION,
-                  program,
-                }));
-                if (contents.every(isWhiteboardEpisodeContent)) {
-                  camera.current = createWhiteboardEpisodeCamera({
-                    episode,
-                    programs: contents.map(({ program }) => program),
-                    send,
-                    onView: setView,
-                  });
-                  camera.current.start();
+          >
+            {fallback ? (
+              <div className="min-h-0 flex-1 overflow-auto">
+                <div className="sticky top-0 z-10 flex justify-start p-2">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => {
+                      setFailedDelivery(null);
+                      setStill(null);
+                    }}
+                  >
+                    {t('common.retry')}
+                  </Button>
+                </div>
+                {fallback.map((band, index) => (
+                  <img
+                    key={band.top}
+                    alt={index === 0 ? t('whiteboard.episodeTitle') : ''}
+                    width={band.width}
+                    height={band.height}
+                    className="block h-auto w-full"
+                    src={`data:image/png;base64,${band.pngBase64}`}
+                  />
+                ))}
+              </div>
+            ) : context.artifact ? (
+              <WhiteboardRuntimeHost
+                key={context.artifact.sha256}
+                artifact={context.artifact}
+                t={t}
+                episode={episode}
+                predecessors={context.predecessors}
+                failureScope={failureScope}
+                evidenceCapture={
+                  evidenceScope
+                    ? {
+                        key: JSON.stringify(evidenceScope),
+                        post: (episodes, evidence) =>
+                          postWhiteboardEvidence(
+                            evidenceScope,
+                            context.artifact!,
+                            episodes,
+                            evidence,
+                          ),
+                      }
+                    : undefined
                 }
-              }
-              player.current?.reattachBoard();
-              if (
-                latest.current.lesson?.reviewing &&
-                !restrictedControls &&
-                run?.canFinish &&
-                player.current?.mode === 'idle'
-              ) {
-                player.current.finish();
-                camera.current?.frameReview();
-              } else if (latest.current.lesson?.consumeStart()) player.current?.playPause();
-              if (restrictedControls) {
-                setAttached(true);
-                latest.current.register(player.current);
-              }
-            }}
-            onCameraMessage={(message) => {
-              if (message.kind === 'size') camera.current?.size(message.height);
-              else if (message.kind === 'view-painted') camera.current?.painted(message);
-              else camera.current?.cue(message);
-            }}
-            onPainted={(sentenceId) => {
-              player.current?.painted(sentenceId);
-              context.onWidgetPainted?.();
-            }}
-            onFailure={
-              restrictedControls
-                ? () => {
-                    // The media controller still has only its authorized run. Keep local
-                    // audio controls available without registering an unavailable board.
-                    setFailedDelivery(delivery);
-                    if (run?.stepId) recover();
+                onTransport={(send) => {
+                  transport.current = send;
+                  if (!send && restrictedControls) {
+                    setAttached(false);
+                    latest.current.register(null);
                   }
-                : undefined
-            }
-            onWidgetTransport={context.onWidgetTransport}
-            onWidgetEvent={context.onWidgetEvent}
-            onObservedSentence={
-              context.onObservedSentence
-                ? (sentenceId) => {
-                    if (run?.stepId && sentenceId && run.windows.at(-1)?.sentenceId === sentenceId)
-                      completedStep.current = {
-                        stepId: run.stepId,
-                        audioUrl: run.audioId,
-                        sentenceId,
-                      };
-                    context.onObservedSentence?.(sentenceId);
+                  if (!send && camera.current) {
+                    camera.current.dispose();
+                    camera.current = null;
+                    setView({ top: 0, maxTop: 0 });
                   }
-                : undefined
-            }
-          />
-        ) : (
-          <div role="status" className="flex-1">
-            {t('whiteboard.episodeUnavailable')}
+                }}
+                onLoaded={() => {
+                  setFailedDelivery(null);
+                  const send = transport.current;
+                  if (send && context.followCamera) {
+                    // Replay boards carry no authored cues. Their transient effects do not change
+                    // Camera geometry and need no place in the authored-program validation.
+                    const previous = (context.predecessors ?? []).map(({ program }) => ({
+                      ...program,
+                      steps: program.steps.map((step) => ({
+                        ...step,
+                        ops: step.ops.filter(({ op }) => op !== 'spotlight' && op !== 'laser'),
+                      })),
+                    }));
+                    const contents = [...previous, episode.program].map((program) => ({
+                      type: 'whiteboard-episode',
+                      formatVersion: WHITEBOARD_EPISODE_FORMAT_VERSION,
+                      program,
+                    }));
+                    if (contents.every(isWhiteboardEpisodeContent)) {
+                      camera.current = createWhiteboardEpisodeCamera({
+                        episode,
+                        programs: contents.map(({ program }) => program),
+                        send,
+                        onView: setView,
+                      });
+                      camera.current.start();
+                    }
+                  }
+                  player.current?.reattachBoard();
+                  if (
+                    latest.current.lesson?.reviewing &&
+                    !restrictedControls &&
+                    run?.canFinish &&
+                    player.current?.mode === 'idle'
+                  ) {
+                    player.current.finish();
+                    camera.current?.frameReview();
+                  } else if (latest.current.lesson?.consumeStart()) player.current?.playPause();
+                  if (restrictedControls) {
+                    setAttached(true);
+                    latest.current.register(player.current);
+                  }
+                }}
+                onCameraMessage={(message) => {
+                  if (message.kind === 'size') camera.current?.size(message.height);
+                  else if (message.kind === 'view-painted') camera.current?.painted(message);
+                  else camera.current?.cue(message);
+                }}
+                onPainted={(sentenceId) => {
+                  player.current?.painted(sentenceId);
+                  context.onWidgetPainted?.();
+                }}
+                onFailure={
+                  restrictedControls
+                    ? () => {
+                        // The media controller still has only its authorized run. Keep local
+                        // audio controls available without registering an unavailable board.
+                        setFailedDelivery(delivery);
+                        if (run?.stepId) recover();
+                      }
+                    : undefined
+                }
+                onWidgetTransport={context.onWidgetTransport}
+                onWidgetEvent={context.onWidgetEvent}
+                onObservedSentence={
+                  context.onObservedSentence
+                    ? (sentenceId) => {
+                        if (
+                          run?.stepId &&
+                          sentenceId &&
+                          run.windows.at(-1)?.sentenceId === sentenceId
+                        )
+                          completedStep.current = {
+                            stepId: run.stepId,
+                            audioUrl: run.audioId,
+                            sentenceId,
+                          };
+                        context.onObservedSentence?.(sentenceId);
+                      }
+                    : undefined
+                }
+              />
+            ) : (
+              <div role="status" className="flex-1">
+                {t('whiteboard.episodeUnavailable')}
+              </div>
+            )}
           </div>
-        )}
+        </div>
         {lesson &&
           mode === 'idle' &&
           !reviewing &&
@@ -637,10 +668,17 @@ function EpisodePlayer({
               </Button>
             </div>
           )}
-        {lesson && !fallback && view.maxTop > 0 && (
+        {lesson && !fallback && (view.maxTop > 0 || zoom) && (
           <BoardScroll
             view={view}
             interactive={interactive}
+            pan={
+              zoom
+                ? (dx) => {
+                    if (viewport.current) viewport.current.scrollLeft += dx;
+                  }
+                : undefined
+            }
             label={t('whiteboard.episodeExplore')}
             explore={(top) => {
               player.current?.pause();
@@ -650,10 +688,23 @@ function EpisodePlayer({
             }}
           />
         )}
+        {lesson && !fallback && !interactive && (
+          <Button
+            size="icon"
+            variant="secondary"
+            className="absolute bottom-3 start-3 rounded-full shadow-sm sm:aria-[pressed=false]:hidden"
+            aria-pressed={zoom}
+            aria-label={t(zoom ? 'whiteboard.fitBoard' : 'whiteboard.zoomBoard')}
+            onClick={() => setZoom((v) => !v)}
+          >
+            {zoom ? <ZoomOut /> : <ZoomIn />}
+          </Button>
+        )}
         {lesson && exploring && (
           <Button
             className="absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full bg-teal-700 text-white"
             onClick={() => {
+              setZoom(false);
               camera.current?.returnToTeacher();
               setExploring(false);
             }}
