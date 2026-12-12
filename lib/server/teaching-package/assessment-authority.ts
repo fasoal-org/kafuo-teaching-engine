@@ -85,10 +85,9 @@ import type { SceneGenerationIssue } from '@/lib/types/stage';
 export const ACTIVITY_KEY_UNAUTHORITATIVE_ISSUE_CODE = 'ACTIVITY_KEY_UNAUTHORITATIVE';
 
 /** The marks this module derives on every pass (a stored copy is an input, never the answer). */
-const DERIVED_ISSUE_CODES: ReadonlySet<string> = new Set([
-  ACTIVITY_AUTHORITY_MISSING_CODE,
-  ACTIVITY_KEY_UNAUTHORITATIVE_ISSUE_CODE,
-]);
+function isDerivedIssueCode(code: string) {
+  return code === ACTIVITY_AUTHORITY_MISSING_CODE || code === ACTIVITY_KEY_UNAUTHORITATIVE_ISSUE_CODE;
+}
 
 /**
  * The blocking marks the EDITOR itself raises and dismisses (a manual image delete,
@@ -173,7 +172,7 @@ export function sceneCarriesAssessment(scene: AuthorityScene | null | undefined)
   if (!scene) return false;
   return (
     (scene.actions ?? []).some((action) => action.type === 'activity') ||
-    (scene.generationIssues ?? []).some((issue) => DERIVED_ISSUE_CODES.has(issue.code))
+    (scene.generationIssues ?? []).some((issue) => isDerivedIssueCode(issue.code))
   );
 }
 
@@ -962,13 +961,13 @@ function mergedIssues(
     // A scene the store never held (a copied or hand-made slide) has no stored marks to
     // carry: what it was sent with stays (a mark only ever blocks), the derived ones are
     // the server's.
-    return [...written.filter((issue) => !DERIVED_ISSUE_CODES.has(issue.code)), ...derived];
+    return [...written.filter((issue) => !isDerivedIssueCode(issue.code)), ...derived];
   }
   const out: SceneGenerationIssue[] = [];
   const clientPool = written.filter((issue) => !isServerOwnedSceneIssue(issue));
   const derivedLeft = [...derived];
   for (const issue of stored) {
-    if (DERIVED_ISSUE_CODES.has(issue.code)) {
+    if (isDerivedIssueCode(issue.code)) {
       const index = derivedLeft.findIndex((entry) => entry.code === issue.code);
       if (index >= 0) out.push(...derivedLeft.splice(index, 1));
       continue;
@@ -1117,7 +1116,7 @@ export function keepSceneAuthority<T extends AuthorityScene>(
   const issues = mergedIssues(
     storedIssues,
     written.generationIssues ?? [],
-    storedIssues.filter((issue) => DERIVED_ISSUE_CODES.has(issue.code)),
+    storedIssues.filter((issue) => isDerivedIssueCode(issue.code)),
     false,
   );
   return settled(written, stored, issues, null);
