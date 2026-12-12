@@ -314,6 +314,14 @@ Return a single JSON object with `"type": "whiteboard-episode"`, `"formatVersion
 
 For a word-anchored operation, supply `cue: { sentenceId, text, occurrence? }`. Select a sentence from the same step and use its spoken term as the anchor. Match whole words, including an Arabic word with an attached proclitic. Count matching occurrences from one in sentence order and omit `occurrence` for the first match. Choose the intended occurrence when the term repeats. An operation without a cue can be timed by the engine within its step. The engine owns all audio timestamps and durations.
 
+### Cue order within each step
+
+Plan the spoken sentences first. Walk through them in spoken order and emit each operation when the teacher reaches its anchor. Compare each cue with the previous cued operation, even across uncued operations. Sentence positions must never go backwards. Within one sentence, both the start and the end of the matched phrase must stay equal or move forward. Several operations may share the same cue. Start fresh in each step.
+
+For example, in `نرسم المستقيم ثم نحدد الميل ونرسم نقطة ثانية.`, anchor the first drawing to `نرسم`, the next operation to `الميل`, and the last drawing to `نرسم` with `occurrence: 2`. Omitting that occurrence would send the last drawing back to the first word. Arabic reading direction does not reverse spoken order.
+
+Before returning, trace every cue in array order. If a cue goes backwards, select the intended later occurrence or rewrite the spoken sentences and their matching `say` to follow the teaching sequence. Preserve object dependencies and the time of every answer reveal.
+
 Use `spotlight` to emphasize an already visible board object until its associated sentence ends, or `laser` to point briefly at one. Each uses only `op`, `target` (the existing object ID), and the word-anchored `cue` of the associated sentence. Both are temporary. Use `refer` for camera references.
 
 ## Before returning

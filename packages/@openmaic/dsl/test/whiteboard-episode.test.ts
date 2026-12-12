@@ -12,6 +12,7 @@ import {
   normalizeScene,
   validateScene,
   validateWhiteboardEpisodeContent,
+  whiteboardCueOrderViolations,
   whiteboardCueSpans,
   whiteboardEpisodeIssues,
   whiteboardOpError,
@@ -836,6 +837,40 @@ function withStep(step: Loose, index = 0): Loose {
 function withProgram(fields: Loose): Loose {
   return { ...CONTENT, program: { ...CONTENT.program, ...fields } };
 }
+
+describe('whiteboardCueOrderViolations', () => {
+  const sentences = [
+    { id: 'z', text: 'نرسم المستقيم ثم نحدد الميل ونرسم نقطة ثانية.' },
+    { id: 'a', text: 'هنا.' },
+  ];
+  const at = (text: string, occurrence = 1, sentenceId = 'z'): WhiteboardOp => ({
+    op: 'refer',
+    ids: ['axis'],
+    cue: { sentenceId, text, occurrence },
+  });
+
+  it('allows tied cues, later Arabic occurrences and sentence order independent of IDs', () => {
+    const ops = [at('نرسم'), at('الميل'), at('الميل'), at('نرسم', 2), at('هنا', 1, 'a')];
+    expect(whiteboardCueOrderViolations({ sentences, ops }).size).toBe(0);
+  });
+
+  it('tracks backwards ends, repeated words across uncued ops and sentence regressions', () => {
+    const ops: WhiteboardOp[] = [
+      at('نرسم المستقيم'),
+      at('نرسم'),
+      at('الميل'),
+      { op: 'refer', ids: ['axis'] },
+      at('نرسم'),
+      at('هنا', 1, 'a'),
+      at('نرسم', 2),
+    ];
+    expect([...whiteboardCueOrderViolations({ sentences, ops })]).toEqual([
+      [1, 0],
+      [4, 2],
+      [6, 5],
+    ]);
+  });
+});
 
 describe('the board program', () => {
   it('carries every upstream op and every extension', () => {

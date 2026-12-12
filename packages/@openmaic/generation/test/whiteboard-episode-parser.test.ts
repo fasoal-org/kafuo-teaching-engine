@@ -120,6 +120,20 @@ describe('native episode response', () => {
     });
   });
 
+  it('rejects backwards Arabic cues even when every anchor resolves individually', () => {
+    const input = response([
+      { ...formula, cue: teachingCue },
+      shape,
+      { op: 'laser', target: 'shape', cue: { sentenceId: 'teacher', text: 'نربط' } },
+    ]);
+    expect(() => parseWhiteboardEpisodeResponse(JSON.stringify(input), options)).toThrow(
+      expect.objectContaining({
+        code: 'WHITEBOARD_NARRATION_ORDER',
+        path: '/program/steps/0/ops/2/cue',
+      }),
+    );
+  });
+
   it.each<[string, unknown[], string]>([
     [
       'invalid image box',

@@ -1,5 +1,6 @@
 import {
   isWhiteboardEpisodeContent,
+  whiteboardCueOrderViolations,
   whiteboardEpisodeIssues,
   type WhiteboardEpisodeContent,
   type WhiteboardOp,
@@ -16,6 +17,7 @@ export type WhiteboardWriterFailureCode =
   | 'WHITEBOARD_WRITER_PROMPT_UNAVAILABLE'
   | 'WHITEBOARD_WRITER_INVALID_JSON'
   | 'WHITEBOARD_WRITER_INVALID_PROGRAM'
+  | 'WHITEBOARD_NARRATION_ORDER'
   | 'WHITEBOARD_WRITER_WRONG_EPISODE'
   | 'WHITEBOARD_WRITER_UNAPPROVED_IMAGE'
   | 'WHITEBOARD_WRITER_INVALID_REPORT'
@@ -335,6 +337,15 @@ export function parseWhiteboardEpisodeResponse(
     }
     checkText(step.say, path + '/say', options.hasDeliveryLeak);
     step.ops.forEach((op, oi) => normalizeBoardOp(op, path + '/ops/' + oi, options));
+    for (const [current, previous] of whiteboardCueOrderViolations(step)) {
+      // Only numeric positions go into the corrective prompt, never raw model text.
+      throw new WhiteboardWriterError(
+        'WHITEBOARD_NARRATION_ORDER',
+        path + '/ops/' + current + '/cue',
+        `In step ${i + 1}, operation ${current + 1} cues earlier than operation ${previous + 1}. ` +
+          'Keep drawing dependencies intact. Choose the intended later word occurrence or revise the narration so both cue boundaries move forward or stay equal.',
+      );
+    }
   }
   return { content, scientificIssueReports: scientificReports(scientificIssueReports, options) };
 }

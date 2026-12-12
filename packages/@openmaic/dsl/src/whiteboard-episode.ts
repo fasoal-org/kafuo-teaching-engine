@@ -857,6 +857,35 @@ export function whiteboardCueSpans(
   });
 }
 
+/**
+ * For a shape-validated step, map each backwards cue to the preceding cued
+ * operation. Uncued operations keep their authored place and do not reset
+ * the comparison. Equal spans are allowed for simultaneous actions.
+ */
+export function whiteboardCueOrderViolations(
+  step: Pick<WhiteboardProgramStep, 'sentences' | 'ops'>,
+): ReadonlyMap<number, number> {
+  const sentences = new Map(
+    step.sentences.map(({ id, text }, index) => [id, { index, text }]),
+  );
+  const violations = new Map<number, number>();
+  let prior: { op: number; sentence: number; start: number; end: number } | undefined;
+  for (const [op, { cue }] of step.ops.entries()) {
+    if (!cue) continue;
+    const sentence = sentences.get(cue.sentenceId)!;
+    const span = whiteboardCueSpans(sentence.text, cue.text)[(cue.occurrence ?? 1) - 1]!;
+    if (
+      prior &&
+      (sentence.index < prior.sentence ||
+        (sentence.index === prior.sentence && (span.start < prior.start || span.end < prior.end)))
+    ) {
+      violations.set(op, prior.op);
+    }
+    prior = { op, sentence: sentence.index, ...span };
+  }
+  return violations;
+}
+
 function checkDelivery(value: unknown, path: string, issues: WhiteboardEpisodeIssue[]): void {
   if (!isPlainObject(value)) {
     issues.push({ path, message: '`delivery` must be an object when present' });

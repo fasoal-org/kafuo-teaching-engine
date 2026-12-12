@@ -752,7 +752,8 @@ export async function generateClassroomWhiteboardEpisode(
           'Fix the indicated Writer check: ' +
           error.code +
           ' at ' +
-          (error.path || '/'),
+          (error.path || '/') +
+          (error.code === 'WHITEBOARD_NARRATION_ORDER' ? '. ' + error.message : ''),
       };
     },
   );

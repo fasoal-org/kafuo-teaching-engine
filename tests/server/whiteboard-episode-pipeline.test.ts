@@ -785,6 +785,64 @@ describe('governed Whiteboard-Only episode pipeline', () => {
     expect(await ledger()).toEqual([]);
   });
 
+  it.each([false, true])(
+    'checks cue order inside the bounded Writer loop (persistent error = %s)',
+    async (persistent) => {
+      const regularReply = callLLM.getMockImplementation()!;
+      const prompts: string[] = [];
+      callLLM.mockImplementation(
+        async (params: { messages: { content: string }[] }, stage: string) => {
+          const result = await regularReply(params, stage);
+          if (
+            stage !== 'scene-actions' ||
+            !params.messages[1]?.content.includes('Episode ID: axis')
+          )
+            return result;
+          prompts.push(params.messages.map((message) => message.content).join('\n'));
+          const backwards = persistent || prompts.length === 1;
+          const episode = writerContent('axis');
+          const step = episode.program.steps[0]!;
+          const cue = (text: string) => ({ sentenceId: 'axis-sentence', text });
+          const ops = [
+            { ...step.ops[0], cue: cue(backwards ? 'line' : 'origin') },
+            { op: 'laser', target: 'axis-line', cue: cue(backwards ? 'origin' : 'line') },
+          ];
+          return {
+            ...result,
+            text: JSON.stringify({
+              ...episode,
+              program: { ...episode.program, steps: [{ ...step, ops }] },
+            }),
+          };
+        },
+      );
+      if (persistent) {
+        await expect(run()).rejects.toMatchObject({ code: 'WHITEBOARD_NARRATION_ORDER' });
+        expect(persist).not.toHaveBeenCalled();
+        expect(prompts).toHaveLength(SPEECH_REGISTER_MAX_ATTEMPTS);
+      } else {
+        const { scenes } = await run();
+        expect(scenes[0]!.content).toMatchObject({
+          program: {
+            steps: [
+              {
+                ops: [
+                  { op: 'line', cue: { text: 'origin' } },
+                  { op: 'laser', cue: { text: 'line' } },
+                ],
+              },
+            ],
+          },
+        });
+        expect(prompts).toHaveLength(2);
+      }
+      expect(prompts[0]).toContain('Cue order within each step');
+      expect(prompts[1]).toContain('WHITEBOARD_NARRATION_ORDER at /program/steps/0/ops/1/cue');
+      expect(prompts[1]).toContain('operation 2 cues earlier than operation 1');
+      expect(providerStages).not.toContain('scene-content:slide');
+    },
+  );
+
   it('does not fall back to a Slide-Based scene when the Writer reply fails validation', async () => {
     const regularReply = callLLM.getMockImplementation()!;
     callLLM.mockImplementation(

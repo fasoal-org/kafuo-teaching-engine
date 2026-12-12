@@ -1,5 +1,5 @@
 import {
-  whiteboardCueSpans,
+  whiteboardCueOrderViolations,
   whiteboardEpisodeIssues,
   type BoardBox,
   type WhiteboardEpisodeContent,
@@ -761,10 +761,7 @@ export function checkWhiteboardEpisode(
     seenEpisodes.add(program.episodeId);
 
     for (const [stepIndex, step] of program.steps.entries()) {
-      const sentences = new Map(
-        step.sentences.map((sentence, index) => [sentence.id, { index, text: sentence.text }]),
-      );
-      let priorCue: { sentence: number; start: number; end: number } | undefined;
+      const backwards = whiteboardCueOrderViolations(step);
       for (const [opIndex, op] of step.ops.entries()) {
         const path = `/program/steps/${stepIndex}/ops/${opIndex}`;
         const report: Report = (code, message, objectIds, severity = 'error') => {
@@ -778,19 +775,8 @@ export function checkWhiteboardEpisode(
             ...(objectIds ? { objectIds } : {}),
           });
         };
-        if (op.cue) {
-          const sentence = sentences.get(op.cue.sentenceId)!;
-          const span = whiteboardCueSpans(sentence.text, op.cue.text)[
-            (op.cue.occurrence ?? 1) - 1
-          ]!;
-          if (
-            priorCue &&
-            (priorCue.sentence > sentence.index ||
-              (priorCue.sentence === sentence.index &&
-                (span.start < priorCue.start || span.end < priorCue.end)))
-          )
-            report(CODE.NARRATION_ORDER, 'cue precedes the prior authored cue in the narration');
-          priorCue = { sentence: sentence.index, ...span };
+        if (backwards.has(opIndex)) {
+          report(CODE.NARRATION_ORDER, 'cue precedes the prior authored cue in the narration');
         }
         applyOp(op, live, widgets, report);
       }
