@@ -2577,7 +2577,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
                   >
                     <div className="min-h-0 flex-1">
                       <SceneProvider>
-                        <SceneRenderer scene={currentScene} mode={mode} />
+                        <SceneRenderer scene={currentScene} mode={mode} inlinePractice />
                       </SceneProvider>
                     </div>
                     <button

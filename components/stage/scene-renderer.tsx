@@ -10,6 +10,7 @@ import { PBLRenderer } from '../scene-renderers/pbl-renderer';
 import { WhiteboardEpisodeRenderer } from '../scene-renderers/whiteboard-episode-renderer';
 
 interface SceneRendererProps {
+  readonly inlinePractice?: boolean;
   readonly scene: Scene;
   readonly mode: StageMode;
 }
@@ -19,7 +20,7 @@ interface SceneRendererProps {
  * directly as a top-level takeover — SceneRenderer is only on the playback
  * path, so it does not branch on `mode === 'edit'`.
  */
-export function SceneRenderer({ scene, mode }: SceneRendererProps) {
+export function SceneRenderer({ scene, mode, inlinePractice }: SceneRendererProps) {
   const renderer = useMemo(() => {
     switch (scene.type) {
       case 'slide':
@@ -40,6 +41,7 @@ export function SceneRenderer({ scene, mode }: SceneRendererProps) {
         }
         return (
           <QuizView
+            inlinePractice={inlinePractice}
             key={scene.id}
             questions={scene.content.questions}
             sceneId={scene.id}
@@ -57,7 +59,7 @@ export function SceneRenderer({ scene, mode }: SceneRendererProps) {
       default:
         return <div>Unknown scene type</div>;
     }
-  }, [scene, mode]);
+  }, [scene, mode, inlinePractice]);
 
   return <div className="w-full h-full">{renderer}</div>;
 }

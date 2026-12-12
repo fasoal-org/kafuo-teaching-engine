@@ -102,6 +102,7 @@ import {
 type Phase = 'not_started' | 'answering' | 'submitting' | 'grading' | 'reviewing';
 
 interface QuizViewProps {
+  readonly inlinePractice?: boolean;
   readonly questions: QuizQuestion[];
   readonly sceneId: string;
   readonly stageId: string;
@@ -686,6 +687,7 @@ function SingleChoiceQuestion({
           return (
             <button
               key={opt.value}
+              aria-label={opt.value + ' · ' + opt.label}
               disabled={disabled}
               onClick={() => !disabled && onChange(opt.value)}
               className={cn(
@@ -796,6 +798,7 @@ function MultipleChoiceQuestion({
           return (
             <button
               key={opt.value}
+              aria-label={opt.value + ' · ' + opt.label}
               disabled={disabled}
               onClick={() => toggle(opt.value)}
               className={cn(
@@ -1071,7 +1074,14 @@ function QuestionCard({
             <p className="text-xs text-gray-400 mt-0.5">
               {questionTypeLabel(question.type, t)}
               {' · '}
-              {pts} {t('quiz.pointsSuffix')}
+              {pts === 1 ? (
+                t('whiteboard.onePoint')
+              ) : (
+                <>
+                  {' '}
+                  {pts} {t('quiz.pointsSuffix')}
+                </>
+              )}
             </p>
           </div>
         </div>
@@ -1249,6 +1259,7 @@ function QuizViewBody({
   sceneId,
   stageId,
   learnerKey,
+  inlinePractice = false,
 }: QuizViewProps & { readonly learnerKey: string | null }) {
   const { t, locale } = useI18n();
   // B2: the learner this view belongs to, bound at mount (the key re-mounts on a change).
@@ -1328,7 +1339,7 @@ function QuizViewBody({
         setThatAttempt(null);
         shownSubmissionRef.current = null;
         resolvedReadRef.current = false;
-        setPhase(next.phase);
+        setPhase(inlinePractice && next.phase === 'not_started' ? 'answering' : next.phase);
         setAnswers(next.answers);
         // Under a learner grant a stored result is client-written and untrusted:
         // never shown as a score (DG1-WP1 F08).
@@ -1413,7 +1424,15 @@ function QuizViewBody({
       viewLifetime.invalidate();
       void runtimeWriter.flushDraft();
     };
-  }, [boundLearnerKey, hydrationVersion, runtimeWriter, sceneId, stageId, viewLifetime]);
+  }, [
+    boundLearnerKey,
+    hydrationVersion,
+    runtimeWriter,
+    sceneId,
+    stageId,
+    viewLifetime,
+    inlinePractice,
+  ]);
 
   const attemptId = isQuizRuntimeReady(runtimeGate) ? runtimeGate.attemptId : null;
 
@@ -1908,7 +1927,7 @@ function QuizViewBody({
                 <span className="text-sm font-semibold text-gray-700 dark:text-gray-200">
                   {t('quiz.answering')}
                 </span>
-                <span className="text-xs text-gray-400 ml-1">
+                <span dir="ltr" className="text-xs text-gray-400 ml-1">
                   {
                     Object.keys(answers).filter((k) => {
                       const a = answers[k];

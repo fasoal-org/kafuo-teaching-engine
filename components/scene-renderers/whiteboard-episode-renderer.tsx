@@ -426,7 +426,10 @@ function EpisodePlayer({
       },
       onPlayback: (next) => {
         camera.current?.setPaused(next === 'paused' || next === 'finished');
-        if (next === 'playing') setExploring(false);
+        if (next === 'playing') {
+          setExploring(false);
+          setSettings(false);
+        }
         if (next === 'finished') setSeconds(Math.floor((run.windows.at(-1)?.endMs ?? 0) / 1000));
         setMode(next);
         latest.current.onPlayback(next);
@@ -458,7 +461,10 @@ function EpisodePlayer({
 
   const reviewing = lesson?.reviewing;
   useLayoutEffect(() => {
-    if (reviewing) player.current?.pause();
+    if (reviewing) {
+      player.current?.pause();
+      camera.current?.frameReview();
+    }
   }, [reviewing]);
   const total = lesson?.timing?.total ?? run?.windows.at(-1)?.endMs ?? 0;
   const elapsed = Math.min(total, (lesson?.timing?.before ?? 0) + seconds * 1000);
@@ -561,9 +567,10 @@ function EpisodePlayer({
                 !restrictedControls &&
                 run?.canFinish &&
                 player.current?.mode === 'idle'
-              )
+              ) {
                 player.current.finish();
-              else if (latest.current.lesson?.consumeStart()) player.current?.playPause();
+                camera.current?.frameReview();
+              } else if (latest.current.lesson?.consumeStart()) player.current?.playPause();
               if (restrictedControls) {
                 setAttached(true);
                 latest.current.register(player.current);

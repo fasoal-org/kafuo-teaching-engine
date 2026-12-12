@@ -269,7 +269,14 @@ export function createWhiteboardEpisodeCamera({
     size(nextExtent: number) {
       if (disposed || !Number.isFinite(nextExtent) || nextExtent <= 0) return;
       extent = Math.max(minimumExtent, nextExtent);
-      if (ordinal < 0 && !exploring && openingTop > 0 && shown !== openingTop && !pending) {
+      if (
+        ordinal < 0 &&
+        taught === openingTop &&
+        !exploring &&
+        openingTop > 0 &&
+        shown !== openingTop &&
+        !pending
+      ) {
         issue(openingTop);
       }
       present();
@@ -295,6 +302,17 @@ export function createWhiteboardEpisodeCamera({
         override = taught;
         exploring = false;
       }
+      pump();
+    },
+    frameReview() {
+      // Include the preceding work when the last topic is just a short conclusion.
+      if (disposed || !paused || exploring || openingTop === 0 || taught !== openingTop) return;
+      const ink = episode.program.steps
+        .flatMap((step) => step.ops)
+        .filter((op) => !['refer', 'spotlight', 'laser'].includes(op.op));
+      if (ink.length !== 1 || ink[0]?.op !== 'write') return;
+      taught = Math.max(0, openingTop - Math.round(height * 0.65));
+      override = taught;
       pump();
     },
     returnToTeacher() {
