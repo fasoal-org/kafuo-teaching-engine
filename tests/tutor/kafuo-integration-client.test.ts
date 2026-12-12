@@ -358,9 +358,11 @@ describe('signed native advance', () => {
   };
 
   it('signs the exact payload including a null hold and returns the scoped checkpoint', async () => {
-    const api = stub(() => json(200, {
-      checkpoint: { ...checkpoint, learnerRef: request.learnerRef, draft: 'private' },
-    }));
+    const api = stub(() =>
+      json(200, {
+        checkpoint: { ...checkpoint, learnerRef: request.learnerRef, draft: 'private' },
+      }),
+    );
     expect(await client(api.fetchImpl).advanceLearnerNativeEpisode(request)).toEqual(checkpoint);
     const { url, init } = api.captured[0]!;
     const { body } = init;
@@ -382,9 +384,9 @@ describe('signed native advance', () => {
       { ...checkpoint, nativeEpisode: { ...checkpoint.nativeEpisode, cursorVersion: undefined } },
     ]) {
       const api = stub(() => json(200, { checkpoint: untrusted }));
-      await expect(client(api.fetchImpl).advanceLearnerNativeEpisode(request)).rejects.toBeInstanceOf(
-        KafuoIntegrationError,
-      );
+      await expect(
+        client(api.fetchImpl).advanceLearnerNativeEpisode(request),
+      ).rejects.toBeInstanceOf(KafuoIntegrationError);
     }
   });
 
