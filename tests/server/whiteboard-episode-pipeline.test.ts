@@ -1,4 +1,13 @@
 import { randomUUID } from 'node:crypto';
+import { stripContentUnitIdLabels } from '@/lib/server/teaching-package/outline-unit-labels';
+import { createGuideAnswerGuard } from '@/lib/server/teaching-package/guide-answer-guard';
+import {
+  guideOutlinePlans,
+  resolveTeacherGuide,
+  injectGuideAnswers,
+  withoutGuideAnswers,
+} from '@/lib/server/teaching-package/guide-answers';
+import { insertAttemptQuizzes } from '@/lib/server/teaching-package/attempt-quizzes';
 import { readFile, realpath, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
@@ -372,6 +381,91 @@ describe('governed Whiteboard-Only episode pipeline', () => {
     );
     return rows[0]!.spend;
   }
+
+  it('routes a one-episode Math answer only to its solution Writer, outside the saved plan', async () => {
+    const book = {
+      units: [
+        { contentUnitId: '6837', element: 'try_it', kind: 'UNDERSTANDING_CHECK', required: true },
+      ],
+    } as const;
+    const facts = { '6837': { itemLabels: ['4'], hiddenSteps: [] } };
+    const guide = resolveTeacherGuide(
+      {
+        guideId: 'fixture',
+        items: [
+          {
+            contentUnitId: '6837',
+            label: '4',
+            status: 'approved',
+            answer: { type: 'number', value: 987654321 },
+          },
+        ],
+      },
+      { units: [...book.units] },
+      facts,
+    );
+    const guard = createGuideAnswerGuard({ unitTexts: new Map() });
+    const produced = await run(
+      { guideAnswerGuard: guard },
+      {
+        finalizeOutlines(planned) {
+          const native = planned.map(
+            (o): SceneOutline =>
+              o.id === 'positive-side'
+                ? { ...o, teachingRole: 'worked_example', sourceContentUnitIds: ['6837'] }
+                : o,
+          );
+          const plans = guideOutlinePlans(native, { units: [...book.units] }, guide, {
+            facts,
+            oneSlideChecks: true,
+          });
+          guard.usePlans(plans);
+          return injectGuideAnswers(native, plans);
+        },
+      },
+    );
+    const calls = callLLM.mock.calls.filter(([params]) =>
+      JSON.stringify(params.messages).includes('987654321'),
+    );
+    expect(calls).toHaveLength(1);
+    expect(calls[0]![1]).toBe('scene-actions');
+    expect(calls[0]![0].messages[1].content).toContain('Episode ID: positive-side');
+    expect(JSON.stringify(produced.outlines)).not.toContain('987654321');
+  });
+
+  it('finalizes sparse lesson 214 outlines and writes the dependent episode and quiz', async () => {
+    const outlines = plan();
+    Reflect.deleteProperty(outlines[0]!, 'description');
+    Reflect.deleteProperty(outlines[1]!, 'description');
+    Reflect.deleteProperty(outlines[1]!, 'keyPoints');
+    Reflect.deleteProperty(outlines[2]!, 'keyPoints');
+    outlines[2]!.description = '6820 | Explain positive coordinates.';
+    callLLM.mockResolvedValueOnce({
+      text: JSON.stringify({ courseTitle: 'Coordinate axes', outlines }),
+      finishReason: 'stop',
+      usage: { inputTokens: 0, outputTokens: 0 },
+    });
+    const finalizeOutlines = vi.fn((planned: SceneOutline[]) => {
+      const cleaned = withoutGuideAnswers(stripContentUnitIdLabels(planned, ['6820']));
+      expect(cleaned).toMatchObject([
+        { description: '', keyPoints: ['origin'] },
+        { type: 'quiz', description: '', keyPoints: [] },
+        {
+          description: 'Explain positive coordinates.',
+          keyPoints: [],
+          predecessorEpisodeIds: ['axis'],
+        },
+      ]);
+      return insertAttemptQuizzes(cleaned, undefined);
+    });
+    await run({}, { finalizeOutlines });
+    expect(finalizeOutlines).toHaveBeenCalledOnce();
+    expect(persist.mock.lastCall![0].scenes.map((scene) => scene.outlineId)).toEqual([
+      'axis',
+      'origin-check',
+      'positive-side',
+    ]);
+  });
 
   it('uses the native Planner and the routed Writer, with the same stored serial fold at both pool sizes', async () => {
     const observed: unknown[] = [];

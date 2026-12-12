@@ -1032,6 +1032,23 @@ export async function generateSceneOutlinesFromRequirements(
       if (reasons.length > 0) return refuse(reasons);
     }
 
+    // Whiteboard plans include assessments too. Shared review, label and guide
+    // helpers require text on every outline, even when the planner omitted it.
+    if (context.teachingMode === 'whiteboard') {
+      for (const [index, outline] of rawOutlines.entries()) {
+        const { description, keyPoints } = outline;
+        if (description !== undefined && typeof description !== 'string') {
+          return refuse([`entry #${index + 1} has a non-string description`]);
+        }
+        if (
+          keyPoints !== undefined &&
+          (!Array.isArray(keyPoints) || keyPoints.some((point) => typeof point !== 'string'))
+        ) {
+          return refuse([`entry #${index + 1} requires an array of strings for keyPoints`]);
+        }
+      }
+    }
+
     // The server's register policy is authoritative: the model's directive is
     // discarded (never persisted), and so is any per-scene language note that
     // could re-introduce a register of the model's choosing.
@@ -1056,6 +1073,10 @@ export async function generateSceneOutlinesFromRequirements(
           : outline.id || (context.lessonBudget === true ? `scene_${index + 1}` : nanoid()),
         order: index + 1,
       };
+      if (context.teachingMode === 'whiteboard') {
+        enrichedOutline.description ??= '';
+        enrichedOutline.keyPoints ??= [];
+      }
       if (!authoritative) return enrichedOutline;
       const { languageNote: _discarded, ...withoutNote } = enrichedOutline;
       return withoutNote;

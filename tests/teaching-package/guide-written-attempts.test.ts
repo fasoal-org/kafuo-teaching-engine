@@ -11,6 +11,7 @@ import {
   guideItemOwnText,
   guideItemQuestionText,
   guideOutlinePlans,
+  whiteboardSolutionWriterOutline,
   resolveTeacherGuide,
   type GuideOutlinePlan,
   type KeyedGuideItem,
@@ -144,6 +145,25 @@ const plans = guideOutlinePlans(lesson, BOOK, resolved, { slideQuestions, facts:
 const written = guideWrittenAttempts(lesson, plans, { guideId: 'tg-17', unitTexts: UNIT_TEXTS });
 
 describe('the written attempt (owner, 17 Nov 2026)', () => {
+  it('uses the same book-only written questions for native solutions and withholds reference text until the solution', () => {
+    const native = lesson.map((outline): SceneOutline => {
+      if (outline.type !== 'slide') return outline;
+      const { slideType: _slideType, contentRole, ...rest } = outline;
+      return { ...rest, type: 'whiteboard-episode', teachingRole: contentRole };
+    });
+    const nativePlans = guideOutlinePlans(native, BOOK, resolved, { slideQuestions, facts: FACTS });
+    expect(
+      guideWrittenAttempts(native, nativePlans, { guideId: 'tg-17', unitTexts: UNIT_TEXTS }),
+    ).toEqual(written);
+    const guard = createGuideAnswerGuard({ unitTexts: UNIT_TEXTS });
+    guard.usePlans(nativePlans);
+    for (const outline of native) {
+      const text = whiteboardSolutionWriterOutline(outline, guard).description;
+      expect(text.includes(PROOF)).toBe(outline.id === 'sol-1');
+      expect(text.includes(POSSIBLE)).toBe(outline.id === 'ex-1');
+    }
+  });
+
   it('puts each solved proof or open item on the attempt the learner meets before its solution', () => {
     expect(lesson.map((outline) => outline.id)).toEqual([
       'try-1',

@@ -28,7 +28,14 @@ import {
 } from '@/lib/server/teaching-package/book-coverage';
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
 import type { GovernedRegenerationContext } from '@/lib/server/teaching-package/governed-regeneration';
-import { withoutHiddenAnswerKey } from '@/lib/server/teaching-package/guide-answers';
+import {
+  guideAnswerGuardFor,
+  type GuideAnswerContext,
+} from '@/lib/server/teaching-package/guide-answer-context';
+import {
+  whiteboardSolutionWriterOutline,
+  withoutHiddenAnswerKey,
+} from '@/lib/server/teaching-package/guide-answers';
 import { detectLessonDigitStyle } from '@/lib/server/teaching-package/learner-first-source';
 import {
   issuesAfterNarrationRepair,
@@ -59,6 +66,7 @@ interface NativeSceneWriterInput {
   stage: AppStage;
   sceneId: string;
   previous?: AppScene;
+  guideAnswers?: GuideAnswerContext;
   instruction?: string;
   sourceUnits?: readonly SourceUnitText[];
   approvedVisuals?: readonly SourceVisualManifestEntry[];
@@ -270,6 +278,13 @@ export async function writeEditedWhiteboardEpisode(input: NativeSceneWriterInput
   const selected = new Set(outline.sourceFigureIds ?? []);
   const visuals = (input.approvedVisuals ?? []).filter(({ id }) => selected.has(id));
   const safe = withoutHiddenAnswerKey(outline);
+  const guide =
+    previous && input.guideAnswers
+      ? guideAnswerGuardFor(
+          input.guideAnswers,
+          input.outlines.map((entry) => (entry.id === safe.id ? safe : entry)),
+        )
+      : undefined;
   const lessonBudget = isLessonBudgetModel(input.teachingModel);
   const mathBudget = lessonBudget && stage.subjectCode?.trim().toUpperCase() === 'MATH';
   const pageIndex = input.scenes.filter(({ order }) => order < outline.order).length + 1;
@@ -317,7 +332,7 @@ export async function writeEditedWhiteboardEpisode(input: NativeSceneWriterInput
   let answer: Awaited<ReturnType<typeof generateClassroomWhiteboardEpisode>>;
   try {
     answer = await generateClassroomWhiteboardEpisode(
-      safe,
+      whiteboardSolutionWriterOutline(safe, guide),
       (_route, system, user) => call(system, user),
       {
         episodeId: safe.id,

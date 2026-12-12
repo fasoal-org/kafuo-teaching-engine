@@ -170,7 +170,10 @@ import {
   type FactUnit,
 } from '@/lib/server/teaching-package/book-fact-coverage';
 import { subjectTeachingSkillFor } from '@/lib/server/teaching-package/subject-teaching-skills';
-import { withoutHiddenAnswerKey } from '@/lib/server/teaching-package/guide-answers';
+import {
+  whiteboardSolutionWriterOutline,
+  withoutHiddenAnswerKey,
+} from '@/lib/server/teaching-package/guide-answers';
 import { withGuideWrittenQuestions } from '@/lib/server/teaching-package/guide-written-attempts';
 import { retitledExerciseSolution } from '@/lib/server/teaching-package/exercise-slide-title';
 import {
@@ -4037,8 +4040,9 @@ export async function generateClassroom(
       const sceneIssues: SceneGenerationIssue[] = [];
       const actionsCall = await getSceneActionsAiCall();
       const holder = { sceneId, scope: null, actionsAttempt: { id: null as string | null } };
+      const writerOutline = whiteboardSolutionWriterOutline(safeOutline, input.guideAnswerGuard);
       const result = await contentRefusalScopes.run(holder, () =>
-        generateClassroomWhiteboardEpisode(safeOutline, (_route, system, user) => actionsCall(system, user), {
+        generateClassroomWhiteboardEpisode(writerOutline, (_route, system, user) => actionsCall(system, user), {
           episodeId: safeOutline.id,
           language: input.language!.trim(),
           languageDirective,

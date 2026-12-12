@@ -857,6 +857,41 @@ describe('explicit native whiteboard planning', () => {
     expect(response.data?.outlines[0]).not.toHaveProperty('visualPlan');
   });
 
+  test('fills only omitted shared text on native episodes and objective quizzes', async () => {
+    const outlines = mathPlanOutlines();
+    const original = mathPlanOutlines();
+    Reflect.deleteProperty(outlines[0]!, 'description');
+    Reflect.deleteProperty(outlines[1]!, 'keyPoints');
+    for (const index of [2, 5]) {
+      Reflect.deleteProperty(outlines[index]!, 'description');
+      Reflect.deleteProperty(outlines[index]!, 'keyPoints');
+    }
+    const response = await plan(outlines).result;
+    expect(response.success).toBe(true);
+    expect(
+      response.data?.outlines.map(({ description, keyPoints }) => [description, keyPoints]),
+    ).toEqual([
+      ['', original[0]!.keyPoints],
+      [original[1]!.description, []],
+      ['', []],
+      [original[3]!.description, original[3]!.keyPoints],
+      [original[4]!.description, original[4]!.keyPoints],
+      ['', []],
+    ]);
+  });
+
+  test.each([{ description: null }, { keyPoints: 'text' }, { keyPoints: [null] }])(
+    'rejects malformed shared text %j before review',
+    async (invalid) => {
+      const outlines = mathPlanOutlines();
+      Object.assign(outlines[0]!, invalid);
+      await expect(plan(outlines).result).resolves.toMatchObject({
+        success: false,
+        badAnswer: { code: 'OUTLINE_ANSWER_MALFORMED' },
+      });
+    },
+  );
+
   test('refuses an unsolicited native episode in Slide-Based planning', async () => {
     const { result } = plan(undefined, { ...mathPlannerOptions, teachingMode: undefined });
     await expect(result).resolves.toMatchObject({
