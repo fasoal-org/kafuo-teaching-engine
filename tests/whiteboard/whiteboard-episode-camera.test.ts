@@ -219,6 +219,20 @@ describe('the episode Camera and its independent presentation queue', () => {
     camera.dispose();
   });
 
+  it('returns to the teacher without resuming audio after browsing', () => {
+    const { camera, reply, views, acknowledge } = harness();
+    camera.cue(reply);
+    const taught = views()[0]!.top;
+    acknowledge();
+    camera.setPaused(true);
+    camera.explore(9000);
+    expect(views().at(-1)?.top).toBe(1400);
+    acknowledge();
+    camera.returnToTeacher();
+    expect(views().at(-1)?.top).toBe(taught);
+    camera.dispose();
+  });
+
   it('lets a paused viewer explore and restores the last taught target on resume', () => {
     const { camera, received, reply, views, acknowledge } = harness();
     camera.cue(reply);

@@ -297,6 +297,12 @@ export function createWhiteboardEpisodeCamera({
       }
       pump();
     },
+    returnToTeacher() {
+      if (disposed || !exploring) return;
+      exploring = false;
+      override = taught;
+      pump();
+    },
     explore(top: number) {
       if (disposed || !paused || !Number.isFinite(top)) return;
       exploring = true;

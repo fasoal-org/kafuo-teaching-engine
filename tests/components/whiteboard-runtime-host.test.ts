@@ -65,6 +65,7 @@ function harness(canFinish = true, initialRate?: number) {
   let rate = 2;
   let playing = false;
   const sent: WhiteboardHostMessage[] = [];
+  const onNarrationEnd = vi.fn();
   const onAudioFailure = vi.fn();
   const audio: WhiteboardWebAudio = {
     play: vi.fn(async () => {
@@ -101,12 +102,14 @@ function harness(canFinish = true, initialRate?: number) {
     initialRate,
     send: (message) => sent.push(message),
     onPlayback: vi.fn(),
+    onNarrationEnd,
     onAudioFailure,
   });
   return {
     player,
     sent,
     audio,
+    onNarrationEnd,
     onAudioFailure,
     mediaAt: (at: number) => {
       media = at;
@@ -277,6 +280,27 @@ describe('authorized episode playback', () => {
         windows: [{ sentenceId: 'a', startMs: 30, endMs: 100 }, run.windows[1]!],
       }),
     ).toBe(false);
+  });
+
+  it('advances once on natural end, never on reveal, stale audio or disposal', async () => {
+    const { audio, player, onNarrationEnd } = harness();
+    player.playPause();
+    await Promise.resolve();
+    const ended = () => vi.mocked(audio.onEnded).mock.calls.at(-1)![0];
+    const stale = ended();
+    player.finish();
+    stale();
+    expect(onNarrationEnd).not.toHaveBeenCalled();
+    player.restart();
+    await Promise.resolve();
+    ended()();
+    ended()();
+    expect(onNarrationEnd).toHaveBeenCalledTimes(1);
+    player.restart();
+    await Promise.resolve();
+    player.destroy();
+    ended()();
+    expect(onNarrationEnd).toHaveBeenCalledTimes(1);
   });
 
   it('uses the audio clock for play, pause, resume, next and restart', async () => {

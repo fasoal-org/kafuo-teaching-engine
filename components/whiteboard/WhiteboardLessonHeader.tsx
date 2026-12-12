@@ -55,7 +55,7 @@ export function WhiteboardLessonHeader({
   const params = useSearchParams();
   const title = t('whiteboard.contents');
   const current = scenes[index];
-  const position = Math.min(index + 1, scenes.length);
+
   const screen = t(fullscreen ? 'stage.exitFullscreen' : 'stage.fullscreen');
   return (
     <header className="relative flex flex-wrap shrink-0 items-center gap-1 bg-background px-2 py-2 sm:gap-2 sm:px-5">
@@ -81,10 +81,7 @@ export function WhiteboardLessonHeader({
         }}
       >
         <List />
-        <span className="hidden md:inline">{title}</span>
-        <bdi dir="ltr" className="text-xs tabular-nums">
-          {position} / {scenes.length}
-        </bdi>
+        <span className="hidden sm:inline">{title}</span>
       </Button>
       <h1
         className="max-sm:order-last max-sm:basis-full min-w-0 flex-1 truncate px-1 text-sm font-semibold sm:text-lg"
@@ -147,12 +144,6 @@ export function WhiteboardLessonHeader({
           <ChevronRight className="rtl:rotate-180" />
         </Button>
       </div>
-      <div className="absolute inset-x-0 bottom-0 h-0.5 bg-muted">
-        <div
-          className="h-full bg-teal-600"
-          style={{ width: (position / scenes.length) * 100 + '%' }}
-        />
-      </div>
       <dialog
         ref={dialog}
         aria-label={title}
@@ -181,7 +172,14 @@ export function WhiteboardLessonHeader({
                   select(scene.id);
                 }}
               >
-                <span className="w-6 text-center tabular-nums text-muted-foreground">{i + 1}</span>
+                <span
+                  aria-hidden
+                  className={
+                    i === index
+                      ? 'size-2 rounded-full bg-teal-600'
+                      : 'size-2 rounded-full border border-muted-foreground'
+                  }
+                />
                 <span className="flex-1">{scene.title}</span>
                 {scene.type === 'quiz' && (
                   <span className="rounded bg-muted px-2 text-xs">

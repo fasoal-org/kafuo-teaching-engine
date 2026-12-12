@@ -16,6 +16,7 @@ import { useSettingsStore } from '@/lib/store/settings';
 import { useI18n } from '@/lib/hooks/use-i18n';
 import { SceneSidebar } from '@/components/stage/scene-sidebar';
 import { Header } from '@/components/header';
+import { lessonTiming } from '@/components/whiteboard/lesson-flow';
 import { WhiteboardLessonHeader } from '@/components/whiteboard/WhiteboardLessonHeader';
 import { SceneProvider } from '@/lib/contexts/scene-context';
 import { SceneRenderer } from '@/components/stage/scene-renderer';
@@ -266,6 +267,19 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
       stage?.teachingMode !== 'slide' &&
       scenes.some((s) => s.type === 'whiteboard-episode') &&
       scenes.every((s) => s.type === 'whiteboard-episode' || s.type === 'quiz');
+    const [lessonAuto, setLessonAuto] = useState(true);
+    const [lessonRate, setLessonRate] = useState<number>();
+    const nextBoard = useRef<string | null>(null);
+    const reviewing = boardLesson && currentScene?.type === 'quiz';
+    const boardSource = reviewing
+      ? scenes
+          .slice(
+            0,
+            scenes.findIndex((s) => s.id === currentScene.id),
+          )
+          .reverse()
+          .find((s) => s.type === 'whiteboard-episode')
+      : currentScene;
     const piChatEnabled = isPiChatEnabled();
     const coursewareReferenceEnabled = isCoursewareReferenceEnabled();
     const [elementPickActive, setElementPickActiveState] = useState(false);
@@ -325,15 +339,18 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
     const stageLearnerKeyNow = useStageLearnerKey(learnerStageId);
     const signedSceneId =
       learnerDelivery && currentScene?.type === 'whiteboard-episode' ? currentScene.id : '';
+    const boardReadId = learnerDelivery && reviewing ? (boardSource?.id ?? '') : signedSceneId;
     const signedArtifact = useSignedWhiteboardRuntime(
       learnerStageId,
-      signedSceneId ? stageLearnerKeyNow : null,
+      boardReadId ? stageLearnerKeyNow : null,
     );
     const {
-      delivery: signedStep,
-      leadingPause,
+      delivery: signedBoard,
+      leadingPause: boardPause,
       recheck: recheckSignedStep,
-    } = useSignedWhiteboardStep(signedArtifact, learnerStageId, signedSceneId, stageLearnerKeyNow);
+    } = useSignedWhiteboardStep(signedArtifact, learnerStageId, boardReadId, stageLearnerKeyNow);
+    const signedStep = reviewing ? null : signedBoard;
+    const leadingPause = reviewing ? null : boardPause;
     const comparingEpisode = Boolean(
       comparisonWhiteboard && !learnerDelivery && currentScene?.type === 'whiteboard-episode',
     );
@@ -351,14 +368,14 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
       !learnerDelivery &&
         !comparingEpisode &&
         !whiteboardPreview &&
-        currentScene?.type === 'whiteboard-episode'
-        ? currentScene
+        boardSource?.type === 'whiteboard-episode'
+        ? boardSource
         : null,
       !isOwner,
     );
     const staffPreview = comparison ?? authorPreview;
     const nativeRun =
-      signedStep?.run ??
+      signedBoard?.run ??
       staffPreview?.run ??
       (currentScene?.type === 'whiteboard-episode' && !learnerDelivery && !comparingEpisode
         ? whiteboardPreview?.runForScene(currentScene.id)
@@ -448,12 +465,18 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
       resume: (options?: { recheck?: boolean }) => void;
       signedAudioUrl?: string;
     } | null>(null);
+    const signedContinuation = useRef<{
+      sceneId: string;
+      versionId: string;
+      cursor: number;
+      learner: string;
+    } | null>(null);
     const signedAdvance = useRef<{
       partition: string;
       idempotencyKey: string;
       pending: boolean;
     } | null>(null);
-    const advanceSignedBoard = async (afterActivity = false) => {
+    const advanceSignedBoard = async (afterActivity = false, follow = false) => {
       const presented = signedStep?.position
         ? {
             stageId: signedStep.scene.stageId,
@@ -523,6 +546,14 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
           setAuthoredPause((event) => (event?.id === actionId ? null : event));
           activeWidget.current = null;
           setWidgetDraftInput(undefined);
+        }
+        if (follow && !actionId && signedStep?.position && !signedStep.activeHold) {
+          signedContinuation.current = {
+            sceneId,
+            versionId: position.versionId,
+            cursor: position.cursorVersion,
+            learner: stageLearnerKeyNow,
+          };
         }
         void recheckSignedStep();
       } catch {
@@ -1366,7 +1397,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
             : { actionIndex: 0, position: null };
         let savedResumeActionIndex = sessionResumeCursor.actionIndex;
         const playbackStageId = stage?.id ?? currentScene?.stageId;
-        if (currentScene && playbackStageId && !sessionResumeCursor.position) {
+        if (!boardLesson && currentScene && playbackStageId && !sessionResumeCursor.position) {
           try {
             const cursor = await loadCursor(playbackStageId);
             if (
@@ -1392,7 +1423,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
           resetSceneState({
             actionIndex: savedResumeActionIndex,
             lectureSpeech:
-              savedResumeAction?.type === 'speech'
+              !boardLesson && savedResumeAction?.type === 'speech'
                 ? (savedResumeAction as SpeechAction).text
                 : null,
           });
@@ -1406,6 +1437,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
         // handoff `currentScene` is null while a pending auto-start legitimately
         // waits for the next generated scene to materialize.
         const hasPlayableActions =
+          !boardLesson &&
           !nativeRun &&
           !signedSceneId &&
           !comparingEpisode &&
@@ -1762,7 +1794,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
         cancelled = true;
       };
       // eslint-disable-next-line react-hooks/exhaustive-deps -- Only re-run when scene changes, functions are stable refs
-    }, [currentScene, nativeRun, signedSceneId, comparingEpisode]);
+    }, [currentScene, nativeRun, signedSceneId, comparingEpisode, boardLesson]);
 
     // Cleanup on unmount
     useEffect(() => {
@@ -2408,6 +2440,23 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
       return `calc(100% - ${headerHeight + roundtableHeight}px)`;
     })();
 
+    const timing = useMemo(
+      () => (boardLesson ? lessonTiming(scenes, currentSceneIndex) : undefined),
+      [boardLesson, scenes, currentSceneIndex],
+    );
+    const moveLesson = (id: string, play: boolean) => {
+      signedContinuation.current = null;
+      const target = scenes.find((s) => s.id === id);
+      nextBoard.current = play && target?.type === 'whiteboard-episode' ? id : null;
+      void gatedSceneSwitch(id).then((changed) => {
+        if (!changed && nextBoard.current === id) nextBoard.current = null;
+      });
+    };
+    const continueLesson = () => {
+      const next = scenes[currentSceneIndex + 1];
+      if (next) moveLesson(next.id, true);
+      else handleNextScene();
+    };
     const playbackChrome = (
       <div
         ref={stageRef}
@@ -2443,12 +2492,16 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
               toggleFullscreen={togglePresentation}
               captions={captions}
               toggleCaptions={() => setCaptions((v) => !v)}
-              select={gatedSceneSwitch}
-              prev={currentSceneIndex > 0 ? handlePreviousScene : undefined}
+              select={(id) => moveLesson(id, engineMode === 'playing')}
+              prev={
+                currentSceneIndex > 0
+                  ? () => moveLesson(scenes[currentSceneIndex - 1]!.id, engineMode === 'playing')
+                  : undefined
+              }
               next={
                 !isPendingScene &&
                 (currentSceneIndex + 1 < scenes.length || canAdvanceToPendingSlot)
-                  ? handleNextScene
+                  ? continueLesson
                   : undefined
               }
             />
@@ -2481,30 +2534,66 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
             suppressHydrationWarning
           >
             {boardLesson && currentScene ? (
-              currentScene.type === 'whiteboard-episode' && (previewLoading || previewFailed) ? (
+              <div
+                className={cn('flex h-full min-h-0 flex-col lg:flex-row', reviewing && 'bg-muted')}
+              >
                 <div
-                  role="status"
-                  className="flex h-full flex-col items-center justify-center gap-4 px-6 text-center"
+                  className={cn(
+                    'min-h-0 min-w-0 flex-1',
+                    reviewing && (!nativeRun || !boardSource) && 'hidden',
+                  )}
                 >
-                  {t(previewLoading ? 'whiteboard.episodeLoading' : 'whiteboard.previewError')}
-                  {previewFailed && (
+                  {previewLoading || previewFailed ? (
+                    <div
+                      role="status"
+                      className="flex h-full flex-col items-center justify-center gap-4 px-6 text-center"
+                    >
+                      {t(previewLoading ? 'whiteboard.episodeLoading' : 'whiteboard.previewError')}
+                      {previewFailed && (
+                        <button
+                          type="button"
+                          className="rounded-lg bg-teal-700 px-4 py-2 text-white"
+                          onClick={retryPreview}
+                        >
+                          {t('common.retry')}
+                        </button>
+                      )}
+                    </div>
+                  ) : boardSource && (!reviewing || nativeRun) ? (
+                    <SceneProvider>
+                      <SceneRenderer
+                        scene={signedBoard?.scene ?? staffPreview?.scene ?? boardSource}
+                        mode={mode}
+                      />
+                    </SceneProvider>
+                  ) : null}
+                </div>
+                {reviewing && (
+                  <section
+                    className={cn(
+                      'flex min-h-0 flex-col overflow-hidden border-s bg-background',
+                      nativeRun && boardSource ? 'h-[56%] lg:h-full lg:w-[42%]' : 'flex-1',
+                    )}
+                  >
+                    <div className="min-h-0 flex-1">
+                      <SceneProvider>
+                        <SceneRenderer scene={currentScene} mode={mode} />
+                      </SceneProvider>
+                    </div>
                     <button
                       type="button"
-                      className="rounded-lg bg-teal-700 px-4 py-2 text-white"
-                      onClick={retryPreview}
+                      className="mx-4 my-2 rounded-xl bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800"
+                      onClick={continueLesson}
                     >
-                      {t('common.retry')}
+                      {t(
+                        currentSceneIndex + 1 < scenes.length
+                          ? 'whiteboard.resumeLesson'
+                          : 'stage.courseComplete',
+                      )}
                     </button>
-                  )}
-                </div>
-              ) : (
-                <SceneProvider>
-                  <SceneRenderer
-                    scene={signedStep?.scene ?? staffPreview?.scene ?? currentScene}
-                    mode={mode}
-                  />
-                </SceneProvider>
-              )
+                  </section>
+                )}
+              </div>
             ) : (
               <CanvasArea
                 currentScene={signedStep?.scene ?? staffPreview?.scene ?? currentScene}
@@ -3020,17 +3109,17 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
       signedSceneId && signedArtifact && stageLearnerKeyNow
         ? { learnerKey: stageLearnerKeyNow }
         : undefined;
-    if (!nativeRun && !pdfExport) return playbackChrome;
+    if (!boardLesson && !nativeRun && !pdfExport) return playbackChrome;
     return (
       <WhiteboardEpisodePlaybackContext.Provider
         value={{
           artifact:
-            signedStep || pdfExport
+            signedBoard || pdfExport
               ? signedArtifact
               : (staffPreview?.artifact ?? whiteboardPreview?.artifact),
           teachingMode: stage?.teachingMode ?? 'whiteboard',
           teachingModel: staffPreview?.teachingModel ?? whiteboardPreview?.teachingModel,
-          followCamera: signedStep || staffPreview ? true : whiteboardPreview?.followCamera,
+          followCamera: signedBoard || staffPreview ? true : whiteboardPreview?.followCamera,
           evidenceScope:
             (isOwner ? authorPreview?.evidenceScope : undefined) ??
             (!signedStep && !staffPreview && currentScene
@@ -3038,14 +3127,64 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
               : undefined),
           authorPlayback,
           run: nativeRun,
-          rasters: signedStep?.rasters ?? authorPreview?.rasters,
+          rasters: signedBoard?.rasters ?? authorPreview?.rasters,
           predecessors:
-            signedStep?.predecessors ??
+            signedBoard?.predecessors ??
             staffPreview?.predecessors ??
             (currentScene ? whiteboardPreview?.predecessorsForScene?.(currentScene.id) : undefined),
-          audio: signedStep ? signedAudio : staffPreview ? comparisonAudio : nativeAudio,
+          audio: signedBoard ? signedAudio : staffPreview ? comparisonAudio : nativeAudio,
           pdfExport,
-          rate: playbackSpeed || 1,
+          rate: (boardLesson && lessonRate) || playbackSpeed || 1,
+          lesson: boardLesson
+            ? {
+                timing,
+                reviewing,
+                auto: lessonAuto,
+                setAuto: setLessonAuto,
+                setRate: setLessonRate,
+                consumeStart: () => {
+                  const follow = signedContinuation.current;
+                  if (
+                    follow &&
+                    signedBoard?.position &&
+                    !reviewing &&
+                    currentSceneId === follow.sceneId &&
+                    useStageStore.getState().currentSceneId === follow.sceneId &&
+                    follow.learner === stageLearnerKeyNow &&
+                    follow.versionId === signedBoard.position.versionId &&
+                    signedBoard.position.cursorVersion > follow.cursor
+                  ) {
+                    signedContinuation.current = null;
+                    return lessonAuto;
+                  }
+                  if (
+                    !currentSceneId ||
+                    nextBoard.current !== currentSceneId ||
+                    reviewing ||
+                    useStageStore.getState().currentSceneId !== currentSceneId
+                  )
+                    return false;
+                  nextBoard.current = null;
+                  return true;
+                },
+                onEnded: () => {
+                  if (
+                    !lessonAuto ||
+                    reviewing ||
+                    activeActivity ||
+                    authoredPause ||
+                    signedBoard?.activeHold ||
+                    useStageStore.getState().currentSceneId !== currentSceneId
+                  )
+                    return;
+                  if (signedBoard) {
+                    if (signedBoard.position) void advanceSignedBoard(false, true);
+                    return;
+                  }
+                  continueLesson();
+                },
+              }
+            : undefined,
           register: (player) => {
             nativePlayerRef.current = player;
           },

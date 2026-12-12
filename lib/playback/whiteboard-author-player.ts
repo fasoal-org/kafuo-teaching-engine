@@ -79,6 +79,7 @@ export function createWhiteboardAuthorPlayer(
       if (!validateWhiteboardWebRun(base.episode, run)) throw new Error('Invalid author clip');
       const player = createWhiteboardWebPlayer({
         ...base,
+        onNarrationEnd: undefined,
         run,
         initialRate: rate,
         onPlayback(next) {
@@ -129,7 +130,10 @@ export function createWhiteboardAuthorPlayer(
     },
     onState(state) {
       if (state === 'loading') publish('playing');
-      if (state === 'finished') publish('finished');
+      if (state === 'finished') {
+        publish('finished');
+        base.onNarrationEnd?.();
+      }
       if (state === 'failed') {
         dismiss();
         publish('idle');

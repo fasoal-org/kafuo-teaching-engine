@@ -10,6 +10,9 @@ import {
   useState,
   type ReactNode,
 } from 'react';
+import { Pause, Play, Settings2, RotateCcw } from 'lucide-react';
+import { BoardScroll } from '@/components/whiteboard/BoardScroll';
+import { lessonTime, type LessonFlow } from '@/components/whiteboard/lesson-flow';
 import { useReducedMotion } from 'motion/react';
 import { useTranslation } from 'react-i18next';
 import { isWhiteboardEpisodeContent, WHITEBOARD_EPISODE_FORMAT_VERSION } from '@openmaic/dsl';
@@ -81,6 +84,7 @@ import {
 export type WhiteboardEpisodeScene = Extract<Scene, { type: 'whiteboard-episode' }>;
 
 export interface WhiteboardEpisodePlaybackContextValue {
+  readonly lesson?: LessonFlow;
   readonly artifact?: WhiteboardWebRuntimeArtifact;
   readonly run: WhiteboardWebNarrationRun | undefined;
   readonly teachingMode: Stage['teachingMode'];
@@ -332,6 +336,10 @@ function EpisodePlayer({
   } | null>(null);
   const fallbackRequest = useRef<AbortController | null>(null);
   const completedStep = useRef<CompletedWhiteboardStep | null>(null);
+  const lesson = context.lesson;
+  const [seconds, setSeconds] = useState(0);
+  const [exploring, setExploring] = useState(false);
+  const [settings, setSettings] = useState(false);
   const [auto, setAuto] = useState(true);
   const [selectedRate, setSelectedRate] = useState<WhiteboardEpisodePlaybackRate>();
   const rate = whiteboardEpisodePlaybackRate(profile, selectedRate ?? context.rate);
@@ -394,6 +402,9 @@ function EpisodePlayer({
     previous.profile !== profile
   ) {
     setPrevious({ run, audio, authorPlayback, episode, profile });
+    setSeconds(0);
+    setExploring(false);
+    setSettings(false);
     if (run) {
       setAudioFailed(false);
       setAuto(true);
@@ -415,17 +426,25 @@ function EpisodePlayer({
       },
       onPlayback: (next) => {
         camera.current?.setPaused(next === 'paused' || next === 'finished');
+        if (next === 'playing') setExploring(false);
+        if (next === 'finished') setSeconds(Math.floor((run.windows.at(-1)?.endMs ?? 0) / 1000));
         setMode(next);
         latest.current.onPlayback(next);
       },
       onSentence: (_id, text) => latest.current.onSpeech(text),
-      onClockReading: ({ episodeTimeMs }) => camera.current?.tick(episodeTimeMs),
+      onNarrationEnd: () => latest.current.lesson?.onEnded(),
+      onClockReading: ({ episodeTimeMs }) => {
+        camera.current?.tick(episodeTimeMs);
+        if (latest.current.lesson) setSeconds(Math.floor(episodeTimeMs / 1000));
+      },
       onAudioFailure: () => setAudioFailed(true),
     };
     const controller = authorPlayback
       ? createWhiteboardAuthorPlayer(options, authorPlayback)
       : createWhiteboardWebPlayer(options);
     player.current = controller;
+    if (restrictedControls && transport.current && latest.current.lesson?.consumeStart())
+      controller.playPause();
     if (!restrictedControls) latest.current.register(controller);
     else if (transport.current) latest.current.register(controller);
     return () => {
@@ -437,246 +456,420 @@ function EpisodePlayer({
 
   useEffect(() => player.current?.setReducedMotion(reduced), [reduced, episode]);
 
+  const reviewing = lesson?.reviewing;
+  useLayoutEffect(() => {
+    if (reviewing) player.current?.pause();
+  }, [reviewing]);
+  const total = lesson?.timing?.total ?? run?.windows.at(-1)?.endMs ?? 0;
+  const elapsed = Math.min(total, (lesson?.timing?.before ?? 0) + seconds * 1000);
+  const interactive = episode.program.steps.some((step) =>
+    step.ops.some((op) => op.op === 'widget'),
+  );
   const playPause = () => {
     setAudioFailed(false);
     player.current?.playPause();
   };
   return (
     <div className="flex h-full flex-col" lang={displayLocale} dir={localeDirection(displayLocale)}>
-      {fallback ? (
-        <div className="min-h-0 flex-1 overflow-auto">
-          <div className="sticky top-0 z-10 flex justify-start p-2">
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              onClick={() => {
-                setFailedDelivery(null);
-                setStill(null);
-              }}
-            >
-              {t('common.retry')}
-            </Button>
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        {fallback ? (
+          <div className="min-h-0 flex-1 overflow-auto">
+            <div className="sticky top-0 z-10 flex justify-start p-2">
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  setFailedDelivery(null);
+                  setStill(null);
+                }}
+              >
+                {t('common.retry')}
+              </Button>
+            </div>
+            {fallback.map((band, index) => (
+              <img
+                key={band.top}
+                alt={index === 0 ? t('whiteboard.episodeTitle') : ''}
+                width={band.width}
+                height={band.height}
+                className="block h-auto w-full"
+                src={`data:image/png;base64,${band.pngBase64}`}
+              />
+            ))}
           </div>
-          {fallback.map((band, index) => (
-            <img
-              key={band.top}
-              alt={index === 0 ? t('whiteboard.episodeTitle') : ''}
-              width={band.width}
-              height={band.height}
-              className="block h-auto w-full"
-              src={`data:image/png;base64,${band.pngBase64}`}
-            />
-          ))}
-        </div>
-      ) : context.artifact ? (
-        <WhiteboardRuntimeHost
-          key={context.artifact.sha256}
-          artifact={context.artifact}
-          t={t}
-          episode={episode}
-          predecessors={context.predecessors}
-          failureScope={failureScope}
-          evidenceCapture={
-            evidenceScope
-              ? {
-                  key: JSON.stringify(evidenceScope),
-                  post: (episodes, evidence) =>
-                    postWhiteboardEvidence(evidenceScope, context.artifact!, episodes, evidence),
-                }
-              : undefined
-          }
-          onTransport={(send) => {
-            transport.current = send;
-            if (!send && restrictedControls) {
-              setAttached(false);
-              latest.current.register(null);
+        ) : context.artifact ? (
+          <WhiteboardRuntimeHost
+            key={context.artifact.sha256}
+            artifact={context.artifact}
+            t={t}
+            episode={episode}
+            predecessors={context.predecessors}
+            failureScope={failureScope}
+            evidenceCapture={
+              evidenceScope
+                ? {
+                    key: JSON.stringify(evidenceScope),
+                    post: (episodes, evidence) =>
+                      postWhiteboardEvidence(evidenceScope, context.artifact!, episodes, evidence),
+                  }
+                : undefined
             }
-            if (!send && camera.current) {
-              camera.current.dispose();
-              camera.current = null;
-              setView({ top: 0, maxTop: 0 });
-            }
-          }}
-          onLoaded={() => {
-            setFailedDelivery(null);
-            const send = transport.current;
-            if (send && context.followCamera) {
-              // Replay boards carry no authored cues. Their transient effects do not change
-              // Camera geometry and need no place in the authored-program validation.
-              const previous = (context.predecessors ?? []).map(({ program }) => ({
-                ...program,
-                steps: program.steps.map((step) => ({
-                  ...step,
-                  ops: step.ops.filter(({ op }) => op !== 'spotlight' && op !== 'laser'),
-                })),
-              }));
-              const contents = [...previous, episode.program].map((program) => ({
-                type: 'whiteboard-episode',
-                formatVersion: WHITEBOARD_EPISODE_FORMAT_VERSION,
-                program,
-              }));
-              if (contents.every(isWhiteboardEpisodeContent)) {
-                camera.current = createWhiteboardEpisodeCamera({
-                  episode,
-                  programs: contents.map(({ program }) => program),
-                  send,
-                  onView: setView,
-                });
-                camera.current.start();
+            onTransport={(send) => {
+              transport.current = send;
+              if (!send && restrictedControls) {
+                setAttached(false);
+                latest.current.register(null);
               }
-            }
-            player.current?.reattachBoard();
-            if (restrictedControls) {
-              setAttached(true);
-              latest.current.register(player.current);
-            }
-          }}
-          onCameraMessage={(message) => {
-            if (message.kind === 'size') camera.current?.size(message.height);
-            else if (message.kind === 'view-painted') camera.current?.painted(message);
-            else camera.current?.cue(message);
-          }}
-          onPainted={(sentenceId) => {
-            player.current?.painted(sentenceId);
-            context.onWidgetPainted?.();
-          }}
-          onFailure={
-            restrictedControls
-              ? () => {
-                  // The media controller still has only its authorized run. Keep local
-                  // audio controls available without registering an unavailable board.
-                  setFailedDelivery(delivery);
-                  if (run?.stepId) recover();
+              if (!send && camera.current) {
+                camera.current.dispose();
+                camera.current = null;
+                setView({ top: 0, maxTop: 0 });
+              }
+            }}
+            onLoaded={() => {
+              setFailedDelivery(null);
+              const send = transport.current;
+              if (send && context.followCamera) {
+                // Replay boards carry no authored cues. Their transient effects do not change
+                // Camera geometry and need no place in the authored-program validation.
+                const previous = (context.predecessors ?? []).map(({ program }) => ({
+                  ...program,
+                  steps: program.steps.map((step) => ({
+                    ...step,
+                    ops: step.ops.filter(({ op }) => op !== 'spotlight' && op !== 'laser'),
+                  })),
+                }));
+                const contents = [...previous, episode.program].map((program) => ({
+                  type: 'whiteboard-episode',
+                  formatVersion: WHITEBOARD_EPISODE_FORMAT_VERSION,
+                  program,
+                }));
+                if (contents.every(isWhiteboardEpisodeContent)) {
+                  camera.current = createWhiteboardEpisodeCamera({
+                    episode,
+                    programs: contents.map(({ program }) => program),
+                    send,
+                    onView: setView,
+                  });
+                  camera.current.start();
                 }
-              : undefined
-          }
-          onWidgetTransport={context.onWidgetTransport}
-          onWidgetEvent={context.onWidgetEvent}
-          onObservedSentence={
-            context.onObservedSentence
-              ? (sentenceId) => {
-                  if (run?.stepId && sentenceId && run.windows.at(-1)?.sentenceId === sentenceId)
-                    completedStep.current = {
-                      stepId: run.stepId,
-                      audioUrl: run.audioId,
-                      sentenceId,
-                    };
-                  context.onObservedSentence?.(sentenceId);
-                }
-              : undefined
-          }
-        />
-      ) : (
-        <div role="status" className="flex-1">
-          {t('whiteboard.episodeUnavailable')}
+              }
+              player.current?.reattachBoard();
+              if (
+                latest.current.lesson?.reviewing &&
+                !restrictedControls &&
+                run?.canFinish &&
+                player.current?.mode === 'idle'
+              )
+                player.current.finish();
+              else if (latest.current.lesson?.consumeStart()) player.current?.playPause();
+              if (restrictedControls) {
+                setAttached(true);
+                latest.current.register(player.current);
+              }
+            }}
+            onCameraMessage={(message) => {
+              if (message.kind === 'size') camera.current?.size(message.height);
+              else if (message.kind === 'view-painted') camera.current?.painted(message);
+              else camera.current?.cue(message);
+            }}
+            onPainted={(sentenceId) => {
+              player.current?.painted(sentenceId);
+              context.onWidgetPainted?.();
+            }}
+            onFailure={
+              restrictedControls
+                ? () => {
+                    // The media controller still has only its authorized run. Keep local
+                    // audio controls available without registering an unavailable board.
+                    setFailedDelivery(delivery);
+                    if (run?.stepId) recover();
+                  }
+                : undefined
+            }
+            onWidgetTransport={context.onWidgetTransport}
+            onWidgetEvent={context.onWidgetEvent}
+            onObservedSentence={
+              context.onObservedSentence
+                ? (sentenceId) => {
+                    if (run?.stepId && sentenceId && run.windows.at(-1)?.sentenceId === sentenceId)
+                      completedStep.current = {
+                        stepId: run.stepId,
+                        audioUrl: run.audioId,
+                        sentenceId,
+                      };
+                    context.onObservedSentence?.(sentenceId);
+                  }
+                : undefined
+            }
+          />
+        ) : (
+          <div role="status" className="flex-1">
+            {t('whiteboard.episodeUnavailable')}
+          </div>
+        )}
+        {lesson &&
+          mode === 'idle' &&
+          !reviewing &&
+          !exploring &&
+          !fallback &&
+          !audioFailed &&
+          !interactive && (
+            <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-5 px-6 text-center">
+              <strong className="text-2xl font-bold text-slate-800 sm:text-4xl">
+                {episode.program.title}
+              </strong>
+              <Button
+                aria-label={t('whiteboard.resumeLesson')}
+                className="pointer-events-auto relative z-10 size-14 rounded-full bg-teal-700 text-white shadow-md hover:bg-teal-800"
+                disabled={waitingForBoard}
+                onClick={playPause}
+              >
+                <Play className="size-6" />
+              </Button>
+            </div>
+          )}
+        {lesson && !fallback && view.maxTop > 0 && (
+          <BoardScroll
+            view={view}
+            interactive={interactive}
+            label={t('whiteboard.episodeExplore')}
+            explore={(top) => {
+              player.current?.pause();
+              camera.current?.setPaused(true);
+              camera.current?.explore(top);
+              setExploring(true);
+            }}
+          />
+        )}
+        {lesson && exploring && (
+          <Button
+            className="absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full bg-teal-700 text-white"
+            onClick={() => {
+              camera.current?.returnToTeacher();
+              setExploring(false);
+            }}
+          >
+            {t('whiteboard.returnToTeacher')}
+          </Button>
+        )}
+      </div>
+      {audioFailed && <div role="status">{t('whiteboard.episodeAudioUnavailable')}</div>}
+      {!reviewing && (
+        <div className="relative flex shrink-0 flex-wrap items-center justify-center gap-2 border-t bg-background px-3 py-2 sm:gap-4 sm:px-6">
+          {lesson && (
+            <>
+              <Button
+                className="rounded-full bg-teal-700 text-white hover:bg-teal-800"
+                size="icon"
+                aria-label={t(
+                  mode === 'playing' ? 'whiteboard.episodePause' : 'whiteboard.episodePlay',
+                )}
+                onClick={playPause}
+                disabled={waitingForBoard}
+              >
+                {mode === 'playing' ? <Pause /> : <Play />}
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon"
+                title={t('whiteboard.episodeRestart')}
+                aria-label={t('whiteboard.episodeRestart')}
+                disabled={waitingForBoard}
+                onClick={() => player.current?.restart()}
+              >
+                <RotateCcw />
+              </Button>
+              <div className="flex min-w-16 flex-1 items-center gap-3" dir="ltr">
+                <span
+                  className="whitespace-nowrap text-xs tabular-nums"
+                  aria-label={t('whiteboard.lessonTime')}
+                >
+                  {lessonTime(elapsed)} / {lessonTime(total)}
+                </span>
+                <progress
+                  aria-label={t('whiteboard.lessonTime')}
+                  max={total || 1}
+                  value={elapsed}
+                  className="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full accent-teal-700"
+                />
+              </div>
+              {mode === 'finished' && context.onAdvanceStep && (
+                <Button size="sm" onClick={context.onAdvanceStep}>
+                  {t('whiteboard.episodeNext')}
+                </Button>
+              )}
+              <select
+                aria-label={t('whiteboard.episodePlaybackSpeed')}
+                dir="ltr"
+                className="rounded-lg bg-muted px-1 py-2 text-sm"
+                value={rate}
+                onChange={(e) => {
+                  const n = whiteboardEpisodePlaybackRate(profile, Number(e.target.value));
+                  lesson.setRate(n);
+                  setSelectedRate(n);
+                }}
+              >
+                {profile.rates.map((n) => (
+                  <option key={n} value={n}>
+                    {n}×
+                  </option>
+                ))}
+              </select>
+              <Button
+                size="icon"
+                variant="ghost"
+                aria-expanded={settings}
+                aria-label={t('whiteboard.playerSettings')}
+                onClick={() => setSettings((v) => !v)}
+              >
+                <Settings2 />
+              </Button>
+            </>
+          )}
+          {(!lesson || settings) && (
+            <div
+              className={
+                lesson
+                  ? 'absolute bottom-full end-2 z-20 mb-1 flex max-h-[60vh] max-w-[95%] flex-col gap-3 overflow-auto rounded-xl border bg-background p-4 shadow-lg'
+                  : 'contents'
+              }
+            >
+              {!lesson && (
+                <>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    className="rounded-full bg-teal-700 px-5 text-white hover:bg-teal-800"
+                    onClick={playPause}
+                    disabled={waitingForBoard}
+                  >
+                    {t(mode === 'playing' ? 'whiteboard.episodePause' : 'whiteboard.episodePlay')}
+                  </Button>
+                </>
+              )}
+              {!restrictedControls && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => player.current?.next()}
+                  disabled={mode === 'finished'}
+                >
+                  {t('whiteboard.episodeNext')}
+                </Button>
+              )}
+              {!lesson && (
+                <>
+                  {' '}
+                  {mode === 'finished' && context.onAdvanceStep && (
+                    <Button type="button" variant="ghost" size="sm" onClick={context.onAdvanceStep}>
+                      {t('whiteboard.episodeNext')}
+                    </Button>
+                  )}
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => player.current?.restart()}
+                    disabled={waitingForBoard}
+                  >
+                    {t('whiteboard.episodeRestart')}
+                  </Button>
+                </>
+              )}
+              {run?.canFinish && !restrictedControls && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => player.current?.finish()}
+                >
+                  {t('whiteboard.episodeFinish')}
+                </Button>
+              )}
+              {pdfButton}
+              {!restrictedControls && (
+                <label className="flex items-center gap-1 text-sm">
+                  <input
+                    type="checkbox"
+                    checked={lesson?.auto ?? auto}
+                    onChange={(event) => {
+                      if (lesson) {
+                        lesson.setAuto(event.target.checked);
+                        return;
+                      }
+                      setAuto(event.target.checked);
+                      player.current?.setAuto(event.target.checked);
+                    }}
+                  />
+                  {t('whiteboard.episodeAuto')}
+                </label>
+              )}
+              <label className="flex items-center gap-1 text-sm">
+                <span className="sr-only lg:not-sr-only">
+                  {t('whiteboard.episodeControlLanguage')}
+                </span>
+                <select
+                  className="rounded border bg-background px-2 py-1"
+                  value={controls.language}
+                  onChange={(event) => controls.select(event.currentTarget.value)}
+                >
+                  {playerLanguageOptions.map(({ code, label }) => (
+                    <option key={code} value={code} lang={code}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {!lesson && (
+                <>
+                  <label className="flex items-center gap-1 text-sm">
+                    <span className="sr-only lg:not-sr-only">
+                      {t('whiteboard.episodePlaybackSpeed')}
+                    </span>
+                    <select
+                      className="rounded border bg-background px-2 py-1"
+                      value={rate}
+                      onChange={(event) =>
+                        setSelectedRate(
+                          whiteboardEpisodePlaybackRate(profile, Number(event.currentTarget.value)),
+                        )
+                      }
+                    >
+                      {profile.rates.map((option) => (
+                        <option key={option} value={option}>
+                          {option}×
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  {profile.pausedExploration === 'return-to-taught-view' &&
+                    context.followCamera &&
+                    (mode === 'paused' || mode === 'finished') &&
+                    view.maxTop > 0 && (
+                      <label className="flex items-center gap-2 text-sm">
+                        {t('whiteboard.episodeExplore')}
+                        <input
+                          type="range"
+                          min={0}
+                          max={view.maxTop}
+                          step={1}
+                          value={Math.min(view.maxTop, view.top)}
+                          onInput={(event) =>
+                            camera.current?.explore(event.currentTarget.valueAsNumber)
+                          }
+                        />
+                      </label>
+                    )}
+                </>
+              )}{' '}
+            </div>
+          )}{' '}
         </div>
       )}
-      {audioFailed && <div role="status">{t('whiteboard.episodeAudioUnavailable')}</div>}
-      <div className="flex shrink-0 flex-wrap items-center justify-center gap-2 border-t bg-background p-2 sm:gap-4 sm:p-3">
-        <Button
-          type="button"
-          variant="secondary"
-          size="sm"
-          className="rounded-full bg-teal-700 px-5 text-white hover:bg-teal-800"
-          onClick={playPause}
-          disabled={waitingForBoard}
-        >
-          {t(mode === 'playing' ? 'whiteboard.episodePause' : 'whiteboard.episodePlay')}
-        </Button>
-        {!restrictedControls && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={() => player.current?.next()}
-            disabled={mode === 'finished'}
-          >
-            {t('whiteboard.episodeNext')}
-          </Button>
-        )}
-        {mode === 'finished' && context.onAdvanceStep && (
-          <Button type="button" variant="ghost" size="sm" onClick={context.onAdvanceStep}>
-            {t('whiteboard.episodeNext')}
-          </Button>
-        )}
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          onClick={() => player.current?.restart()}
-          disabled={waitingForBoard}
-        >
-          {t('whiteboard.episodeRestart')}
-        </Button>
-        {run?.canFinish && !restrictedControls && (
-          <Button type="button" variant="ghost" size="sm" onClick={() => player.current?.finish()}>
-            {t('whiteboard.episodeFinish')}
-          </Button>
-        )}
-        {pdfButton}
-        {!restrictedControls && (
-          <label className="flex items-center gap-1 text-sm">
-            <input
-              type="checkbox"
-              checked={auto}
-              onChange={(event) => {
-                setAuto(event.target.checked);
-                player.current?.setAuto(event.target.checked);
-              }}
-            />
-            {t('whiteboard.episodeAuto')}
-          </label>
-        )}
-        <label className="flex items-center gap-1 text-sm">
-          <span className="sr-only lg:not-sr-only">{t('whiteboard.episodeControlLanguage')}</span>
-          <select
-            className="rounded border bg-background px-2 py-1"
-            value={controls.language}
-            onChange={(event) => controls.select(event.currentTarget.value)}
-          >
-            {playerLanguageOptions.map(({ code, label }) => (
-              <option key={code} value={code} lang={code}>
-                {label}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="flex items-center gap-1 text-sm">
-          <span className="sr-only lg:not-sr-only">{t('whiteboard.episodePlaybackSpeed')}</span>
-          <select
-            className="rounded border bg-background px-2 py-1"
-            value={rate}
-            onChange={(event) =>
-              setSelectedRate(
-                whiteboardEpisodePlaybackRate(profile, Number(event.currentTarget.value)),
-              )
-            }
-          >
-            {profile.rates.map((option) => (
-              <option key={option} value={option}>
-                {option}×
-              </option>
-            ))}
-          </select>
-        </label>
-        {profile.pausedExploration === 'return-to-taught-view' &&
-          context.followCamera &&
-          (mode === 'paused' || mode === 'finished') &&
-          view.maxTop > 0 && (
-            <label className="flex items-center gap-2 text-sm">
-              {t('whiteboard.episodeExplore')}
-              <input
-                type="range"
-                min={0}
-                max={view.maxTop}
-                step={1}
-                value={Math.min(view.maxTop, view.top)}
-                onInput={(event) => camera.current?.explore(event.currentTarget.valueAsNumber)}
-              />
-            </label>
-          )}
-      </div>
     </div>
   );
 }

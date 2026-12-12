@@ -574,6 +574,8 @@ export interface WhiteboardWebPlayerOptions {
   readonly audio: WhiteboardWebAudio;
   readonly send: (message: WhiteboardHostMessage) => void;
   readonly onPlayback: (mode: WhiteboardWebPlaybackMode) => void;
+  /** Natural media end only. Showing a completed board must never navigate. */
+  readonly onNarrationEnd?: () => void;
   readonly onSentence?: (sentenceId: string, text: string) => void;
   readonly onClockReading?: (reading: WhiteboardClockReading) => void;
   readonly onAudioFailure: () => void;
@@ -763,7 +765,10 @@ export function createWhiteboardWebPlayer(options: WhiteboardWebPlayerOptions) {
       }
       active = false;
       stopTicker();
-      if (mode === 'playing') setMode('finished');
+      if (mode === 'playing') {
+        setMode('finished');
+        options.onNarrationEnd?.();
+      }
     });
     try {
       audio.setPlaybackRate(rate);

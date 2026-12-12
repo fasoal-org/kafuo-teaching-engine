@@ -13,7 +13,10 @@
  * that keep their constructor arguments; what a real engine does with the provider is
  * covered by `tests/playback/expandable-board-runtime-selection.test.ts`.
  */
-import { act, createElement } from 'react';
+import * as previewModule from '@/lib/playback/comparison-whiteboard-preview';
+import { WhiteboardEpisodePlaybackContext } from '@/components/scene-renderers/whiteboard-episode-renderer';
+import type { LessonFlow } from '@/components/whiteboard/lesson-flow';
+import { act, createElement, useContext } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -104,7 +107,16 @@ vi.mock('next/navigation', () => ({
   useRouter: () => ({}),
   useSearchParams: () => new URLSearchParams(),
 }));
-vi.mock('@/components/stage/scene-renderer', () => ({ SceneRenderer: () => null }));
+vi.mock('@/lib/contexts/scene-context', () => ({
+  SceneProvider: ({ children }: { children: React.ReactNode }) => children,
+}));
+let lesson: LessonFlow | undefined;
+vi.mock('@/components/stage/scene-renderer', () => ({
+  SceneRenderer: ({ scene }: { scene: { id: string } }) => {
+    lesson = useContext(WhiteboardEpisodePlaybackContext)?.lesson;
+    return createElement('span', { 'data-scene': scene.id }, scene.id);
+  },
+}));
 vi.mock('@/components/header', () => ({ Header: () => null }));
 vi.mock('@/components/canvas/canvas-area', () => ({
   CanvasArea: (props: Record<string, unknown>) => {
@@ -339,6 +351,58 @@ describe('PlaybackChromeRoot hands the session’s runtime selection to its engi
     noteStageOwnership('stage-9', true, { isOwner: false, lectureBoardRuntime: 'expandable' });
     const provider = await mountedProvider();
     expect(provider()).toBe('expandable');
+  });
+
+  it('starts each next board once, holds at a quiz with the board still mounted, then resumes', async () => {
+    const board = { ...scene, type: 'whiteboard-episode', content: { type: 'whiteboard-episode' } };
+    const scenes = [
+      board,
+      { ...board, id: 'b' },
+      { ...scene, id: 'q', type: 'quiz' },
+      { ...board, id: 'c' },
+    ];
+    const run = { audioId: 'clip', windows: [], timeline: { entries: [] } };
+    const mock = vi.spyOn(previewModule, 'useAuthorPreviewState').mockImplementation(
+      (source) =>
+        ({
+          preview: { scene: source, run },
+          failed: false,
+          loading: false,
+          retry: vi.fn(),
+        }) as unknown as ReturnType<typeof previewModule.useAuthorPreviewState>,
+    );
+    try {
+      store.setState({ stage: { id: 'stage-1', teachingMode: 'whiteboard' }, scenes });
+      await act(async () => {
+        root.render(createElement(PlaybackChromeRoot));
+        await settle();
+      });
+      expect(lesson?.consumeStart()).toBe(false);
+      await act(async () => {
+        lesson?.onEnded();
+        await settle();
+      });
+      const previous = container.querySelector('[data-scene="b"]');
+      expect(previous).not.toBeNull();
+      expect(lesson?.consumeStart()).toBe(true);
+      expect(lesson?.consumeStart()).toBe(false);
+      await act(async () => {
+        lesson?.onEnded();
+        await settle();
+      });
+      expect(container.querySelector('[data-scene="b"]')).toBe(previous);
+      expect(container.querySelector('[data-scene="q"]')).not.toBeNull();
+      expect(lesson?.reviewing).toBe(true);
+      expect(lesson?.consumeStart()).toBe(false);
+      await act(async () => {
+        container.querySelector<HTMLButtonElement>('section > button')!.click();
+        await settle();
+      });
+      expect(container.querySelector('[data-scene="c"]')).not.toBeNull();
+      expect(lesson?.consumeStart()).toBe(true);
+    } finally {
+      mock.mockRestore();
+    }
   });
 
   it('hides the shared playback speed only for a trusted native whiteboard run', async () => {
