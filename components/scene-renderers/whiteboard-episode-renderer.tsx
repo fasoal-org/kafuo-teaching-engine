@@ -383,11 +383,26 @@ function EpisodePlayer({
     );
   };
 
+  // Reset playback controls before rendering a replacement player. Keep the
+  // board, rate selection and transport mounted across narration runs.
+  const [previous, setPrevious] = useState({ run, audio, authorPlayback, episode, profile });
+  if (
+    previous.run !== run ||
+    previous.audio !== audio ||
+    previous.authorPlayback !== authorPlayback ||
+    previous.episode !== episode ||
+    previous.profile !== profile
+  ) {
+    setPrevious({ run, audio, authorPlayback, episode, profile });
+    if (run) {
+      setAudioFailed(false);
+      setAuto(true);
+      setMode('idle');
+    }
+  }
+
   useLayoutEffect(() => {
     if (!run) return;
-    setAudioFailed(false);
-    setAuto(true);
-    setMode('idle');
     const options: WhiteboardWebPlayerOptions = {
       episode,
       run,
@@ -444,7 +459,6 @@ function EpisodePlayer({
             </Button>
           </div>
           {fallback.map((band, index) => (
-            // eslint-disable-next-line @next/next/no-img-element -- Exact signed PNG, no public URL
             <img
               key={band.top}
               alt={index === 0 ? t('whiteboard.episodeTitle') : ''}
