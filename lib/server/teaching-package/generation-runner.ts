@@ -28,7 +28,7 @@ import {
 import {
   claimQueuedAttemptForRun,
   incrementGenerationRuns,
-  updateAttempt,
+  recordRunningProgress,
   upsertContentUnits,
   upsertSourceContext,
 } from '@/lib/persistence/teaching-package';
@@ -1795,6 +1795,18 @@ async function runKafuoAttempt(
       const result = await generateClassroom(runExecution, {
         baseUrl: '',
         persistence: trackingSink,
+        // Keep package-level start and completion authoritative. Scene titles
+        // and provider messages do not belong in the public progress record.
+        onProgress: async (event) => {
+          if (event.step === 'initializing' || event.step === 'completed') return;
+          await onProgress({
+            ...event,
+            progress: Math.max(resumeScenes ? 31 : 15, event.progress),
+            message: event.totalScenes
+              ? `Generated ${event.scenesGenerated}/${event.totalScenes} scenes`
+              : `Generation run ${run}/${MAX_GENERATION_RUNS}`,
+          });
+        },
         // Stage-1 AUTHORITY gate — the BR-TS-048 fail-closed point (Module 2 W8).
         // It fires after outlines and BEFORE `sink.reserve`: policy completeness
         // (SKILL_POLICY_REQUIRED) and exact-version resolution of the flow's own
@@ -2961,8 +2973,12 @@ export function runGenerationAttempt(
         }
       }
 
-      const reportProgress = async (progress: unknown) => {
-        await updateAttempt(pool, attemptId, { progress: progress as never }).catch(() => {});
+      const reportProgress = async (progress: ClassroomGenerationProgress) => {
+        const active = await recordRunningProgress(pool, attemptId, progress).catch(() => {
+          log.warn(`Could not record progress for teaching package attempt ${attemptId}`);
+          return undefined;
+        });
+        if (active === false) throw new Error('Teaching package attempt is no longer running');
       };
 
       if (kafuo) {
@@ -3003,9 +3019,7 @@ export function runGenerationAttempt(
           assertNoUnguardedEvaluationDispatch();
           return generateClassroom(execution, {
             baseUrl: '',
-            onProgress: (progress) => {
-              void reportProgress(progress);
-            },
+            onProgress: reportProgress,
             persistence: createTeachingPackagePersistenceSink(attemptId),
           });
         },

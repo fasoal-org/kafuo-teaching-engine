@@ -512,6 +512,40 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
     expect(mocks.generateClassroom.mock.calls[0]![0]).not.toHaveProperty('ttsRoute');
   });
 
+  it('protects active scene progress beyond 30 minutes from scoped and periodic reclaim', async () => {
+    const { reclaimStaleAttempts, readAttemptById } = await import('@/lib/persistence/teaching-package');
+    const generate = mocks.generateClassroom.getMockImplementation()!;
+    const context = kafuoContext();
+    const reclaimed: string[] = [];
+    mocks.generateClassroom.mockImplementationOnce(async (execution, options) => {
+      const cutoff = Date.now() - 30 * 60_000;
+      await pool.query(
+        `UPDATE teaching_package_generation_attempts
+            SET created_at = $1, started_at = $1, last_progress_at = $1
+          WHERE status = 'running'`,
+        [cutoff - 60_000],
+      );
+      await options.onProgress({
+        step: 'generating_scenes',
+        progress: 72,
+        message: 'Generated 14/20 scenes',
+        scenesGenerated: 14,
+        totalScenes: 20,
+      });
+      for (const scope of [context.aggregate, null]) {
+        const rows = await reclaimStaleAttempts(qp(), scope, cutoff);
+        reclaimed.push(...rows.map((row) => row.id));
+      }
+      return generate(execution, options);
+    });
+    const id = await startKafuo(context);
+    expect(reclaimed).toEqual([]);
+    expect(await readAttemptById(qp(), id)).toMatchObject({
+      status: 'succeeded',
+      progress: { step: 'generating_scenes', scenesGenerated: 14, totalScenes: 20 },
+    });
+  });
+
   it('acquires once, runs once for a valid flow, and binds version 1 draft', async () => {
     const attemptId = await startKafuo();
     const { readAttemptById, readVersion } = await import('@/lib/persistence/teaching-package');

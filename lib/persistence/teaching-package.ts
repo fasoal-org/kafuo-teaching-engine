@@ -484,6 +484,7 @@ $$;
 -- When a paused attempt last resumed: the stale reclaim measures a resumed
 -- attempt from here, never from its original created_at. NULL = never resumed.
 ALTER TABLE teaching_package_generation_attempts ADD COLUMN IF NOT EXISTS last_resumed_at DOUBLE PRECISION;
+ALTER TABLE teaching_package_generation_attempts ADD COLUMN IF NOT EXISTS last_progress_at DOUBLE PRECISION;
 -- The single-in-flight index must count the paused status, and IF NOT EXISTS
 -- never changes an existing index's predicate: the old name is dropped here and
 -- the widened index is created under a new name in TEACHING_PACKAGE_INDEXES.
@@ -1846,7 +1847,7 @@ export async function readAttemptByRequestId(
 /**
  * Reclaim attempts whose runner died in-process: both `queued` (the `after()`
  * never ran) and `running` rows older than `staleBefore` — measured from the
- * last resume of a resumed attempt, else from creation — fail with
+ * latest runner progress, claim, resume or creation — fail with
  * `ATTEMPT_RECLAIMED_STALE`. Returns the reclaimed rows so a caller can emit
  * the Phase 4 `generation_failed` event. `scope = null` reclaims across every
  * aggregate (the periodic sweep); a scoped call reclaims one aggregate under
@@ -1868,7 +1869,10 @@ export async function reclaimStaleAttempts(
             error_retryable = TRUE,
             completed_at = $1
       WHERE status IN ('queued', 'running')
-        AND COALESCE(last_resumed_at, created_at) < $2
+        AND CASE WHEN status = 'running'
+                 THEN GREATEST(last_progress_at, started_at, last_resumed_at, created_at)
+                 ELSE COALESCE(last_resumed_at, created_at)
+            END < $2
         ${scoped ? 'AND tenant_id = $3 AND learning_item_type = $4 AND learning_item_id = $5' : ''}
       RETURNING ${ATTEMPT_COLUMNS}`,
     scoped
@@ -1936,6 +1940,22 @@ export async function claimQueuedAttemptForRun(
   );
   const row = result.rows[0];
   return row ? rowToAttempt(row) : null;
+}
+
+/** Only real progress renews a run. A dead runner must still expire. */
+export async function recordRunningProgress(
+  queryable: Queryable,
+  id: string,
+  progress: object,
+): Promise<boolean> {
+  const result = await queryable.query(
+    `UPDATE teaching_package_generation_attempts
+        SET progress = $2::jsonb, last_progress_at = $3
+      WHERE id = $1 AND status = 'running'
+      RETURNING id`,
+    [id, JSON.stringify(progress), Date.now()],
+  );
+  return result.rows.length > 0;
 }
 
 export async function updateAttempt(
