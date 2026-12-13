@@ -30,12 +30,92 @@ import zhTW from '@/lib/i18n/locales/zh-TW.json';
  * `lib/i18n/workbench.ts` (mirroring `lib/i18n/config.ts`) — and asserts the
  * key resolves to a non-empty string in every one of the 12 locales.
  *
- * Dynamic keys are NOT guessed. The two bounded dynamic prefixes are expanded
+ * Dynamic keys are NOT guessed. The bounded dynamic prefixes are expanded
  * from explicit static tables below (the `SceneType` union and the FONTS
  * registry's `labelKey`), each with the file that owns the mapping; everything
  * truly data-driven (server-provided copy keys such as `node.copyKey` or
  * `snapshot.error`) is out of scope and resolves against server-side locales.
  */
+const whiteboardPrefixes: Record<string, string[]> = {
+  'edit.whiteboard.field.': ['write', 'image', 'sentence'],
+  'edit.whiteboard.property.': [
+    'dx',
+    'dy',
+    'd',
+    'rows',
+    'from',
+    'to',
+    'label',
+    'text',
+    'latex',
+    'x',
+    'y',
+    'size',
+    'color',
+    'anchor',
+    'underline',
+    'x1',
+    'y1',
+    'x2',
+    'y2',
+    'width',
+    'arrow',
+    'dash',
+    'w',
+    'h',
+    'fill',
+    'cx',
+    'cy',
+    'rx',
+    'ry',
+    'rotate',
+  ],
+  'edit.whiteboard.value.': [
+    'default',
+    'ink',
+    'blue',
+    'red',
+    'green',
+    'gray',
+    'sun',
+    'start',
+    'middle',
+    'end',
+    'true',
+    'false',
+    'both',
+  ],
+  'edit.whiteboard.operation.': [
+    'transform',
+    'write',
+    'equation',
+    'line',
+    'rect',
+    'ellipse',
+    'path',
+    'table',
+    'connector',
+  ],
+  'edit.whiteboard.saveVisual.': [
+    'action',
+    'timingAction',
+    'orderAction',
+    'narration',
+    'narrationText',
+    'narrationAction',
+    'reload',
+    'saving',
+    'reloading',
+    'saved',
+    'reloaded',
+    'stale',
+    'refused',
+    'not-durable',
+    'unsupported',
+    'unconfirmed',
+    'reload-failed',
+  ],
+};
 const SCAN_DIRS = ['components/edit', 'components/workbench', 'lib/workbench'] as const;
 
 /**
@@ -121,7 +201,9 @@ function extractKeys(): string[] {
       concatPrefixPattern.lastIndex = 0;
       for (const match of source.matchAll(concatPrefixPattern)) {
         const prefix = match[1];
-        if (prefix === 'edit.sceneType.') {
+        if (Object.hasOwn(whiteboardPrefixes, prefix)) {
+          for (const value of whiteboardPrefixes[prefix]) keys.add(prefix + value);
+        } else if (prefix === 'edit.sceneType.') {
           for (const value of SCENE_TYPE_VALUES) keys.add(`${prefix}${value}`);
         } else {
           // A new dynamic prefix would be flagged here instead of guessed.

@@ -1,9 +1,6 @@
 /**
- * GT-08 challenge 2, item 5 (b), the part with no panel change: a timed-out activity keeps
- * no explanation, by intent (d-27: expiry OFFERS the explanation, it never RELEASES it).
- * The adaptation offers it; the server grader, which receives no response for a time-out
- * (D3: the existence check posts a null response), never reveals the explanation, whatever
- * the reveal setting.
+ * GTP V1.1 D1: expiry offers an explanation. Only a non-held, bound activity
+ * with reveal enabled may include it in the grade.
  *
  * Items 5 (a) (help opened after a wrong answer counts toward the recap) and 5 (b) (an
  * `invalid` attempt does not raise the attempt number) live in the panel's own state
@@ -43,7 +40,7 @@ const scenes = [
   },
 ] as never;
 
-describe('GT-08 challenge 2: a timed-out answer keeps no explanation (d-27, intended)', () => {
+describe('GT-08 challenge 2: a non-held timed-out answer offers an explanation on reveal', () => {
   it('expiry offers the explanation and is never read as a wrong answer', () => {
     expect(adaptAfterActivity({ outcome: 'timed_out' })).toEqual({
       offer: 'offer_explanation',
@@ -56,10 +53,13 @@ describe('GT-08 challenge 2: a timed-out answer keeps no explanation (d-27, inte
     );
   });
 
-  it('the grader never releases the explanation for a time-out (no response), even with reveal on', () => {
+  it('the grader releases the explanation for a non-held time-out only with reveal on', () => {
     const timedOut = gradeActivityInScenes(scenes, 'scene-1', 'act-1', null, true);
     expect(timedOut.result.status).toBe('unanswered');
-    expect(timedOut).not.toHaveProperty('explanation');
+    expect(timedOut.explanation).toBe(EXPLANATION);
+    expect(gradeActivityInScenes(scenes, 'scene-1', 'act-1', null, false)).not.toHaveProperty(
+      'explanation',
+    );
     // An answered attempt with reveal on does release it (the contrast that makes it intent).
     const answered = gradeActivityInScenes(scenes, 'scene-1', 'act-1', '5', true);
     expect(answered.result.status).toBe('correct');

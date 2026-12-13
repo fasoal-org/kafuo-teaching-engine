@@ -15,6 +15,10 @@ import { join } from 'node:path';
 
 import { describe, expect, it, vi } from 'vitest';
 
+// An ordinary attempt, outside the capped evaluation lane.
+const reviewPool = {
+  query: async () => ({ rows: [{ has_spend: false }] }),
+} as unknown as import('@openmaic/storage/server/reference').ConnectableQueryable;
 const mocks = vi.hoisted(() => ({
   readAttemptById: vi.fn(),
   readContentUnitsForAttempt: vi.fn(),
@@ -589,7 +593,7 @@ describe('F-W3: the review job on lesson 309', () => {
     });
     const run = () =>
       runPackageReview('review-1', {
-        pool: {} as never,
+        pool: reviewPool,
         now: () => 5,
         workerId: 'w',
         loadScenes: async () => scenes,
@@ -927,7 +931,7 @@ describe('F-W3: the fix loop on lesson 309', () => {
     });
     const scenes = options.scenes ?? SCENES;
     const context: FixLoopContext = {
-      pool: {} as never,
+      pool: reviewPool,
       review: options.review ?? CLAIMED,
       units: options.units ?? [],
       slides: reviewSlidesOf(scenes),
@@ -1536,7 +1540,7 @@ describe('F-W3: the fix loop on lesson 309', () => {
         readScene: async () => ({ rev: 1, scene: replaced ? regenerated : before }),
       });
       const result = await fix({
-        pool: {} as never,
+        pool: reviewPool,
         review: CLAIMED,
         units: [],
         slides: reviewSlidesOf([COVER, before]),

@@ -24,6 +24,7 @@ vi.mock('@/lib/server/agent-runtime/owner-scoped-documents', () => ({
 }));
 
 vi.mock('@/lib/persistence/teaching-package', () => ({
+  readComparisonCandidates: vi.fn().mockResolvedValue([]),
   readApprovedVersion: mocks.readApprovedVersion,
   readActiveVersion: mocks.readActiveVersion,
   readLatestWebhookSequence: mocks.readLatestWebhookSequence,

@@ -1245,6 +1245,7 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
         {
           id: '2900',
           title: 'Pressure',
+          subtype: null,
           text: 'Pressure is force per unit area.',
           // SCI-02 (9d932834): each unit carries its revision, for source citations.
           contentRevisionId: 'rev-1',

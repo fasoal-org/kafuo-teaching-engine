@@ -9,8 +9,7 @@
  * capability and no new content in the scenes the client sent (the legacy case), or a
  * scene that is not held. Once a verified learner grant for the Stage is on an enforcing
  * request (capable, or new content), any failure fails closed (every reply of the turn is
- * replaced), as Help refuses then; only a true not-found (`NOT_FOUND`) leaves it unchanged
- * (GTP final review fix 5).
+ * replaced), as Help refuses then; a missing anchor also fails closed on a verified grant.
  *
  * GTP remediation GT-01/GT-02 (FS-04): the route no longer uses that client-snapshot
  * decision. `resolvePiProtection` decides on the SERVER from the route's one version read
@@ -18,7 +17,6 @@
  * without a stage model (no route caller).
  */
 import { isTeachingPackageApiConfigured } from '@/lib/config/feature-flags';
-import { getOwnerScopedDocumentStore } from '@/lib/server/agent-runtime/owner-scoped-documents';
 import { declaresAttemptRelease } from '@/lib/server/teaching-package/attempt-release';
 import { allowsDevelopmentVisualActions } from '@/lib/server/teaching-package/development-visual-actions';
 import {
@@ -34,8 +32,10 @@ import {
   isNewContentStage,
   type StageReleaseContext,
 } from '@/lib/server/teaching-package/learner-attempt-hold';
-import { isNativeWhiteboardScene } from '@/lib/server/teaching-package/learner-scene';
-import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
+import {
+  isNativeWhiteboardScene,
+  loadLearnerStageDocument,
+} from '@/lib/server/teaching-package/learner-scene';
 import { renderSceneText } from '@/lib/server/teaching-package/question-generation';
 import { isVerifiedLearnerGrant, type VerifiedLearnerGrant } from '@/lib/server/tutor/guards';
 import { resolveHelpAnchor } from '@/lib/server/tutor/help-service';
@@ -325,14 +325,7 @@ async function readLearnerStageDocument(
   if (!(LEARNER_HANDOFF_STATUSES as readonly string[]).includes(version.status)) {
     throw new TeachingPackageError('INVALID_TRANSITION', 'the version is not deliverable');
   }
-  const store = deps.loadStageDocument
-    ? null
-    : await getOwnerScopedDocumentStore(TEACHING_PACKAGE_STAGE_OWNER);
-  const document = (
-    deps.loadStageDocument
-      ? await deps.loadStageDocument(stageId)
-      : await store!.loadDocument(stageId)
-  ) as { scenes?: unknown[] } | null;
+  const document = await loadLearnerStageDocument(deps, stageId);
   if (!document || !Array.isArray(document.scenes)) {
     throw new TeachingPackageError('NOT_FOUND', 'no learner anchor for this stage');
   }
