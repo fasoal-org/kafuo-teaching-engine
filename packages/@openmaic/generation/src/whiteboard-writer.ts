@@ -85,6 +85,11 @@ export async function writeWhiteboardEpisode(
   const teachingOutline = { ...outline, contentRole: outline.teachingRole };
   const roleGuidance = [
     episodeGuidance(outline),
+    // Concurrent siblings only have a planned transition, not a previous
+    // transcript. Keep this hint separate from evidence about live ink.
+    options.ctx?.previousPage && !options.ctx.previousSpeeches.length
+      ? 'Previous planned topic (transition only): ' + options.ctx.previousPage.title
+      : '',
     options.predecessorBoard?.some((object) => object.needsMeasurement)
       ? 'A region erase may have removed objects marked needsMeasurement. Do not use those objects as visual targets.'
       : '',

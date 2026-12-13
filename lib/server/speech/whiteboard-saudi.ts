@@ -4,7 +4,7 @@ export const SAUDI_BOARD_GUIDANCE = [
   'Saudi whiteboard classroom speech — sustain natural spoken Saudi phrasing through the reasoning, the worked example and the conclusion. A colloquial opener alone is insufficient.',
   'Speak directly to the class in short connected thoughts. Ask what changes, point to the ink, then explain why in everyday syntax. Vary the wording. Do not pad sentences with stock connectors.',
   'Examples of style only: «لو نحرّك النقطة هنا، وش يتغيّر؟» «لاحظوا إن القيمة نفسها ما تغيّرت.» «نعوّض بالقيمة هنا، وش يطلع معنا؟» Avoid textbook transitions like «وبذلك نحصل على» and formal dual pronouns in conversational explanations.',
-  'Preserve the source facts, values, Saudi units and precise curriculum terminology. Read formulas naturally and exactly. Keep quotations verbatim and visible board text academic. Build say and cue anchors from the final spoken sentences.',
+  'Preserve the source facts, values, Saudi units and precise curriculum terminology. Read formulas naturally and exactly. Keep quotations verbatim and visible board text academic. Build cue anchors from the final spoken sentences.',
 ].join('\n');
 
 // Judge connected explanations, not the proportion of individual dialect words.

@@ -221,7 +221,10 @@ import {
   type LessonDigitStyle,
 } from '@/lib/server/teaching-package/learner-first-source';
 import { checkWhiteboardEpisode, flowWhiteboardEpisode } from '@/lib/server/teaching-package/whiteboard-episode/checker';
-import { buildEpisodeDependencyGraph } from '@/lib/server/teaching-package/whiteboard-episode/dependencies';
+import {
+  buildEpisodeDependencyGraph,
+  readyWhiteboardWave,
+} from '@/lib/server/teaching-package/whiteboard-episode/dependencies';
 import { findDeliveryCueLeaks } from '@/lib/server/speech/delivery-cue-leak';
 import {
   detectBookLogicNotation,
@@ -596,8 +599,14 @@ export function preservesWhiteboardPrefix(
 ): boolean {
   const sharedIds = new Set(prefix.map(({ id }) => id));
   const ownIds = new Set<string>();
+  const missingFromSnapshot = (id: string) => !sharedIds.has(id) && !ownIds.has(id);
   for (const { ops } of program.steps) {
     for (const op of ops) {
+      // A later sibling must not accidentally resolve a reference against ink
+      // that was absent from the snapshot used to write it.
+      if (op.op === 'refer' && op.ids.some(missingFromSnapshot)) return false;
+      if ((op.op === 'laser' || op.op === 'spotlight') && missingFromSnapshot(op.target)) return false;
+      if (op.op === 'connector' && (missingFromSnapshot(op.from) || missingFromSnapshot(op.to))) return false;
       if (op.op === 'erase') {
         if (!('ids' in op) || op.ids.some((id) => !ownIds.has(id))) return false;
       } else if (op.op === 'transform') {
@@ -700,6 +709,18 @@ export function currencyConflict(reference: string, candidate: string): boolean 
   return riyal.test(reference) && !pound.test(reference) && pound.test(candidate);
 }
 
+// Only contract rules and numeric locations enter a retry, never rejected output.
+function whiteboardRetryHint(path: string): string {
+  if (path.endsWith('/say')) return '. Omit say. Keep all speech in sentences in spoken order.';
+  if (path.includes('/cue/')) {
+    return '. Anchor to an exact whole word or phrase in the same step, using its sentence ID and a valid one-based occurrence.';
+  }
+  if (path.includes('/ops/')) {
+    return '. Check the operation name, required fields, field types and references against the native contract. Do not emit timing fields.';
+  }
+  return '';
+}
+
 /** The WR04 pipeline uses this entry point with its existing scene-actions route. */
 export async function generateClassroomWhiteboardEpisode(
   outline: SceneOutline,
@@ -785,7 +806,10 @@ export async function generateClassroomWhiteboardEpisode(
           error.code +
           ' at ' +
           (error.path || '/') +
-          (error.code === 'WHITEBOARD_NARRATION_ORDER' ? '. ' + error.message : ''),
+          (error.code === 'WHITEBOARD_NARRATION_ORDER' ? '. ' + error.message : '') +
+          (error.code === 'WHITEBOARD_WRITER_INVALID_PROGRAM'
+            ? whiteboardRetryHint(error.path)
+            : ''),
       };
     },
   );
@@ -3127,6 +3151,7 @@ export async function generateClassroom(
   if (correction?.finalizeOutlines) {
     outlines = correction.finalizeOutlines(outlines);
   }
+  let whiteboardGraph: ReturnType<typeof buildEpisodeDependencyGraph> | undefined;
   if (whiteboardOnly) {
     const invalid = blockingOutlineDiagnostics(analyzeOutlines(outlines, {
       teachingMode: 'whiteboard',
@@ -3138,7 +3163,7 @@ export async function generateClassroom(
         field: invalid.field,
       });
     }
-    buildEpisodeDependencyGraph(outlines);
+    whiteboardGraph = buildEpisodeDependencyGraph(outlines);
     for (const scene of resumeScenes?.scenes ?? []) {
       const planned = outlines.find((entry) => entry.id === scene.outlineId);
       if (
@@ -4071,6 +4096,7 @@ export async function generateClassroom(
     const produceWhiteboardCandidate = async (
       index: number,
       prefix: {
+        first: number;
         board: WhiteboardWriterBoardObject[];
         previousSpeeches: string[];
         taughtSoFar: TaughtPageNote[];
@@ -4083,7 +4109,10 @@ export async function generateClassroom(
         pageIndex: index + 1,
         totalPages: outlines.length,
         allTitles: outlines.map((planned) => planned.title),
-        previousSpeeches: prefix.previousSpeeches,
+        // For later siblings, the last committed speech belongs to an older
+        // page. Use the immediate predecessor's answer-safe plan for continuity.
+        previousSpeeches: index === prefix.first ? prefix.previousSpeeches : [],
+        ...(index !== prefix.first ? { previousPage: previousPageOf(outlines, index + 1) } : {}),
         taughtSoFar: prefix.taughtSoFar,
         liveIntents: liveIntentsFor(outlines, index + 1),
       };
@@ -4124,7 +4153,7 @@ export async function generateClassroom(
           ...(independent
             ? {
                 correctiveContext:
-                  'This episode is planned independently. Use drawing IDs unique to this episode. Read prior ink if useful and leave it intact. Erase and transform only objects created within this episode.',
+                  'All required predecessors are complete. Other episodes may be written concurrently. Prefix new drawing IDs with this episode ID. Read only the supplied prior ink and your own drawings. Leave prior ink intact. Erase and transform only objects created within this episode.',
               }
             : {}),
           approvedSourceAssets: allowedFigures.map((figure) => ({
@@ -4158,21 +4187,23 @@ export async function generateClassroom(
       Promise<Awaited<ReturnType<typeof produceWhiteboardCandidate>> | undefined>
     >();
     const queueWhiteboardCandidates = (first: number) => {
-      const indices = [first];
-      // A declared dependency or a kept/quiz scene needs the real preceding
-      // result. Consecutive fresh roots can share one immutable teaching prefix.
-      if (outlines[first]?.predecessorEpisodeIds?.length === 0) {
-        for (let index = first + 1; index < outlines.length; index += 1) {
-          const next = prepared[index]?.safeOutline;
-          if (
-            next?.type !== 'whiteboard-episode' ||
-            next.predecessorEpisodeIds?.length !== 0 ||
-            retainedByOutline.has(next.id)
-          ) break;
-          indices.push(index);
-        }
+      const committed = new Set(whiteboardPriorContents.map(({ program }) => program.episodeId));
+      const indices = readyWhiteboardWave(
+        whiteboardGraph!,
+        outlines,
+        first,
+        committed,
+        retainedByOutline,
+      );
+      if (!indices.length) {
+        throw new TeachingPackageError(
+          'SCENE_RUNTIME_UNAVAILABLE',
+          'A required whiteboard predecessor was not committed',
+          { outlineId: outlines[first]?.id },
+        );
       }
       const prefix = {
+        first,
         board: [...whiteboardWriterBoard.values()],
         previousSpeeches,
         taughtSoFar: [...taughtSoFar],

@@ -120,6 +120,64 @@ describe('native episode response', () => {
     });
   });
 
+  it('derives the speech copy without losing words or accepting contradictory speech', () => {
+    const input = response();
+    const step = input.program.steps[0]!;
+    step.sentences = [
+      { id: 'a', text: 'أولًا.' },
+      { id: 'b', text: 'ثانيًا.' },
+    ];
+    const parse = () =>
+      parseWhiteboardEpisodeResponse(JSON.stringify(input), options).content.program.steps[0]!;
+    expect(parse).toThrow(/say/);
+    step.say = 'أولًا.   ثانيًا.';
+    expect(parse().say).toBe('أولًا. ثانيًا.');
+    Reflect.deleteProperty(step, 'say');
+    expect(parse().say).toBe('أولًا. ثانيًا.');
+    step.sentences = [];
+    expect(parse().say).toBe('');
+  });
+
+  it('fills a uniquely forced later occurrence without changing text, order or explicit anchors', () => {
+    const last = { sentenceId: 'teacher', text: 'نرسم' };
+    const input = response([
+      { ...shape, cue: { sentenceId: 'teacher', text: 'الميل' } },
+      { op: 'laser', target: 'shape', cue: last },
+    ]);
+    const step = input.program.steps[0]!;
+    step.say = step.sentences[0]!.text = 'نرسم المستقيم ثم نحدد الميل ونرسم نقطة ثانية.';
+    const parse = () =>
+      parseWhiteboardEpisodeResponse(JSON.stringify(input), options).content.program.steps[0]!;
+    expect(parse()).toMatchObject({
+      say: step.say,
+      sentences: step.sentences,
+      ops: [{ op: 'rect' }, { op: 'laser', cue: { ...last, occurrence: 2 } }],
+    });
+    Object.assign(last, { occurrence: 1 });
+    expect(parse).toThrow(expect.objectContaining({ code: 'WHITEBOARD_NARRATION_ORDER' }));
+    Reflect.deleteProperty(last, 'occurrence');
+    step.say = step.sentences[0]!.text += ' ثم نرسم مرة أخرى.';
+    expect(parse).toThrow(expect.objectContaining({ code: 'WHITEBOARD_NARRATION_ORDER' }));
+  });
+
+  it('fills only an absent, single-sentence cue owner and still requires a real anchor', () => {
+    const cue: { text: string; sentenceId?: string } = { text: 'الطرفين' };
+    const input = response([{ ...shape, cue }]);
+    const parse = () =>
+      parseWhiteboardEpisodeResponse(JSON.stringify(input), options).content.program.steps[0]!;
+    expect(parse().ops[0]!.cue).toEqual({ text: 'الطرفين', sentenceId: 'teacher' });
+    cue.sentenceId = 'someone-else';
+    expect(parse).toThrow();
+    delete cue.sentenceId;
+    cue.text = 'مفقود';
+    expect(parse).toThrow();
+    cue.text = 'الطرفين';
+    const step = input.program.steps[0]!;
+    step.sentences.push({ id: 'more', text: 'مرة أخرى.' });
+    step.say += ' مرة أخرى.';
+    expect(parse).toThrow();
+  });
+
   it('rejects backwards Arabic cues even when every anchor resolves individually', () => {
     const input = response([
       { ...formula, cue: teachingCue },

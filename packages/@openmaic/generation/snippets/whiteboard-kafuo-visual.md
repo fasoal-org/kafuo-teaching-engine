@@ -1,6 +1,6 @@
 ## Native Kafuo contract
 
-Return a single JSON object with `"type": "whiteboard-episode"`, `"formatVersion": 1`, and `program`. The program holds `episodeId`, `title`, `lang` (the supplied BCP-47 language tag), and at least one ordered step. Give each step one teaching idea. Each step has a unique `id`, a `title`, `say`, ordered `sentences` with stable unique `id` and spoken `text`, and ordered `ops` (which may be empty). `say` is exactly the sentence texts joined by one space. A silent step uses empty `sentences` and an empty `say`. Return JSON only, without a fence or explanation. Use only fields in this contract and the enabled reporting side channel.
+Return a single JSON object with `"type": "whiteboard-episode"`, `"formatVersion": 1`, and `program`. The program holds `episodeId`, `title`, `lang` (the supplied BCP-47 language tag), and at least one ordered step. Give each step one teaching idea. Each step has a unique `id`, a `title`, ordered `sentences` with stable unique `id` and spoken `text`, and ordered `ops` (which may be empty). Write all narration once in `sentences`. Omit the redundant `say` field. The engine derives it from the ordered sentence texts. A silent step uses empty `sentences`. Return JSON only, without a fence or explanation. Use only fields in this contract and the enabled reporting side channel.
 
 ```json
 {
@@ -14,7 +14,6 @@ Return a single JSON object with `"type": "whiteboard-episode"`, `"formatVersion
       {
         "id": "introduce-equation",
         "title": "طرفا المعادلة",
-        "say": "نربط بين طرفي المعادلة.",
         "sentences": [{ "id": "introduce-equation-1", "text": "نربط بين طرفي المعادلة." }],
         "ops": [
           {
@@ -59,4 +58,4 @@ Plan the spoken sentences first. Walk through them in spoken order and emit each
 
 For example, in `نرسم المستقيم ثم نحدد الميل ونرسم نقطة ثانية.`, anchor the first drawing to `نرسم`, the next operation to `الميل`, and the last drawing to `نرسم` with `occurrence: 2`. Omitting that occurrence would send the last drawing back to the first word. Arabic reading direction does not reverse spoken order.
 
-Before returning, trace every cue in array order. If a cue goes backwards, select the intended later occurrence or rewrite the spoken sentences and their matching `say` to follow the teaching sequence. Preserve object dependencies and the time of every answer reveal.
+Before returning, trace every cue in array order. If a cue goes backwards, select the intended later occurrence or rewrite the spoken sentences to follow the teaching sequence. Preserve object dependencies and the time of every answer reveal.

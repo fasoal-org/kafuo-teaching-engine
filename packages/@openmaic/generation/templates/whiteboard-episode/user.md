@@ -46,4 +46,4 @@ Reuse the objects that remain on this board. Use free space or extend the board 
 
 {{/if}}Language directive: {{languageDirective}}
 
-Return one native whiteboard-episode JSON object for this episode. Use the episode ID and language tag above, and keep each step's `say` equal to its ordered sentence texts joined by single spaces.
+Return one native whiteboard-episode JSON object for this episode. Use the episode ID and language tag above, and supply all spoken text once in ordered `sentences`. The engine fills `say`.

@@ -136,3 +136,26 @@ export function downstreamEpisodeIds(
   }
   return downstream;
 }
+
+/**
+ * A wave reads one committed board snapshot. Only take a contiguous prefix:
+ * a quiz, retained scene or pending prerequisite changes the teaching context.
+ * The semaphore controls concurrency independently of wave membership.
+ */
+export function readyWhiteboardWave(
+  graph: WhiteboardEpisodeDependencyGraph,
+  outlines: readonly Pick<SceneOutline, 'id' | 'type'>[],
+  first: number,
+  committed: ReadonlySet<string>,
+  retained: ReadonlyMap<string, unknown>,
+): number[] {
+  const indices: number[] = [];
+  for (let i = first; i < outlines.length; i++) {
+    const outline = outlines[i]!;
+    if (outline.type !== 'whiteboard-episode' || retained.has(outline.id)) break;
+    const required = graph.predecessorsByEpisodeId.get(outline.id);
+    if (!required || !required.every((id) => committed.has(id))) break;
+    indices.push(i);
+  }
+  return indices;
+}

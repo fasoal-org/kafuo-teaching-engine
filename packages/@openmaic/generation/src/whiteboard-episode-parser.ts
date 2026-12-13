@@ -1,7 +1,9 @@
 import {
   isWhiteboardEpisodeContent,
   whiteboardCueOrderViolations,
+  whiteboardCueSpans,
   whiteboardEpisodeIssues,
+  type WhiteboardProgramStep,
   type WhiteboardEpisodeContent,
   type WhiteboardOp,
   type WhiteboardOpKind,
@@ -96,7 +98,61 @@ function supplyId(row: Fields, pool: Set<string>, base: string): void {
   row.id = id;
 }
 
-function hydrateIds(program: Fields, options: WhiteboardEpisodeParseOptions): void {
+// The wire payload has one source of speech. Keep supporting older responses,
+// but never overwrite contradictory narration or discard malformed sentences.
+function hydrateSay(step: Fields): void {
+  if (!Array.isArray(step.sentences)) return;
+  const texts: string[] = [];
+  for (const sentence of step.sentences) {
+    if (!record(sentence) || typeof sentence.text !== 'string') return;
+    texts.push(sentence.text);
+  }
+  const say = texts.join(' ');
+  const spaces = (text: string) => text.trim().replace(/\s+/gu, ' ');
+  if (
+    step.say === undefined ||
+    (typeof step.say === 'string' && spaces(step.say) === spaces(say))
+  ) {
+    step.say = say;
+  }
+}
+
+// The strict shape check already resolved every anchor. An omitted occurrence
+// can default to a word that has passed. Only one later match in that same
+// sentence can disambiguate it. Never move an op or change explicit timing.
+function resolveImplicitCueOrder(step: WhiteboardProgramStep): void {
+  let previous: { sentenceId: string; start: number; end: number } | undefined;
+  const sentences = new Map(step.sentences.map(({ id, text }) => [id, text]));
+  for (const { cue } of step.ops) {
+    if (!cue) continue;
+    const spans = whiteboardCueSpans(sentences.get(cue.sentenceId)!, cue.text);
+    let current = spans[(cue.occurrence ?? 1) - 1]!;
+    const prior = previous;
+    if (
+      prior &&
+      prior.sentenceId === cue.sentenceId &&
+      cue.occurrence === undefined &&
+      (current.start < prior.start || current.end < prior.end)
+    ) {
+      const next = spans.findIndex((span) => span.start >= prior.start && span.end >= prior.end);
+      if (next < 0 || next !== spans.length - 1 || spans[next]!.start < prior.end) return;
+      cue.occurrence = next + 1;
+      current = spans[next]!;
+    }
+    previous = { sentenceId: cue.sentenceId, ...current };
+  }
+}
+
+// A single sentence is the only legal owner of its step's cues. Leave
+// explicit IDs untouched, and let C1 validate the text and occurrence.
+function hydrateSingleSentenceCue(step: Fields, op: Fields): void {
+  if (!record(op.cue) || op.cue.sentenceId !== undefined) return;
+  if (!Array.isArray(step.sentences) || step.sentences.length !== 1) return;
+  const sentence = step.sentences[0];
+  if (record(sentence) && typeof sentence.id === 'string') op.cue.sentenceId = sentence.id;
+}
+
+function hydrateProgram(program: Fields, options: WhiteboardEpisodeParseOptions): void {
   if (program.episodeId === undefined) program.episodeId = options.episodeId;
   if (!Array.isArray(program.steps)) return;
   const steps = new Set<string>();
@@ -113,6 +169,7 @@ function hydrateIds(program: Fields, options: WhiteboardEpisodeParseOptions): vo
     if (!record(step)) continue;
     const base = options.episodeId + '-step-' + (index + 1);
     supplyId(step, steps, base);
+    hydrateSay(step);
     if (Array.isArray(step.sentences)) {
       for (const [i, sentence] of step.sentences.entries()) {
         if (record(sentence)) supplyId(sentence, sentences, base + '-sentence-' + (i + 1));
@@ -121,6 +178,7 @@ function hydrateIds(program: Fields, options: WhiteboardEpisodeParseOptions): vo
     if (Array.isArray(step.ops)) {
       for (const [i, op] of step.ops.entries()) {
         if (record(op) && typeof op.op === 'string' && Object.hasOwn(OP_FIELDS, op.op)) {
+          hydrateSingleSentenceCue(step, op);
           const fields: readonly string[] = OP_FIELDS[op.op as WhiteboardOpKind];
           if (fields.includes('id')) supplyId(op, objects, base + '-object-' + (i + 1));
         }
@@ -311,7 +369,7 @@ export function parseWhiteboardEpisodeResponse(
   if (!record(envelope)) return invalid('', 'Expected a whiteboard episode object');
   checkKeys(envelope, ['type', 'formatVersion', 'program', 'scientificIssueReports'], '');
   const { scientificIssueReports, ...content } = envelope;
-  if (record(content.program)) hydrateIds(content.program, options);
+  if (record(content.program)) hydrateProgram(content.program, options);
   if (!isWhiteboardEpisodeContent(content)) {
     const issue = whiteboardEpisodeIssues(content)[0]!;
     return invalid(issue.path, issue.message);
@@ -337,7 +395,12 @@ export function parseWhiteboardEpisodeResponse(
     }
     checkText(step.say, path + '/say', options.hasDeliveryLeak);
     step.ops.forEach((op, oi) => normalizeBoardOp(op, path + '/ops/' + oi, options));
-    for (const [current, previous] of whiteboardCueOrderViolations(step)) {
+    let violations = whiteboardCueOrderViolations(step);
+    if (violations.size) {
+      resolveImplicitCueOrder(step);
+      violations = whiteboardCueOrderViolations(step);
+    }
+    for (const [current, previous] of violations) {
       // Only numeric positions go into the corrective prompt, never raw model text.
       throw new WhiteboardWriterError(
         'WHITEBOARD_NARRATION_ORDER',

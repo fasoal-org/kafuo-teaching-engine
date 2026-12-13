@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { whiteboardEpisodeIssues } from '@openmaic/dsl';
 import {
   buildPrompt,
+  parseWhiteboardEpisodeResponse,
   interpolateVariables,
   loadSnippet,
   processConditionalBlocks,
@@ -71,7 +72,14 @@ describe('native whiteboard Writer prompt', () => {
     expect(prompt!.user).not.toMatch(/\{\{/);
     const example = loadSnippet('whiteboard-kafuo-visual').match(/```json\n([\s\S]+?)\n```/);
     expect(example).not.toBeNull();
-    expect(whiteboardEpisodeIssues(JSON.parse(example![1]!))).toEqual([]);
+    const wire = JSON.parse(example![1]!);
+    expect(wire.program.steps[0]).not.toHaveProperty('say');
+    const { content } = parseWhiteboardEpisodeResponse(example![1]!, {
+      episodeId: 'given-episode-id',
+      language: 'ar-SA',
+    });
+    expect(whiteboardEpisodeIssues(content)).toEqual([]);
+    expect(content.program.steps[0]!.say).toBe('نربط بين طرفي المعادلة.');
     await expect(prompt!.system).toMatchFileSnapshot(
       './whiteboard-episode-prompt-golden/ar-episode.system.txt',
     );

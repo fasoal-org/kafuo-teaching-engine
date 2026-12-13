@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildEpisodeDependencyGraph,
+  readyWhiteboardWave,
   downstreamEpisodeIds,
   WHITEBOARD_EPISODE_DEPENDENCY_INVALID,
   WhiteboardEpisodeDependencyError,
@@ -118,4 +119,30 @@ describe('whiteboard episode dependencies', () => {
       expect.objectContaining({ issue: 'unknown_changed_episode', episodeId: 'replaced-episode' }),
     );
   });
+});
+
+it('schedules ready siblings and roots only until a missing prerequisite, quiz or retained episode', () => {
+  const outlines = [
+    episode('base'),
+    episode('a', 'base'),
+    episode('b', 'base'),
+    episode('c'),
+    episode('d', 'a', 'b'),
+    { id: 'check', type: 'quiz' as const },
+    episode('after'),
+  ];
+  const graph = buildEpisodeDependencyGraph(outlines);
+  const wave = (start: number, done: string[], kept: string[] = []) =>
+    readyWhiteboardWave(
+      graph,
+      outlines,
+      start,
+      new Set(done),
+      new Map(kept.map((id) => [id, true])),
+    );
+  expect(wave(0, [])).toEqual([0]);
+  expect(wave(1, ['base'])).toEqual([1, 2, 3]);
+  expect(wave(1, ['base'], ['b'])).toEqual([1]);
+  expect(wave(4, ['base', 'a'])).toEqual([]);
+  expect(wave(4, ['base', 'a', 'b', 'c'])).toEqual([4]);
 });

@@ -629,9 +629,13 @@ describe('governed Whiteboard-Only episode pipeline', () => {
     ]);
   });
 
-  it('overlaps independent Writer calls with identical prompts and commits in plan order', async () => {
+  it.each([false, true])('keeps ready writers ordered (shared predecessor = %s)', async (shared) => {
     const regularReply = callLLM.getMockImplementation()!;
     const outlines = independentPlan();
+    if (shared) {
+      outlines[2]!.predecessorEpisodeIds = ['axis'];
+      outlines[3]!.predecessorEpisodeIds = ['axis'];
+    }
     const observations = [];
     for (const concurrency of ['1', '4']) {
       vi.stubEnv('TE_SCENE_CONTENT_CONCURRENCY', concurrency);
@@ -680,7 +684,13 @@ describe('governed Whiteboard-Only episode pipeline', () => {
       expect(right?.content).toMatchObject({
         program: { steps: [{ ops: [{ id: 'grid-right-line', y1: 230, y2: 230 }] }] },
       });
+      if (shared) {
+        expect(prompts.get('grid-left')).toContain('axis-line');
+        expect(prompts.get('grid-right')).toContain('axis-line');
+      }
       expect(prompts.get('grid-right')).not.toContain('grid-left-line');
+      expect(prompts.get('grid-right')).toContain('Previous planned topic (transition only): grid-left');
+      expect(prompts.get('grid-right')).not.toContain('Previous page speech (for transition reference)');
       const rows = (await ledger()).filter((row) => row.generation_run === generationRun);
       for (const scene of scenes.filter(({ outlineId }) =>
         independentEpisodeIds.includes(outlineId ?? ''),
@@ -702,6 +712,11 @@ describe('governed Whiteboard-Only episode pipeline', () => {
     [
       'erases shared ink',
       { op: 'erase', all: true },
+      'An independent whiteboard episode tried to modify shared board objects',
+    ],
+    [
+      'reads an invisible sibling drawing',
+      { op: 'refer', ids: ['grid-left-line'] },
       'An independent whiteboard episode tried to modify shared board objects',
     ],
     [

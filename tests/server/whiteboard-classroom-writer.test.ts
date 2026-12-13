@@ -70,6 +70,21 @@ describe('classroom whiteboard Writer', () => {
     });
   });
 
+  it('avoids a provider retry for derived narration and a forced repeated anchor', async () => {
+    const text = 'نرسم المستقيم ثم نحدد الميل ونرسم نقطة ثانية.';
+    const payload = JSON.parse(reply(text, 'الميل'));
+    const step = payload.program.steps[0];
+    delete step.say;
+    step.ops[0].id = 'label';
+    step.ops[0].cue = { sentenceId: 'voice', text: 'الميل' };
+    step.ops.push({ op: 'laser', target: 'label', cue: { sentenceId: 'voice', text: 'نرسم' } });
+    const call = vi.fn().mockResolvedValue(JSON.stringify(payload));
+    const output = await generateClassroomWhiteboardEpisode(outline, call, opts);
+    expect(call).toHaveBeenCalledOnce();
+    expect(output.content.program.steps[0]?.say).toBe(text);
+    expect(output.content.program.steps[0]?.ops[1]?.cue?.occurrence).toBe(2);
+  });
+
   it('rerolls malformed and leaking replies in the shared allowance, retaining only the accepted report', async () => {
     const call = vi
       .fn()
