@@ -344,9 +344,10 @@ function EpisodePlayer({
   const viewport = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const el = viewport.current;
-    if (el) el.scrollLeft = zoom
-      ? boardZoomOffset(episode.program.lang, el.scrollWidth, el.clientWidth)
-      : 0;
+    if (el)
+      el.scrollLeft = zoom
+        ? boardZoomOffset(episode.program.lang, el.scrollWidth, el.clientWidth)
+        : 0;
   }, [zoom, episode.episodeId, episode.program.lang]);
   const [auto, setAuto] = useState(true);
   const [selectedRate, setSelectedRate] = useState<WhiteboardEpisodePlaybackRate>();

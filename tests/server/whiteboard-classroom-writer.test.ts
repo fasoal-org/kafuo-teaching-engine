@@ -159,9 +159,13 @@ describe('classroom whiteboard Writer', () => {
   it('repairs a missing anchor on the final rewrite once and rechecks the complete episode', async () => {
     const draft = JSON.parse(reply('نرسم المثلث.'));
     draft.program.steps[0].ops[0].cue = { sentenceId: 'voice', text: 'الدائرة' };
-    const model = (text: string) => vi.fn().mockResolvedValueOnce('{}').mockResolvedValueOnce('{}')
-      .mockResolvedValueOnce(JSON.stringify(draft))
-      .mockResolvedValue(JSON.stringify({ cue: { sentenceId: 'voice', text } }));
+    const model = (text: string) =>
+      vi
+        .fn()
+        .mockResolvedValueOnce('{}')
+        .mockResolvedValueOnce('{}')
+        .mockResolvedValueOnce(JSON.stringify(draft))
+        .mockResolvedValue(JSON.stringify({ cue: { sentenceId: 'voice', text } }));
     const call = model('المثلث');
     const result = await generateClassroomWhiteboardEpisode(outline, call, opts);
     expect(call).toHaveBeenCalledTimes(4);
@@ -307,7 +311,10 @@ describe('Saudi whiteboard explanations', () => {
     expect(accepted.content.program.steps[0]?.say).toBe(good);
   });
   it('retains register evidence after an intervening malformed program', async () => {
-    const call = vi.fn().mockResolvedValueOnce(multi()).mockResolvedValueOnce('{}')
+    const call = vi
+      .fn()
+      .mockResolvedValueOnce(multi())
+      .mockResolvedValueOnce('{}')
       .mockResolvedValueOnce(reply('شوفوا هذي النقطة، وش اللي تغيّر؟'));
     await generateClassroomWhiteboardEpisode(outline, call, {
       ...opts,
@@ -342,20 +349,27 @@ describe('Saudi whiteboard explanations', () => {
 
 it('prioritizes checks without changing source data and scopes writer pixels by selection and unit', () => {
   const images = ['a', 'b', 'c'].map((id, i) => ({
-    id, src: 'pixels-' + id, pageNumber: 1, visionPriority: i,
+    id,
+    src: 'pixels-' + id,
+    pageNumber: 1,
+    visionPriority: i,
     sourceRole: i === 0 ? 'UNDERSTANDING_CHECK' : 'OTHER',
     sourceContentUnitIds: [i === 2 ? 'other' : 'check'],
   }));
   expect(prioritizeMathChecks(images)[0]?.visionPriority).toBeGreaterThan(2);
   expect(images[0]?.visionPriority).toBe(0);
-  const figures = ['a', 'c', 'guide'].map(id => ({ id, servingPath: '/' + id }));
-  expect(whiteboardFigureInputs(images, figures, ['check'])).toEqual([{ id: '/a', src: 'pixels-a' }]);
+  const figures = ['a', 'c', 'guide'].map((id) => ({ id, servingPath: '/' + id }));
+  expect(whiteboardFigureInputs(images, figures, ['check'])).toEqual([
+    { id: '/a', src: 'pixels-a' },
+  ]);
   expect(whiteboardFigureInputs(images, figures, [])).toEqual([]);
 });
 
 it('repairs a long spoken explanation while preserving the original board, cue and values', async () => {
   const lines = Array(5).fill('المستقيم الأفقي يقطع المحور الرأسي عند نقطة واحدة فقط.');
-  expect(Array.from(formalPassages([...lines, ...lines])).map(p => p.indices.at(-1))).toEqual([4,5,6,7,8,9]);
+  expect(Array.from(formalPassages([...lines, ...lines])).map((p) => p.indices.at(-1))).toEqual([
+    4, 5, 6, 7, 8, 9,
+  ]);
   lines.push('القيمة ثلاثة.');
   const data = JSON.parse(reply(lines.join(' '), 'المستقيم'));
   const step = data.program.steps[0];
@@ -363,8 +377,10 @@ it('repairs a long spoken explanation while preserving the original board, cue a
   step.ops[0].cue = { sentenceId: 's0', text: 'المستقيم' };
   const raw = JSON.stringify(data);
   const fix = saudiSpeechPatch(raw, [])!;
-  for (const changed of [raw.replace('المستقيم','الخط'), raw.replace('ثلاثة','خمسة')]) {
-    const sentences = JSON.parse(changed).program.steps[0].say.split('. ').map((s: string) => s + '.');
+  for (const changed of [raw.replace('المستقيم', 'الخط'), raw.replace('ثلاثة', 'خمسة')]) {
+    const sentences = JSON.parse(changed)
+      .program.steps[0].say.split('. ')
+      .map((s: string) => s + '.');
     expect(() => fix.apply(JSON.stringify({ sentences }))).toThrow();
   }
   for (const [original, changed] of [
@@ -384,9 +400,13 @@ it('repairs a long spoken explanation while preserving the original board, cue a
   }
   const sentences = [...lines];
   sentences[2] = 'شوفوا المستقيم الأفقي، وين يقطع المحور الرأسي؟ عند نقطة واحدة بس.';
-  const call = vi.fn().mockResolvedValueOnce(raw).mockResolvedValueOnce(JSON.stringify({ sentences }));
+  const call = vi
+    .fn()
+    .mockResolvedValueOnce(raw)
+    .mockResolvedValueOnce(JSON.stringify({ sentences }));
   const result = await generateClassroomWhiteboardEpisode(outline, call, {
-    ...opts, registerPolicy: resolveSpeechRegisterPolicy({ language: 'ar', subjectCode: 'MATH' }),
+    ...opts,
+    registerPolicy: resolveSpeechRegisterPolicy({ language: 'ar', subjectCode: 'MATH' }),
   });
   expect(call).toHaveBeenCalledTimes(2);
   expect(result.content.program.steps[0]?.say).toBe(sentences.join(' '));
@@ -395,7 +415,9 @@ it('repairs a long spoken explanation while preserving the original board, cue a
 
 it('requests missing history details inside the existing retry budget', async () => {
   const note = 'ولد كارل فريدريش جاوس عام 1777 وتوفي عام 1855.';
-  const call = vi.fn().mockResolvedValueOnce(reply('نتعرف على جاوس.', 'جاوس'))
+  const call = vi
+    .fn()
+    .mockResolvedValueOnce(reply('نتعرف على جاوس.', 'جاوس'))
     .mockResolvedValueOnce(reply('نتعرف على جاوس.', note));
   await generateClassroomWhiteboardEpisode(outline, call, { ...opts, sourceNotes: [note] });
   expect(call).toHaveBeenCalledTimes(2);

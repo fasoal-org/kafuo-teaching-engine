@@ -86,7 +86,9 @@ export const ACTIVITY_KEY_UNAUTHORITATIVE_ISSUE_CODE = 'ACTIVITY_KEY_UNAUTHORITA
 
 /** The marks this module derives on every pass (a stored copy is an input, never the answer). */
 function isDerivedIssueCode(code: string) {
-  return code === ACTIVITY_AUTHORITY_MISSING_CODE || code === ACTIVITY_KEY_UNAUTHORITATIVE_ISSUE_CODE;
+  return (
+    code === ACTIVITY_AUTHORITY_MISSING_CODE || code === ACTIVITY_KEY_UNAUTHORITATIVE_ISSUE_CODE
+  );
 }
 
 /**

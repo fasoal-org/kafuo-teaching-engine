@@ -513,7 +513,8 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
   });
 
   it('protects active scene progress beyond 30 minutes from scoped and periodic reclaim', async () => {
-    const { reclaimStaleAttempts, readAttemptById } = await import('@/lib/persistence/teaching-package');
+    const { reclaimStaleAttempts, readAttemptById } =
+      await import('@/lib/persistence/teaching-package');
     const generate = mocks.generateClassroom.getMockImplementation()!;
     const context = kafuoContext();
     const reclaimed: string[] = [];

@@ -193,9 +193,12 @@ export function WhiteboardRuntimeHost(props: WhiteboardRuntimeHostProps) {
     }
     invalidDelivery.current = null;
     if (failedDelivery.current && failedDelivery.current !== delivery.key) {
-      failedDelivery.current = null;
-      setPhase('loading');
-      setFrameRevision((revision) => revision + 1);
+      queueMicrotask(() => {
+        if (!failedDelivery.current || desired.current?.key !== delivery.key) return;
+        failedDelivery.current = null;
+        setPhase('loading');
+        setFrameRevision((revision) => revision + 1);
+      });
     } else {
       deliver.current?.(delivery);
     }
@@ -203,7 +206,9 @@ export function WhiteboardRuntimeHost(props: WhiteboardRuntimeHostProps) {
 
   useEffect(() => {
     let pending = true;
-    setPhase('loading');
+    queueMicrotask(() => {
+      if (pending) setPhase('loading');
+    });
     const finishVerification = () => {
       if (!pending) return false;
       pending = false;
@@ -331,7 +336,9 @@ export function WhiteboardRuntimeHost(props: WhiteboardRuntimeHostProps) {
     };
     deliver.current = update;
     conceal();
-    setPhase('loading');
+    queueMicrotask(() => {
+      if (state === 'booting') setPhase('loading');
+    });
     timeout = setTimeout(() => fail('bootstrap_timeout'), DOCUMENT_TIMEOUT_MS);
     const handle = (message: WhiteboardRuntimeMessage) => {
       if (message.kind === 'ready' && state === 'booting') {

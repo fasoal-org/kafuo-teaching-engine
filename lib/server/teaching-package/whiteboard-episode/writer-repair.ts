@@ -212,9 +212,12 @@ export function saudiSpeechPatch(raw: string, evidence: readonly string[]) {
     for (const sentence of step.sentences) {
       if (!record(sentence) || typeof sentence.text !== 'string') return;
       const anchors = step.ops.flatMap((op: unknown) =>
-        record(op) && record(op.cue) && typeof op.cue.text === 'string' &&
+        record(op) &&
+        record(op.cue) &&
+        typeof op.cue.text === 'string' &&
         (op.cue.sentenceId === sentence.id || single)
-          ? [op.cue.text] : [],
+          ? [op.cue.text]
+          : [],
       );
       rows.push({ text: sentence.text, anchors });
       sentences.push(sentence);
@@ -222,8 +225,8 @@ export function saudiSpeechPatch(raw: string, evidence: readonly string[]) {
     delete step.say;
   }
   if (rows.length < 5) return;
-  const passages = Array.from(formalPassages(rows.map(row => row.text)));
-  const editable = new Set(passages.flatMap(p => p.indices));
+  const passages = Array.from(formalPassages(rows.map((row) => row.text)));
+  const editable = new Set(passages.flatMap((p) => p.indices));
   if (!editable.size) return;
   return {
     system: patchSystem,
@@ -232,27 +235,51 @@ export function saudiSpeechPatch(raw: string, evidence: readonly string[]) {
       'خلّ الشرح حوار سعودي طبيعي مع الطلاب من أول خطوة لآخر خطوة، خصوصًا لما تعدّد الحالات. مثال للأسلوب فقط «وش يقابل هالضلع؟ شوفوا العلامة اللي عليه.» تجنّب حشو الكلام. حافظ على معنى كل جملة، وكل الأعداد وأسماء الحروف وترتيبها، والاقتباسات، ولا تضيف أي معلومة.',
       'Keep all anchors verbatim in their original sentence and order. Preserve every mathematical operator, sign, decimal separator and spoken variable in order. Keep pure readings unchanged. Keep each question before its solution.',
       'Every highlighted group needs direct interaction within the reasoning. For each group, turn two suitable explanations into everyday Saudi classroom speech, e.g. «وش نلاحظ هنا؟» or «الحين نقدر نحدّد ... عشان ...». Vary the phrasing. In a list ask students to follow the matching order. Do not pad or interrupt formulas. Copy unmarked rows unchanged.',
-      JSON.stringify({ evidence, rows: rows.map((r,i) => ({...r, index:i, edit:editable.has(i)})),
-        groups: passages.map(p => p.indices) }),
+      JSON.stringify({
+        evidence,
+        rows: rows.map((r, i) => ({ ...r, index: i, edit: editable.has(i) })),
+        groups: passages.map((p) => p.indices),
+      }),
     ].join('\n'),
     apply(text: string) {
-      const invalid = () => new WhiteboardWriterError('WHITEBOARD_WRITER_INVALID_PROGRAM',
-        '/program/steps', 'Invalid field correction');
+      const invalid = () =>
+        new WhiteboardWriterError(
+          'WHITEBOARD_WRITER_INVALID_PROGRAM',
+          '/program/steps',
+          'Invalid field correction',
+        );
       let answer: unknown;
-      try { answer = decode(text); } catch { throw invalid(); }
-      if (!record(answer) || Object.keys(answer).length !== 1 || !Array.isArray(answer.sentences) ||
-          answer.sentences.length !== rows.length) throw invalid();
+      try {
+        answer = decode(text);
+      } catch {
+        throw invalid();
+      }
+      if (
+        !record(answer) ||
+        Object.keys(answer).length !== 1 ||
+        !Array.isArray(answer.sentences) ||
+        answer.sentences.length !== rows.length
+      )
+        throw invalid();
       // A dialect edit must not turn −3 into +3, 1.5 into 15, or x into y.
       const fixed = (value: string) =>
         JSON.stringify(
-          value.normalize('NFC').replace(/[ً-ْٰـ]/gu, '').match(
-            /«[^»]*»|“[^”]*”|"[^"]*"|\p{N}+(?:[.٫,٬]\p{N}+)*|[a-zA-Z]+|[+−=×÷<>≤≥≠±%٪√∠°^*/-]|(?<!\p{L})(?:[وف])?(?:سالب|موجب|ناقص|زائد|ضرب|قسمة|تربيع|فاصلة|إكس|اكس|واي|سين|صاد|صفر|واحد|واحدة|اثنين|اثنان|ثلاثة|أربعة|خمسة|ستة|سبعة|ثمانية|تسعة|عشر|عشرة|عشرين|ثلاثين|أربعين|خمسين|ستين|سبعين|ثمانين|تسعين|مئة|مائة|ألف)(?!\p{L})/gu,
-          ),
+          value
+            .normalize('NFC')
+            .replace(/[ً-ْٰـ]/gu, '')
+            .match(
+              /«[^»]*»|“[^”]*”|"[^"]*"|\p{N}+(?:[.٫,٬]\p{N}+)*|[a-zA-Z]+|[+−=×÷<>≤≥≠±%٪√∠°^*/-]|(?<!\p{L})(?:[وف])?(?:سالب|موجب|ناقص|زائد|ضرب|قسمة|تربيع|فاصلة|إكس|اكس|واي|سين|صاد|صفر|واحد|واحدة|اثنين|اثنان|ثلاثة|أربعة|خمسة|ستة|سبعة|ثمانية|تسعة|عشر|عشرة|عشرين|ثلاثين|أربعين|خمسين|ستين|سبعين|ثمانين|تسعين|مئة|مائة|ألف)(?!\p{L})/gu,
+            ),
         );
       for (const [i, row] of rows.entries()) {
         const next: unknown = answer.sentences[i];
-        if (typeof next !== 'string' || !next.trim() || fixed(next) !== fixed(row.text) ||
-            row.anchors.some((word) => !next.includes(word))) throw invalid();
+        if (
+          typeof next !== 'string' ||
+          !next.trim() ||
+          fixed(next) !== fixed(row.text) ||
+          row.anchors.some((word) => !next.includes(word))
+        )
+          throw invalid();
         if (editable.has(i)) sentences[i]!.text = next;
       }
       return JSON.stringify(root);

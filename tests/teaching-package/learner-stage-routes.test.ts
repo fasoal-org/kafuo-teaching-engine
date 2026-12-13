@@ -313,7 +313,10 @@ describe('signed native advance route', () => {
     },
   };
 
-  async function advance(payload: unknown = body, capability: string | null = 'whiteboard_sentence_hold_v1') {
+  async function advance(
+    payload: unknown = body,
+    capability: string | null = 'whiteboard_sentence_hold_v1',
+  ) {
     const { POST } = await import('@/app/api/teaching-packages/learner-native-advance/route');
     return POST(request('learner-native-advance', payload, capability));
   }
@@ -340,9 +343,11 @@ describe('signed native advance route', () => {
       learnerRef,
     });
     await advance({ ...body, activeHoldActionId: 'hold-2' });
-    expect(mocks.advanceLearnerNativeEpisode).toHaveBeenLastCalledWith(expect.objectContaining({
-      activeHoldActionId: 'hold-2',
-    }));
+    expect(mocks.advanceLearnerNativeEpisode).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        activeHoldActionId: 'hold-2',
+      }),
+    );
   });
 
   it('refuses legacy clients, grant substitution and unscoped requests before forwarding', async () => {
@@ -388,7 +393,8 @@ describe('signed native advance route', () => {
 
   it('G2-13 accepts the same signed session reference for advance and the new live checkpoint', async () => {
     const ref = 'legacy-native-session-reference-fixture';
-    const { readLearnerNativeSentenceCheckpoint } = await import('@/lib/server/tutor/learner-access');
+    const { readLearnerNativeSentenceCheckpoint } =
+      await import('@/lib/server/tutor/learner-access');
     const grant = {
       ...GRANT,
       learnerRef: ref,
@@ -423,8 +429,14 @@ describe('signed native advance route', () => {
   });
 
   it('preserves compare-and-swap refusals and treats a Backend outage as retryable', async () => {
-    for (const code of ['teaching_session_stale_version', 'teaching_session_idempotency_conflict', 'teaching_transition_not_allowed']) {
-      mocks.advanceLearnerNativeEpisode.mockRejectedValueOnce(new KafuoIntegrationError('private', 409, code));
+    for (const code of [
+      'teaching_session_stale_version',
+      'teaching_session_idempotency_conflict',
+      'teaching_transition_not_allowed',
+    ]) {
+      mocks.advanceLearnerNativeEpisode.mockRejectedValueOnce(
+        new KafuoIntegrationError('private', 409, code),
+      );
       const response = await advance();
       expect(response.status).toBe(409);
       expect(await response.json()).toEqual({ error: { code, retryable: false } });
@@ -432,7 +444,9 @@ describe('signed native advance route', () => {
     mocks.advanceLearnerNativeEpisode.mockRejectedValueOnce(new KafuoUnreachableError('down'));
     const unavailable = await advance();
     expect(unavailable.status).toBe(503);
-    expect(await unavailable.json()).toEqual({ error: { code: 'learner_stage_unavailable', retryable: true } });
+    expect(await unavailable.json()).toEqual({
+      error: { code: 'learner_stage_unavailable', retryable: true },
+    });
   });
 });
 

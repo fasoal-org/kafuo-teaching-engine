@@ -1,4 +1,8 @@
-import { generateSceneOutlinesFromRequirements, stampableSkillRefs, type PdfImage } from '@openmaic/generation';
+import {
+  generateSceneOutlinesFromRequirements,
+  stampableSkillRefs,
+  type PdfImage,
+} from '@openmaic/generation';
 
 import {
   renderPlannerUnits,
@@ -32,14 +36,14 @@ export async function planInsertedBookEpisode(
     ...(primary
       ? ['The server assigns teachingSkills for this position. Omit all skill fields.']
       : input.allowedSkills
-      ? [
-          'Teaching Skills available at this position:',
-          ...input.allowedSkills.map(
-            (skill) => `- ${skill.skillId}@${skill.version} (${skill.standing})`,
-          ),
-          'Return teachingSkills with classification "instructional", primary {skillId, version} and supporting [{skillId, version}]. Honor the required Skills.',
-        ]
-      : []),
+        ? [
+            'Teaching Skills available at this position:',
+            ...input.allowedSkills.map(
+              (skill) => `- ${skill.skillId}@${skill.version} (${skill.standing})`,
+            ),
+            'Return teachingSkills with classification "instructional", primary {skillId, version} and supporting [{skillId, version}]. Honor the required Skills.',
+          ]
+        : []),
     input.instruction,
   ]
     .filter(Boolean)

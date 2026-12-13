@@ -415,12 +415,12 @@ export async function writeEditedWhiteboardEpisode(input: NativeSceneWriterInput
     throw unavailable('The inserted episode tried to modify an existing board object');
   }
   let actions = episodeActions(input.sceneId, answer);
-  if (actions.some(a => a.type === 'speech' && stripSacredSpeech(a.text, quotes) !== a.text)) {
+  if (actions.some((a) => a.type === 'speech' && stripSacredSpeech(a.text, quotes) !== a.text)) {
     throw unavailable('The whiteboard narration contains a protected quote');
   }
   // Adding a first question changes the speech boundaries even if every
   // board operation and sentence is identical. Existing holds stay protected.
-  const addsHold = !!answer.checks?.size && !previous?.actions?.some(a => a.type !== 'speech');
+  const addsHold = !!answer.checks?.size && !previous?.actions?.some((a) => a.type !== 'speech');
   if (previous && unchanged && !addsHold) {
     return {
       scene: previous,

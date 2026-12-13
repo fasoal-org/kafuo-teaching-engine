@@ -1387,10 +1387,7 @@
         "startY": 480,
         "endX": 960,
         "endY": 480,
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#333333",
         "id": "a4"
       },
@@ -1400,10 +1397,7 @@
         "startY": 500,
         "endX": 560,
         "endY": 40,
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#333333",
         "id": "a5"
       },
@@ -1468,10 +1462,7 @@
         "startY": 240,
         "endX": 590,
         "endY": 240,
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#e5484d",
         "id": "a13"
       },
@@ -1481,10 +1472,7 @@
         "startY": 240,
         "endX": 590,
         "endY": 150,
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#e5484d",
         "id": "a14"
       },
@@ -1499,10 +1487,7 @@
         "startY": 285,
         "endX": 620,
         "endY": 60,
-        "points": [
-          "",
-          ""
-        ],
+        "points": ["", ""],
         "color": "#333333",
         "id": "a16"
       },
@@ -1550,10 +1535,7 @@
         "endY": 480,
         "width": 2,
         "style": "solid",
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#333333",
         "elementId": "wb_2",
         "id": "<minted>",
@@ -1566,10 +1548,7 @@
         "endY": 40,
         "width": 2,
         "style": "solid",
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#333333",
         "elementId": "wb_3",
         "id": "<minted>",
@@ -1641,10 +1620,7 @@
         "endY": 240,
         "width": 2,
         "style": "solid",
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#e5484d",
         "elementId": "wb_8",
         "id": "<minted>",
@@ -1657,10 +1633,7 @@
         "endY": 150,
         "width": 2,
         "style": "solid",
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#e5484d",
         "elementId": "wb_9",
         "id": "<minted>",
@@ -1678,10 +1651,7 @@
         "endY": 60,
         "width": 2,
         "style": "solid",
-        "points": [
-          "",
-          ""
-        ],
+        "points": ["", ""],
         "color": "#333333",
         "elementId": "wb_10",
         "id": "<minted>",
@@ -1733,10 +1703,7 @@
         "startY": 480,
         "endX": 960,
         "endY": 480,
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#333333",
         "id": "a4"
       },
@@ -1746,10 +1713,7 @@
         "startY": 500,
         "endX": 560,
         "endY": 40,
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#333333",
         "id": "a5"
       },
@@ -1814,10 +1778,7 @@
         "startY": 240,
         "endX": 590,
         "endY": 240,
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#e5484d",
         "id": "a13"
       },
@@ -1827,10 +1788,7 @@
         "startY": 240,
         "endX": 590,
         "endY": 150,
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#e5484d",
         "id": "a14"
       },
@@ -1845,10 +1803,7 @@
         "startY": 285,
         "endX": 620,
         "endY": 60,
-        "points": [
-          "",
-          ""
-        ],
+        "points": ["", ""],
         "color": "#333333",
         "id": "a16"
       },
@@ -1896,10 +1851,7 @@
         "endY": 480,
         "width": 2,
         "style": "solid",
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#333333",
         "elementId": "wb_2",
         "id": "<minted>",
@@ -1912,10 +1864,7 @@
         "endY": 40,
         "width": 2,
         "style": "solid",
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#333333",
         "elementId": "wb_3",
         "id": "<minted>",
@@ -1987,10 +1936,7 @@
         "endY": 240,
         "width": 2,
         "style": "solid",
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#e5484d",
         "elementId": "wb_8",
         "id": "<minted>",
@@ -2003,10 +1949,7 @@
         "endY": 150,
         "width": 2,
         "style": "solid",
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#e5484d",
         "elementId": "wb_9",
         "id": "<minted>",
@@ -2024,10 +1967,7 @@
         "endY": 60,
         "width": 2,
         "style": "solid",
-        "points": [
-          "",
-          ""
-        ],
+        "points": ["", ""],
         "color": "#333333",
         "elementId": "wb_10",
         "id": "<minted>",
@@ -2079,10 +2019,7 @@
         "startY": 480,
         "endX": 960,
         "endY": 480,
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#333333",
         "id": "a4"
       },
@@ -2092,10 +2029,7 @@
         "startY": 500,
         "endX": 560,
         "endY": 40,
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#333333",
         "id": "a5"
       },
@@ -2160,10 +2094,7 @@
         "startY": 240,
         "endX": 590,
         "endY": 240,
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#e5484d",
         "id": "a13"
       },
@@ -2173,10 +2104,7 @@
         "startY": 240,
         "endX": 590,
         "endY": 120,
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#e5484d",
         "id": "a14"
       },
@@ -2191,10 +2119,7 @@
         "startY": 300,
         "endX": 605,
         "endY": 60,
-        "points": [
-          "",
-          ""
-        ],
+        "points": ["", ""],
         "color": "#333333",
         "id": "a16"
       },
@@ -2242,10 +2167,7 @@
         "endY": 480,
         "width": 2,
         "style": "solid",
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#333333",
         "elementId": "wb_2",
         "id": "<minted>",
@@ -2258,10 +2180,7 @@
         "endY": 40,
         "width": 2,
         "style": "solid",
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#333333",
         "elementId": "wb_3",
         "id": "<minted>",
@@ -2333,10 +2252,7 @@
         "endY": 240,
         "width": 2,
         "style": "solid",
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#e5484d",
         "elementId": "wb_8",
         "id": "<minted>",
@@ -2349,10 +2265,7 @@
         "endY": 120,
         "width": 2,
         "style": "solid",
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#e5484d",
         "elementId": "wb_9",
         "id": "<minted>",
@@ -2370,10 +2283,7 @@
         "endY": 60,
         "width": 2,
         "style": "solid",
-        "points": [
-          "",
-          ""
-        ],
+        "points": ["", ""],
         "color": "#333333",
         "elementId": "wb_10",
         "id": "<minted>",
@@ -2425,10 +2335,7 @@
         "startY": 480,
         "endX": 960,
         "endY": 480,
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#333333",
         "id": "a4"
       },
@@ -2438,10 +2345,7 @@
         "startY": 500,
         "endX": 560,
         "endY": 40,
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#333333",
         "id": "a5"
       },
@@ -2506,10 +2410,7 @@
         "startY": 240,
         "endX": 590,
         "endY": 240,
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#e5484d",
         "id": "a13"
       },
@@ -2519,10 +2420,7 @@
         "startY": 240,
         "endX": 590,
         "endY": 180,
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#e5484d",
         "id": "a14"
       },
@@ -2537,10 +2435,7 @@
         "startY": 285,
         "endX": 620,
         "endY": 60,
-        "points": [
-          "",
-          ""
-        ],
+        "points": ["", ""],
         "color": "#333333",
         "id": "a16"
       },
@@ -2588,10 +2483,7 @@
         "endY": 480,
         "width": 2,
         "style": "solid",
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#333333",
         "elementId": "wb_2",
         "id": "<minted>",
@@ -2604,10 +2496,7 @@
         "endY": 40,
         "width": 2,
         "style": "solid",
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#333333",
         "elementId": "wb_3",
         "id": "<minted>",
@@ -2679,10 +2568,7 @@
         "endY": 240,
         "width": 2,
         "style": "solid",
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#e5484d",
         "elementId": "wb_8",
         "id": "<minted>",
@@ -2695,10 +2581,7 @@
         "endY": 180,
         "width": 2,
         "style": "solid",
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#e5484d",
         "elementId": "wb_9",
         "id": "<minted>",
@@ -2716,10 +2599,7 @@
         "endY": 60,
         "width": 2,
         "style": "solid",
-        "points": [
-          "",
-          ""
-        ],
+        "points": ["", ""],
         "color": "#333333",
         "elementId": "wb_10",
         "id": "<minted>",
@@ -2771,10 +2651,7 @@
         "startY": 480,
         "endX": 960,
         "endY": 480,
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#333333",
         "id": "a4"
       },
@@ -2784,10 +2661,7 @@
         "startY": 500,
         "endX": 560,
         "endY": 40,
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#333333",
         "id": "a5"
       },
@@ -2852,10 +2726,7 @@
         "startY": 240,
         "endX": 590,
         "endY": 240,
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#e5484d",
         "id": "a13"
       },
@@ -2865,10 +2736,7 @@
         "startY": 240,
         "endX": 590,
         "endY": 150,
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#e5484d",
         "id": "a14"
       },
@@ -2883,10 +2751,7 @@
         "startY": 270,
         "endX": 620,
         "endY": 120,
-        "points": [
-          "",
-          ""
-        ],
+        "points": ["", ""],
         "color": "#333333",
         "id": "a16"
       },
@@ -2934,10 +2799,7 @@
         "endY": 480,
         "width": 2,
         "style": "solid",
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#333333",
         "elementId": "wb_2",
         "id": "<minted>",
@@ -2950,10 +2812,7 @@
         "endY": 40,
         "width": 2,
         "style": "solid",
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#333333",
         "elementId": "wb_3",
         "id": "<minted>",
@@ -3025,10 +2884,7 @@
         "endY": 240,
         "width": 2,
         "style": "solid",
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#e5484d",
         "elementId": "wb_8",
         "id": "<minted>",
@@ -3041,10 +2897,7 @@
         "endY": 150,
         "width": 2,
         "style": "solid",
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#e5484d",
         "elementId": "wb_9",
         "id": "<minted>",
@@ -3062,10 +2915,7 @@
         "endY": 120,
         "width": 2,
         "style": "solid",
-        "points": [
-          "",
-          ""
-        ],
+        "points": ["", ""],
         "color": "#333333",
         "elementId": "wb_10",
         "id": "<minted>",
@@ -3167,10 +3017,7 @@
         "startY": 240,
         "endX": 590,
         "endY": 240,
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#e5484d",
         "id": "a10"
       },
@@ -3180,10 +3027,7 @@
         "startY": 240,
         "endX": 590,
         "endY": 150,
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#e5484d",
         "id": "a11"
       },
@@ -3198,10 +3042,7 @@
         "startY": 285,
         "endX": 620,
         "endY": 60,
-        "points": [
-          "",
-          ""
-        ],
+        "points": ["", ""],
         "color": "#333333",
         "id": "a13"
       },
@@ -3303,10 +3144,7 @@
         "endY": 240,
         "width": 2,
         "style": "solid",
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#e5484d",
         "elementId": "wb_6",
         "id": "<minted>",
@@ -3319,10 +3157,7 @@
         "endY": 150,
         "width": 2,
         "style": "solid",
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#e5484d",
         "elementId": "wb_7",
         "id": "<minted>",
@@ -3340,10 +3175,7 @@
         "endY": 60,
         "width": 2,
         "style": "solid",
-        "points": [
-          "",
-          ""
-        ],
+        "points": ["", ""],
         "color": "#333333",
         "elementId": "wb_8",
         "id": "<minted>",
@@ -3395,10 +3227,7 @@
         "startY": 480,
         "endX": 960,
         "endY": 480,
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#333333",
         "id": "a4"
       },
@@ -3408,10 +3237,7 @@
         "startY": 500,
         "endX": 560,
         "endY": 40,
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#333333",
         "id": "a5"
       },
@@ -3476,10 +3302,7 @@
         "startY": 240,
         "endX": 590,
         "endY": 240,
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#e5484d",
         "id": "a13"
       },
@@ -3489,10 +3312,7 @@
         "startY": 240,
         "endX": 590,
         "endY": 150,
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#e5484d",
         "id": "a14"
       },
@@ -3507,10 +3327,7 @@
         "startY": 285,
         "endX": 620,
         "endY": 60,
-        "points": [
-          "",
-          ""
-        ],
+        "points": ["", ""],
         "color": "#333333",
         "id": "a16"
       },
@@ -3558,10 +3375,7 @@
         "endY": 480,
         "width": 2,
         "style": "solid",
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#333333",
         "elementId": "wb_2",
         "id": "<minted>",
@@ -3574,10 +3388,7 @@
         "endY": 40,
         "width": 2,
         "style": "solid",
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#333333",
         "elementId": "wb_3",
         "id": "<minted>",
@@ -3649,10 +3460,7 @@
         "endY": 240,
         "width": 2,
         "style": "solid",
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#e5484d",
         "elementId": "wb_8",
         "id": "<minted>",
@@ -3665,10 +3473,7 @@
         "endY": 150,
         "width": 2,
         "style": "solid",
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#e5484d",
         "elementId": "wb_9",
         "id": "<minted>",
@@ -3686,10 +3491,7 @@
         "endY": 60,
         "width": 2,
         "style": "solid",
-        "points": [
-          "",
-          ""
-        ],
+        "points": ["", ""],
         "color": "#333333",
         "elementId": "wb_10",
         "id": "<minted>",
@@ -4089,18 +3891,9 @@
       {
         "type": "wb_draw_table",
         "data": [
-          [
-            "x",
-            "y"
-          ],
-          [
-            "0",
-            "8"
-          ],
-          [
-            "1",
-            "11"
-          ]
+          ["x", "y"],
+          ["0", "8"],
+          ["1", "11"]
         ],
         "x": 60,
         "y": 100,
@@ -4144,18 +3937,9 @@
         "width": 300,
         "height": 120,
         "data": [
-          [
-            "x",
-            "y"
-          ],
-          [
-            "0",
-            "8"
-          ],
-          [
-            "1",
-            "11"
-          ]
+          ["x", "y"],
+          ["0", "8"],
+          ["1", "11"]
         ],
         "elementId": "wb_1",
         "id": "<minted>",
@@ -4344,9 +4128,7 @@
         "id": "a6"
       }
     ],
-    "codes": [
-      "WB_GUARD_PROJECTION"
-    ],
+    "codes": ["WB_GUARD_PROJECTION"],
     "out": [
       {
         "type": "speech",
@@ -4456,11 +4238,7 @@
         "type": "wb_draw_latex",
         "elementId": "sub",
         "formation": {
-          "parts": [
-            "y =",
-            "3(0) + 8",
-            "= 8"
-          ]
+          "parts": ["y =", "3(0) + 8", "= 8"]
         },
         "latex": "y = 3(0) + 8 = 8",
         "x": 60,
@@ -4491,11 +4269,7 @@
         "width": 400,
         "height": 80,
         "formation": {
-          "parts": [
-            "y =",
-            "3(0) + 8",
-            "= 8"
-          ],
+          "parts": ["y =", "3(0) + 8", "= 8"],
           "partMs": 700
         },
         "elementId": "wb_1",
@@ -4528,10 +4302,7 @@
       {
         "type": "wb_draw_text",
         "formation": {
-          "parts": [
-            "نقطة المقطع:",
-            "(0، 8)"
-          ]
+          "parts": ["نقطة المقطع:", "(0، 8)"]
         },
         "content": "نقطة المقطع: (0، 8)",
         "x": 60,
@@ -4564,10 +4335,7 @@
         "height": 100,
         "fontSize": 24,
         "formation": {
-          "parts": [
-            "نقطة المقطع:",
-            "(0، 8)"
-          ],
+          "parts": ["نقطة المقطع:", "(0، 8)"],
           "partMs": 700
         },
         "elementId": "wb_1",
@@ -4600,10 +4368,7 @@
       {
         "type": "wb_draw_latex",
         "formation": {
-          "parts": [
-            "y =",
-            "3x"
-          ]
+          "parts": ["y =", "3x"]
         },
         "latex": "y = 3x + 8",
         "x": 60,
@@ -4663,10 +4428,7 @@
       {
         "type": "wb_draw_latex",
         "formation": {
-          "parts": [
-            "y = \\frac{3}",
-            "{4}x"
-          ]
+          "parts": ["y = \\frac{3}", "{4}x"]
         },
         "latex": "y = \\frac{3}{4}x",
         "x": 60,
@@ -4726,15 +4488,7 @@
       {
         "type": "wb_draw_latex",
         "formation": {
-          "parts": [
-            "y =",
-            "3(1)",
-            "+ 8",
-            "=",
-            "3 + 8",
-            "=",
-            "11"
-          ]
+          "parts": ["y =", "3(1)", "+ 8", "=", "3 + 8", "=", "11"]
         },
         "latex": "y = 3(1) + 8 = 3 + 8 = 11",
         "x": 60,
@@ -4794,24 +4548,15 @@
       {
         "type": "wb_draw_table",
         "data": [
-          [
-            "x",
-            "y"
-          ],
-          [
-            "0",
-            "8"
-          ]
+          ["x", "y"],
+          ["0", "8"]
         ],
         "x": 60,
         "y": 40,
         "width": 300,
         "height": 80,
         "formation": {
-          "parts": [
-            "x",
-            "y"
-          ]
+          "parts": ["x", "y"]
         },
         "id": "a1"
       },
@@ -4838,14 +4583,8 @@
         "width": 300,
         "height": 80,
         "data": [
-          [
-            "x",
-            "y"
-          ],
-          [
-            "0",
-            "8"
-          ]
+          ["x", "y"],
+          ["0", "8"]
         ],
         "elementId": "wb_1",
         "id": "<minted>",
@@ -4877,12 +4616,7 @@
       {
         "type": "wb_draw_latex",
         "formation": {
-          "parts": [
-            "2x",
-            "+ 4",
-            "=",
-            "10"
-          ]
+          "parts": ["2x", "+ 4", "=", "10"]
         },
         "latex": "2x + 4 = 10",
         "x": 60,
@@ -4892,12 +4626,7 @@
       {
         "type": "wb_draw_latex",
         "formation": {
-          "parts": [
-            "2x",
-            "=",
-            "10",
-            "- 4"
-          ]
+          "parts": ["2x", "=", "10", "- 4"]
         },
         "latex": "2x = 10 - 4",
         "x": 60,
@@ -4907,11 +4636,7 @@
       {
         "type": "wb_draw_latex",
         "formation": {
-          "parts": [
-            "2x",
-            "=",
-            "6"
-          ]
+          "parts": ["2x", "=", "6"]
         },
         "latex": "2x = 6",
         "x": 60,
@@ -4942,12 +4667,7 @@
         "width": 400,
         "height": 80,
         "formation": {
-          "parts": [
-            "2x",
-            "+ 4",
-            "=",
-            "10"
-          ],
+          "parts": ["2x", "+ 4", "=", "10"],
           "partMs": 700
         },
         "elementId": "wb_1",
@@ -4961,12 +4681,7 @@
         "width": 400,
         "height": 80,
         "formation": {
-          "parts": [
-            "2x",
-            "=",
-            "10",
-            "- 4"
-          ],
+          "parts": ["2x", "=", "10", "- 4"],
           "partMs": 700
         },
         "elementId": "wb_2",
@@ -4980,11 +4695,7 @@
         "width": 400,
         "height": 80,
         "formation": {
-          "parts": [
-            "2x",
-            "=",
-            "6"
-          ],
+          "parts": ["2x", "=", "6"],
           "partMs": 700
         },
         "elementId": "wb_3",
@@ -5035,10 +4746,7 @@
         "startY": 480,
         "endX": 960,
         "endY": 480,
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#333333",
         "id": "a3"
       },
@@ -5048,10 +4756,7 @@
         "startY": 500,
         "endX": 560,
         "endY": 40,
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#333333",
         "id": "a4"
       },
@@ -5095,10 +4800,7 @@
         "endY": 480,
         "width": 2,
         "style": "solid",
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#333333",
         "elementId": "wb_2",
         "id": "<minted>",
@@ -5111,10 +4813,7 @@
         "endY": 40,
         "width": 2,
         "style": "solid",
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#333333",
         "elementId": "wb_3",
         "id": "<minted>",
@@ -5165,10 +4864,7 @@
         "to": "e2",
         "relation": "procedural",
         "label": "− 4",
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "id": "a3"
       },
       {
@@ -5215,10 +4911,7 @@
         "label": "− 4",
         "width": 2,
         "style": "solid",
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "startX": 472,
         "startY": 80,
         "endX": 472,
@@ -5262,10 +4955,7 @@
         "type": "wb_draw_line",
         "from": "e1",
         "to": "e9",
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "id": "a2"
       },
       {
@@ -5274,9 +4964,7 @@
         "id": "a3"
       }
     ],
-    "codes": [
-      "WB_REF_UNKNOWN"
-    ],
+    "codes": ["WB_REF_UNKNOWN"],
     "out": [
       {
         "type": "speech",
@@ -5310,10 +4998,7 @@
         "type": "wb_draw_line",
         "from": "e1",
         "to": "e2",
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "id": "a2"
       },
       {
@@ -5335,9 +5020,7 @@
         "id": "a5"
       }
     ],
-    "codes": [
-      "WB_REF_FORWARD"
-    ],
+    "codes": ["WB_REF_FORWARD"],
     "out": [
       {
         "type": "speech",
@@ -5399,10 +5082,7 @@
         "type": "wb_draw_line",
         "from": "e1",
         "to": "e2",
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "id": "a6"
       },
       {
@@ -5411,9 +5091,7 @@
         "id": "a7"
       }
     ],
-    "codes": [
-      "WB_REF_DELETED"
-    ],
+    "codes": ["WB_REF_DELETED"],
     "out": [
       {
         "type": "speech",
@@ -5467,9 +5145,7 @@
         "id": "a3"
       }
     ],
-    "codes": [
-      "WB_REF_DUPLICATE"
-    ],
+    "codes": ["WB_REF_DUPLICATE"],
     "out": [
       {
         "type": "speech",
@@ -5503,10 +5179,7 @@
         "type": "wb_draw_line",
         "from": "e1",
         "to": "e1",
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "id": "a2"
       },
       {
@@ -5515,9 +5188,7 @@
         "id": "a3"
       }
     ],
-    "codes": [
-      "WB_CONNECTOR_SELF"
-    ],
+    "codes": ["WB_CONNECTOR_SELF"],
     "out": [
       {
         "type": "speech",
@@ -5874,10 +5545,7 @@
         "startY": 480,
         "endX": 960,
         "endY": 480,
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#333333",
         "id": "a1"
       },
@@ -5917,10 +5585,7 @@
         "endY": 480,
         "width": 2,
         "style": "solid",
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#333333",
         "elementId": "wb_1",
         "id": "<minted>",
@@ -6072,9 +5737,7 @@
         "id": "a4"
       }
     ],
-    "codes": [
-      "WB_GUARD_PROJECTION"
-    ],
+    "codes": ["WB_GUARD_PROJECTION"],
     "out": [
       {
         "type": "speech",
@@ -6238,10 +5901,7 @@
         "startY": 480,
         "endX": 960,
         "endY": 480,
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#333333",
         "id": "a1"
       },
@@ -6252,10 +5912,7 @@
         "startY": 500,
         "endX": 560,
         "endY": 120,
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#333333",
         "id": "a2"
       },
@@ -6266,10 +5923,7 @@
         "startY": 480,
         "endX": 480,
         "endY": 480,
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#333333",
         "id": "a3"
       },
@@ -6280,10 +5934,7 @@
         "startY": 500,
         "endX": 100,
         "endY": 120,
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#333333",
         "id": "a4"
       },
@@ -6348,10 +5999,7 @@
         "startY": 285,
         "endX": 602,
         "endY": 114,
-        "points": [
-          "",
-          ""
-        ],
+        "points": ["", ""],
         "color": "#333333",
         "id": "a11"
       },
@@ -6362,10 +6010,7 @@
         "startY": 360,
         "endX": 200,
         "endY": 120,
-        "points": [
-          "",
-          ""
-        ],
+        "points": ["", ""],
         "color": "#333333",
         "id": "a12"
       },
@@ -6393,10 +6038,7 @@
         "endY": 480,
         "width": 2,
         "style": "solid",
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#333333",
         "region": "compare_right",
         "elementId": "wb_1",
@@ -6410,10 +6052,7 @@
         "endY": 120,
         "width": 2,
         "style": "solid",
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#333333",
         "region": "compare_right",
         "elementId": "wb_2",
@@ -6427,10 +6066,7 @@
         "endY": 480,
         "width": 2,
         "style": "solid",
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#333333",
         "region": "compare_left",
         "elementId": "wb_3",
@@ -6444,10 +6080,7 @@
         "endY": 120,
         "width": 2,
         "style": "solid",
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#333333",
         "region": "compare_left",
         "elementId": "wb_4",
@@ -6519,10 +6152,7 @@
         "endY": 114,
         "width": 2,
         "style": "solid",
-        "points": [
-          "",
-          ""
-        ],
+        "points": ["", ""],
         "color": "#333333",
         "region": "compare_right",
         "elementId": "wb_9",
@@ -6536,10 +6166,7 @@
         "endY": 120,
         "width": 2,
         "style": "solid",
-        "points": [
-          "",
-          ""
-        ],
+        "points": ["", ""],
         "color": "#333333",
         "region": "compare_left",
         "elementId": "wb_10",
@@ -6706,10 +6333,7 @@
         "startY": 480,
         "endX": 960,
         "endY": 480,
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#333333",
         "id": "a3"
       },
@@ -6719,10 +6343,7 @@
         "startY": 500,
         "endX": 560,
         "endY": 40,
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#333333",
         "id": "a4"
       },
@@ -6788,10 +6409,7 @@
         "startY": 240,
         "endX": 590,
         "endY": 240,
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#e5484d",
         "id": "a12"
       },
@@ -6802,10 +6420,7 @@
         "startY": 240,
         "endX": 590,
         "endY": 150,
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#e5484d",
         "id": "a13"
       },
@@ -6835,10 +6450,7 @@
         "startY": 285,
         "endX": 620,
         "endY": 60,
-        "points": [
-          "",
-          ""
-        ],
+        "points": ["", ""],
         "color": "#333333",
         "id": "a18"
       },
@@ -6881,10 +6493,7 @@
         "endY": 480,
         "width": 2,
         "style": "solid",
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#333333",
         "elementId": "wb_2",
         "id": "<minted>",
@@ -6897,10 +6506,7 @@
         "endY": 40,
         "width": 2,
         "style": "solid",
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#333333",
         "elementId": "wb_3",
         "id": "<minted>",
@@ -6972,10 +6578,7 @@
         "endY": 240,
         "width": 2,
         "style": "solid",
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#e5484d",
         "elementId": "wb_8",
         "id": "<minted>",
@@ -6988,10 +6591,7 @@
         "endY": 150,
         "width": 2,
         "style": "solid",
-        "points": [
-          "",
-          "arrow"
-        ],
+        "points": ["", "arrow"],
         "color": "#e5484d",
         "elementId": "wb_9",
         "id": "<minted>",
@@ -7024,10 +6624,7 @@
         "endY": 60,
         "width": 2,
         "style": "solid",
-        "points": [
-          "",
-          ""
-        ],
+        "points": ["", ""],
         "color": "#333333",
         "elementId": "wb_10",
         "id": "<minted>",
@@ -7080,9 +6677,7 @@
         "id": "a4"
       }
     ],
-    "codes": [
-      "WB_REF_UNKNOWN"
-    ],
+    "codes": ["WB_REF_UNKNOWN"],
     "out": [
       {
         "type": "speech",
@@ -7141,9 +6736,7 @@
         "id": "a5"
       }
     ],
-    "codes": [
-      "WB_DELETE_FINAL"
-    ],
+    "codes": ["WB_DELETE_FINAL"],
     "out": [
       {
         "type": "speech",
@@ -7675,10 +7268,7 @@
         "endY": 480,
         "width": 2,
         "style": "solid",
-        "points": [
-          "",
-          ""
-        ],
+        "points": ["", ""],
         "elementId": "wb_1",
         "id": "<minted>",
         "type": "wb_draw_line"
@@ -7690,10 +7280,7 @@
         "endY": 140,
         "width": 2,
         "style": "solid",
-        "points": [
-          "",
-          ""
-        ],
+        "points": ["", ""],
         "elementId": "wb_2",
         "id": "<minted>",
         "type": "wb_draw_line"
@@ -7762,10 +7349,7 @@
         "endY": 200,
         "width": 2,
         "style": "solid",
-        "points": [
-          "",
-          ""
-        ],
+        "points": ["", ""],
         "elementId": "wb_7",
         "id": "<minted>",
         "type": "wb_draw_line"
@@ -7890,18 +7474,9 @@
         "id": "tb",
         "type": "wb_draw_table",
         "data": [
-          [
-            "x",
-            "y"
-          ],
-          [
-            "0",
-            "8"
-          ],
-          [
-            "1",
-            "11"
-          ]
+          ["x", "y"],
+          ["0", "8"],
+          ["1", "11"]
         ],
         "x": 560,
         "y": 60,
@@ -7941,18 +7516,9 @@
         "width": 300,
         "height": 120,
         "data": [
-          [
-            "x",
-            "y"
-          ],
-          [
-            "0",
-            "8"
-          ],
-          [
-            "1",
-            "11"
-          ]
+          ["x", "y"],
+          ["0", "8"],
+          ["1", "11"]
         ],
         "elementId": "wb_2",
         "id": "<minted>",

@@ -79,9 +79,9 @@ it('preserves authored identity, coordinate and style when replacing a form', ()
 
 const browserTest = it.runIf(process.env.WHITEBOARD_RTL_BROWSER === '1');
 
-browserTest(
-  'reveals shaped Arabic and mixed glyph runs with the pen on each moving edge',
-  async () => {
+browserTest.each([false, true])(
+  'keeps the pen on Arabic and mixed reading edges (increasing SVG offsets: %s)',
+  async (increasingOffsets) => {
     const browser = await chromium.launch();
     try {
       const page = await browser.newPage();
@@ -91,6 +91,12 @@ browserTest(
       await page.setContent(buildDocument({ rtlLayout: true }).html);
       const trace = await page.evaluate(
         async (messages) => {
+          if (messages.increasingOffsets) {
+            // iOS WebKit can return LTR offsets for correctly shaped Arabic.
+            const proto = SVGTextContentElement.prototype;
+            proto.getStartPositionOfChar = (i) => new DOMPoint(i * 10, 0);
+            proto.getEndPositionOfChar = (i) => new DOMPoint((i + 1) * 10, 0);
+          }
           const local = window as unknown as {
             __kafuoWhiteboardReceive: (cmd: WhiteboardHostMessage) => Promise<void>;
             KafuoWhiteboard: { postMessage: (data: string) => void };
@@ -148,6 +154,7 @@ browserTest(
           };
         },
         {
+          increasingOffsets,
           load: whiteboardHostMessage('load', {
             episodes: [
               episode([
@@ -197,6 +204,8 @@ browserTest(
       const [arabic, mixed, equation] = ['arabic', 'mixed', 'eq'].map(forId);
       expect(arabic!.length).toBeGreaterThan(3);
       expect(arabic![0]!.x).toBeGreaterThan(arabic!.at(-1)!.x);
+      expect(arabic!.every((frame, i) => i === 0 || frame.x <= arabic![i - 1]!.x)).toBe(true);
+      expect(mixed!.some((frame, i) => i > 0 && frame.x < mixed![i - 1]!.x)).toBe(true);
       expect(mixed!.some((frame, index) => index > 0 && frame.x > mixed![index - 1]!.x)).toBe(true);
       expect(equation!.length).toBeGreaterThan(2);
       for (const frame of [...arabic!, ...mixed!]) {
@@ -454,34 +463,55 @@ browserTest(
 it('paints Arabic table columns from the right and keeps each value under its header', async () => {
   const { drawWhiteboardTable } = await import('../src/ext/table');
   const positions = new Map<string, number>();
-  drawWhiteboardTable({ id: 't', op: 'table', x: 0, y: 0, rows: [['البيان', 'السبب'], ['A', 'B']] }, {
-    write(value: string) {
-      return {
-        setAttribute(name: string, v: string) { if (name === 'x') positions.set(value, Number(v)); },
-        getBBox: () => ({ width: 30 }),
-      };
+  drawWhiteboardTable(
+    {
+      id: 't',
+      op: 'table',
+      x: 0,
+      y: 0,
+      rows: [
+        ['البيان', 'السبب'],
+        ['A', 'B'],
+      ],
     },
-    stroke() {},
-  } as unknown as Parameters<typeof drawWhiteboardTable>[1]);
+    {
+      write(value: string) {
+        return {
+          setAttribute(name: string, v: string) {
+            if (name === 'x') positions.set(value, Number(v));
+          },
+          getBBox: () => ({ width: 30 }),
+        };
+      },
+      stroke() {},
+    } as unknown as Parameters<typeof drawWhiteboardTable>[1],
+  );
   expect(positions.get('البيان')).toBeGreaterThan(positions.get('السبب')!);
   expect(positions.get('A')).toBe(positions.get('البيان'));
   expect(positions.get('B')).toBe(positions.get('السبب'));
 });
 
-browserTest('uses smaller side margins on phones without changing desktop spacing', async () => {
-  const browser = await chromium.launch();
-  try {
-    const page = await browser.newPage({ offline: true });
-    await page.setContent(buildDocument({ rtlLayout: true }).html);
-    for (const [width, padding] of [[390, '8px'], [1080, '28px']] as const) {
-      await page.setViewportSize({ width, height: 500 });
-      const margins = await page.locator('#wrap').evaluate((el) => {
-        const css = getComputedStyle(el);
-        return [css.paddingLeft, css.paddingRight];
-      });
-      expect(margins).toEqual([padding, padding]);
+browserTest(
+  'uses smaller side margins on phones without changing desktop spacing',
+  async () => {
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage({ offline: true });
+      await page.setContent(buildDocument({ rtlLayout: true }).html);
+      for (const [width, padding] of [
+        [390, '8px'],
+        [1080, '28px'],
+      ] as const) {
+        await page.setViewportSize({ width, height: 500 });
+        const margins = await page.locator('#wrap').evaluate((el) => {
+          const css = getComputedStyle(el);
+          return [css.paddingLeft, css.paddingRight];
+        });
+        expect(margins).toEqual([padding, padding]);
+      }
+    } finally {
+      await browser.close();
     }
-  } finally {
-    await browser.close();
-  }
-}, 30000);
+  },
+  30000,
+);

@@ -956,7 +956,9 @@ describe('POST /api/teaching-packages/generate', () => {
         resumeFailedAttemptId,
         requestDigest: calls[0]![1].requestDigest,
       });
-      expect((await post({ ...candidate, teachingMode: 'slide', resumeFailedAttemptId })).status).toBe(400);
+      expect(
+        (await post({ ...candidate, teachingMode: 'slide', resumeFailedAttemptId })).status,
+      ).toBe(400);
       expect((await post({ ...candidate, resumeFailedAttemptId: 'bad' })).status).toBe(400);
       expect(calls).toHaveLength(2);
     });

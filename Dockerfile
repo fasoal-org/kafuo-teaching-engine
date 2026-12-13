@@ -109,10 +109,19 @@ COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
 COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
 
 # Playwright loads drivers dynamically. Copy the resolved pnpm package and the
-# exact player font even if standalone tracing did not discover those files.
+# verified runtime inputs read dynamically by the standalone player.
 COPY --from=builder /tmp/whiteboard-playwright ./node_modules/playwright-core
-COPY --from=builder /app/packages/@openmaic/whiteboard-runtime/assets/fonts/ ./packages/@openmaic/whiteboard-runtime/assets/fonts/
+COPY --from=builder /app/packages/@openmaic/whiteboard-runtime/assets/ ./packages/@openmaic/whiteboard-runtime/assets/
+COPY --from=builder /app/packages/@openmaic/whiteboard-runtime/vendor/upstream/ ./packages/@openmaic/whiteboard-runtime/vendor/upstream/
+COPY --from=builder /app/packages/@openmaic/whiteboard-runtime/src/ ./packages/@openmaic/whiteboard-runtime/src/
+COPY --from=builder /app/packages/@openmaic/whiteboard-runtime/scripts/ ./packages/@openmaic/whiteboard-runtime/scripts/
+COPY --from=builder /app/packages/@openmaic/whiteboard-runtime/patches/ ./packages/@openmaic/whiteboard-runtime/patches/
+COPY --from=builder /app/packages/@openmaic/whiteboard-runtime/UPSTREAM.md ./packages/@openmaic/whiteboard-runtime/UPSTREAM.md
+COPY --from=builder /app/packages/@openmaic/whiteboard-runtime/package.json ./packages/@openmaic/whiteboard-runtime/package.json
 USER nextjs
+
+# Verify that the complete Arabic runtime can be built from the shipped files.
+RUN node --input-type=module -e "import {getRuntimeDocument} from './packages/@openmaic/whiteboard-runtime/scripts/build-document.mjs'; getRuntimeDocument('native-rasters', true)"
 
 # Exercise the installed browser as the runtime user before shipping the image.
 RUN node --input-type=module -e "import {chromium} from 'playwright-core'; const browser = await chromium.launch({executablePath:process.env.WHITEBOARD_CHROMIUM_PATH}); await browser.close()"

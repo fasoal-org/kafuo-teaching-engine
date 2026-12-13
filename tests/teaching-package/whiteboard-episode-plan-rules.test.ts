@@ -160,9 +160,14 @@ describe('native episode book rules', () => {
     const repairContext: BookCoverageRepairContext = {
       teachingMode: 'whiteboard',
       book: BOOK,
-      flow: FLOW.map(entry => ({
+      flow: FLOW.map((entry) => ({
         ...entry,
-        skillPolicy: { preferred: [primary], allowed: [primary], required: [], combinationRestrictions: [] },
+        skillPolicy: {
+          preferred: [primary],
+          allowed: [primary],
+          required: [],
+          combinationRestrictions: [],
+        },
       })),
       units: [
         {

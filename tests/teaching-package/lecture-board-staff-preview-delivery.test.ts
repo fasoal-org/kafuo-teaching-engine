@@ -1791,7 +1791,10 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
       await assertUnavailable(readOnlyUrl, grantCookie(mintStaffPreviewGrant(target)));
       await assertUnavailable(readOnlyUrl, '');
       await assertUnavailable(readOnlyUrl + '&whiteboardAuthorPreview=1', viewer);
-      await assertUnavailable(readOnlyUrl.replace('revision=' + rev, 'revision=' + (rev + 1)), viewer);
+      await assertUnavailable(
+        readOnlyUrl.replace('revision=' + rev, 'revision=' + (rev + 1)),
+        viewer,
+      );
       await assertUnavailable(url, '');
       await assertUnavailable(url, grantCookie(mintAuthoringGrant(target)));
       await assertUnavailable(url, grantCookie(mintStaffPreviewGrant(target)));

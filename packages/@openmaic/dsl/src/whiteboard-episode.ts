@@ -865,9 +865,7 @@ export function whiteboardCueSpans(
 export function whiteboardCueOrderViolations(
   step: Pick<WhiteboardProgramStep, 'sentences' | 'ops'>,
 ): ReadonlyMap<number, number> {
-  const sentences = new Map(
-    step.sentences.map(({ id, text }, index) => [id, { index, text }]),
-  );
+  const sentences = new Map(step.sentences.map(({ id, text }, index) => [id, { index, text }]));
   const violations = new Map<number, number>();
   let prior: { op: number; sentence: number; start: number; end: number } | undefined;
   for (const [op, { cue }] of step.ops.entries()) {

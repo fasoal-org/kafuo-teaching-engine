@@ -282,11 +282,11 @@ export async function readNativeWhiteboardAuthorPreview(
   runIndex?: number,
   access: 'author' | 'staff' = 'author',
 ) {
-  const allowed = access === 'staff'
-    ? grant.capability === 'read' && grant.purpose === 'preview'
-    : grant.capability === 'write' && grant.purpose !== 'preview' && grant.purpose !== 'learner';
-  if (!allowed || grant.comparisonRevision !== undefined)
-    return null;
+  const allowed =
+    access === 'staff'
+      ? grant.capability === 'read' && grant.purpose === 'preview'
+      : grant.capability === 'write' && grant.purpose !== 'preview' && grant.purpose !== 'learner';
+  if (!allowed || grant.comparisonRevision !== undefined) return null;
   const teachingModel = await readCurrentDraftModel(pool, grant, revision);
   if (!teachingModel) return null;
   const scenes = await readStageScenesOn(pool, grant.stageId);

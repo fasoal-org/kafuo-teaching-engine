@@ -25,6 +25,8 @@ server-providers*.yml
 assets
 !packages/@openmaic/whiteboard-runtime/assets/**
 *.md
+!packages/@openmaic/whiteboard-runtime/UPSTREAM.md
+!packages/@openmaic/whiteboard-runtime/vendor/upstream/**
 *.pdf
 *.pem
 .DS_Store

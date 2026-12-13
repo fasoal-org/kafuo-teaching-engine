@@ -588,7 +588,10 @@ function nativeStructuredOutput(
   target: ResolvedTarget,
 ): Record<string, unknown> {
   const structured = params.output && params.output !== 'text' ? params.output : null;
-  if (structured?.nativeJson && (target.providerId === 'openai' || target.modelString === 'qwen:qwen3.7-flash')) {
+  if (
+    structured?.nativeJson &&
+    (target.providerId === 'openai' || target.modelString === 'qwen:qwen3.7-flash')
+  ) {
     return { output: Output.json() };
   }
   if (!structured?.jsonSchema || target.providerId !== 'anthropic') return {};

@@ -752,8 +752,11 @@ async function runKafuoAttempt(
   if (teachingMode === 'whiteboard' && bookPartMap && normalizedSource) {
     for (const unit of normalizedSource.manifest.contentUnits) {
       const placed = bookPartMap.units.get(String(unit.id));
-      if (placed && unit.subtype === 'CORE_CONCEPT' &&
-          /^\s*\p{N}+\s*[-–−]\s*\p{N}+\s*$/u.test(unit.normalizedText ?? '')) {
+      if (
+        placed &&
+        unit.subtype === 'CORE_CONCEPT' &&
+        /^\s*\p{N}+\s*[-–−]\s*\p{N}+\s*$/u.test(unit.normalizedText ?? '')
+      ) {
         placed.labelOnly = true;
       }
     }
@@ -2797,7 +2800,9 @@ async function runKafuoAttempt(
             actions: (scene.actions ?? []).map((a) => ({
               type: a.type,
               text: (a as { text?: string }).text,
-              ...(nativeEpisode && a.type === 'speech' ? { audioProvenance: a.audioProvenance } : {}),
+              ...(nativeEpisode && a.type === 'speech'
+                ? { audioProvenance: a.audioProvenance }
+                : {}),
             })),
           };
         });
@@ -3120,8 +3125,11 @@ export function evaluateRunnerLessonBudget(
     ({ audioDurationSeconds: _ignored, actions, ...rest }) => ({
       ...rest,
       actions: actions?.map(
-        ({ durationSeconds: _ignoredActionDuration, audioProvenance: _ignoredProvenance, ...action }) =>
-          action,
+        ({
+          durationSeconds: _ignoredActionDuration,
+          audioProvenance: _ignoredProvenance,
+          ...action
+        }) => action,
       ),
     }),
   );

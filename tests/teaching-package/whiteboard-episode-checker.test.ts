@@ -314,8 +314,11 @@ describe('independent episode placement', () => {
     ]);
     const placed = flowWhiteboardEpisode(triangle, [first]);
     expect(placed.program.steps[0]!.ops[0]).not.toEqual(triangle.program.steps[0]!.ops[0]);
-    expect(checkWhiteboardEpisode(placed, { predecessors: [first] }).findings
-      .filter((finding) => finding.severity === 'error')).toEqual([]);
+    expect(
+      checkWhiteboardEpisode(placed, { predecessors: [first] }).findings.filter(
+        (finding) => finding.severity === 'error',
+      ),
+    ).toEqual([]);
   });
   it('moves a colliding diagram together without changing speech, IDs or input', () => {
     const second = episode('b', [
@@ -339,6 +342,7 @@ describe('independent episode placement', () => {
   it('leaves separate drawings and references to shared ink untouched', () => {
     const separate = episode('b', [rect('box', 400, 30)]);
     const shared = episode('c', [rect('label', 20, 30), { op: 'refer', ids: ['original'] }]);
-    for (const item of [separate, shared]) expect(placeIndependentEpisode(item, [first])).toBe(item);
+    for (const item of [separate, shared])
+      expect(placeIndependentEpisode(item, [first])).toBe(item);
   });
 });

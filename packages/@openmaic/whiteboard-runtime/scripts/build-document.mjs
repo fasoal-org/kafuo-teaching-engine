@@ -326,7 +326,10 @@ function buildBridgeScript(nativeEffects, nativeRasters, widgetInput) {
   const readSource = (name) => {
     let source = readFileSync(join(SRC_DIRECTORY, name), 'utf8');
     if (!widgetInput)
-      source = source.replace(/^[ \t]*\/\/ widget-input:begin\n[\s\S]*?^[ \t]*\/\/ widget-input:end\n/gm, '');
+      source = source.replace(
+        /^[ \t]*\/\/ widget-input:begin\n[\s\S]*?^[ \t]*\/\/ widget-input:end\n/gm,
+        '',
+      );
     return nativeRasters
       ? source
       : source.replace(
@@ -358,7 +361,9 @@ function buildBridgeScript(nativeEffects, nativeRasters, widgetInput) {
     "'use strict';",
     protocolJs.trimEnd(),
     bridgeJs.trimEnd(),
-    ...(widgetInput ? [readFileSync(join(SRC_DIRECTORY, 'widget-input-restore.js'), 'utf8').trimEnd()] : []),
+    ...(widgetInput
+      ? [readFileSync(join(SRC_DIRECTORY, 'widget-input-restore.js'), 'utf8').trimEnd()]
+      : []),
     "if (typeof window !== 'undefined' && window.__wb) {",
     '  attachWhiteboardBridge(window, window.__wb);',
     '}',
@@ -460,7 +465,9 @@ function extensionResources(page, rtlLayout) {
     '@font-face{font-family:"Playpen Sans Arabic";font-style:normal;font-weight:400;font-display:block;src:url(data:font/ttf;base64,' +
     font.toString('base64') +
     ') format("truetype")}' +
-    (rtlLayout ? '@media(max-width:799px){.boardonly #wrap{padding-inline:clamp(8px,calc(5vw - 12px),28px)!important}}' : '');
+    (rtlLayout
+      ? '@media(max-width:799px){.boardonly #wrap{padding-inline:clamp(8px,calc(5vw - 12px),28px)!important}}'
+      : '');
   return {
     resources: [
       {
@@ -627,12 +634,15 @@ const rtlDocuments = new Map();
 export function getRuntimeDocument(profile = 'default', rtlLayout = false) {
   if (rtlLayout) {
     if (!rtlDocuments.has(profile)) {
-      rtlDocuments.set(profile, buildDocument({
-        rtlLayout: true,
-        nativeEffects: profile === 'native-effects',
-        nativeRasters: profile === 'native-rasters' || profile === 'native-widget-input',
-        widgetInput: profile === 'native-widget-input',
-      }));
+      rtlDocuments.set(
+        profile,
+        buildDocument({
+          rtlLayout: true,
+          nativeEffects: profile === 'native-effects',
+          nativeRasters: profile === 'native-rasters' || profile === 'native-widget-input',
+          widgetInput: profile === 'native-widget-input',
+        }),
+      );
     }
     return rtlDocuments.get(profile);
   }

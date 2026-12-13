@@ -810,7 +810,9 @@ export async function handlePersistenceRequest(
   if (staffPreview || query.has('whiteboardAuthorPreview')) {
     const headers = { 'Cache-Control': 'private, no-store' };
     const unavailable = () => new Response(null, { status: 404, headers });
-    const preview = query.getAll(staffPreview ? 'whiteboardStaffPreview' : 'whiteboardAuthorPreview');
+    const preview = query.getAll(
+      staffPreview ? 'whiteboardStaffPreview' : 'whiteboardAuthorPreview',
+    );
     const revisions = query.getAll('revision');
     const revision = Number(revisions[0]);
     const runs = query.getAll('run');

@@ -17,8 +17,75 @@ interface WhiteboardRevealRun {
   rtl: boolean;
 }
 
+// rtl-layout:begin
+// WebKit can return increasing SVG character offsets even for shaped RTL text.
+// Measure mixed runs in logical order using the browser's HTML bidi layout,
+// then map their visual bounds back to the actual SVG ink (board coordinates).
+function shapedBoardRuns(text: SVGTextElement): WhiteboardRevealRun[] | null {
+  const value = text.textContent ?? '';
+  const rtl = text.getAttribute('direction') === 'rtl';
+  const box = text.getBBox();
+  if (!value || !box.width) return null;
+  const whole = [{ left: box.x, right: box.x + box.width, rtl }];
+  if (rtl && !/\p{N}|(?!\p{Script=Arabic})\p{L}/u.test(value)) {
+    return whole;
+  }
+
+  const mirror = document.createElement('span');
+  const style = getComputedStyle(text);
+  mirror.style.cssText =
+    'position:fixed;top:0;left:0;visibility:hidden;white-space:pre;width:max-content';
+  mirror.style.direction = rtl ? 'rtl' : 'ltr';
+  mirror.style.fontFamily = style.fontFamily;
+  mirror.style.fontSize = style.fontSize;
+  mirror.style.fontWeight = style.fontWeight;
+  mirror.style.letterSpacing = style.letterSpacing;
+  const node = document.createTextNode(value);
+  mirror.append(node);
+  document.body.append(mirror);
+  try {
+    const bounds = mirror.getBoundingClientRect();
+    if (!bounds.width) return whole;
+    const range = document.createRange();
+    const runs: WhiteboardRevealRun[] = [];
+    const scale = box.width / bounds.width;
+    for (const match of value.matchAll(/\P{M}\p{M}*/gu)) {
+      const char = match[0];
+      range.setStart(node, match.index!);
+      range.setEnd(node, match.index! + char.length);
+      const rect = range.getBoundingClientRect();
+      if (!rect.width) continue;
+      const left = box.x + (rect.left - bounds.left) * scale;
+      const right = box.x + (rect.right - bounds.left) * scale;
+      const last = runs.at(-1);
+      // Spaces and punctuation follow the adjoining visual edge. Digits,
+      // including Arabic-Indic digits, always advance left to right.
+      const backwards = LETTER.test(char)
+        ? ARABIC_SCRIPT.test(char)
+        : /\p{N}/u.test(char)
+          ? false
+          : last
+            ? right <= last.left + 0.5
+            : rtl;
+      if (last && last.rtl === backwards && left <= last.right + 0.5 && right >= last.left - 0.5) {
+        last.left = Math.min(last.left, left);
+        last.right = Math.max(last.right, right);
+      } else {
+        runs.push({ left, right, rtl: backwards });
+      }
+    }
+    return runs.length ? runs : whole;
+  } finally {
+    mirror.remove();
+  }
+}
+// rtl-layout:end
 /** Use the browser's shaped glyph positions while visiting runs in authored reading order. */
 export function whiteboardArabicRuns(text: SVGTextElement): WhiteboardRevealRun[] {
+  // rtl-layout:begin
+  const shaped = shapedBoardRuns(text);
+  if (shaped) return shaped;
+  // rtl-layout:end
   const runs: WhiteboardRevealRun[] = [];
   let previousEnd = NaN;
   for (let index = 0; index < text.getNumberOfChars(); index++) {

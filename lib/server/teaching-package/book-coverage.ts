@@ -2302,7 +2302,10 @@ function learnerFirstRequirement(
  * any other Teaching Model, without an `exercisePolicy`, or with no usable
  * exercise.
  */
-export function exerciseBlockRequirement(book: CoverageBookStructure | undefined, whiteboard = false): string {
+export function exerciseBlockRequirement(
+  book: CoverageBookStructure | undefined,
+  whiteboard = false,
+): string {
   if (!book?.teacherParity) return '';
   const selection = selectExercises(book, book.unitFacts);
   if (!selection) return '';

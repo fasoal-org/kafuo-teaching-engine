@@ -48,21 +48,30 @@ describe('Whiteboard runtime negotiated from the exact Stage', () => {
 });
 
 it.each([
-  ['default', 'e3b5cedb5d8aa3c68bb045803c3a50e685a0942970ad4ffdf5c9d30d5d1236c7'],
-  ['laser', '52cd1506048df20a05627cdad0b91271d57a96a60d18d52bf9eb282734476eb5'],
-  ['image', 'edaeb361ed9e9d5033fdb7b0510bc5ce09dcc51f0c6bdd6c5282486f22e5f2ba'],
-  ['widget', '6ae790cfdba0b854b2dbd3edca2088d327b73210ccc8f3e57526029a72a22c37'],
-])('selects the Arabic layout without replacing legacy runtime bytes for %s', async (op, digest) => {
-  const stage = {
-    type: 'whiteboard-episode',
-    content: { type: 'whiteboard-episode', program: {
-      lang: 'ar-SA', steps: [{ ops: [{ op: 'table' }, { op: op === 'default' ? 'write' : op }] }],
-    }},
-    actions: op === 'widget' ? [{ type: 'activity', whiteboardWidgetInput: {} }] : [],
-  } as unknown as AppScene;
-  const document = await whiteboardRuntimeDocumentForScenes([stage]);
-  expect(document.sha256).toBe(digest);
-  expect(document.html).toContain('widths.reverse()');
-  expect(document.html).toContain('padding-inline:clamp');
-  expect((await whiteboardRuntimeDocumentForScenes([episodeWith({op:'write'})])).sha256).toBe(existingDigest);
-});
+  ['default', '41aca0d15339c734556023c7ceb5293eb004a040568f7ca66c090e337c03a471'],
+  ['laser', 'b0b1ce8d4ac8a426398f3b63661643155f96f3a1460af17abdf89991462605e3'],
+  ['image', 'cfb30bbd433fb0ceda7c29d2614cd221818b800893bf82483fbc6e5864ded20c'],
+  ['widget', 'e0258ee79571f302830302f5bdea8a0cca28cc6af0c8d8d73a85accee04af306'],
+])(
+  'selects the Arabic layout without replacing legacy runtime bytes for %s',
+  async (op, digest) => {
+    const stage = {
+      type: 'whiteboard-episode',
+      content: {
+        type: 'whiteboard-episode',
+        program: {
+          lang: 'ar-SA',
+          steps: [{ ops: [{ op: 'table' }, { op: op === 'default' ? 'write' : op }] }],
+        },
+      },
+      actions: op === 'widget' ? [{ type: 'activity', whiteboardWidgetInput: {} }] : [],
+    } as unknown as AppScene;
+    const document = await whiteboardRuntimeDocumentForScenes([stage]);
+    expect(document.sha256).toBe(digest);
+    expect(document.html).toContain('widths.reverse()');
+    expect(document.html).toContain('padding-inline:clamp');
+    expect((await whiteboardRuntimeDocumentForScenes([episodeWith({ op: 'write' })])).sha256).toBe(
+      existingDigest,
+    );
+  },
+);

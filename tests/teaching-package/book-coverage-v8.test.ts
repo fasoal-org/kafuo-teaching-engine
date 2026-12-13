@@ -547,7 +547,9 @@ describe('g5.v8 switch and planner text', () => {
   });
 
   it('tells the planner exactly which exercise units each exercise slide solves', () => {
-    expect(exerciseBlockRequirement(minBook(2, 1), true)).toContain('immediately following non-exercise unit');
+    expect(exerciseBlockRequirement(minBook(2, 1), true)).toContain(
+      'immediately following non-exercise unit',
+    );
     expect(exerciseBlockRequirement(minBook(2, 1)).split('\n')).toEqual([
       '',
       '',

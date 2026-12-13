@@ -81,7 +81,10 @@ interface IntentWarningContext {
   scenes(): Promise<readonly AppScene[]>;
 }
 
-export async function readPlanOutlines(queryable: Queryable, stageId: string): Promise<SceneOutline[]> {
+export async function readPlanOutlines(
+  queryable: Queryable,
+  stageId: string,
+): Promise<SceneOutline[]> {
   const result = await queryable.query<{ data: unknown }>(
     'SELECT data FROM document_outlines WHERE stage_id = $1',
     [stageId],

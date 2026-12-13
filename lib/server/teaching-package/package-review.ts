@@ -1359,16 +1359,23 @@ export async function runPackageReview(
       const figures = picked?.figures ?? [];
       const renditionSelection =
         nativeReview && !request.focusIds && claimed.reviewedAt === null
-          ? await fitRenditionPacks(pool as unknown as Queryable, request.slides, nativeReview.scenes, claimed.stageId, nativeReview.rev, {
-              count: REVIEW_CALL_MAX_FIGURES - figures.length,
-              chars:
-                REVIEW_CALL_MAX_FIGURE_BASE64_CHARS -
-                figures.reduce((sum, figure) => sum + figure.data.length, 0),
-              tokens: Math.min(
-                figureTokensLeft,
-                Math.floor(figureBudget * REVIEW_FIRST_CALL_IMAGE_SHARE) - (picked?.tokens ?? 0),
-              ),
-            })
+          ? await fitRenditionPacks(
+              pool as unknown as Queryable,
+              request.slides,
+              nativeReview.scenes,
+              claimed.stageId,
+              nativeReview.rev,
+              {
+                count: REVIEW_CALL_MAX_FIGURES - figures.length,
+                chars:
+                  REVIEW_CALL_MAX_FIGURE_BASE64_CHARS -
+                  figures.reduce((sum, figure) => sum + figure.data.length, 0),
+                tokens: Math.min(
+                  figureTokensLeft,
+                  Math.floor(figureBudget * REVIEW_FIRST_CALL_IMAGE_SHARE) - (picked?.tokens ?? 0),
+                ),
+              },
+            )
           : null;
       const packs = renditionSelection?.packs ?? [];
       figureTokensLeft -= renditionSelection?.usedTokens ?? 0;
@@ -1870,7 +1877,11 @@ export async function runPackageReview(
         if (
           candidate &&
           reviewedRenditionDigests.includes(candidate.digest) &&
-          (await readReviewRenditionCapture(pool as unknown as Queryable, candidate.rendition, seenScenes))
+          (await readReviewRenditionCapture(
+            pool as unknown as Queryable,
+            candidate.rendition,
+            seenScenes,
+          ))
         )
           verifiedRenditionDigests.push(candidate.digest);
       }

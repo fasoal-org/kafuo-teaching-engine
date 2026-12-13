@@ -21,11 +21,15 @@ export function whiteboardRegisterDrift(texts: readonly string[]): SpeechRegiste
 }
 
 /** Collect all flagged windows in one scan for a single scoped language edit. */
-export function* formalPassages(texts: readonly string[]): Generator<{
-  issue: SpeechRegisterIssue;
-  indices: number[];
-}, void> {
-  const window: { index: number; text: string; count: number; spoken: boolean; formal: boolean }[] = [];
+export function* formalPassages(texts: readonly string[]): Generator<
+  {
+    issue: SpeechRegisterIssue;
+    indices: number[];
+  },
+  void
+> {
+  const window: { index: number; text: string; count: number; spoken: boolean; formal: boolean }[] =
+    [];
   for (const [index, text] of texts.entries()) {
     const tokens =
       text
@@ -54,7 +58,7 @@ export function* formalPassages(texts: readonly string[]): Generator<{
           code: 'FORMAL_NARRATION',
           evidence: (bookish.length ? bookish : window).slice(-2).map((s) => s.text.slice(0, 100)),
         },
-        indices: window.map(s => s.index),
+        indices: window.map((s) => s.index),
       };
     }
   }

@@ -98,7 +98,9 @@ describe('buildSceneSourceContext', () => {
 
   it('gives a native explanation its cited units and withholds them from native practice', () => {
     const explanation = teaching({
-      type: 'whiteboard-episode', teachingRole: 'explanation', sourceContentUnitIds: ['10'],
+      type: 'whiteboard-episode',
+      teachingRole: 'explanation',
+      sourceContentUnitIds: ['10'],
     });
     const context = buildSceneSourceContext(explanation, UNITS);
     expect(context.sourceContextText).toContain(DEFINITION);

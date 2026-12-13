@@ -553,7 +553,7 @@ export function placementOf(
     ? cited.filter((unit) => !isBackReference(unit, cited, taughtAlone))
     : cited;
   const checks = own.filter((unit) => unit.element === 'try_it');
-  const substantive = own.filter(unit => !unit.labelOnly);
+  const substantive = own.filter((unit) => !unit.labelOnly);
   const pool = checks.length > 0 ? checks : substantive.length ? substantive : own;
   const last = checks.length > 0;
   const anchor = pool.reduce((chosen, unit) =>

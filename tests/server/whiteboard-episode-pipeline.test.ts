@@ -598,12 +598,22 @@ describe('governed Whiteboard-Only episode pipeline', () => {
             ],
             firstUnverifiedSentenceId: null,
           });
-          expect(gradeActivityInScenes([scene], scene.id, id, '5', false).result.status).toBe(
-            'correct',
-          );
-          expect(gradeActivityInScenes([scene], scene.id, id, '4', false).result.status).toBe(
-            'incorrect',
-          );
+          const gradingScene = {
+            id: scene.id,
+            type: scene.type,
+            order: scene.order,
+            title: scene.title,
+            outlineId: scene.outlineId,
+            sourceContentUnitIds: scene.sourceContentUnitIds,
+            content: { type: scene.content.type },
+            actions: scene.actions?.map((action) => ({ ...action })),
+          };
+          expect(
+            gradeActivityInScenes([gradingScene], scene.id, id, '5', false).result.status,
+          ).toBe('correct');
+          expect(
+            gradeActivityInScenes([gradingScene], scene.id, id, '4', false).result.status,
+          ).toBe('incorrect');
           expect(sceneToReviewSlide(scene, undefined, boards).board?.join(' ')).toContain(id);
         }
         const root = await realpath(fixture.storage);
@@ -701,84 +711,91 @@ describe('governed Whiteboard-Only episode pipeline', () => {
     ]);
   });
 
-  it.each([false, true])('keeps ready writers ordered (shared predecessor = %s)', async (shared) => {
-    const regularReply = callLLM.getMockImplementation()!;
-    const outlines = independentPlan();
-    if (shared) {
-      outlines[2]!.predecessorEpisodeIds = ['axis'];
-      outlines[3]!.predecessorEpisodeIds = ['axis'];
-    }
-    const observations = [];
-    for (const concurrency of ['1', '4']) {
-      vi.stubEnv('TE_SCENE_CONTENT_CONCURRENCY', concurrency);
-      const secondStarted = Promise.withResolvers<void>();
-      const prompts = new Map<string, string>();
-      const finished: string[] = [];
-      let active = 0;
-      let peak = 0;
-      callLLM.mockImplementation(
-        async (params: { messages: { content: string }[] }, stage: string) => {
-          const base = await regularReply(params, stage);
-          const user = params.messages[1]?.content ?? '';
-          const id = independentEpisodeIds.find((episode) =>
-            user.includes(`Episode ID: ${episode}`),
-          );
-          if (stage !== 'scene-actions' || !id) return base;
-          prompts.set(id, user);
-          active += 1;
-          peak = Math.max(peak, active);
-          if (id === 'grid-right') secondStarted.resolve();
-          if (id === 'grid-left' && concurrency === '4') await secondStarted.promise;
-          const result = writerContent(id);
-          result.program.steps[0]!.ops = [
-            { op: 'line', id: `${id}-line`, x1: 0, y1: 80, x2: 120, y2: 80 },
-          ];
-          active -= 1;
-          finished.push(id);
-          return { ...base, text: JSON.stringify(result) };
-        },
-      );
-
-      const { scenes } = await run(
-        {},
-        {
-          resumeOutlines: {
-            outlines,
-            courseTitle: 'Coordinate axes',
-            languageDirective: 'Use English.',
-          },
-        },
-      );
-      expect(peak).toBe(concurrency === '1' ? 1 : 2);
-      expect(finished[0]).toBe(concurrency === '1' ? 'grid-left' : 'grid-right');
-      expect(scenes.map(({ outlineId }) => outlineId)).toEqual(outlines.map(({ id }) => id));
-      const right = scenes.find((scene) => scene.outlineId === 'grid-right');
-      expect(right?.content).toMatchObject({
-        program: { steps: [{ ops: [{ id: 'grid-right-line', y1: 230, y2: 230 }] }] },
-      });
+  it.each([false, true])(
+    'keeps ready writers ordered (shared predecessor = %s)',
+    async (shared) => {
+      const regularReply = callLLM.getMockImplementation()!;
+      const outlines = independentPlan();
       if (shared) {
-        expect(prompts.get('grid-left')).toContain('axis-line');
-        expect(prompts.get('grid-right')).toContain('axis-line');
+        outlines[2]!.predecessorEpisodeIds = ['axis'];
+        outlines[3]!.predecessorEpisodeIds = ['axis'];
       }
-      expect(prompts.get('grid-right')).not.toContain('grid-left-line');
-      expect(prompts.get('grid-right')).toContain('Previous planned topic (transition only): grid-left');
-      expect(prompts.get('grid-right')).not.toContain('Previous page speech (for transition reference)');
-      const rows = (await ledger()).filter((row) => row.generation_run === generationRun);
-      for (const scene of scenes.filter(({ outlineId }) =>
-        independentEpisodeIds.includes(outlineId ?? ''),
-      )) {
-        expect(
-          rows.filter(({ scene_id }) => scene_id === scene.id).map(({ stage }) => stage),
-        ).toEqual(['scene-actions']);
+      const observations = [];
+      for (const concurrency of ['1', '4']) {
+        vi.stubEnv('TE_SCENE_CONTENT_CONCURRENCY', concurrency);
+        const secondStarted = Promise.withResolvers<void>();
+        const prompts = new Map<string, string>();
+        const finished: string[] = [];
+        let active = 0;
+        let peak = 0;
+        callLLM.mockImplementation(
+          async (params: { messages: { content: string }[] }, stage: string) => {
+            const base = await regularReply(params, stage);
+            const user = params.messages[1]?.content ?? '';
+            const id = independentEpisodeIds.find((episode) =>
+              user.includes(`Episode ID: ${episode}`),
+            );
+            if (stage !== 'scene-actions' || !id) return base;
+            prompts.set(id, user);
+            active += 1;
+            peak = Math.max(peak, active);
+            if (id === 'grid-right') secondStarted.resolve();
+            if (id === 'grid-left' && concurrency === '4') await secondStarted.promise;
+            const result = writerContent(id);
+            result.program.steps[0]!.ops = [
+              { op: 'line', id: `${id}-line`, x1: 0, y1: 80, x2: 120, y2: 80 },
+            ];
+            active -= 1;
+            finished.push(id);
+            return { ...base, text: JSON.stringify(result) };
+          },
+        );
+
+        const { scenes } = await run(
+          {},
+          {
+            resumeOutlines: {
+              outlines,
+              courseTitle: 'Coordinate axes',
+              languageDirective: 'Use English.',
+            },
+          },
+        );
+        expect(peak).toBe(concurrency === '1' ? 1 : 2);
+        expect(finished[0]).toBe(concurrency === '1' ? 'grid-left' : 'grid-right');
+        expect(scenes.map(({ outlineId }) => outlineId)).toEqual(outlines.map(({ id }) => id));
+        const right = scenes.find((scene) => scene.outlineId === 'grid-right');
+        expect(right?.content).toMatchObject({
+          program: { steps: [{ ops: [{ id: 'grid-right-line', y1: 230, y2: 230 }] }] },
+        });
+        if (shared) {
+          expect(prompts.get('grid-left')).toContain('axis-line');
+          expect(prompts.get('grid-right')).toContain('axis-line');
+        }
+        expect(prompts.get('grid-right')).not.toContain('grid-left-line');
+        expect(prompts.get('grid-right')).toContain(
+          'Previous planned topic (transition only): grid-left',
+        );
+        expect(prompts.get('grid-right')).not.toContain(
+          'Previous page speech (for transition reference)',
+        );
+        const rows = (await ledger()).filter((row) => row.generation_run === generationRun);
+        for (const scene of scenes.filter(({ outlineId }) =>
+          independentEpisodeIds.includes(outlineId ?? ''),
+        )) {
+          expect(
+            rows.filter(({ scene_id }) => scene_id === scene.id).map(({ stage }) => stage),
+          ).toEqual(['scene-actions']);
+        }
+        observations.push({
+          prompts: independentEpisodeIds.map((id) => prompts.get(id)),
+          scenes: scenes.map(({ content }) => content),
+        });
       }
-      observations.push({
-        prompts: independentEpisodeIds.map((id) => prompts.get(id)),
-        scenes: scenes.map(({ content }) => content),
-      });
-    }
-    expect(observations[0]).toEqual(observations[1]);
-    expect((await ledger()).some((row) => row.stage === 'scene-content:slide')).toBe(false);
-  });
+      expect(observations[0]).toEqual(observations[1]);
+      expect((await ledger()).some((row) => row.stage === 'scene-content:slide')).toBe(false);
+    },
+  );
 
   it.each([
     [
@@ -896,7 +913,10 @@ describe('governed Whiteboard-Only episode pipeline', () => {
           const step = episode.program.steps[0]!;
           const cue = (text: string) => ({ sentenceId: 'axis-sentence', text });
           if (prompts.length === 2) {
-            return { ...result, text: JSON.stringify({ cue: cue(persistent ? 'origin' : 'line') }) };
+            return {
+              ...result,
+              text: JSON.stringify({ cue: cue(persistent ? 'origin' : 'line') }),
+            };
           }
           const ops = [
             { ...step.ops[0], cue: cue(backwards ? 'line' : 'origin') },
@@ -1109,9 +1129,11 @@ describe('governed Whiteboard-Only episode pipeline', () => {
         return regular(params, stage);
       },
     );
-    const finalizeOutlines = (planned: SceneOutline[]) => planned.map((outline) => ({
-      ...outline, description: outline.description + ' FINALIZED',
-    }));
+    const finalizeOutlines = (planned: SceneOutline[]) =>
+      planned.map((outline) => ({
+        ...outline,
+        description: outline.description + ' FINALIZED',
+      }));
     await expect(run({}, { finalizeOutlines }, recovery)).rejects.toMatchObject({
       code: 'TEACHING_MODEL_UNAVAILABLE',
     });
