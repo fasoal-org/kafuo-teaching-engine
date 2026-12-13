@@ -679,6 +679,25 @@ export async function callPackageReviewer(
     ...(candidateBlock ? [candidateBlock] : []),
   ];
   const prompt = promptParts.join('\n\n');
+  const native = reviewed.some((slide) => slide.whiteboardEpisode);
+  const stablePrompt = renderBookBlock(units, {
+    truncated: request.bookTruncated === true,
+    compactNative: native,
+  });
+  if (native)
+    log.info(
+      'whiteboard.review.input',
+      JSON.stringify({
+        reviewId: review.id,
+        attemptId: sourceAttemptId,
+        bookChars: stablePrompt.length,
+        slidesChars: slidesBlock.length,
+        otherChars: prompt.length - slidesBlock.length,
+        figureImages:
+          images.length - renditionPacks.reduce((sum, pack) => sum + pack.images.length, 0),
+        boardImages: renditionPacks.reduce((sum, pack) => sum + pack.images.length, 0),
+      }),
+    );
   const call = await runReviewerCall({
     pool: request.pool,
     tenantId: review.tenantId,
@@ -703,7 +722,7 @@ export async function callPackageReviewer(
           : learnerFirst
             ? PACKAGE_REVIEW_SYSTEM_V2
             : PACKAGE_REVIEW_SYSTEM,
-    stablePrompt: renderBookBlock(units, { truncated: request.bookTruncated === true }),
+    stablePrompt,
     ...(images.length > 0 ? { images } : {}),
     // g5.v12 (fact coverage F-W3): its rubric and codes carry S8 (`PACKAGE_REVIEW_SYSTEM_V12`).
     prompt,

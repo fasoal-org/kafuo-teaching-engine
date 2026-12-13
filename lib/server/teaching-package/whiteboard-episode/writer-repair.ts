@@ -144,6 +144,12 @@ export function preparePatch(raw: string, error: WhiteboardWriterError, episodeI
     return;
   const step: unknown = root.program.steps[Number(match[1])];
   if (!record(step) || !Array.isArray(step.ops) || !Array.isArray(step.sentences)) return;
+  // Freeze shared anchors before a single-field patch so it cannot retime siblings.
+  for (const [i, item] of step.ops.entries()) {
+    if (!record(item) || item.cue !== 'same') continue;
+    const previous = step.ops[i - 1];
+    if (record(previous) && record(previous.cue)) item.cue = { ...previous.cue };
+  }
   const index = Number(match[2]);
   const op: unknown = step.ops[index];
   if (!record(op)) return;

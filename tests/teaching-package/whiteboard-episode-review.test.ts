@@ -42,7 +42,10 @@ import {
   sceneToReviewSlide,
   slideInputDigest,
 } from '@/lib/server/teaching-package/package-review-input';
-import { renderSlidesBlock } from '@/lib/server/teaching-package/package-review-prompt';
+import {
+  renderBookBlock,
+  renderSlidesBlock,
+} from '@/lib/server/teaching-package/package-review-prompt';
 import {
   claimReview,
   finishReview,
@@ -1028,4 +1031,48 @@ describe('native review lifecycle', () => {
       },
     );
   });
+});
+
+it('compresses only consecutive identical anchors in complete native evidence', () => {
+  const cue = { sentenceId: 'wire-sentence', text: 'line' };
+  const scene = episode(
+    'wire',
+    1,
+    [1, 2, 3].map((i) => ({
+      op: 'write' as const,
+      id: 'x' + i,
+      x: 20,
+      y: 20 * i,
+      text: 'x',
+      cue: i === 3 ? { ...cue, occurrence: 1 } : cue,
+    })),
+  );
+  const slide = reviewSlidesOf([scene], reviewContext([scene]))[0]!;
+  const before = JSON.stringify(slide);
+  const prompt = renderSlidesBlock([slide]);
+  expect(prompt).toContain('"cue":{"text":"line"}');
+  expect(prompt.split('"cue":"same"')).toHaveLength(2);
+  expect(prompt).toContain('"occurrence":1');
+  expect(JSON.stringify(slide)).toEqual(before);
+  expect(renderSlidesBlock([{ ...slide, whiteboardInputPartial: true }])).toContain(
+    slide.board![1],
+  );
+});
+it('keeps every unit ID and all divergent or truncated text', () => {
+  const text = 'exact book paragraph '.repeat(20);
+  const units = ['a', 'b', 'c'].map((id, i) => ({
+    id,
+    title: null,
+    role: null,
+    text: i === 2 ? text + '!' : text,
+  }));
+  const block = renderBookBlock(units, { compactNative: true });
+  expect(block).toContain('unit_id=b');
+  expect(block).toContain('Same exact text as book unit #1');
+  expect(block).toContain(text + '!');
+  expect(block.split(text)).toHaveLength(3);
+  expect(renderBookBlock(units, { compactNative: true, truncated: true }).split(text)).toHaveLength(
+    4,
+  );
+  expect(renderBookBlock(units).split(text)).toHaveLength(4);
 });

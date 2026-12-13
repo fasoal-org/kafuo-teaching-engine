@@ -178,6 +178,13 @@ function hydrateProgram(program: Fields, options: WhiteboardEpisodeParseOptions)
     if (Array.isArray(step.ops)) {
       for (const [i, op] of step.ops.entries()) {
         if (record(op) && typeof op.op === 'string' && Object.hasOwn(OP_FIELDS, op.op)) {
+          // Expand only inside the current step, before the usual C1 and timing checks.
+          if (op.cue === 'same') {
+            const previous = step.ops[i - 1];
+            if (!record(previous) || !record(previous.cue))
+              invalid('/program/steps/' + index + '/ops/' + i + '/cue', 'Missing preceding cue');
+            op.cue = { ...previous.cue };
+          }
           hydrateSingleSentenceCue(step, op);
           const fields: readonly string[] = OP_FIELDS[op.op as WhiteboardOpKind];
           if (fields.includes('id')) supplyId(op, objects, base + '-object-' + (i + 1));

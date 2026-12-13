@@ -274,7 +274,7 @@ Return a single JSON object with `"type": "whiteboard-episode"`, `"formatVersion
             "x": 120,
             "y": 140,
             "latex": "x + 1 = 3",
-            "cue": { "sentenceId": "introduce-equation-1", "text": "نربط" }
+            "cue": { "text": "نربط" }
           }
         ]
       }
@@ -306,7 +306,7 @@ For a word-anchored operation, supply `cue: { sentenceId, text, occurrence? }`. 
 
 ### Cue order within each step
 
-Plan the spoken sentences first. Walk through them in spoken order and emit each operation when the teacher reaches its anchor. Compare each cue with the previous cued operation, even across uncued operations. Sentence positions must never go backwards. Within one sentence, both the start and the end of the matched phrase must stay equal or move forward. Several operations may share the same cue. Start fresh in each step.
+Plan the spoken sentences first. Walk through them in spoken order and emit each operation when the teacher reaches its anchor. Compare each cue with the previous cued operation, even across uncued operations. Sentence positions must never go backwards. Within one sentence, both the start and the end of the matched phrase must stay equal or move forward. Several operations may share the same cue. For exactly the same anchor and occurrence as the immediately preceding operation in this step, use `"cue":"same"`. Never use it after an uncued operation or for a later occurrence. In a step with exactly one sentence, omit sentenceId from cue objects; keep text and any occurrence. Start fresh in each step.
 
 For example, in `نرسم المستقيم ثم نحدد الميل ونرسم نقطة ثانية.`, anchor the first drawing to `نرسم`, the next operation to `الميل`, and the last drawing to `نرسم` with `occurrence: 2`. Omitting that occurrence would send the last drawing back to the first word. Arabic reading direction does not reverse spoken order.
 

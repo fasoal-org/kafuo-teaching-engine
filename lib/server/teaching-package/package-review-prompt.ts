@@ -602,11 +602,12 @@ export const BOOK_TRUNCATED_NOTE =
  */
 export function renderBookBlock(
   units: readonly ReviewBookUnit[],
-  options: { truncated?: boolean } = {},
+  options: { truncated?: boolean; compactNative?: boolean } = {},
 ): string {
   const lines = ['BOOK TEXT (the authority):'];
   if (options.truncated) lines.push(BOOK_TRUNCATED_NOTE);
-  for (const unit of units) {
+  const first = new Map<string, number>();
+  for (const [position, unit] of units.entries()) {
     const head = [
       `unit_id=${unit.id}`,
       unit.role ? `role=${unit.role}` : null,
@@ -614,7 +615,15 @@ export function renderBookBlock(
     ]
       .filter(Boolean)
       .join(' | ');
-    lines.push(`<<UNIT ${head}>>`, unit.text, '<<END UNIT>>');
+    const prior = first.get(unit.text);
+    const reference = `[Same exact text as book unit #${prior} (unit_id=${prior ? units[prior - 1]?.id : ''}). Use that text and cite this unit's own ID.]`;
+    const reuse =
+      options.compactNative &&
+      !options.truncated &&
+      prior !== undefined &&
+      unit.text.length > reference.length;
+    if (prior === undefined) first.set(unit.text, position + 1);
+    lines.push(`<<UNIT ${head}>>`, reuse ? reference : unit.text, '<<END UNIT>>');
   }
   return lines.join('\n');
 }
@@ -640,6 +649,29 @@ function repeatedBoardText(slide: ReviewSlide) {
     }),
   );
   return {
+    board: slide.board?.map((line, index) => {
+      const step = steps[index - 1];
+      if (!step) return line;
+      let last: string | undefined;
+      const ops = step.ops.map((op) => {
+        const cue = op && typeof op === 'object' && 'cue' in op ? op.cue : undefined;
+        const key = cue && typeof cue === 'object' ? JSON.stringify(cue) : undefined;
+        const repeat = key !== undefined && key === last;
+        last = key;
+        if (!key || !op || typeof op !== 'object' || !cue || typeof cue !== 'object') return op;
+        if (repeat) return { ...op, cue: 'same' };
+        if (
+          step.sentences.length === 1 &&
+          'sentenceId' in cue &&
+          cue.sentenceId === step.sentences[0]!.id
+        ) {
+          const { sentenceId: _id, ...anchor } = cue;
+          return { ...op, cue: anchor };
+        }
+        return op;
+      });
+      return JSON.stringify({ ...step, ops });
+    }),
     narration: speech.join('\n') === slide.narration,
     visible: labels.join('\n') === slide.visibleText,
   };
@@ -658,7 +690,7 @@ function renderSlide(slide: ReviewSlide, learnerFirst: boolean): string {
   if (slide.board?.length) {
     lines.push(
       'LECTURE BOARD (written while the teacher speaks; the learner sees it; judge it like the visible text under S1–S8):',
-      ...slide.board,
+      ...(repeated.board ?? slide.board),
     );
   }
   // g5.v10 quality plan W1: the pictures, charts and drawings, described (v2 only).
@@ -691,6 +723,7 @@ export function renderSlidesBlock(
   const learnerFirst = options.learnerFirst === true;
   const guide = slides.some((slide) => slide.whiteboardEpisode)
     ? [
+        'Within each step, cue "same" repeats the immediately preceding operation’s entire anchor including occurrence. A cue without sentenceId in a single-sentence step refers to its sole sentence.',
         'For native boards, read ordered sentences[].text as NARRATION and ops as VISIBLE TEXT and drawings. Judge each against the other and the cited source.',
       ]
     : [];

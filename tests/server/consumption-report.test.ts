@@ -341,3 +341,45 @@ it('observational media wrapping preserves the provider result and failure', asy
     }),
   ).rejects.toBe(error);
 });
+
+it('measures one build across resumes, excluding unrelated attempts and unpriced totals', async () => {
+  const { packageCostReport } = await import('@/lib/server/consumption/package-cost');
+  await db.exec(`
+ ALTER TABLE teaching_package_generation_attempts ADD COLUMN status text, ADD COLUMN learning_item_id text, ADD COLUMN learning_item_type text, ADD COLUMN produced_stage_id text;
+ CREATE TABLE document_scenes(stage_id text,data jsonb);
+ INSERT INTO document_scenes VALUES('done','{"actions":[{"type":"speech","audioProvenance":{"measuredDurationMs":30000}}]}');
+ INSERT INTO teaching_package_generation_attempts(id,tenant_id,version_id,status,learning_item_id,learning_item_type,input_snapshot,produced_stage_id) VALUES
+ ('prev','own','v','failed','214','lesson','{}',null),
+ ('done','own','v','succeeded','214','lesson','{"resumeFailedAttemptId":"prev"}','done'),
+ ('fresh','own','v','failed','214','lesson','{}',null);
+ INSERT INTO generation_usage_events(id,tenant_id,created_at,category,feature,provider,generation_attempt_id,request_id,status,accounting_status,characters)
+ VALUES('charge','own',1,'production','lesson_narration','cartesia-tts','prev','one','succeeded','complete',1000);
+ `);
+  for (const id of ['prev', 'done', 'fresh'])
+    await attempt('cost-' + id, 'own', {
+      generation_attempt_id: id,
+      turn_id: null,
+      stage: 'scene-actions',
+      scene_id: 'scene',
+      cost_usd: 1,
+    });
+  expect(await packageCostReport(db, 'other', 'done')).toBeNull();
+  const withoutRate = await packageCostReport(db, 'own', 'done');
+  expect(withoutRate?.estimated_total_usd).toBeNull();
+  expect(withoutRate?.priced_subtotal_usd).toBe(2);
+  const result = await packageCostReport(db, 'own', 'done', '0.05');
+  expect(result).toMatchObject({
+    recorded_model_usd: 2,
+    estimated_total_usd: 2.05,
+    estimated_usd_per_scene: 2.05,
+    estimated_usd_per_spoken_minute: 4.1,
+    size: { scenes: 1, spoken_seconds: 30 },
+  });
+  expect(result?.stages.filter((x) => x.repeat_usd === 1)).toHaveLength(1);
+  await attempt('cost-missing', 'own', {
+    generation_attempt_id: 'done',
+    turn_id: null,
+    cost_usd: null,
+  });
+  expect((await packageCostReport(db, 'own', 'done', '0.05'))?.estimated_total_usd).toBeNull();
+});

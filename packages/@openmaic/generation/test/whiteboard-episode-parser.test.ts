@@ -374,3 +374,21 @@ describe('one native Writer attempt', () => {
     expect(call).not.toHaveBeenCalled();
   });
 });
+
+it('expands consecutive shared cues without aliasing or losing occurrence', () => {
+  const parse = (ops: unknown[]) =>
+    parseWhiteboardEpisodeResponse(JSON.stringify(response(ops)), options).content.program.steps[0]!
+      .ops;
+  const first = { ...shape, cue: { text: teachingCue.text, occurrence: 2 } };
+  const ops = parse([first, { ...write, cue: 'same' }, { ...formula, cue: 'same' }]);
+  expect(ops.map((op) => op.cue)).toEqual([teachingCue, teachingCue, teachingCue]);
+  expect(ops[0]!.cue).not.toBe(ops[1]!.cue);
+  expect(() => parse([{ ...write, cue: 'same' }])).toThrow();
+  expect(() => parse([first, write, { ...formula, cue: 'same' }])).toThrow();
+  expect(() =>
+    parse([
+      { ...shape, cue: { text: 'absent' } },
+      { ...write, cue: 'same' },
+    ]),
+  ).toThrow();
+});
