@@ -1,3 +1,4 @@
+import type { WriterIssues } from '@/lib/server/teaching-package/whiteboard-episode/writer-repair';
 /**
  * Generate the replacement for ONE slide Scene (single-slide-regeneration-plan
  * §7). No authorization, no persistence: the caller (the regeneration service)
@@ -313,11 +314,11 @@ export interface RegenerateOneSceneInput {
    * the blocking mark. Absent → unchanged.
    */
   intentAfterFix?: boolean;
-  aiCallFor: (stage: string) => AICallFn;
+  aiCallFor: (stage: string, whiteboardWriter?: boolean) => AICallFn;
   /** Re-raise a route failure the generators swallowed (routed runs). */
   assertRouteAvailable?: () => void;
   /** Natural narration W1: persist sanitized validator codes on the scene-actions ledger row. */
-  onNarrationIssues?: (codes: readonly string[]) => void | Promise<void>;
+  onNarrationIssues?: WriterIssues;
   registerPolicy: SpeechRegisterPolicy | null;
   governed?: GovernedRegenerationContext;
   /** Refuse model-free fallback Actions (every package regeneration does). */

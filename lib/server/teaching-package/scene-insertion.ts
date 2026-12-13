@@ -1295,11 +1295,11 @@ export async function insertGeneratedSlide(
       assertRouteAvailable: route.assertAvailable,
       // GTP fix-plan V1.1 F4-review m3: the narration's activity-gate codes land on its
       // scene-actions ledger row, exactly as a regeneration records them.
-      onNarrationIssues: async (codes) => {
+      onNarrationIssues: async (codes, diagnostic) => {
         const attemptId = route.lastAttemptIdFor?.('scene-actions');
         if (!attemptId || codes.length === 0) return;
         try {
-          await recordNarrationRejectionCodes(pool, attemptId, codes);
+          await recordNarrationRejectionCodes(pool, attemptId, codes, diagnostic);
         } catch (err) {
           log.warn(
             `Failed to record narration rejection codes on insertion attempt ${attemptId}: ${

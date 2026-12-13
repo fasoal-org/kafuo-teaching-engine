@@ -1,3 +1,4 @@
+import { episodeOutput } from './whiteboard-episode/writer-repair';
 /**
  * The model route of a reviewer-generated slide insertion (reviewer-generated-
  * slide-for-lesson-part-plan §14.2). Same structure and rules as
@@ -33,7 +34,7 @@ import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
 
 export interface InsertionRoute {
   /** The provider-bound call for one ledger stage label. */
-  aiCallFor(stage: string): AICallFn;
+  aiCallFor(stage: string, whiteboardWriter?: boolean): AICallFn;
   /** Re-raise a route failure the generators swallowed. */
   assertAvailable(): void;
   /**
@@ -111,7 +112,7 @@ export async function createInsertionRoute(input: InsertionRouteInput): Promise<
   const lastAttemptIds = new Map<string, string>();
 
   const aiCallFor =
-    (stage: string): AICallFn =>
+    (stage: string, whiteboardWriter = false): AICallFn =>
     async (systemPrompt, userPrompt, images) => {
       const withImages = images !== undefined && images.length > 0;
       try {
@@ -133,6 +134,7 @@ export async function createInsertionRoute(input: InsertionRouteInput): Promise<
             },
           },
           {
+            ...(whiteboardWriter && stage === 'scene-actions' ? { output: episodeOutput } : {}),
             messages: [
               { role: 'system', content: systemPrompt },
               {

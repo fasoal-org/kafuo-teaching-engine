@@ -58,6 +58,73 @@ function reply(text: string, label = '12.5 H2O', report?: string) {
 }
 
 describe('classroom whiteboard Writer', () => {
+  it('keeps duplicate sentence values out of diagnostics and correction instructions', async () => {
+    const bad = JSON.parse(reply('شرح.'));
+    const step = bad.program.steps[0];
+    step.sentences = [
+      { id: 'private-text', text: 'شرح.' },
+      { id: 'private-text', text: 'تابع.' },
+    ];
+    delete step.say;
+    const call = vi
+      .fn()
+      .mockResolvedValueOnce(JSON.stringify(bad))
+      .mockResolvedValueOnce(reply('شرح.'));
+    const onAttemptIssues = vi.fn();
+    await generateClassroomWhiteboardEpisode(outline, call, { ...opts, onAttemptIssues });
+    expect(onAttemptIssues.mock.calls[0][1]).toMatchObject({
+      reason: 'duplicate sentence id',
+      path: '/program/steps/0/sentences/1/id',
+      next: 'rewrite',
+    });
+    expect(JSON.stringify(onAttemptIssues.mock.calls)).not.toContain('private-text');
+    expect(call.mock.calls[1][2]).not.toContain('private-text');
+  });
+  it('repairs just one coordinate without changing narration or source evidence', async () => {
+    const bad = JSON.parse(reply('نقرأ القيمة.', undefined, 'original'));
+    bad.program.steps[0].ops[0].x = 'bad';
+    const call = vi
+      .fn()
+      .mockResolvedValueOnce(JSON.stringify(bad))
+      .mockResolvedValueOnce('{"value":21}');
+    const onAttemptIssues = vi.fn();
+    const result = await generateClassroomWhiteboardEpisode(outline, call, {
+      ...opts,
+      scientificIssueReporting: true,
+      onAttemptIssues,
+    });
+    expect(call).toHaveBeenCalledTimes(2);
+    expect(call.mock.calls[1][2]).not.toContain('original');
+    expect(result.content.program.steps[0]).toMatchObject({
+      say: 'نقرأ القيمة.',
+      ops: [{ x: 21, y: 40 }],
+    });
+    expect(result.scientificIssueReports).toMatchObject([{ suspectedContent: 'original' }]);
+    expect(onAttemptIssues.mock.calls[0][1]).toMatchObject({
+      field: 'x',
+      path: '/program/steps/0/ops/0',
+      next: 'patch',
+    });
+  });
+  it('rejects broad edits from the patch and keeps one full retry', async () => {
+    const clean = reply('نقرأ القيمة.');
+    const call = vi
+      .fn()
+      .mockResolvedValueOnce(clean.replace('"x":20', '"x":null'))
+      .mockResolvedValueOnce('{"value":12,"say":"injected"}')
+      .mockResolvedValueOnce(clean);
+    const onAttemptIssues = vi.fn();
+    const result = await generateClassroomWhiteboardEpisode(outline, call, {
+      ...opts,
+      onAttemptIssues,
+    });
+    expect(call).toHaveBeenCalledTimes(3);
+    expect(onAttemptIssues.mock.calls[1][1]).toMatchObject({ mode: 'patch', next: 'rewrite' });
+    expect(result.content.program.steps[0]).toMatchObject({
+      say: 'نقرأ القيمة.',
+      ops: [{ x: 20 }],
+    });
+  });
   it('runs one scene-actions call and uses the existing source digit rule only on visible notation', async () => {
     const call = vi.fn().mockResolvedValue(reply('نقرأ القيمة.'));
     const output = await generateClassroomWhiteboardEpisode(outline, call, opts);
@@ -101,8 +168,14 @@ describe('classroom whiteboard Writer', () => {
     expect(call.mock.calls[1]![2]).toContain('WHITEBOARD_WRITER_INVALID_JSON');
     expect(call.mock.calls[2]![2]).toContain('WHITEBOARD_WRITER_INTERNAL_LEAK');
     expect(onAttemptIssues.mock.calls).toEqual([
-      [['WHITEBOARD_WRITER_INVALID_JSON']],
-      [['WHITEBOARD_WRITER_INTERNAL_LEAK']],
+      [
+        ['WHITEBOARD_WRITER_INVALID_JSON'],
+        expect.objectContaining({ attempt: 1, next: 'rewrite' }),
+      ],
+      [
+        ['WHITEBOARD_WRITER_INTERNAL_LEAK'],
+        expect.objectContaining({ attempt: 2, next: 'rewrite' }),
+      ],
     ]);
     expect(output.scientificIssueReports).toMatchObject([{ suspectedContent: 'accepted' }]);
     expect(output.content).not.toHaveProperty('scientificIssueReports');

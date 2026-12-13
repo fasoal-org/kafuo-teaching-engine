@@ -236,7 +236,7 @@ import {
   TeachingModelUnavailableError,
   type TeachingCallContext,
 } from '@/lib/server/teaching-model/execute';
-import { isRenderableText } from '@/lib/server/teaching-model/renderability';
+import { describeRejection, episodeOutput, preparePatch, type WriterDiagnostic } from '@/lib/server/teaching-package/whiteboard-episode/writer-repair';
 import type { ResolvedSubjectPolicy } from '@/lib/server/teaching-model/resolve-policy';
 import { isSubjectCode } from '@/lib/server/teaching-model/subject-policy';
 import {
@@ -589,7 +589,7 @@ export interface ClassroomWhiteboardWriterOptions extends WhiteboardWriterOption
   readonly digitStyle: LessonDigitStyle;
   readonly signposting?: NarrationSceneContext;
   readonly onLearnerFirstUnresolved?: (issues: readonly LearnerFirstNarrationIssue[]) => void;
-  readonly onAttemptIssues?: (codes: string[]) => void | Promise<void>;
+  readonly onAttemptIssues?: (codes: string[], diagnostic?: WriterDiagnostic) => void | Promise<void>;
 }
 
 /** A pooled episode can read the shared board and writes only its own ink. */
@@ -745,10 +745,27 @@ export async function generateClassroomWhiteboardEpisode(
         }
       : undefined;
 
+  let attempt = 0;
+  let pending: ReturnType<typeof preparePatch>;
+  let wasPatch = false;
+  let raw = '';
+  let diagnostic: WriterDiagnostic | undefined;
   const chosen = await generateRegisterCompliantActions(
     async (correctiveContext) => {
       const reference = [...(outline.keyPoints ?? []), options.sourceContext?.sourceContextText ?? ''].join(' ');
-      const result = await writeWhiteboardEpisode(outline, call, {
+      attempt += 1;
+      diagnostic = undefined;
+      const patch = pending;
+      wasPatch = !!patch;
+      pending = undefined;
+      raw = '';
+      const writerCall: WhiteboardWriterModelCall = async (stage, system, user) => {
+        raw = patch
+          ? patch.apply(await call(stage, patch.system, patch.user))
+          : await call(stage, system, user);
+        return raw;
+      };
+      const result = await writeWhiteboardEpisode(outline, writerCall, {
         ...options,
         ...(options.registerPolicy?.register === 'saudi-white-spoken'
           ? {
@@ -788,7 +805,9 @@ export async function generateClassroomWhiteboardEpisode(
     },
     undefined,
     learnerFirst,
-    options.onAttemptIssues,
+    (codes) => diagnostic
+      ? options.onAttemptIssues?.(codes, diagnostic)
+      : options.onAttemptIssues?.(codes),
     undefined,
     (error) => {
       if (
@@ -797,6 +816,15 @@ export async function generateClassroomWhiteboardEpisode(
       ) {
         return undefined;
       }
+      // Reserve the final slot for a complete rewrite if the patch fails.
+      if (attempt === 1) pending = preparePatch(raw, error, options.episodeId);
+      diagnostic = {
+        ...describeRejection(error),
+        attempt,
+        mode: wasPatch ? 'patch' : 'episode',
+        next: pending ? 'patch' : attempt === SPEECH_REGISTER_MAX_ATTEMPTS ? 'stop' : 'rewrite',
+      };
+      log.warn(JSON.stringify({ event: 'whiteboard.writer.rejected', ...diagnostic }));
       return {
         code: error.code,
         correction:
@@ -805,8 +833,9 @@ export async function generateClassroomWhiteboardEpisode(
           'Fix the indicated Writer check: ' +
           error.code +
           ' at ' +
-          (error.path || '/') +
-          (error.code === 'WHITEBOARD_NARRATION_ORDER' ? '. ' + error.message : '') +
+          diagnostic.path +
+          (diagnostic.reason === error.code ? '' : '. ' + diagnostic.reason) +
+          (diagnostic.field ? ' for ' + diagnostic.field : '') +
           (error.code === 'WHITEBOARD_WRITER_INVALID_PROGRAM'
             ? whiteboardRetryHint(error.path)
             : ''),
@@ -981,22 +1010,6 @@ export const SLIDE_CONTENT_TIMEOUT_MS = 360_000;
 // The native Writer builds the entire scene (drawing program and speech) in
 // one call. Ordinary scene-actions only write narration and keep the default.
 const WHITEBOARD_WRITER_TIMEOUT_MS = 360_000;
-
-// An outer JSON fence is valid Writer transport. Free-text renderability
-// strips the entire fence, hiding even a complete episode. The Writer still
-// validates the original response and owns all program-level corrections.
-const episodeOutput = {
-  kind: 'json' as const,
-  validate(text: string) {
-    const body = /^```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```$/i.exec(text.trim())?.[1] ?? text;
-    if (!isRenderableText(body)) throw new Error('Empty or corrupt whiteboard response');
-    const value: unknown = JSON.parse(body);
-    if (!value || typeof value !== 'object' || Array.isArray(value)) {
-      throw new Error('Expected a whiteboard JSON object');
-    }
-    return value;
-  },
-};
 
 /**
  * The executor options of one routed teaching call. The whole lesson plan is
@@ -1909,12 +1922,13 @@ export async function generateClassroom(
     codes: readonly string[],
     /** C5.6: a pooled narration's own row; absent → the serial loop's last narration call. */
     attempt?: { id: string | null },
+    diagnostic?: WriterDiagnostic,
   ): Promise<void> => {
     const attemptId = attempt ? attempt.id : lastSceneActionsAttemptId;
     if (!routed || !attemptId || codes.length === 0) return;
     try {
       const provider = await getServerPersistenceProvider(process.env.DATABASE_URL ?? '');
-      await recordNarrationRejectionCodes(provider.pool as unknown as Queryable, attemptId, codes);
+      await recordNarrationRejectionCodes(provider.pool as unknown as Queryable, attemptId, codes, diagnostic);
     } catch (error) {
       log.warn(
         `Failed to record narration rejection codes on attempt ${attemptId}: ${
@@ -4164,7 +4178,7 @@ export async function generateClassroom(
             (input.sourceUnits ?? []).map((unit) => unit.text), input.language,
           ),
           logger: log,
-          onAttemptIssues: (codes) => recordSceneActionsIssues(codes, holder.actionsAttempt),
+          onAttemptIssues: (codes, detail) => recordSceneActionsIssues(codes, holder.actionsAttempt, detail),
           onLearnerFirstUnresolved: (issues) => {
             sceneIssues.push(...issues.map((issue) => ({
               code: issue.code,

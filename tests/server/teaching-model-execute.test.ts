@@ -335,6 +335,21 @@ describe('executeTeachingCall / executeTeachingStream', () => {
     });
   });
 
+  it('requests native JSON for opted-in board calls on both targets without SDK retries', async () => {
+    mocks.callLLM.mockRejectedValueOnce(apiError(429)).mockResolvedValueOnce(ok('{"value":20}'));
+    await execute.executeTeachingCall(
+      policy,
+      turnCtx,
+      { ...SMALL, output: { kind: 'json', nativeJson: true, validate: JSON.parse } },
+      opts(),
+    );
+    expect(mocks.callLLM).toHaveBeenCalledTimes(2);
+    for (const [request] of mocks.callLLM.mock.calls) {
+      expect(await request.output.responseFormat).toMatchObject({ type: 'json' });
+      expect(request.maxRetries).toBe(0);
+    }
+  });
+
   it('primary 429 → fallback: two rows sharing turn_id, maxRetries 0, per-target thinking, primary_failure_ms', async () => {
     mocks.callLLM
       .mockImplementationOnce(async () => {

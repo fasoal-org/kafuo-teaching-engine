@@ -823,6 +823,9 @@ describe('governed Whiteboard-Only episode pipeline', () => {
           const episode = writerContent('axis');
           const step = episode.program.steps[0]!;
           const cue = (text: string) => ({ sentenceId: 'axis-sentence', text });
+          if (prompts.length === 2) {
+            return { ...result, text: JSON.stringify({ cue: cue(persistent ? 'origin' : 'line') }) };
+          }
           const ops = [
             { ...step.ops[0], cue: cue(backwards ? 'line' : 'origin') },
             { op: 'laser', target: 'axis-line', cue: cue(backwards ? 'origin' : 'line') },
@@ -847,7 +850,7 @@ describe('governed Whiteboard-Only episode pipeline', () => {
             steps: [
               {
                 ops: [
-                  { op: 'line', cue: { text: 'origin' } },
+                  { op: 'line', cue: { text: 'line' } },
                   { op: 'laser', cue: { text: 'line' } },
                 ],
               },

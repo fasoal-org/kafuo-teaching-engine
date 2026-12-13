@@ -1,3 +1,4 @@
+import { episodeOutput } from './whiteboard-episode/writer-repair';
 /**
  * The model route of a reviewer-driven slide regeneration
  * (single-slide-regeneration-plan §8).
@@ -35,7 +36,7 @@ import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
 
 export interface RegenerationRoute {
   /** The provider-bound call for one ledger stage (`scene-content:slide`, `scene-actions`). */
-  aiCallFor(stage: string): AICallFn;
+  aiCallFor(stage: string, whiteboardWriter?: boolean): AICallFn;
   /** Latest ledger attempt id recorded for a stage (Natural narration W1). */
   lastAttemptIdFor?: (stage: string) => string | null;
   /** Re-raise a route failure the generators swallowed. */
@@ -118,7 +119,7 @@ export async function createRegenerationRoute(
   const lastAttemptIds = new Map<string, string>();
 
   const aiCallFor =
-    (stage: string): AICallFn =>
+    (stage: string, whiteboardWriter = false): AICallFn =>
     async (systemPrompt, userPrompt, images) => {
       const withImages = images !== undefined && images.length > 0;
       try {
@@ -141,6 +142,7 @@ export async function createRegenerationRoute(
             },
           },
           {
+            ...(whiteboardWriter && stage === 'scene-actions' ? { output: episodeOutput } : {}),
             messages: [
               { role: 'system', content: systemPrompt },
               {

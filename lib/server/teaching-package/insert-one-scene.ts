@@ -1,3 +1,4 @@
+import type { WriterIssues } from '@/lib/server/teaching-package/whiteboard-episode/writer-repair';
 /**
  * Generate the NEW slide of a reviewer-generated insertion (reviewer-
  * generated-slide-for-lesson-part-plan §10.3). No authorization, no
@@ -143,7 +144,7 @@ export interface InsertOneSceneInput {
     approvedVisuals: readonly SourceVisualManifestEntry[];
     instruction: string;
   };
-  aiCallFor: (stage: string) => AICallFn;
+  aiCallFor: (stage: string, whiteboardWriter?: boolean) => AICallFn;
   assertRouteAvailable?: () => void;
   registerPolicy: SpeechRegisterPolicy | null;
   governed?: GovernedRegenerationContext;
@@ -199,7 +200,7 @@ export interface InsertOneSceneInput {
    * GTP fix-plan V1.1 F4-review m3: persist the narration's activity-gate codes on its
    * scene-actions ledger row, as a regeneration does (`onNarrationIssues`).
    */
-  onNarrationIssues?: (codes: readonly string[]) => void | Promise<void>;
+  onNarrationIssues?: WriterIssues;
   now?: () => number;
   /** Test seams. */
   generateContent?: typeof generateSceneContent;

@@ -113,6 +113,8 @@ export interface TeachingCallContext {
 }
 
 export type StructuredOutputSpec = {
+  /** Request JSON object mode for the native board writer only. */
+  nativeJson?: boolean;
   kind: 'json';
   validate(text: string): unknown;
   /**
@@ -586,6 +588,9 @@ function nativeStructuredOutput(
   target: ResolvedTarget,
 ): Record<string, unknown> {
   const structured = params.output && params.output !== 'text' ? params.output : null;
+  if (structured?.nativeJson && (target.providerId === 'openai' || target.modelString === 'qwen:qwen3.7-flash')) {
+    return { output: Output.json() };
+  }
   if (!structured?.jsonSchema || target.providerId !== 'anthropic') return {};
   const thinkingOptions = resolveThinkingProviderOptions(target.model, target.thinking) ?? {};
   const anthropic = (thinkingOptions as { anthropic?: Record<string, JSONValue | undefined> })

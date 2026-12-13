@@ -1,3 +1,4 @@
+import type { WriterIssues } from '@/lib/server/teaching-package/whiteboard-episode/writer-repair';
 import type { WhiteboardEpisodeContent, WhiteboardOp } from '@openmaic/dsl';
 import {
   buildSceneSourceContext,
@@ -74,9 +75,9 @@ interface NativeSceneWriterInput {
   teachingModel?: TeachingModelLineage | null;
   governed?: GovernedRegenerationContext;
   registerPolicy: SpeechRegisterPolicy | null;
-  aiCallFor: (stage: string) => AICallFn;
+  aiCallFor: (stage: string, whiteboardWriter?: boolean) => AICallFn;
   assertRouteAvailable?: () => void;
-  onNarrationIssues?: (codes: readonly string[]) => void | Promise<void>;
+  onNarrationIssues?: WriterIssues;
   now?: () => number;
 }
 
@@ -328,7 +329,7 @@ export async function writeEditedWhiteboardEpisode(input: NativeSceneWriterInput
     .filter(Boolean)
     .join('\n\n');
   const sceneIssues: NonNullable<AppScene['generationIssues']> = [];
-  const call = input.aiCallFor('scene-actions');
+  const call = input.aiCallFor('scene-actions', true);
   let answer: Awaited<ReturnType<typeof generateClassroomWhiteboardEpisode>>;
   try {
     answer = await generateClassroomWhiteboardEpisode(
@@ -368,7 +369,7 @@ export async function writeEditedWhiteboardEpisode(input: NativeSceneWriterInput
           alt: entry.caption ?? entry.description,
         })),
         digitStyle: detectLessonDigitStyle(sourceTexts, language),
-        onAttemptIssues: (codes) => input.onNarrationIssues?.(codes),
+        onAttemptIssues: input.onNarrationIssues,
         onLearnerFirstUnresolved: (issues) =>
           sceneIssues.push(
             ...issues.map(({ code, evidence }) => ({

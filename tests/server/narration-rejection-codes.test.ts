@@ -116,6 +116,26 @@ describe('W1 narration rejection codes persistence', () => {
     expect(cleanRow.rows[0]?.narration_rejection_codes).toBeNull();
   });
 
+  it('retains the writer diagnosis on its own attempt across subsequent code updates', async () => {
+    const id = 'tma-board-1';
+    await insertStartedAttempt(queryable, makeStartedAttempt(id));
+    const diagnostic = {
+      code: 'WHITEBOARD_WRITER_INVALID_PROGRAM',
+      path: '/program/steps/2/ops/1',
+      field: 'x',
+      reason: 'expected finite number',
+      attempt: 1,
+      mode: 'episode',
+      next: 'patch',
+    } as const;
+    await recordNarrationRejectionCodes(queryable, id, [diagnostic.code], diagnostic);
+    await recordNarrationRejectionCodes(queryable, id, ['OTHER_CODE']);
+    const result = await queryable.query<{ whiteboard_writer_diagnostic: unknown }>(
+      'SELECT whiteboard_writer_diagnostic FROM teaching_model_attempts WHERE id = $1',
+      [id],
+    );
+    expect(result.rows[0]?.whiteboard_writer_diagnostic).toEqual(diagnostic);
+  });
   it('persists only sanitized uppercase codes and merges leak-guard codes without storing text', async () => {
     const attemptId = 'tma-leak-1';
     await insertStartedAttempt(queryable, makeStartedAttempt(attemptId));
