@@ -13,6 +13,7 @@
  * marks the attempt succeeded — or fails the attempt and tombstones the orphan
  * Stage when the version side cannot complete.
  */
+import { recoverySummary, transferRecovery } from './whiteboard-episode/recovery';
 import { createHash, randomBytes } from 'node:crypto';
 
 import type { Queryable } from '@openmaic/storage/document/pg';
@@ -107,6 +108,7 @@ export interface StartGenerationAttemptRequest {
   /** ---- Kafuo structured-request fields (plan §4.1.4) ---- */
   /** Semantic request digest; MANDATORY for Kafuo-shaped requests. */
   requestDigest?: string;
+  resumeFailedAttemptId?: string;
   /**
    * Teaching Skills governance marker (Module 2 W6): present ⇒ the attempt is
    * Module-2 governed; `null`/absent ⇒ legacy. Mode derived ONCE by the parse
@@ -195,6 +197,9 @@ export function toGenerationInputSnapshot(
       ? { normalizedContentResource: request.normalizedContentResource }
       : {}),
     ...(request.requestDigest ? { requestDigest: request.requestDigest } : {}),
+    ...(request.resumeFailedAttemptId
+      ? { resumeFailedAttemptId: request.resumeFailedAttemptId }
+      : {}),
     // Policy lineage rides the same JSONB snapshot as teachingFlow (plan §F):
     // identifiers and digests only — no URLs, no credentials — so the
     // snapshot-secrecy rules hold and the predecessor walk resolves it.
@@ -312,6 +317,12 @@ function reuseOrConflict(
   existing: GenerationAttempt,
   request: StartGenerationAttemptRequest,
 ): GenerationAttempt {
+  if (existing.inputSnapshot.resumeFailedAttemptId !== request.resumeFailedAttemptId) {
+    throw new TeachingPackageError(
+      'IDEMPOTENCY_CONFLICT',
+      'This command used a different recovery source',
+    );
+  }
   if (request.requestDigest !== undefined) {
     if (existing.requestDigest === null || existing.requestDigest !== request.requestDigest) {
       throw new TeachingPackageError(
@@ -411,9 +422,8 @@ export async function startGenerationAttempt(
 
       // A crashed runner leaves `queued`/`running` rows that would block the
       // in-flight index forever; reclaim them by age under the same lock. The
-      // execution input was never persisted, so a crashed attempt cannot resume.
+      // new command reacquires its source and may claim saved whiteboard parts.
       await reclaimStaleAttempts(tx, aggregate, Date.now() - attemptStaleMs());
-
       if (kind === 'initial') {
         const active = await readActiveVersion(tx, aggregate);
         const next = await nextVersionNumber(tx, aggregate);
@@ -446,6 +456,9 @@ export async function startGenerationAttempt(
           inputSnapshot: snapshot,
           now: Date.now(),
         });
+        if (request.resumeFailedAttemptId) {
+          await transferRecovery(tx, request.resumeFailedAttemptId, inserted.id);
+        }
         await tx.query('RELEASE SAVEPOINT tpa_admission_insert');
         return { attempt: inserted, created: true };
       } catch (error) {
@@ -623,6 +636,7 @@ export async function failGenerationAttempt(
     completedAt: Date.now(),
   });
   if (before) {
+    const recovery = await recoverySummary(pool, attemptId).catch(() => undefined);
     const aggregate: TeachingPackageAggregateKey = {
       tenantId: before.tenantId,
       learningItem: before.learningItem,
@@ -637,6 +651,7 @@ export async function failGenerationAttempt(
           id: before.id,
           kind: before.kind,
           status: 'failed',
+          ...(recovery ? { recovery } : {}),
           versionId: before.versionId,
           producedStageId: before.producedStageId,
           startedAt: before.startedAt,

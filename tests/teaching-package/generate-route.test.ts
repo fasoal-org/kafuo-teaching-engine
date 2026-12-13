@@ -944,6 +944,23 @@ describe('POST /api/teaching-packages/generate', () => {
       });
     }
 
+    it('admits recovery only for native whiteboards and keeps the semantic digest stable', async () => {
+      admitKeepingMode();
+      const resumeFailedAttemptId = 'tpa-123456789012';
+      const candidate = kafuoShapedBody({ teachingMode: 'whiteboard' });
+      candidate.teachingModel.version = 'g5.v16';
+      expect((await post(candidate)).status).toBe(202);
+      expect((await post({ ...candidate, resumeFailedAttemptId })).status).toBe(202);
+      const calls = mocks.startGenerationAttempt.mock.calls;
+      expect(calls[1]![1]).toMatchObject({
+        resumeFailedAttemptId,
+        requestDigest: calls[0]![1].requestDigest,
+      });
+      expect((await post({ ...candidate, teachingMode: 'slide', resumeFailedAttemptId })).status).toBe(400);
+      expect((await post({ ...candidate, resumeFailedAttemptId: 'bad' })).status).toBe(400);
+      expect(calls).toHaveLength(2);
+    });
+
     it.each(['slide', 'whiteboard', 'automatic'])(
       'echoes "%s" as sent at the top level of the 202, and hands it to admission and the runner',
       async (mode) => {

@@ -400,6 +400,7 @@ export type GenerationExecutionInput = GenerateClassroomInput;
  * (BRD §17). No secrets, no raw source content.
  */
 export interface GenerationInputSnapshot {
+  resumeFailedAttemptId?: string;
   learningItem: LearningItemRef;
   teachingModel: TeachingModelLineage;
   learningObjectives: LearningObjectiveRef[];

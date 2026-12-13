@@ -17,6 +17,7 @@
  *   retry; exhausted: the attempt fails. Regeneration failure leaves the
  *   previous usable Stage untouched.
  */
+import { openRecovery, cleanRecovery } from './whiteboard-episode/recovery';
 import { createHash } from 'node:crypto';
 import { createLogger } from '@/lib/logger';
 import { describeErrorSafely } from '@/lib/server/teaching-package/safe-error';
@@ -882,6 +883,30 @@ async function runKafuoAttempt(
     ...(isLessonBudget ? { allowNarrationPoints: true } : {}),
   };
   const attemptRow = await readAttemptById(pool, attemptId);
+  const previous = resume ? undefined : attemptRow?.inputSnapshot.resumeFailedAttemptId;
+  const recoveryRoute = (policy: ResolvedSubjectPolicy | null | undefined) =>
+    policy && [
+      policy.policyVersion,
+      policy.subjectCode,
+      ...[policy.primary, policy.fallback].map((t) => [t.modelString, t.thinking]),
+    ];
+  const incremental =
+    teachingMode === 'whiteboard' && attemptRow?.requestDigest
+      ? await openRecovery(
+          pool,
+          attemptRow,
+          [
+            source.measuredSha256,
+            speechRegister?.version,
+            recoveryRoute(route.policy),
+            recoveryRoute(route.planPolicy),
+            attemptRow.inputSnapshot.resolvedLlmModel,
+            screenedVisuals.approved.map((image) => [image.id, image.sha256]),
+            kafuo.teachingModel,
+          ],
+          previous,
+        )
+      : undefined;
   const sourceRefsFor = (run: number): GenerationCheckpointSourceRefs => ({
     flowDigest: flowDigestOf(kafuo.teachingFlow),
     requestDigest: attemptRow?.requestDigest ?? null,
@@ -1795,6 +1820,7 @@ async function runKafuoAttempt(
       const result = await generateClassroom(runExecution, {
         baseUrl: '',
         persistence: trackingSink,
+        recovery: incremental?.recovery,
         // Keep package-level start and completion authoritative. Scene titles
         // and provider messages do not belong in the public progress record.
         onProgress: async (event) => {
@@ -2244,6 +2270,7 @@ async function runKafuoAttempt(
                 },
               }
             : {}),
+          ...(incremental?.plan ? { resumeOutlines: incremental.plan } : {}),
           ...(resumeScenes ? { resumeScenes } : {}),
         },
         sourceVisuals: {
@@ -2804,6 +2831,11 @@ async function runKafuoAttempt(
       const completedAttempt = await completeGenerationAttempt(pool, attemptId, result.id, {
         review: { subjectCode: kafuo.subjectCode ?? null },
       });
+      if (completedAttempt?.status === 'succeeded' && incremental) {
+        await cleanRecovery(pool, attemptId).catch(() =>
+          log.warn('Deferred whiteboard checkpoint cleanup'),
+        );
+      }
       // SCI-02: persist validated scientific issue reports ONLY after the Stage
       // is accepted and bound to the Teaching Package version.
       if (

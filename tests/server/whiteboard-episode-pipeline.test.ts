@@ -311,6 +311,7 @@ describe('governed Whiteboard-Only episode pipeline', () => {
   async function run(
     input: Partial<GenerateClassroomInput> = {},
     correction?: Parameters<typeof generateClassroom>[1]['correction'],
+    recovery?: Parameters<typeof generateClassroom>[1]['recovery'],
   ) {
     const modelPolicy = await resolveSubjectModelPolicy('MATH');
     return generateClassroom(
@@ -332,7 +333,7 @@ describe('governed Whiteboard-Only episode pipeline', () => {
         },
         ...input,
       },
-      { baseUrl: '', persistence, correction },
+      { baseUrl: '', persistence, correction, recovery },
     );
   }
 
@@ -1012,6 +1013,46 @@ describe('governed Whiteboard-Only episode pipeline', () => {
     expect(
       (await ledger()).filter(({ scene_id }) => scene_id === axis.id).map(({ stage }) => stage),
     ).toEqual(['scene-actions', 'scene-actions']);
+  });
+
+  it('replays a saved plan and only the validated Writer after a later provider failure', async () => {
+    const parts = new Map<string, string>();
+    const recovery = {
+      read: async (k: string) => parts.get(k) ?? null,
+      save: async (k: string, v: string) => {
+        parts.set(k, v);
+      },
+      discard: async (k: string) => {
+        parts.delete(k);
+      },
+    };
+    const regular = callLLM.getMockImplementation()!;
+    callLLM.mockImplementation(
+      async (params: { messages: { content: string }[] }, stage: string) => {
+        if (
+          stage === 'scene-actions' &&
+          params.messages[1]?.content.includes('Episode ID: positive-side')
+        ) {
+          throw Object.assign(new Error('fixture outage'), { statusCode: 400 });
+        }
+        return regular(params, stage);
+      },
+    );
+    await expect(run({}, undefined, recovery)).rejects.toMatchObject({
+      code: 'TEACHING_MODEL_UNAVAILABLE',
+    });
+    expect(persist).not.toHaveBeenCalled();
+    expect(parts.has('scene:0')).toBe(true);
+    expect(parts.has('scene:1')).toBe(true);
+    const plan = JSON.parse(parts.get('plan')!);
+    callLLM.mockClear().mockImplementation(regular);
+    const result = await run({}, { resumeOutlines: plan }, recovery);
+    expect(result.scenes).toHaveLength(3);
+    expect(callLLM.mock.calls.some(([, stage]) => stage === 'scene-content:quiz')).toBe(false);
+    const prompts = callLLM.mock.calls.map(([params]) => params.messages[1]?.content);
+    expect(prompts.some((p) => p.includes('Episode ID: axis'))).toBe(false);
+    expect(prompts.some((p) => p.includes('Episode ID: positive-side'))).toBe(true);
+    expect(persist).toHaveBeenCalledOnce();
   });
 
   it('records a failed Writer provider attempt with no slide fallback', async () => {

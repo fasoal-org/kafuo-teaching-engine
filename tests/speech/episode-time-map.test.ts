@@ -157,7 +157,17 @@ describe('measured episode sentence timing', () => {
           warnings: [],
           usage: { segments: 1, preparedChars: request.action.text.length },
         }));
+        const parts = new Map<string, string>();
         const input = {
+          recovery: {
+            read: async (k: string) => parts.get(k) ?? null,
+            save: async (k: string, v: string) => {
+              parts.set(k, v);
+            },
+            discard: async (k: string) => {
+              parts.delete(k);
+            },
+          },
           action: {
             id: 'separate-answer',
             type: 'speech' as const,
@@ -175,6 +185,14 @@ describe('measured episode sentence timing', () => {
             persist: { kind: 'none' },
           }),
         );
+        const restored = await synthesizeEpisodeNarrationRun({
+          ...input,
+          stageId: 'recovered-stage',
+        });
+        expect(restored.reused).toBe(true);
+        expect(restored.timeMapRun).toEqual(timeMapRun);
+        expect(synthesizeSentence).toHaveBeenCalledOnce();
+        parts.clear();
         expect(provenance.episodeSegmentMap).toEqual(afterHold);
         expect(timeMapRun).toEqual({
           ...afterHold,

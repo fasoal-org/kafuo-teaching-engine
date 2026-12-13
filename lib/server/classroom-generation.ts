@@ -236,6 +236,11 @@ import {
   TeachingModelUnavailableError,
   type TeachingCallContext,
 } from '@/lib/server/teaching-model/execute';
+import {
+  sceneRecovery,
+  type WhiteboardRecovery,
+  type SceneRecovery,
+} from './teaching-package/whiteboard-episode/recovery';
 import { describeRejection, episodeOutput, preparePatch, type WriterDiagnostic } from '@/lib/server/teaching-package/whiteboard-episode/writer-repair';
 import type { ResolvedSubjectPolicy } from '@/lib/server/teaching-model/resolve-policy';
 import { isSubjectCode } from '@/lib/server/teaching-model/subject-policy';
@@ -589,7 +594,11 @@ export interface ClassroomWhiteboardWriterOptions extends WhiteboardWriterOption
   readonly digitStyle: LessonDigitStyle;
   readonly signposting?: NarrationSceneContext;
   readonly onLearnerFirstUnresolved?: (issues: readonly LearnerFirstNarrationIssue[]) => void;
-  readonly onAttemptIssues?: (codes: string[], diagnostic?: WriterDiagnostic) => void | Promise<void>;
+  readonly recoveryScene?: SceneRecovery;
+  readonly onAttemptIssues?: (
+    codes: string[],
+    diagnostic?: WriterDiagnostic,
+  ) => void | Promise<void>;
 }
 
 /** A pooled episode can read the shared board and writes only its own ink. */
@@ -747,6 +756,8 @@ export async function generateClassroomWhiteboardEpisode(
 
   let attempt = 0;
   let pending: ReturnType<typeof preparePatch>;
+  let firstPrompt: string[] | undefined;
+  const acceptedRaw = new WeakMap<ParsedWhiteboardEpisode, string>();
   let wasPatch = false;
   let raw = '';
   let diagnostic: WriterDiagnostic | undefined;
@@ -760,9 +771,13 @@ export async function generateClassroomWhiteboardEpisode(
       pending = undefined;
       raw = '';
       const writerCall: WhiteboardWriterModelCall = async (stage, system, user) => {
-        raw = patch
-          ? patch.apply(await call(stage, patch.system, patch.user))
-          : await call(stage, system, user);
+        firstPrompt ??= [system, user];
+        const replay = attempt === 1 ? await options.recoveryScene?.reuse(firstPrompt) : null;
+        raw =
+          replay ??
+          (patch
+            ? patch.apply(await call(stage, patch.system, patch.user))
+            : await call(stage, system, user));
         return raw;
       };
       const result = await writeWhiteboardEpisode(outline, writerCall, {
@@ -792,6 +807,7 @@ export async function generateClassroomWhiteboardEpisode(
       // The projected speech checks never edit the program or its cue anchor text.
       const { actions, canvas } = projectWhiteboardNarration(result);
       accepted.set(actions, { result, canvas });
+      if (options.recoveryScene) acceptedRaw.set(result, raw);
       return actions;
     },
     options.registerPolicy,
@@ -842,7 +858,11 @@ export async function generateClassroomWhiteboardEpisode(
       };
     },
   );
-  return accepted.get(chosen)!.result;
+  const result = accepted.get(chosen)!.result;
+  if (firstPrompt && options.recoveryScene) {
+    options.recoveryScene.record(firstPrompt, acceptedRaw.get(result)!);
+  }
+  return result;
 }
 
 /**
@@ -1729,6 +1749,7 @@ export async function generateClassroom(
   options: {
     baseUrl: string;
     onProgress?: (progress: ClassroomGenerationProgress) => Promise<void> | void;
+    recovery?: WhiteboardRecovery;
     persistence?: ClassroomPersistenceSink;
     sourceVisuals?: SourceVisualChannel;
     /**
@@ -1757,6 +1778,8 @@ export async function generateClassroom(
 ): Promise<GenerateClassroomResult> {
   const { requirement, pdfContent } = input;
   const whiteboardOnly = input.teachingMode === 'whiteboard';
+  const recovery = whiteboardOnly ? options.recovery : undefined;
+  const quizRecovery = new Map<string, SceneRecovery>();
   if (whiteboardOnly && !isDevelopmentTeachingModel(input.governed?.teachingModel)) {
     throw new TeachingPackageError(
       'SCENE_RUNTIME_UNAVAILABLE',
@@ -1947,6 +1970,11 @@ export async function generateClassroom(
     whiteboardWriter = false,
   ): Promise<string> => {
     const withImages = images !== undefined && images.length > 0;
+    const requestScene = contentRefusalScopes.getStore()?.sceneId ?? loopSceneId;
+    const quiz = requestScene && !whiteboardWriter ? quizRecovery.get(requestScene) : undefined;
+    const prompt = [stage, systemPrompt, userPrompt, images];
+    const replay = await quiz?.reuse(prompt);
+    if (replay != null) return replay;
     try {
       const result = await executeTeachingCall(
         policy,
@@ -1965,6 +1993,7 @@ export async function generateClassroom(
         },
         routedCallOptions(stage, withImages ? images : undefined, whiteboardWriter),
       );
+      quiz?.record(prompt, result.text);
       if (stage === 'scene-actions') {
         const attemptId = result.attemptIds.at(-1) ?? null;
         // C5.6: a pooled narration records its row's id in its own scope.
@@ -3178,6 +3207,10 @@ export async function generateClassroom(
       });
     }
     whiteboardGraph = buildEpisodeDependencyGraph(outlines);
+    await recovery?.save(
+      'plan',
+      JSON.stringify({ outlines, courseTitle: courseTitle ?? null, languageDirective }),
+    );
     for (const scene of resumeScenes?.scenes ?? []) {
       const planned = outlines.find((entry) => entry.id === scene.outlineId);
       if (
@@ -3362,6 +3395,12 @@ export async function generateClassroom(
     log.info('Stage 2: Generating scene content and actions...');
     let generatedScenes = 0;
     const sceneScientificReports = new Map<string, ScientificIssueReportInput[]>();
+    if (recovery) {
+      outlines.forEach((outline, index) => {
+        if (outline.type === 'quiz')
+          quizRecovery.set(plannedSceneIdOf(index), sceneRecovery(recovery, index, stageId));
+      });
+    }
     // Resolve the persistent board only as each episode commits in authored order.
     const whiteboardWriterBoard = new Map<string, WhiteboardWriterBoardObject>();
     const whiteboardPriorContents: WhiteboardEpisodeContent[] = [];
@@ -4143,9 +4182,11 @@ export async function generateClassroom(
             routedCall('scene-actions', system, user, undefined, routed.policy, true)
         : await getSceneActionsAiCall();
       const holder = { sceneId, scope: null, actionsAttempt: { id: null as string | null } };
+      const recoveryScene = recovery && sceneRecovery(recovery, index, stageId);
       const writerOutline = whiteboardSolutionWriterOutline(safeOutline, input.guideAnswerGuard);
       const result = await contentRefusalScopes.run(holder, () =>
         generateClassroomWhiteboardEpisode(writerOutline, (_route, system, user) => actionsCall(system, user), {
+          recoveryScene,
           episodeId: safeOutline.id,
           language: input.language!.trim(),
           languageDirective,
@@ -4194,6 +4235,9 @@ export async function generateClassroom(
           { outlineId: safeOutline.id },
         );
       }
+      // Save each concurrent sibling immediately. Replayed candidates still
+      // go through layout, technical checks and the final classroom gates.
+      await recoveryScene?.commit();
       return { result, sceneIssues, holder };
     };
     const whiteboardCandidates = new Map<
@@ -4313,6 +4357,7 @@ export async function generateClassroom(
             holder.actionsAttempt,
           );
           if (technical.verdict === 'fail') {
+            await recovery?.discard('scene:' + index);
             throw new TeachingPackageError(
               'SCENE_RUNTIME_UNAVAILABLE',
               'The whiteboard episode failed its technical screen',
@@ -4331,6 +4376,7 @@ export async function generateClassroom(
           const program = result.content.program;
           const actions = episodeSpeechActions(sceneId, program);
           if (input.sacredText && actions.some(({ text }) => stripSacredSpeech(text, input.sacredText!.quotes) !== text)) {
+            await recovery?.discard('scene:' + index);
             throw new TeachingPackageError(
               'SCENE_RUNTIME_UNAVAILABLE',
               'The whiteboard narration contains a protected quote and needs a new Writer response',
@@ -4419,6 +4465,10 @@ export async function generateClassroom(
         }
         const { bankQuiz, contentFailure, sceneIssues } = produced;
         let content = produced.content;
+        // A later narration failure must not cost another validated quiz.
+        if (content && !contentFailure && !sceneIssues.length) {
+          await quizRecovery.get(plannedSceneIdOf(index))?.commit();
+        }
         // g5.v11 (D-19): a settled outline (an exercise left out, an item without its
         // guide answer) replaces its plan entry, so the persisted plan, a later
         // regeneration and the reviewer read what the slide now does.
@@ -4907,6 +4957,9 @@ export async function generateClassroom(
             );
           }
 
+          if (!assemblyFailure && !contentFailure && !sceneIssues.length) {
+            await quizRecovery.get(plannedSceneIdOf(index))?.commit();
+          }
           generatedScenes += 1;
           previousSpeeches = actions.flatMap((action) =>
             action.type === 'speech' && typeof action.text === 'string' ? [action.text] : [],
@@ -5628,6 +5681,7 @@ export async function generateClassroom(
 
       try {
         const ttsSummary = await generateTTSForClassroom(freshScenes, stageId, options.baseUrl, {
+          ...(recovery ? { recovery } : {}),
           stage,
           // GTP DG4-WP6 T1: measured durations only for a development version (g5.v16). GT-10:
           // the scene paths (regeneration, insertion, audio repair) use the same gate.

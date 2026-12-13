@@ -291,6 +291,17 @@ $$;
  * regenerate. `revision` is the optimistic-concurrency token of every edit.
  */
 const GENERATION_CHECKPOINT_TABLES = `
+CREATE TABLE IF NOT EXISTS teaching_whiteboard_recovery (
+  attempt_id TEXT NOT NULL REFERENCES teaching_package_generation_attempts(id) ON DELETE CASCADE,
+  scope_hash TEXT NOT NULL,
+  part TEXT NOT NULL,
+  payload TEXT NOT NULL,
+  checksum TEXT NOT NULL,
+  expires_at BIGINT NOT NULL,
+  PRIMARY KEY (attempt_id, part)
+);
+CREATE INDEX IF NOT EXISTS teaching_whiteboard_recovery_expiry ON teaching_whiteboard_recovery(expires_at);
+
 CREATE TABLE IF NOT EXISTS teaching_package_generation_checkpoints (
   attempt_id TEXT PRIMARY KEY
     REFERENCES teaching_package_generation_attempts(id) ON DELETE RESTRICT,
@@ -1852,7 +1863,7 @@ export async function readAttemptByRequestId(
  * the Phase 4 `generation_failed` event. `scope = null` reclaims across every
  * aggregate (the periodic sweep); a scoped call reclaims one aggregate under
  * its advisory lock. The execution input was never persisted, so a reclaimed
- * attempt cannot be resumed.
+ * attempt remains terminal. A fresh whiteboard command may recover its validated parts.
  */
 export async function reclaimStaleAttempts(
   queryable: Queryable,

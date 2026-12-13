@@ -240,6 +240,59 @@ describe('teaching package generation', () => {
   }
 
   describe('initial generation', () => {
+    it('isolates recovery by attempt, rejects drift, rebinds assets and expires checkpoints', async () => {
+      const { generation } = await freshModules();
+      const { openRecovery, sceneRecovery, recoverySummary, cleanRecovery } =
+        await import('@/lib/server/teaching-package/whiteboard-episode/recovery');
+      const req = { ...baseRequest(), requestDigest: 'b'.repeat(64) };
+      const start = async (request: typeof req & { resumeFailedAttemptId?: string }) => {
+        const { attempt } = await generation.startGenerationAttempt(txPool(), request);
+        await pool.query(
+          "UPDATE teaching_package_generation_attempts SET status='running' WHERE id=$1",
+          [attempt.id],
+        );
+        return attempt;
+      };
+      const first = await start(req);
+      const a = await openRecovery(qp(), first, 'source');
+      await a.recovery.save('plan', JSON.stringify({ outlines: [{ id: 'axis' }] }));
+      const scene = sceneRecovery(a.recovery, 1, 'old');
+      scene.record(
+        ['prior', '/api/classroom-media/old/media/a'],
+        '/api/classroom-media/old/media/a',
+      );
+      await scene.commit();
+      await generation.failGenerationAttempt(txPool(), first.id, 'disconnected');
+      expect(await recoverySummary(qp(), first.id)).toMatchObject({ scenes: 1 });
+      const retry = { ...req, resumeFailedAttemptId: first.id };
+      await expect(start({ ...retry, requestDigest: 'c'.repeat(64) })).rejects.toMatchObject({
+        code: 'INVALID_REQUEST',
+      });
+      // A second interruption during acquisition must not orphan the first checkpoint.
+      const interrupted = await start(retry);
+      expect(await recoverySummary(qp(), interrupted.id)).toMatchObject({ scenes: 1 });
+      expect(await recoverySummary(qp(), first.id)).toBeUndefined();
+      await generation.failGenerationAttempt(txPool(), interrupted.id, 'connection lost');
+      const second = await start({ ...retry, resumeFailedAttemptId: interrupted.id });
+      await expect(openRecovery(qp(), second, 'changed', interrupted.id)).rejects.toMatchObject({
+        code: 'INVALID_REQUEST',
+      });
+      const b = await openRecovery(qp(), second, 'source', interrupted.id);
+      expect(b.plan?.outlines[0]?.id).toBe('axis');
+      const restored = sceneRecovery(b.recovery, 1, 'new');
+      expect(await restored.reuse(['changed'])).toBeNull();
+      expect(await restored.reuse(['prior', '/api/classroom-media/new/media/a'])).toBe(
+        '/api/classroom-media/new/media/a',
+      );
+      await pool.query(
+        "UPDATE teaching_whiteboard_recovery SET payload='corrupt' WHERE part='scene:1'",
+      );
+      expect(await b.recovery.read('scene:1')).toBeNull();
+      await pool.query('UPDATE teaching_whiteboard_recovery SET expires_at=0');
+      await cleanRecovery(qp());
+      expect(await recoverySummary(qp(), second.id)).toBeUndefined();
+    });
+
     it('binds the isolated evaluation to one pinned command and keeps its spend state private', async () => {
       const { startGenerationAttempt } = await import('@/lib/server/teaching-package/generation');
       const requestDigest = 'a'.repeat(64);

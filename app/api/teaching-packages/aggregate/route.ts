@@ -11,6 +11,7 @@
  * Submit/Approve gate's), read AFTER that transaction commits; the stored value
  * stays when the Stage cannot be read. Kafuo's reconciliation reads this key.
  */
+import { recoverySummary } from '@/lib/server/teaching-package/whiteboard-episode/recovery';
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 
@@ -73,7 +74,10 @@ export async function GET(req: NextRequest) {
       return {
         approvedVersion: approved,
         workingVersion: working,
-        latestAttempt,
+        latestAttempt:
+          latestAttempt?.status === 'failed'
+            ? { ...latestAttempt, recovery: await recoverySummary(tx, latestAttempt.id) }
+            : latestAttempt,
         latestAggregateSequence: sequence,
         ...(comparisonCandidates.length > 0 ? { comparisonCandidates } : {}),
       };

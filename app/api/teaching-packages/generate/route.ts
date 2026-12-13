@@ -159,6 +159,19 @@ export async function POST(req: NextRequest) {
         kafuo = pinned.kafuo;
         start = { ...start, routePin: pinned.routePin };
       }
+      if (body.resumeFailedAttemptId !== undefined) {
+        if (
+          typeof body.resumeFailedAttemptId !== 'string' ||
+          !/^tpa-[a-zA-Z0-9_-]{12}$/.test(body.resumeFailedAttemptId) ||
+          resolvedTeachingModeOf(kafuo.teachingMode) !== 'whiteboard'
+        ) {
+          throw new TeachingPackageError(
+            'INVALID_REQUEST',
+            'Expected a failed whiteboard attempt ID',
+          );
+        }
+        start = { ...start, resumeFailedAttemptId: body.resumeFailedAttemptId };
+      }
       const { attempt, execution, created } = await startGenerationAttempt(pool, start);
       // Only a newly inserted attempt is executed. An idempotency replay
       // returns the existing attempt untouched — scheduling the runner for one

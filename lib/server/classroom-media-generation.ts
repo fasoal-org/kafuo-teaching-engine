@@ -5,6 +5,7 @@
  * writes them to disk, and returns serving URL mappings.
  */
 
+import { matchesEpisodeAudioDuration } from './speech/episode-alignment';
 import { randomUUID } from 'node:crypto';
 import { observeMediaCall, type UsageScope } from '@/lib/persistence/generation-usage';
 import { promises as fs } from 'fs';
@@ -527,6 +528,7 @@ export async function generateTTSForClassroom(
      * `audioProvenance.measuredDurationMs`. Set only for a development Teaching Model
      * version (`recordsMeasuredSpeechDuration`); absent = today's provenance, unchanged.
      */
+    recovery?: import('./teaching-package/whiteboard-episode/recovery').WhiteboardRecovery;
     recordMeasuredDuration?: boolean;
   } = {},
 ): Promise<ClassroomTtsSummary | void> {
@@ -731,6 +733,7 @@ export async function generateTTSForClassroom(
               sentences,
               config: speechConfig,
               usageScope: options.usageScope,
+              recovery: options.recovery,
               synthesizeSentence: synthesizeWithProviderSlot,
             });
             completed.push({ run, audio });
@@ -821,6 +824,31 @@ export async function generateTTSForClassroom(
             return;
           }
         }
+        const part = 'audio:action:' + plan.fingerprint;
+        const saved = await options.recovery?.read(part).catch(() => null);
+        if (saved && speechConfig.mode !== 'off') {
+          const { bytes, format, durationSeconds, provenance } = JSON.parse(saved);
+          const audio = { bytes: Buffer.from(bytes, 'base64'), format };
+          if (
+            provenance?.fingerprint === plan.fingerprint &&
+            (format === 'mp3' || format === 'wav') &&
+            matchesEpisodeAudioDuration(audio, durationSeconds)
+          ) {
+            const ref = await writeNarrationAudio({
+              ...audio,
+              stageId: classroomId,
+              actionId: speechAction.id,
+              fingerprint: plan.fingerprint,
+            });
+            speechAction.audioId = audioId;
+            speechAction.audioUrl = mediaServingUrl(baseUrl, classroomId, ref.subPath);
+            speechAction.audioProvenance = provenance;
+            summary.reused += 1;
+            summary.sceneDurationsSeconds![sceneId] =
+              (summary.sceneDurationsSeconds![sceneId] ?? 0) + durationSeconds;
+            return;
+          }
+        }
         // Only real syntheses take a start slot; reused audio never waits.
         const outcome = await synthesizeWithProviderSlot({
           action: speechAction,
@@ -866,6 +894,24 @@ export async function generateTTSForClassroom(
         speechAction.audioProvenance = options.recordMeasuredDuration
           ? withMeasuredDuration(outcome.provenance, outcome.audio?.durationSeconds)
           : outcome.provenance;
+        if (
+          options.recovery &&
+          outcome.audio &&
+          speechAction.audioProvenance &&
+          speechConfig.mode !== 'off'
+        ) {
+          await options.recovery
+            .save(
+              part,
+              JSON.stringify({
+                bytes: Buffer.from(outcome.audio.bytes).toString('base64'),
+                format: outcome.audio.format,
+                durationSeconds: outcome.audio.durationSeconds,
+                provenance: speechAction.audioProvenance,
+              }),
+            )
+            .catch(() => log.warn('Could not checkpoint action audio'));
+        }
         log.info(`Generated TTS: ${subPath} (${outcome.audio?.bytes.length ?? 0} bytes)`);
       } catch (err) {
         summary.failed += 1;
