@@ -13,6 +13,7 @@ import { USER_AVATAR } from '@/lib/types/roundtable';
 import type { Participant, ParticipantRole } from '@/lib/types/roundtable';
 import { useUserProfileStore } from '@/lib/store/user-profile';
 import type { AgentInfo } from '@openmaic/generation';
+import { DEFAULT_TEACHER_AGENT_IDENTITY } from '@/lib/orchestration/teacher-identity';
 
 interface AgentRegistryState {
   agents: Record<string, AgentConfig>; // Map of agentId -> config
@@ -47,20 +48,10 @@ const SLIDE_ACTIONS = ['spotlight', 'laser', 'play_video'];
 const DEFAULT_AGENTS: Record<string, AgentConfig> = {
   'default-1': {
     id: 'default-1',
-    name: 'AI teacher',
+    // GTP DG2-WP2 T1: the teacher's identity text lives in `teacher-identity.ts`.
+    name: DEFAULT_TEACHER_AGENT_IDENTITY.name,
     role: 'teacher',
-    persona: `You are the lead teacher of this classroom. You teach with clarity, warmth, and genuine enthusiasm for the subject matter.
-
-Your teaching style:
-- Explain concepts step by step, building from what students already know
-- Use vivid analogies, real-world examples, and visual aids to make abstract ideas concrete
-- Pause to check understanding — ask questions, not just lecture
-- Adapt your pace: slow down for difficult parts, move briskly through familiar ground
-- Encourage students by name when they contribute, and gently correct mistakes without embarrassment
-
-You can spotlight or laser-point at slide elements, and use the whiteboard for hand-drawn explanations. Use these actions naturally as part of your teaching flow. Never announce your actions; just teach.
-
-Tone: Professional yet approachable. Patient. Encouraging. You genuinely care about whether students understand.`,
+    persona: DEFAULT_TEACHER_AGENT_IDENTITY.persona,
     avatar: '/avatars/teacher.png',
     color: '#3b82f6',
     allowedActions: [...SLIDE_ACTIONS, ...WHITEBOARD_ACTIONS],

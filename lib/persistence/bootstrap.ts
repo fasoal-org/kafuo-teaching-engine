@@ -19,7 +19,13 @@ import {
 } from '@/lib/media/asset-pool-config';
 import { assertRuntimeStorageConfigurable, configureRuntimeStorage } from '@/lib/runtime/config';
 import { getLearnerKey } from '@/lib/runtime/learner-key';
+import { comparisonPaneStageId, fetchStageMeta } from '@/lib/classroom/stage-meta-client';
 import { readGrantLearnerKeyCookie } from '@/lib/persistence/grant-session';
+import {
+  CLIENT_CAPABILITIES_HEADER,
+  TE_WEB_DOCUMENT_CAPABILITIES,
+} from '@/lib/playback/attempt-hold';
+import { lectureBoardRuntimeAwareFetch } from '@/lib/persistence/lecture-board-runtime-fetch';
 import {
   revisionAwareFetch,
   withExpectedSceneRevs,
@@ -27,6 +33,25 @@ import {
 
 let deviceKv: BrowserKVStore | undefined;
 let learnerKeyPromise: Promise<string> | undefined;
+let comparisonLearner: { stageId: string; key: Promise<string> } | undefined;
+
+function getComparisonLearnerKey(stageId: string): Promise<string> {
+  if (comparisonLearner?.stageId === stageId) return comparisonLearner.key;
+
+  const pending = fetchStageMeta(stageId)
+    .then((result) => {
+      if (result.outcome !== 'found' || !result.meta.comparisonLearnerKey)
+        throw new Error('The comparison Stage access could not be established');
+      return result.meta.comparisonLearnerKey;
+    })
+    .catch((error) => {
+      // A transient failure may be retried, but never borrows the other pane's hint.
+      if (comparisonLearner?.key === pending) comparisonLearner = undefined;
+      throw error;
+    });
+  comparisonLearner = { stageId, key: pending };
+  return pending;
+}
 
 export function isBrowserPersistenceEnabled(): boolean {
   return typeof window !== 'undefined' && process.env.NEXT_PUBLIC_PERSISTENCE === '1';
@@ -36,6 +61,9 @@ export function getPersistenceLearnerKey(): Promise<string> {
   if (!isBrowserPersistenceEnabled()) {
     return Promise.reject(new Error('Browser persistence is not enabled'));
   }
+  const comparisonStageId = comparisonPaneStageId(window.location, window.parent !== window);
+  if (comparisonStageId) return getComparisonLearnerKey(comparisonStageId);
+
   // A grant session runs in its own `tp:<nonce>` sandbox, separate from any
   // real learner partition and from this device's own partition.
   const grantLearnerKey = readGrantLearnerKeyCookie();
@@ -74,14 +102,26 @@ if (isBrowserPersistenceEnabled()) {
   // and learn the revisions they produced (single-slide-regeneration-plan
   // §11.3); a Stage the revision registry never bound adds nothing, so every
   // other document request is byte-identical to before.
-  const documentHeaders: HttpDocumentHeadersHook = async (context) =>
-    withExpectedSceneRevs(await headers(), context);
+  // GTP DG5 T5 (D-8): a Teaching Package grant session's document reads declare the TE web
+  // learner's delivery capabilities. The server reads the declaration on a LEARNER grant only
+  // (the delivery projection); a preview or edit grant reads the Stage unchanged whatever it
+  // declares. Outside a grant session nothing is added.
+  // GTP final review fix 1: never `attempt_release_v1` here, so a pinned or existing Stage is
+  // read exactly as today; only the per-scene re-read of a held scene declares it.
+  const documentHeaders: HttpDocumentHeadersHook = async (context) => {
+    const base = withExpectedSceneRevs(await headers(), context);
+    return readGrantLearnerKeyCookie()
+      ? { ...base, [CLIENT_CAPABILITIES_HEADER]: TE_WEB_DOCUMENT_CAPABILITIES }
+      : base;
+  };
   const documentOptions: DocumentStorageOptions = {
     store: ({ validateScene, validateStage }) =>
       new HttpDocumentStore({
         baseUrl: '/api/persistence',
         headers: documentHeaders,
-        fetch: revisionAwareFetch(globalThis.fetch.bind(globalThis)),
+        // Expandable whiteboard (plan §4.14): the one place the browser reads the runtime
+        // header of a document read (the Staff Preview session's selection).
+        fetch: lectureBoardRuntimeAwareFetch(revisionAwareFetch(globalThis.fetch.bind(globalThis))),
         validateScene,
         validateStage,
       }),

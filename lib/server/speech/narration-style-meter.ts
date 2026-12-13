@@ -1,3 +1,5 @@
+import { sanitizeAudioProvenance } from '@/lib/types/action';
+
 export const LESSON_BUDGET_MAX_SCENES = 20;
 export const LESSON_BUDGET_MAX_EXPLANATION_MINUTES = 20;
 /**
@@ -39,6 +41,7 @@ export interface MeterActionInput {
   text?: string;
   /** Optional measured audio duration in seconds for this speech action. */
   durationSeconds?: number | null;
+  audioProvenance?: unknown;
 }
 
 export interface MeterSceneInput {
@@ -48,7 +51,9 @@ export interface MeterSceneInput {
   type?: string;
   title?: string;
   contentRole?: string;
+  teachingRole?: string;
   sourceContentUnitIds?: string[];
+  /** Native episodes align each role with its corresponding source unit ID. */
   sourceContentUnitRoles?: string[];
   /** Optional explicit override when caller already classified solution slides. */
   isSolutionSlide?: boolean;
@@ -109,6 +114,7 @@ export interface NarrationStyleReport {
   sceneCount: {
     total: number;
     slides: number;
+    whiteboardEpisodes?: number;
     quizzes: number;
     other: number;
   };
@@ -364,6 +370,20 @@ const SOLUTION_UNIT_ROLES = new Set([
   'practice_set',
 ]);
 
+/** Read the measured duration of a hold-bounded native audio asset once. */
+export function measuredSpeechDurationSeconds(
+  action: MeterActionInput,
+  nativeEpisode: boolean,
+): number | null {
+  const { durationSeconds } = action;
+  if (typeof durationSeconds === 'number' && Number.isFinite(durationSeconds)) {
+    return durationSeconds;
+  }
+  if (!nativeEpisode) return null;
+  const ms = sanitizeAudioProvenance(action.audioProvenance)?.measuredDurationMs;
+  return typeof ms === 'number' && Number.isFinite(ms) && ms > 0 ? ms / 1000 : null;
+}
+
 function extractSceneAudioDurationSeconds(scene: MeterSceneInput): number | null {
   if (
     typeof scene.audioDurationSeconds === 'number' &&
@@ -379,58 +399,79 @@ function extractSceneAudioDurationSeconds(scene: MeterSceneInput): number | null
   if (speechActions.length === 0) return null;
   let sum = 0;
   for (const action of speechActions) {
-    if (typeof action.durationSeconds !== 'number' || !Number.isFinite(action.durationSeconds)) {
-      return null;
-    }
-    sum += action.durationSeconds;
+    const duration = measuredSpeechDurationSeconds(action, scene.type === 'whiteboard-episode');
+    if (duration === null) return null;
+    sum += duration;
   }
   return sum;
+}
+
+function isSolutionUnitRole(role: string | undefined): boolean {
+  return typeof role === 'string' && SOLUTION_UNIT_ROLES.has(role.trim().toLowerCase());
 }
 
 function citesTryItOrExerciseUnit(scene: MeterSceneInput): boolean {
   if (!Array.isArray(scene.sourceContentUnitRoles) || scene.sourceContentUnitRoles.length === 0) {
     return false;
   }
-  return scene.sourceContentUnitRoles.some((role) =>
-    SOLUTION_UNIT_ROLES.has(role.trim().toLowerCase()),
-  );
+  return scene.sourceContentUnitRoles.some(isSolutionUnitRole);
 }
 
-function isAttemptQuizForScene(candidate: MeterSceneInput, targetUnitIds: Set<string>): boolean {
+function isAttemptQuizForScene(
+  candidate: MeterSceneInput,
+  targetUnitIds: Set<string>,
+  nativeEpisode: boolean,
+): boolean {
   if (candidate.type !== 'quiz') return false;
   if (targetUnitIds.size > 0 && Array.isArray(candidate.sourceContentUnitIds)) {
     if (candidate.sourceContentUnitIds.some((id) => targetUnitIds.has(id))) {
       return true;
     }
   }
-  if (typeof candidate.outlineId === 'string' && candidate.outlineId.endsWith('-attempt')) {
-    return true;
-  }
-  return false;
+  return (
+    !nativeEpisode &&
+    typeof candidate.outlineId === 'string' &&
+    candidate.outlineId.endsWith('-attempt')
+  );
+}
+
+function isNarratedTeachingScene(scene: MeterSceneInput): boolean {
+  return scene.type === undefined || scene.type === 'slide' || scene.type === 'whiteboard-episode';
+}
+
+function narrationRole(scene: MeterSceneInput): string | undefined {
+  return scene.type === 'whiteboard-episode' ? scene.teachingRole : scene.contentRole;
 }
 
 /**
- * A solution slide is a `worked_example` slide citing a `try_it` / `exercise`
- * unit and preceded by its attempt quiz (plan §5 W0).
+ * A solution is a worked example citing a try-it or exercise unit and preceded by
+ * its attempt quiz (plan §5 W0).
  */
 export function isSolutionAfterAttemptSlide(scenes: MeterSceneInput[], index: number): boolean {
   const scene = scenes[index];
   if (!scene) return false;
   if (typeof scene.isSolutionSlide === 'boolean') return scene.isSolutionSlide;
-  if (scene.type !== undefined && scene.type !== 'slide') return false;
-  if (scene.contentRole !== 'worked_example') return false;
+  if (!isNarratedTeachingScene(scene) || narrationRole(scene) !== 'worked_example') return false;
   if (!citesTryItOrExerciseUnit(scene)) return false;
 
-  const targetUnits = new Set(scene.sourceContentUnitIds ?? []);
+  const nativeEpisode = scene.type === 'whiteboard-episode';
+  const unitIds = scene.sourceContentUnitIds ?? [];
+  const roles = scene.sourceContentUnitRoles;
+  const targetUnits = new Set(
+    nativeEpisode
+      ? unitIds.filter((_, at) => roles?.length === unitIds.length && isSolutionUnitRole(roles[at]))
+      : unitIds,
+  );
+  if (nativeEpisode && targetUnits.size === 0) return false;
   for (let i = index - 1; i >= 0; i -= 1) {
     const prev = scenes[i];
     if (!prev) continue;
     if (prev.type === 'quiz') {
-      return isAttemptQuizForScene(prev, targetUnits);
+      return isAttemptQuizForScene(prev, targetUnits, nativeEpisode);
     }
     // Allow consecutive solution slides after a shared attempt quiz (e.g. grouped checks).
     if (
-      prev.contentRole === 'worked_example' &&
+      narrationRole(prev) === 'worked_example' &&
       citesTryItOrExerciseUnit(prev) &&
       (targetUnits.size === 0 ||
         (prev.sourceContentUnitIds ?? []).some((id) => targetUnits.has(id)))
@@ -477,17 +518,19 @@ export function measureNarrationStyle(
   limits: LessonBudgetLimits = DEFAULT_LESSON_BUDGET_LIMITS,
 ): NarrationStyleReport {
   let totalSlides = 0;
+  let totalWhiteboardEpisodes = 0;
   let totalQuizzes = 0;
   let totalOther = 0;
   for (const scene of scenes) {
     if (scene.type === undefined || scene.type === 'slide') totalSlides += 1;
+    else if (scene.type === 'whiteboard-episode') totalWhiteboardEpisodes += 1;
     else if (scene.type === 'quiz') totalQuizzes += 1;
     else totalOther += 1;
   }
 
   const slideEntries = scenes
     .map((scene, rawIndex) => ({ scene, rawIndex }))
-    .filter(({ scene }) => scene.type === undefined || scene.type === 'slide')
+    .filter(({ scene }) => isNarratedTeachingScene(scene))
     .map(({ scene, rawIndex }, idx) => ({
       id: scene.id,
       order: typeof scene.order === 'number' ? scene.order : idx + 1,
@@ -709,7 +752,7 @@ export function measureNarrationStyle(
     solutionMeasuredCount,
   );
 
-  const totalSceneCount = totalSlides + totalQuizzes + totalOther;
+  const totalSceneCount = totalSlides + totalWhiteboardEpisodes + totalQuizzes + totalOther;
   const overSceneBudget = totalSceneCount > limits.maxScenes;
   const overDurationBudget = explanationDuration.effectiveMinutes > limits.maxExplanationMinutes;
   const budgetReasons: string[] = [];
@@ -727,6 +770,7 @@ export function measureNarrationStyle(
     sceneCount: {
       total: totalSceneCount,
       slides: totalSlides,
+      ...(totalWhiteboardEpisodes ? { whiteboardEpisodes: totalWhiteboardEpisodes } : {}),
       quizzes: totalQuizzes,
       other: totalOther,
     },
@@ -802,34 +846,37 @@ export function measureNarrationStyle(
 }
 
 export function formatNarrationStyleTable(report: NarrationStyleReport): string {
+  const episodes = report.sceneCount.whiteboardEpisodes ?? 0;
+  const teachingSceneLabel = episodes ? 'teaching scenes' : 'slides';
+  const singleTeachingSceneLabel = episodes ? 'teaching scene' : 'slide';
   const pct = (share: number): string => `${Math.round(share * 1000) / 10}%`;
   const recapSummary = report.recapOpenings.byPhrase
     .filter((p) => p.slideCount > 0)
     .map((p) => `${p.phrase}: ${p.slideCount}`)
     .join(', ');
   const leadInSummary = report.fixedLeadIns.byPhrase
-    .map((p) => `${p.phrase}: ${p.occurrences} (${p.slideCount} slides)`)
+    .map((p) => `${p.phrase}: ${p.occurrences} (${p.slideCount} ${teachingSceneLabel})`)
     .join(', ');
 
   const formatDuration = (d: DurationEstimate): string => {
     const measured =
       d.measuredMinutes !== null ? `measured ${d.measuredMinutes} min` : 'measured n/a';
-    return `${measured}, estimated ${d.estimatedMinutes} min (words/120)`;
+    return `${measured}, estimated ${d.estimatedMinutes} min (words/${episodes ? WORDS_PER_MINUTE_ESTIMATE : 120})`;
   };
 
   const rows: Array<[string, string]> = [
     [
-      'Scenes (slides + quizzes)',
-      `${report.sceneCount.total} (${report.sceneCount.slides} slides + ${report.sceneCount.quizzes} quizzes)`,
+      episodes ? 'Scenes' : 'Scenes (slides + quizzes)',
+      `${report.sceneCount.total} (${report.sceneCount.slides} slides + ${report.sceneCount.quizzes} quizzes${episodes ? ` + ${episodes} whiteboard episodes + ${report.sceneCount.other} other` : ''})`,
     ],
-    ['Slides measured', String(report.slideCount)],
+    [episodes ? 'Teaching scenes with narration' : 'Slides measured', String(report.slideCount)],
     [
       'Explanation narration',
-      `${report.explanation.slideCount} slides, ${report.explanation.words} words (${formatDuration(report.explanation.duration)})`,
+      `${report.explanation.slideCount} ${teachingSceneLabel}, ${report.explanation.words} words (${formatDuration(report.explanation.duration)})`,
     ],
     [
       'Solution narration',
-      `${report.solution.slideCount} slides, ${report.solution.words} words (${formatDuration(report.solution.duration)})`,
+      `${report.solution.slideCount} ${teachingSceneLabel}, ${report.solution.words} words (${formatDuration(report.solution.duration)})`,
     ],
     [
       'Over budget',
@@ -842,12 +889,12 @@ export function formatNarrationStyleTable(report: NarrationStyleReport): string 
       `${report.endQuestions.count}/${report.slideCount} (${pct(report.endQuestions.share)})`,
     ],
     [
-      'Questions per slide',
+      `Questions per ${singleTeachingSceneLabel}`,
       `avg ${report.questionsPerSlide.avg}, max ${report.questionsPerSlide.max} (total ${report.questionsPerSlide.total})`,
     ],
     [
       'Repeated first-3-word openings',
-      `${report.repeatedFirst3WordOpenings.distinctPrefixes} prefixes across ${report.repeatedFirst3WordOpenings.totalSlidesInRepeatedGroups} slides`,
+      `${report.repeatedFirst3WordOpenings.distinctPrefixes} prefixes across ${report.repeatedFirst3WordOpenings.totalSlidesInRepeatedGroups} ${teachingSceneLabel}`,
     ],
     [
       'Recap openings',
@@ -863,15 +910,15 @@ export function formatNarrationStyleTable(report: NarrationStyleReport): string 
     ],
     [
       '«هل…؟ لا،» pairs',
-      `${report.halNoPairs.occurrences} occurrences (${report.halNoPairs.slideCount} slides)`,
+      `${report.halNoPairs.occurrences} occurrences (${report.halNoPairs.slideCount} ${teachingSceneLabel})`,
     ],
     [
-      'Words per slide',
+      `Words per ${singleTeachingSceneLabel}`,
       `avg ${report.wordsPerSlide.avg}, min ${report.wordsPerSlide.min}, max ${report.wordsPerSlide.max}`,
     ],
     [
-      'Cross-slide 6-gram repeats',
-      `${report.crossSlideRepeats.pairCount} slide pairs, ${report.crossSlideRepeats.uniqueShared6Grams} unique 6-grams (max pair=${report.crossSlideRepeats.maxOverlapBetweenPair})`,
+      episodes ? 'Cross-scene 6-gram repeats' : 'Cross-slide 6-gram repeats',
+      `${report.crossSlideRepeats.pairCount} ${singleTeachingSceneLabel} pairs, ${report.crossSlideRepeats.uniqueShared6Grams} unique 6-grams (max pair=${report.crossSlideRepeats.maxOverlapBetweenPair})`,
     ],
   ];
 

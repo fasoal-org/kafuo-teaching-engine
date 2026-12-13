@@ -230,6 +230,8 @@ function deps(overrides: Partial<BankQuizDeps> = {}) {
     readScene: async (_stage, sceneId) =>
       sceneId === bankScene.id ? bankScene : sceneId === ownScene.id ? ownScene : null,
     checkLearnerAccess: vi.fn(async () => null),
+    // A-review M1 (harness addition): a pinned version (the audience check admits).
+    teachingModelOf: async () => 'g5.v15',
     client,
     ...overrides,
   };

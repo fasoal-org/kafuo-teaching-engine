@@ -1,7 +1,7 @@
 import { EventEmitter } from 'events';
 import path from 'path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { NextRequest } from 'next/server';
+import { NextRequest } from 'next/server';
 
 const mocks = vi.hoisted(() => ({
   realpath: vi.fn(),
@@ -9,10 +9,14 @@ const mocks = vi.hoisted(() => ({
   createReadStream: vi.fn(),
 }));
 
-vi.mock('fs', () => ({
-  promises: { realpath: mocks.realpath, stat: mocks.stat },
-  createReadStream: mocks.createReadStream,
-}));
+vi.mock('fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('fs')>();
+  return {
+    ...actual,
+    promises: { ...actual.promises, realpath: mocks.realpath, stat: mocks.stat },
+    createReadStream: mocks.createReadStream,
+  };
+});
 
 vi.mock('@/lib/logger', () => ({
   createLogger: () => ({
@@ -40,10 +44,10 @@ function fakeReadStream(chunks: string[]) {
 }
 
 function get(range?: string) {
-  const req = new Request('http://localhost/api/classroom-media/classroom-1/media/clip.mp4', {
+  const req = new NextRequest('http://localhost/api/classroom-media/classroom-1/media/clip.mp4', {
     headers: range ? { Range: range } : {},
   });
-  return GET(req as unknown as NextRequest, {
+  return GET(req, {
     params: Promise.resolve({ classroomId: CLASSROOM_ID, path: ['media', 'clip.mp4'] }),
   });
 }

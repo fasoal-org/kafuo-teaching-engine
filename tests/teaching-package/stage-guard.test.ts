@@ -9,6 +9,7 @@ import {
   ensureTeachingPackageSchema,
   insertAttempt,
   insertVersion,
+  recordComparisonCandidate,
   releaseDisplacedStage,
 } from '@/lib/persistence/teaching-package';
 import { createOwnerBoundDocumentStore } from '@/lib/persistence/owner-bound-document-store';
@@ -151,6 +152,37 @@ describe('teaching package stage guard', () => {
 
     await expect(
       guardedStore().putScene(stageId, makeSlideScene('scene-2', stageId, 2)),
+    ).resolves.toBeUndefined();
+  });
+
+  it('keeps an archived comparison Stage without an attempt readable and immutable', async () => {
+    const stageId = 'stage-comparison';
+    const currentId = 'stage-current';
+    await seedStage(stageId);
+    await seedStage(currentId);
+    const version = await insertVersion(qp(), {
+      id: 'tpv-comparison',
+      aggregate: { tenantId: 'tenant-test', learningItem: { type: 'lesson', id: 'li-comparison' } },
+      version: 2,
+      status: 'draft',
+      currentStageId: currentId,
+      teachingModel: { key: 'g5', version: 'g5.v1' },
+      now: 1,
+    });
+    await recordComparisonCandidate(qp(), version, {
+      teachingMode: 'slide',
+      stageId,
+      revision: 1,
+    });
+
+    const store = guardedStore();
+    expect(await store.loadDocument(stageId)).not.toBeNull();
+    await expect(
+      store.putScene(stageId, makeSlideScene('scene-2', stageId, 2)),
+    ).rejects.toMatchObject({ reason: 'displaced' });
+    await expect(store.deleteDocument(stageId)).rejects.toMatchObject({ reason: 'package-owned' });
+    await expect(
+      store.putScene(currentId, makeSlideScene('scene-2', currentId, 2)),
     ).resolves.toBeUndefined();
   });
 

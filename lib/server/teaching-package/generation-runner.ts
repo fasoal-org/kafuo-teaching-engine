@@ -17,6 +17,8 @@
  *   retry; exhausted: the attempt fails. Regeneration failure leaves the
  *   previous usable Stage untouched.
  */
+import { requireBoardRenderer } from './whiteboard-episode/measured-layout';
+import { openRecovery, cleanRecovery } from './whiteboard-episode/recovery';
 import { createHash } from 'node:crypto';
 import { createLogger } from '@/lib/logger';
 import { describeErrorSafely } from '@/lib/server/teaching-package/safe-error';
@@ -28,7 +30,7 @@ import {
 import {
   claimQueuedAttemptForRun,
   incrementGenerationRuns,
-  updateAttempt,
+  recordRunningProgress,
   upsertContentUnits,
   upsertSourceContext,
 } from '@/lib/persistence/teaching-package';
@@ -70,6 +72,7 @@ import {
 } from '@/lib/server/teaching-package/key-concept-titles';
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
 import {
+  resolvedTeachingModeOf,
   teacherGuideSnapshotFacts,
   type KafuoGenerationContext,
 } from '@/lib/server/teaching-package/kafuo-request';
@@ -99,6 +102,7 @@ import { readCheckpointByAttemptId } from '@/lib/persistence/generation-checkpoi
 import { readAttemptById } from '@/lib/persistence/teaching-package';
 import { getOwnerScopedDocumentStore } from '@/lib/server/agent-runtime/owner-scoped-documents';
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
+import { assertWhiteboardModelForMode } from '@/lib/server/teaching-package/development-visual-actions';
 import {
   essentialContentUnitIds,
   findUncoveredContentUnits,
@@ -111,8 +115,11 @@ import {
   withDefinitionFirstNotes,
   bookUnitFactsOf,
   exerciseBlockRequirement,
+  isBoardTeachingModel,
+  isBoardV16Model,
   isBookPartPlacementModel,
   isGuideAnswerModel,
+  isDevelopmentTeachingModel,
   isLearnerFirstModel,
   isLessonBudgetModel,
   isSacredExerciseElement,
@@ -127,6 +134,7 @@ import {
   withTypedPracticeUnits,
   type PlanWarning,
 } from '@/lib/server/teaching-package/book-coverage';
+import { intentPlanWarnings } from '@/lib/server/teaching-package/intent-preservation';
 import {
   bookPartsRequirement,
   bookPartMapFor,
@@ -177,6 +185,7 @@ import {
 } from '@/lib/server/teaching-package/plan-fix-records';
 import {
   providerSafeImageDescription,
+  sourceUnitPromptText,
   stripProviderImageDescriptions,
 } from '@/lib/server/teaching-package/learner-first-source';
 import { dedupeCrossPartPrintedFacts } from '@/lib/server/teaching-package/v13-plan-dedupe';
@@ -224,7 +233,6 @@ import {
   sacredPolicyMode,
   sacredQuotesFromManifest,
   validateSacredText,
-  withoutSacredItems,
 } from '@/lib/server/teaching-package/sacred-text';
 import { findSplitUnitDuplicateImages } from '@/lib/server/teaching-package/split-unit-images';
 import { plannerSkillOptions } from '@/lib/server/teaching-package/scene-insertion';
@@ -257,7 +265,16 @@ import type {
 } from '@/lib/types/teaching-package';
 import type { SceneOutline } from '@/lib/types/generation';
 import type { GenerationExecutionInput } from '@/lib/types/teaching-package';
-import type { ConnectableQueryable } from '@openmaic/storage/server/reference';
+import {
+  nodePostgresTransaction,
+  type ConnectableQueryable,
+} from '@openmaic/storage/server/reference';
+import { isLesson214EvaluationLane } from '@/lib/server/teaching-package/evaluation-admission';
+import {
+  assertEvaluationSpendNotStopped,
+  assertNoUnguardedEvaluationDispatch,
+  withEvaluationSpendAttempt,
+} from '@/lib/server/teaching-package/evaluation-spend';
 
 const log = createLogger('TeachingPackageGeneration');
 const runningAttempts = new Map<string, Promise<void>>();
@@ -273,24 +290,25 @@ async function runnerPool() {
   return pool;
 }
 
-/** Patch the one runner-writable snapshot key set: pdf/visual summary. */
+/** Serialize updates with provider reservations, and keep the budget key private. */
 async function patchSnapshot(
   pool: ConnectableQueryable,
   attemptId: string,
   patch: (snapshot: Record<string, unknown>) => Record<string, unknown>,
 ): Promise<void> {
-  const current = await pool.query<{ input_snapshot: Record<string, unknown> }>(
-    `SELECT input_snapshot FROM teaching_package_generation_attempts WHERE id = $1`,
-    [attemptId],
-  );
-  const snapshot = current.rows[0]?.input_snapshot;
-  if (!snapshot) return;
-  await pool.query(
-    `UPDATE teaching_package_generation_attempts
-        SET input_snapshot = $2::jsonb
-      WHERE id = $1`,
-    [attemptId, JSON.stringify(patch(snapshot))],
-  );
+  await nodePostgresTransaction(pool)(async (tx) => {
+    const current = await tx.query<{ input_snapshot: Record<string, unknown> }>(
+      `SELECT input_snapshot FROM teaching_package_generation_attempts WHERE id = $1 FOR UPDATE`,
+      [attemptId],
+    );
+    const stored = current.rows[0]?.input_snapshot;
+    if (!stored) return;
+    const { evaluationSpend, ...snapshot } = stored;
+    await tx.query(
+      `UPDATE teaching_package_generation_attempts SET input_snapshot = $2::jsonb WHERE id = $1`,
+      [attemptId, JSON.stringify({ ...patch(snapshot), evaluationSpend })],
+    );
+  });
 }
 
 /**
@@ -502,6 +520,10 @@ async function runKafuoAttempt(
   onProgress: (progress: ClassroomGenerationProgress) => Promise<void>,
   resume: GenerationCheckpoint | null = null,
 ): Promise<void> {
+  const teachingMode = resolvedTeachingModeOf(kafuo.teachingMode);
+  assertWhiteboardModelForMode(teachingMode, kafuo.teachingModel);
+  // Refuse before source processing or paid calls if the board cannot be measured.
+  if (teachingMode === 'whiteboard') await requireBoardRenderer(kafuo.language ?? 'ar-SA');
   // Kafuo Release 1 defers generated games. The generate and resume routes
   // refuse a game-bearing flow first; re-asserted here so no path reaches
   // generation with one. A refusal fails the attempt with its own code.
@@ -529,6 +551,8 @@ async function runKafuoAttempt(
   const speechRegister = resolveSpeechRegisterPolicy({
     language: kafuo.language,
     subjectCode: kafuo.subjectCode,
+    // GTP DG2-WP2: register 4 on the development version only.
+    teachingModelVersion: kafuo.teachingModel.version,
   });
   if (speechRegister) {
     await recordSpeechRegister(pool, attemptId, {
@@ -725,6 +749,18 @@ async function runKafuoAttempt(
     kafuo.learningObjectives,
     kafuo.teachingFlow,
   );
+  if (teachingMode === 'whiteboard' && bookPartMap && normalizedSource) {
+    for (const unit of normalizedSource.manifest.contentUnits) {
+      const placed = bookPartMap.units.get(String(unit.id));
+      if (
+        placed &&
+        unit.subtype === 'CORE_CONCEPT' &&
+        /^\s*\p{N}+\s*[-–−]\s*\p{N}+\s*$/u.test(unit.normalizedText ?? '')
+      ) {
+        placed.labelOnly = true;
+      }
+    }
+  }
   // g5.v12 (W1.6): every listed part unit and every essential section is required at
   // planning too (F10: 6752, F11: 6763, 6765 and 6770), so each gets a slide before any
   // Scene is paid for, or is named in what blocks the plan. Only a listed unit with
@@ -862,6 +898,32 @@ async function runKafuoAttempt(
     ...(isLessonBudget ? { allowNarrationPoints: true } : {}),
   };
   const attemptRow = await readAttemptById(pool, attemptId);
+  // An admin-corrected recovery keeps its hash-checked scene cache, but the
+  // reviewed outline revision always takes precedence over the old plan.
+  const previous = attemptRow?.inputSnapshot.resumeFailedAttemptId;
+  const recoveryRoute = (policy: ResolvedSubjectPolicy | null | undefined) =>
+    policy && [
+      policy.policyVersion,
+      policy.subjectCode,
+      ...[policy.primary, policy.fallback].map((t) => [t.modelString, t.thinking]),
+    ];
+  const incremental =
+    teachingMode === 'whiteboard' && attemptRow?.requestDigest
+      ? await openRecovery(
+          pool,
+          attemptRow,
+          [
+            source.measuredSha256,
+            speechRegister?.version,
+            recoveryRoute(route.policy),
+            recoveryRoute(route.planPolicy),
+            attemptRow.inputSnapshot.resolvedLlmModel,
+            screenedVisuals.approved.map((image) => [image.id, image.sha256]),
+            kafuo.teachingModel,
+          ],
+          previous,
+        )
+      : undefined;
   const sourceRefsFor = (run: number): GenerationCheckpointSourceRefs => ({
     flowDigest: flowDigestOf(kafuo.teachingFlow),
     requestDigest: attemptRow?.requestDigest ?? null,
@@ -943,7 +1005,7 @@ async function runKafuoAttempt(
 
   // g5.v8: the exercises block the engine selected, from the same coverage book
   // (map + unit facts) the gate checks it against. Empty for every other model.
-  const exerciseBlock = exerciseBlockRequirement(coverageBook);
+  const exerciseBlock = exerciseBlockRequirement(coverageBook, teachingMode === 'whiteboard');
   // Quran and hadith (plan Q-3 to Q-15): the protected quotes of the approved
   // source — the export's `sacred_quotes`, or, from an older backend or a PDF
   // fallback, the ﴿…﴾ spans and attributed hadith found in the text. Every
@@ -966,14 +1028,12 @@ async function runKafuoAttempt(
       : [],
   );
   /** A retained unit's prompt text: sacred exercise items out (g5.v8), figure descriptions out (g5.v10). */
-  const promptUnitText = (unit: { unitId: unknown; normalizedText: string }): string => {
-    const text = sacredExerciseUnitIds.has(String(unit.unitId))
-      ? withoutSacredItems(unit.normalizedText)
-      : unit.normalizedText;
-    return learnerFirst ? stripProviderImageDescriptions(text, kafuo.language) : text;
-  };
+  // GT-07 challenge 2: one shared rule (`sourceUnitPromptText`), also used by insertion.
+  const promptUnitText = (unit: { unitId: unknown; normalizedText: string }): string =>
+    sourceUnitPromptText(unit, { sacredExerciseUnitIds, learnerFirst, language: kafuo.language });
   /** The book-coverage repair's context (g5.v7 gaps; lesson 2-5's missing examples). */
   const coverageRepairContext = (): BookCoverageRepairContext => ({
+    ...(teachingMode === 'whiteboard' ? { teachingMode } : {}),
     book: coverageBook!,
     flow: kafuo.teachingFlow,
     units: retainableContentUnits({
@@ -1077,6 +1137,8 @@ async function runKafuoAttempt(
   // g5.v12 / g5.v13: the parts in book order, from the typed book — the same map the gates and
   // the placement read — right after the book rules and before the exercises block.
   const isMathLessonBudget = coverageBook?.oneSlideChecks === true;
+  // g5.v15 MATH (owner, 3 Dec 2026, D4/D5): the mathematics v5 path (`isMathV5Path`).
+  const isMathV5Depth = coverageBook?.mathV5Depth === true;
   // Experiment (owner, 1 Dec 2026): MATH maximum 30 scenes / 30 min; others 20 / 20.
   const lessonBudgetCaps = lessonBudgetLimitsForBook(coverageBook);
   const reservedAttemptQuizzes =
@@ -1100,6 +1162,7 @@ async function runKafuoAttempt(
           ? {
               lessonBudget: true,
               ...(isMathLessonBudget ? { oneSlideChecks: true } : {}),
+              ...(isMathV5Depth ? { mathV5Depth: true } : {}),
               reservedAttemptQuizzes,
               maxScenes: lessonBudgetCaps.maxScenes,
             }
@@ -1161,6 +1224,8 @@ async function runKafuoAttempt(
       `Teaching package attempt ${attemptId}: the requirement's teachingStage rule was not found once; it is sent unchanged`,
     );
   }
+  // Whiteboard Teaching Mode plan v1.2 S1 (WB-C01): the mode used, when admission knows it.
+  // No mode, or an `automatic` not yet resolved (PPD-08), gives none.
   const execution: GenerationExecutionInput = {
     requirement: kafuo.normalizedContentResource
       ? `${requirement}${lessonParts}${exerciseBlock}\n\nFor every outline, return a non-empty machine-readable sourceContentUnitIds array copied exactly from the [[CONTENT_UNIT]] identifiers in the authoritative normalized source.${withheldVisualsNote}`
@@ -1204,6 +1269,8 @@ async function runKafuoAttempt(
     // The superadmin-configured narration route (validated at acceptance):
     // generation freezes it on the Stage so the lesson keeps one voice.
     ...(kafuo.ttsRoute ? { ttsRoute: kafuo.ttsRoute } : {}),
+    // The mode used (WB-C01): generation stamps it on the Stage, as it does the route above.
+    ...(teachingMode ? { teachingMode } : {}),
     // The prompt contract itself, not just prose on the requirement: this is
     // what makes the outline templates render `sourceContentUnitIds` into the
     // scene schema, the field table, and the closing reminders.
@@ -1217,6 +1284,7 @@ async function runKafuoAttempt(
           }).map((unit) => ({
             id: unit.unitId,
             title: unit.title,
+            subtype: unit.subtype,
             // g5.v8 (4 Nov 2026): an exercise or check slide never sets or
             // solves a verse or hadith item, so its unit text drops them.
             // g5.v10: and never carries the parser's figure descriptions.
@@ -1319,6 +1387,13 @@ async function runKafuoAttempt(
           return definitionKeyConcepts.size > 0 ? { definitionKeyConcepts } : {};
         })()
       : {}),
+    // Lecture whiteboard plan rev 4 §5.2: a board version and subject (`isBoardTeachingModel`)
+    // may teach on the board.
+    ...(isBoardTeachingModel(kafuo.teachingModel, kafuo.subjectCode)
+      ? { boardTeaching: true }
+      : {}),
+    // GTP DG4-L2 (d-14): the checked board runs the g5.v16 guard profile.
+    ...(isBoardV16Model(kafuo.teachingModel, kafuo.subjectCode) ? { boardV16: true } : {}),
     // g5.v11 only: the approved answers' code check is added per run (`runExecution`).
     // Module 3/4 W1: the governed authority travels as ONE value built here,
     // from the marker alone — `input.governed !== undefined` is the pipeline's
@@ -1763,6 +1838,19 @@ async function runKafuoAttempt(
       const result = await generateClassroom(runExecution, {
         baseUrl: '',
         persistence: trackingSink,
+        recovery: incremental?.recovery,
+        // Keep package-level start and completion authoritative. Scene titles
+        // and provider messages do not belong in the public progress record.
+        onProgress: async (event) => {
+          if (event.step === 'initializing' || event.step === 'completed') return;
+          await onProgress({
+            ...event,
+            progress: Math.max(resumeScenes ? 31 : 15, event.progress),
+            message: event.totalScenes
+              ? `Generated ${event.scenesGenerated}/${event.totalScenes} scenes`
+              : `Generation run ${run}/${MAX_GENERATION_RUNS}`,
+          });
+        },
         // Stage-1 AUTHORITY gate — the BR-TS-048 fail-closed point (Module 2 W8).
         // It fires after outlines and BEFORE `sink.reserve`: policy completeness
         // (SKILL_POLICY_REQUIRED) and exact-version resolution of the flow's own
@@ -2120,6 +2208,12 @@ async function runKafuoAttempt(
                   if (coverageBook?.bookPartPlacement === true) {
                     planWarnings = bookPartPlacementWarnings(settled, coverageBook);
                   }
+                  // GT-07 (g5.v16 only): the plan's teaching-intent diagnostics (an
+                  // unresolved question or thread, a duplicate open, an unknown resolve)
+                  // join the run's plan warnings for the reviewer. Warnings only.
+                  if (isDevelopmentTeachingModel(kafuo.teachingModel)) {
+                    planWarnings = [...planWarnings, ...intentPlanWarnings(settled)];
+                  }
                   // Experiment (owner, 1 Dec 2026, audit RC5), g5.v13 only: the first slide
                   // of a key concept that is not classified `definition` gets a writer note
                   // to present and explain the unit's formal definition there, if it states
@@ -2194,6 +2288,7 @@ async function runKafuoAttempt(
                 },
               }
             : {}),
+          ...(!resume && incremental?.plan ? { resumeOutlines: incremental.plan } : {}),
           ...(resumeScenes ? { resumeScenes } : {}),
         },
         sourceVisuals: {
@@ -2222,7 +2317,9 @@ async function runKafuoAttempt(
             return { servingMapping, manifest, failedIds: [] };
           },
         },
-        ...(isLessonBudget
+        // g5.v15 MATH (owner, 3 Dec 2026, D4): no narration trim triggered by the duration
+        // reference; the measured duration is still recorded and reported as a warning.
+        ...(isLessonBudget && !isMathV5Depth
           ? {
               postNarrationTrim: async ({ scenes, outlines, regenerateNarration }) => {
                 const unitRolesByUnitId = new Map(
@@ -2239,11 +2336,20 @@ async function runKafuoAttempt(
                   maxExplanationMinutes: lessonBudgetCaps.maxExplanationMinutes,
                   // C5.6 (owner, 1 Dec 2026): the trim narrations run in the slide-content pool.
                   concurrency: sceneContentConcurrency(),
+                  // GTP DG2 C8f: the version selects the trim note (g5.v16 keeps tagged lines).
+                  teachingModel: kafuo.teachingModel,
                   regenerateNarration,
                 });
                 if (trimResult.ran) {
                   log.info(
                     `Teaching package attempt ${attemptId}: F4 narration trim pass trimmed ${trimResult.trimmedSceneIds.length} slide(s), kept original on ${trimResult.rejectedSceneIds.length} slide(s)`,
+                  );
+                }
+                // GT-07 (g5.v16 only): a trim that dropped a tagged question or thread was
+                // not kept; named by scene and intent id (never narration text).
+                for (const dropped of trimResult.intentDropped ?? []) {
+                  log.warn(
+                    `Teaching package attempt ${attemptId}: the narration trim of scene ${dropped.sceneId} dropped tagged intent ${dropped.ids.join(', ')}; the original narration was kept`,
                   );
                 }
               },
@@ -2676,9 +2782,8 @@ async function runKafuoAttempt(
         const meterInput = result.scenes.map((scene, idx) => {
           const outline = scene.outlineId ? outlineById.get(scene.outlineId) : undefined;
           const unitIds = scene.sourceContentUnitIds ?? outline?.sourceContentUnitIds ?? [];
-          const unitRoles = unitIds
-            .map((id) => unitRolesByUnitId.get(String(id)))
-            .filter((r): r is string => Boolean(r));
+          const unitRoles = unitIds.map((id) => unitRolesByUnitId.get(String(id)) ?? '');
+          const nativeEpisode = scene.type === 'whiteboard-episode';
           return {
             id: scene.id,
             outlineId: scene.outlineId,
@@ -2688,12 +2793,16 @@ async function runKafuoAttempt(
             contentRole:
               (scene.content as { contentRole?: string } | undefined)?.contentRole ??
               outline?.contentRole,
+            teachingRole: outline?.teachingRole,
             sourceContentUnitIds: unitIds,
-            sourceContentUnitRoles: unitRoles,
+            sourceContentUnitRoles: nativeEpisode ? unitRoles : unitRoles.filter(Boolean),
             audioDurationSeconds: result.sceneAudioDurationsSeconds?.[scene.id] ?? null,
             actions: (scene.actions ?? []).map((a) => ({
               type: a.type,
               text: (a as { text?: string }).text,
+              ...(nativeEpisode && a.type === 'speech'
+                ? { audioProvenance: a.audioProvenance }
+                : {}),
             })),
           };
         });
@@ -2738,9 +2847,15 @@ async function runKafuoAttempt(
       // binding queues the package review in the same transaction; the
       // in-process review sweep runs it after this attempt is done, so the
       // review never holds a generation slot or races the stale reclaim.
+      await assertEvaluationSpendNotStopped();
       const completedAttempt = await completeGenerationAttempt(pool, attemptId, result.id, {
         review: { subjectCode: kafuo.subjectCode ?? null },
       });
+      if (completedAttempt?.status === 'succeeded' && incremental) {
+        await cleanRecovery(pool, attemptId).catch(() =>
+          log.warn('Deferred whiteboard checkpoint cleanup'),
+        );
+      }
       // SCI-02: persist validated scientific issue reports ONLY after the Stage
       // is accepted and bound to the Teaching Package version.
       if (
@@ -2775,6 +2890,14 @@ async function runKafuoAttempt(
       }
       return;
     } catch (error) {
+      // Some inner repair and narration operations handle errors locally. A
+      // stopped budget still settles this run as terminal after compensation.
+      try {
+        await assertEvaluationSpendNotStopped();
+      } catch (budgetError) {
+        await compensateRun(pool, reservedStageId);
+        throw budgetError;
+      }
       if (isGenerationCorrectionRequired(error)) {
         // The candidate needs a person, not a re-roll: nothing was reserved, so
         // there is nothing to compensate. The attempt pauses (or, if it is no
@@ -2902,8 +3025,12 @@ export function runGenerationAttempt(
         }
       }
 
-      const reportProgress = async (progress: unknown) => {
-        await updateAttempt(pool, attemptId, { progress: progress as never }).catch(() => {});
+      const reportProgress = async (progress: ClassroomGenerationProgress) => {
+        const active = await recordRunningProgress(pool, attemptId, progress).catch(() => {
+          log.warn(`Could not record progress for teaching package attempt ${attemptId}`);
+          return undefined;
+        });
+        if (active === false) throw new Error('Teaching package attempt is no longer running');
       };
 
       if (kafuo) {
@@ -2925,20 +3052,31 @@ export function runGenerationAttempt(
             return;
           }
         }
-        await runKafuoAttempt(attemptId, kafuo, pool, reportProgress, checkpoint);
+        await withEvaluationSpendAttempt(
+          pool,
+          { tenantId: claimed.tenantId, attemptId },
+          () => runKafuoAttempt(attemptId, kafuo, pool, reportProgress, checkpoint),
+          { requireMarker: isLesson214EvaluationLane() },
+        );
         return;
       }
 
       // Legacy path: `execution` is the caller's generation object passed
       // through unchanged, and `baseUrl = ''` keeps every stored media
       // reference origin-independent.
-      const result = await generateClassroom(execution, {
-        baseUrl: '',
-        onProgress: (progress) => {
-          void reportProgress(progress);
+      const result = await withEvaluationSpendAttempt(
+        pool,
+        { tenantId: claimed.tenantId, attemptId },
+        () => {
+          assertNoUnguardedEvaluationDispatch();
+          return generateClassroom(execution, {
+            baseUrl: '',
+            onProgress: reportProgress,
+            persistence: createTeachingPackagePersistenceSink(attemptId),
+          });
         },
-        persistence: createTeachingPackagePersistenceSink(attemptId),
-      });
+        { requireMarker: isLesson214EvaluationLane() },
+      );
 
       await completeGenerationAttempt(pool, attemptId, result.id);
     } catch (error) {
@@ -2986,12 +3124,13 @@ export function evaluateRunnerLessonBudget(
   const estimatedOnlyInput = meterInput.map(
     ({ audioDurationSeconds: _ignored, actions, ...rest }) => ({
       ...rest,
-      actions: actions?.map((action) => {
-        const { durationSeconds: _ignoredActionDur, ...actionRest } = action as typeof action & {
-          durationSeconds?: number | null;
-        };
-        return actionRest;
-      }),
+      actions: actions?.map(
+        ({
+          durationSeconds: _ignoredActionDuration,
+          audioProvenance: _ignoredProvenance,
+          ...action
+        }) => action,
+      ),
     }),
   );
   const estimatedEval = evaluateLessonNarrationBudget(estimatedOnlyInput, caps);

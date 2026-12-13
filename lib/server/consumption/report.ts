@@ -1,5 +1,6 @@
 /** Tenant-scoped reporting projection. No prompts, message text, errors or raw usage leave it. */
 import type { Queryable } from '@openmaic/storage/document/pg';
+import type { ResolvedTeachingMode } from '@/lib/server/teaching-package/kafuo-request';
 
 export const GROUPS = [
   'system',
@@ -156,4 +157,77 @@ export async function queryConsumptionReport(db: Queryable, f: ReportFilter) {
     sum(cost_usd) FILTER (WHERE cost_kind IN ('calculated','provider_reported') AND to_timestamp(occurred_at) >= date_trunc('month', now() AT TIME ZONE 'Asia/Riyadh') AT TIME ZONE 'Asia/Riyadh') AS month_cost_usd
     FROM filtered`;
   return { totals: (await db.query(cte, values)).rows[0] };
+}
+
+export interface AttemptVoiceUsageFilter {
+  tenant_id: string;
+  attempt_ids: readonly string[];
+  since: number;
+  until: number;
+}
+
+export type VoiceUsageTotal = {
+  teaching_mode: ResolvedTeachingMode | null;
+  provider_calls: number;
+  retries: number;
+  succeeded_calls: number;
+  failed_calls: number;
+  incomplete_calls: number;
+  measured_calls: number;
+  timed_calls: number;
+  provider_work_ms: number | null;
+  /** Sum of measured provider output; compare measured_calls with provider_calls for coverage. */
+  seconds: string | number | null;
+  characters: string | number | null;
+  input_tokens: string | number | null;
+  output_tokens: string | number | null;
+  /** The modality ledger stores usage quantities. It has no recorded voice USD. */
+  recorded_cost_usd: null;
+};
+
+export type AttemptVoiceUsageTotal = VoiceUsageTotal & { generation_attempt_id: string };
+
+/** Internal paired evaluation read of production narration on exact tenant-owned attempts. */
+export async function queryAttemptVoiceUsage(
+  db: Queryable,
+  filter: AttemptVoiceUsageFilter,
+): Promise<{
+  attempts: AttemptVoiceUsageTotal[];
+  byTeachingMode: VoiceUsageTotal[];
+}> {
+  const { rows } = await db.query<VoiceUsageTotal & { generation_attempt_id: string | null }>(
+    `WITH selected_attempts AS (
+       SELECT a.id, a.tenant_id,
+         CASE WHEN a.input_snapshot ->> 'resolvedTeachingMode' IN ('slide', 'whiteboard')
+           THEN a.input_snapshot ->> 'resolvedTeachingMode' END AS teaching_mode
+       FROM teaching_package_generation_attempts a
+       WHERE a.tenant_id=$1 AND a.id=ANY($4::text[])
+     )
+     SELECT a.id AS generation_attempt_id, a.teaching_mode,
+       count(u.id)::int AS provider_calls,
+       count(u.id) FILTER (WHERE u.retry)::int AS retries,
+       count(u.id) FILTER (WHERE u.status='succeeded')::int AS succeeded_calls,
+       count(u.id) FILTER (WHERE u.status<>'succeeded' AND u.accounting_status='complete')::int AS failed_calls,
+       count(u.id) FILTER (WHERE u.accounting_status<>'complete')::int AS incomplete_calls,
+       count(u.seconds)::int AS measured_calls,
+       count(u.provider_work_ms)::int AS timed_calls, sum(u.provider_work_ms) AS provider_work_ms,
+       sum(u.seconds) AS seconds, sum(u.characters) AS characters,
+       sum(u.input_tokens) AS input_tokens, sum(u.output_tokens) AS output_tokens,
+       NULL::numeric AS recorded_cost_usd
+     FROM selected_attempts a
+     LEFT JOIN generation_usage_events u
+       ON u.generation_attempt_id=a.id AND u.tenant_id=a.tenant_id
+       AND u.category='production' AND u.feature='lesson_narration'
+       AND u.created_at >= $2 AND u.created_at < $3
+     GROUP BY GROUPING SETS ((a.id, a.teaching_mode), (a.teaching_mode))
+     ORDER BY a.id NULLS LAST, a.teaching_mode NULLS LAST`,
+    [filter.tenant_id, filter.since, filter.until, filter.attempt_ids],
+  );
+  const attempts: AttemptVoiceUsageTotal[] = [];
+  const byTeachingMode: VoiceUsageTotal[] = [];
+  for (const { generation_attempt_id, ...totals } of rows) {
+    if (generation_attempt_id === null) byTeachingMode.push(totals);
+    else attempts.push({ generation_attempt_id, ...totals });
+  }
+  return { attempts, byTeachingMode };
 }

@@ -11,6 +11,11 @@
  * asset entries are content-hash shared and never inspected by the collector,
  * so no byte copy is needed. The source is `approved`/`superseded` and
  * permanent, so the clone's references never dangle.
+ *
+ * GTP fix-plan V1.1 F9(a): `review-copy.ts` also clones a DRAFT Stage for an isolated
+ * review copy. A draft is not permanent: if it is discarded while its copy lives, the
+ * copy's `/api/classroom-media/<source>/…` references may dangle. A copy is short-lived
+ * (Phase 9 P-2) and removed after its review.
  */
 import { randomBytes } from 'node:crypto';
 

@@ -128,3 +128,80 @@ describe('scene TTS skip rule and provenance (SATTS §7.3)', () => {
     ).toMatchObject({ generated: 1 });
   });
 });
+
+/** A synthetic mono 8-bit 8 kHz WAV of `seconds` (byte rate 8000): a known duration. */
+function wavOf(seconds: number): Uint8Array {
+  const dataSize = Math.round(seconds * 8000);
+  const out = new Uint8Array(44 + dataSize);
+  const view = new DataView(out.buffer);
+  const tag = (at: number, text: string) =>
+    [...text].forEach((ch, i) => (out[at + i] = ch.charCodeAt(0)));
+  tag(0, 'RIFF');
+  view.setUint32(4, out.length - 8, true);
+  tag(8, 'WAVE');
+  tag(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true); // PCM
+  view.setUint16(22, 1, true); // mono
+  view.setUint32(24, 8000, true); // sample rate
+  view.setUint32(28, 8000, true); // byte rate
+  view.setUint16(32, 1, true); // block align
+  view.setUint16(34, 8, true); // bits
+  tag(36, 'data');
+  view.setUint32(40, dataSize, true);
+  return out;
+}
+
+describe('GT-10: the scene path records the measured duration as the batch does', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.providers.mockReturnValue({ 'configured-tts': {} });
+    mocks.persist.mockImplementation(
+      async ({ prefix }: { prefix: string }) =>
+        `/api/classroom-media/stage-a/media/${prefix}-h.wav`,
+    );
+  });
+
+  it('records audioProvenance.measuredDurationMs from the new clip when asked (g5.v16 callers)', async () => {
+    mocks.generate.mockResolvedValue({ audio: wavOf(1.25), format: 'wav' });
+    const target = structuredClone(scene);
+    const summary = await synthesizeSceneNarration({
+      scene: target,
+      force: false,
+      recordMeasuredDuration: true,
+    });
+    expect(summary).toMatchObject({ generated: 1 });
+    expect(target.actions![0]).toHaveProperty('audioProvenance.measuredDurationMs', 1250);
+  });
+
+  it('a re-voice replaces an older measured duration with the new clip’s', async () => {
+    mocks.generate.mockResolvedValue({ audio: wavOf(2), format: 'wav' });
+    const target = structuredClone(scene);
+    Object.assign(target.actions![0]!, {
+      audioId: 'old',
+      audioProvenance: { fingerprint: 'old', measuredDurationMs: 9999 },
+    });
+    await synthesizeSceneNarration({ scene: target, force: true, recordMeasuredDuration: true });
+    expect(target.actions![0]).toHaveProperty('audioProvenance.measuredDurationMs', 2000);
+  });
+
+  it('pinned callers (no flag): today’s provenance, no measured duration, and no stale one kept', async () => {
+    mocks.generate.mockResolvedValue({ audio: wavOf(1.25), format: 'wav' });
+    const target = structuredClone(scene);
+    Object.assign(target.actions![0]!, {
+      audioId: 'old',
+      audioProvenance: { fingerprint: 'old', measuredDurationMs: 9999 },
+    });
+    await synthesizeSceneNarration({ scene: target, force: true });
+    expect(target.actions![0]).toHaveProperty('audioProvenance.fingerprint');
+    expect(target.actions![0]).not.toHaveProperty('audioProvenance.measuredDurationMs');
+  });
+
+  it('missing audio duration (an unparseable clip) records nothing rather than a guess', async () => {
+    mocks.generate.mockResolvedValue({ audio: new Uint8Array([1, 2]), format: 'mp3' });
+    const target = structuredClone(scene);
+    await synthesizeSceneNarration({ scene: target, force: false, recordMeasuredDuration: true });
+    expect(target.actions![0]).toHaveProperty('audioProvenance.fingerprint');
+    expect(target.actions![0]).not.toHaveProperty('audioProvenance.measuredDurationMs');
+  });
+});

@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
+import { validateAppScene } from '@/lib/document-store/validators';
 import {
   createBlankEditableScene,
+  createBlankWhiteboardEpisodeScene,
   emptiedFlowPositions,
   inOrderOf,
   isBlankSlideScene,
@@ -252,6 +254,14 @@ describe('editor scene insertion/duplication teachingStage inheritance', () => {
       },
     } as Scene;
     expect(isBlankSlideScene(filled)).toBe(false);
+  });
+
+  // WB-C04: the blank whiteboard episode passes the board program contract.
+  it('a blank whiteboard episode is a valid whiteboard-episode scene', () => {
+    const blank = createBlankWhiteboardEpisodeScene('st', 'T', 0, 'ar');
+    expect(blank.type).toBe('whiteboard-episode');
+    expect(blank.content.type).toBe('whiteboard-episode');
+    expect(validateAppScene(blank)).toEqual({ valid: true });
   });
 
   it('duplicating a slide preserves the original teachingStage', () => {

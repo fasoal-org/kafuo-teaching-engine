@@ -13,7 +13,7 @@ import { join, relative } from 'path';
 import { NextRequest } from 'next/server';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { GRANT_COOKIE_NAME } from '@/lib/config/access-code-allowlist';
+import { GRANT_COOKIE_NAME, isOpenApiRequest } from '@/lib/config/access-code-allowlist';
 import { createAccessToken } from '@/lib/server/access-token';
 import { TEACHING_PACKAGE_GRANT_COOKIE } from '@/lib/server/teaching-package/editor-grant';
 import { middleware } from '@/middleware';
@@ -179,6 +179,30 @@ describe('ACCESS_CODE gate', () => {
 
   it('checks the same grant cookie name the persistence route verifies', () => {
     expect(GRANT_COOKIE_NAME).toBe(TEACHING_PACKAGE_GRANT_COOKIE);
+  });
+
+  it('admits only an exact native audio read with a token and Stage grant cookie', async () => {
+    process.env.ACCESS_CODE = CODE;
+    const root = '/api/classroom-media/stage_1';
+    const exact = `${root}/audio/tts-step_A-1.mp3?wbAudio=opaque-link`;
+    expect(isOpenApiRequest(request('GET', exact, GRANT_COOKIE))).toBe(true);
+    expect(isOpenApiRequest(request('HEAD', exact, GRANT_COOKIE))).toBe(true);
+    expect(isOpenApiRequest(request('GET', exact))).toBe(false);
+    expect(isOpenApiRequest(request('POST', exact, GRANT_COOKIE))).toBe(false);
+    for (const bad of [
+      `${exact}&exp=1&sig=old`,
+      `${exact}&wbAudio=duplicate`,
+      `${root}/audio/tts-step_A-1.mp3?wbAudio=`,
+      `${root}/audio/tts-step_A-1.mp3?wbAudio=+`,
+      `${root}/audio/subdir/tts-step_A-1.mp3?wbAudio=opaque-link`,
+      `${root}/audio/tts-step_A-1.ogg?wbAudio=opaque-link`,
+      `${root}/media/tts-step_A-1.mp3?wbAudio=opaque-link`,
+    ]) {
+      expect(isOpenApiRequest(request('GET', bad, GRANT_COOKIE)), bad).toBe(false);
+    }
+    expect(await passes('GET', exact, GRANT_COOKIE)).toBe(true);
+    expect(await passes('HEAD', exact, GRANT_COOKIE)).toBe(true);
+    expect(await passes('GET', exact)).toBe(false);
   });
 });
 

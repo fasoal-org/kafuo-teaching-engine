@@ -102,6 +102,8 @@ export function SceneSidebar({
       quiz: PieChart,
       interactive: MousePointer2,
       pbl: Cpu,
+      // WB-C04: the slide icon, reused; the thumbnail is the generic fallback.
+      'whiteboard-episode': BookOpen,
     };
     return icons[type] || BookOpen;
   };

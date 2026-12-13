@@ -20,8 +20,13 @@ import { NextResponse } from 'next/server';
 import { isTeachingPackageApiConfigured } from '@/lib/config/feature-flags';
 import { getTeachingPackageVersion } from '@/lib/server/teaching-package/resolve';
 import {
+  parseComparisonPreview,
+  requireComparisonPreview,
+} from '@/lib/server/teaching-package/comparison-candidate';
+import {
   LEARNER_HANDOFF_STATUSES,
   mintEditorHandoffToken,
+  STAFF_PREVIEW_AUDIENCE,
 } from '@/lib/server/teaching-package/editor-grant';
 import {
   parseTenantContext,
@@ -89,6 +94,13 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         'mode must be "edit", "preview" or "learner"',
       );
     }
+    if (body.comparisonCandidate !== undefined && mode !== 'preview') {
+      throw new TeachingPackageError('INVALID_REQUEST', 'a comparison candidate is preview-only');
+    }
+    const comparisonCandidate =
+      body.comparisonCandidate === undefined
+        ? undefined
+        : parseComparisonPreview(body.comparisonCandidate);
     const learnerRef = body.learnerRef;
     if (
       learnerRef !== undefined &&
@@ -103,6 +115,20 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     // Parsed before any lookup so a malformed learner context is refused
     // without touching the database; only learner mode may carry it.
     const student = mode === 'learner' ? parseLearnerStudent(body) : undefined;
+    // GTP fix-plan V1.1 A1b (owner ruling S-1): the backend marks a registered staff
+    // test-student's learner handoff `audience: "staff_preview"`. Absent ⇒ a real learner.
+    // Any other value, or an audience on an authoring (edit/preview) handoff, is refused so
+    // the backend learns at once; it is never read as staff preview.
+    let audience: typeof STAFF_PREVIEW_AUDIENCE | undefined;
+    if (body.audience !== undefined) {
+      if (mode !== 'learner' || body.audience !== STAFF_PREVIEW_AUDIENCE) {
+        throw new TeachingPackageError(
+          'INVALID_REQUEST',
+          `audience must be "${STAFF_PREVIEW_AUDIENCE}" on a learner handoff, or absent`,
+        );
+      }
+      audience = STAFF_PREVIEW_AUDIENCE;
+    }
 
     const tenantId = parseTenantContext(body);
     const version = await getTeachingPackageVersion(id, { tenantId });
@@ -127,20 +153,31 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       );
     }
     const capability = mode === 'edit' ? 'write' : 'read';
+    if (comparisonCandidate)
+      await requireComparisonPreview(tenantId, version.id, comparisonCandidate);
+    const stageId = comparisonCandidate?.stageId ?? version.currentStageId;
     const { token, expiresAt } = mintEditorHandoffToken({
       tenantId: version.tenantId,
       versionId: version.id,
-      stageId: version.currentStageId,
+      stageId,
       capability,
       purpose: mode,
+      ...(comparisonCandidate ? { comparisonRevision: comparisonCandidate.revision } : {}),
       ...(mode === 'learner' && typeof learnerRef === 'string' ? { learnerRef } : {}),
       ...(student ? { student } : {}),
+      ...(audience ? { audience } : {}),
+      // GTP fix-plan V1.1 A2: the version row read above names the Teaching Model; it is signed
+      // into the learner handoff (and from there the grant). Ignored for authoring modes.
+      ...(mode === 'learner' && typeof version.teachingModel?.version === 'string'
+        ? { teachingModelVersion: version.teachingModel.version }
+        : {}),
     });
     return NextResponse.json({
       url: `/api/teaching-packages/editor-handoff?token=${encodeURIComponent(token)}`,
       expiresAt,
-      stageId: version.currentStageId,
+      stageId,
       capability,
+      ...(comparisonCandidate ? { comparisonCandidate } : {}),
     });
   } catch (error) {
     const mapped = teachingPackageErrorResponse(error);

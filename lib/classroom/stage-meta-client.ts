@@ -20,6 +20,23 @@ export interface StageMetaView {
   isPublic: boolean;
   publishedAt: number | null;
   generationComplete: boolean;
+  /** The viewer holds this Stage through a learner grant (server-derived); absent = no. */
+  learnerDelivery?: boolean;
+  /** GTP fix-plan V1.1 B2: the Stage learner grant's own learner key; `null` otherwise. */
+  learnerKey?: string | null;
+  /** The exact comparison preview partition. Absent on ordinary Stage reads. */
+  comparisonLearnerKey?: string;
+  /**
+   * GTP fix-plan V1.1 B-review Major 2: the opaque learner reference (one per student across
+   * lessons); `null` otherwise. Decides only whether another partition is another learner's.
+   */
+  learnerRef?: string | null;
+  /**
+   * Vertical expandable whiteboard (plan §4.14): the server selected the expandable player
+   * runtime for this session. Present only when the answer holds that exact string; absent
+   * means the legacy runtime. It selects a player and authorizes nothing.
+   */
+  lectureBoardRuntime?: 'expandable';
   /** Which layer answered. Diagnostic only — nothing may branch on it. */
   source?: string;
 }
@@ -56,6 +73,22 @@ export async function fetchStageMeta(
         isPublic: body.isPublic === true,
         publishedAt: typeof body.publishedAt === 'number' ? body.publishedAt : null,
         generationComplete: body.generationComplete === true,
+        learnerDelivery: body.learnerDelivery === true,
+        learnerKey:
+          body.learnerDelivery === true && typeof body.learnerKey === 'string'
+            ? body.learnerKey
+            : null,
+        ...(typeof body.comparisonLearnerKey === 'string' &&
+        /^tp:[A-Za-z0-9_-]{1,128}$/.test(body.comparisonLearnerKey)
+          ? { comparisonLearnerKey: body.comparisonLearnerKey }
+          : {}),
+        learnerRef:
+          body.learnerDelivery === true && typeof body.learnerRef === 'string'
+            ? body.learnerRef
+            : null,
+        ...(body.lectureBoardRuntime === 'expandable'
+          ? { lectureBoardRuntime: 'expandable' as const }
+          : {}),
         ...(typeof body.source === 'string' ? { source: body.source } : {}),
       },
     };
@@ -65,4 +98,14 @@ export async function fetchStageMeta(
     console.warn(`Stage meta fetch failed for ${stageId}`, error);
     return { outcome: 'unavailable' };
   }
+}
+
+/** A comparison marker selects the Stage lookup only within a classroom pane. */
+export function comparisonPaneStageId(
+  location: Pick<Location, 'pathname' | 'search'>,
+  embedded: boolean,
+): string | undefined {
+  if (!embedded || new URLSearchParams(location.search).get('comparisonPreview') !== '1')
+    return undefined;
+  return /^\/classroom\/([A-Za-z0-9_-]{1,200})\/?$/.exec(location.pathname)?.[1];
 }

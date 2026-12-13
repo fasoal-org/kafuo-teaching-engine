@@ -1,4 +1,10 @@
-import type { SlideContentKind, SlideContentRole, SlideType, WidgetType } from '@openmaic/dsl';
+import type {
+  SceneType,
+  SlideContentKind,
+  SlideContentRole,
+  SlideType,
+  WidgetType,
+} from '@openmaic/dsl';
 
 export type { WidgetType } from '@openmaic/dsl';
 
@@ -286,7 +292,7 @@ export interface ImagePlan extends VisualTeachingNote {
 /** A generation-ready description of one course scene. */
 export interface SceneOutline {
   id: string;
-  type: 'slide' | 'quiz' | 'interactive' | 'pbl';
+  type: SceneType;
   title: string;
   description: string;
   keyPoints: string[];
@@ -296,6 +302,26 @@ export interface SceneOutline {
    * slide outlines only; rejected on v12 and older versions.
    */
   narrationPoints?: string[];
+  /** Pedagogical purpose, required for a whiteboard episode. */
+  teachingRole?: SlideContentRole;
+  /** Ordered spoken teaching beats, without writing the Writer's script. */
+  narrationBeats?: string[];
+  /** Planned board figures, notation or progressive working and their teaching purpose. */
+  boardNeeds?: string[];
+  /** What to bring into view and when, expressed as teaching intentions. */
+  cameraNeeds?: string[];
+  /** Approved source figure IDs selected for this episode's board work. */
+  sourceFigureIds?: string[];
+  /**
+   * IDs of earlier whiteboard episode outlines whose board state this episode
+   * needs. These are also the predecessor programs' C1 episodeIds. Native
+   * plans supply an empty list when there are no predecessors.
+   */
+  predecessorEpisodeIds?: string[];
+  /** Earlier quiz outlines whose recorded attempt is required before this episode opens. */
+  prerequisiteQuizOutlineIds?: string[];
+  /** Optional educational bridge to the next episode. */
+  transition?: string;
   teachingObjective?: string;
   estimatedDuration?: number;
   order: number;

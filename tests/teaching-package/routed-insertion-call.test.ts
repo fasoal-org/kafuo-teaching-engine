@@ -111,6 +111,19 @@ describe('createInsertionRoute', () => {
     ).rejects.toMatchObject({ code: 'SUBJECT_ROUTE_UNAVAILABLE' });
   });
 
+  // GTP fix-plan V1.1 F4-review m3: the narration's ledger row, where its gate codes land.
+  it('F4-review m3: names the last ledger row of each stage (none before a call)', async () => {
+    let next = 0;
+    const execute = vi.fn(async () => ({ text: 'ok', attemptIds: [`tma-${++next}`] }));
+    const route = await createInsertionRoute({ ...base, execute: execute as never });
+    expect(route.lastAttemptIdFor?.('scene-actions')).toBeNull();
+    await route.aiCallFor('scene-actions')('s', 'u');
+    await route.aiCallFor('scene-actions')('s', 'u');
+    await route.aiCallFor('scene-content:slide')('s', 'u');
+    expect(route.lastAttemptIdFor?.('scene-actions')).toBe('tma-2');
+    expect(route.lastAttemptIdFor?.('scene-content:slide')).toBe('tma-3');
+  });
+
   it('remembers a spent route and re-raises it as TEACHING_MODEL_UNAVAILABLE', async () => {
     const execute = vi.fn(async () => {
       throw new TeachingModelUnavailableError('both failed', {

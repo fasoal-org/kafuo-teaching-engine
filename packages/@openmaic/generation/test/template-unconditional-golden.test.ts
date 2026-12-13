@@ -54,6 +54,13 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
+import {
+  interpolateVariables,
+  loadSnippet,
+  SLIDE_TEACHING_WORDING,
+} from '../src/prompts/loader.js';
+import type { SnippetId } from '../src/prompts/types.js';
+
 const PKG_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const GOLDEN_DIR = join(PKG_ROOT, 'test', 'template-unconditional-golden');
 const CLOSING = '{{/if}}';
@@ -95,12 +102,25 @@ const FLOW_CARRYING: readonly string[] = [
 // form `{{#if hasSacredTextShortLine}}` (owner decision S-9).
 // The g5.v12 opener's first-page rule (W2.5, 28 Nov 2026) likewise: an inline
 // `{{#if hasBookPartOpenerPolicy}}` block, rendered only on a book-part run.
+// The lecture whiteboard (plan rev 4 §5.3, 18 Nov 2026) likewise: `{{#if hasBoardTeaching}}`,
+// set only for an eligible board slide, keeps all its whitespace inside the block.
+// GTP DG2 (g5.v16, 5 Dec 2026) re-seeds nothing: the opener policy line is split into
+// sibling blocks set only on a book-part run (`hasBookPartOpenerPolicyLegacyLength` /
+// `…V16Length`), and the development version's own lines (`v16…`) render only on g5.v16.
+// GTP DG4-L5 (g5.v16 checked board) likewise: `{{#if hasBoardTeachingV16}}`, set only for an
+// eligible board slide on a g5.v16 board run, named exactly (no wider pattern).
 const POLICY_BLOCK =
-  /\{\{#if (?:hasSpokenLanguagePolicy|hasSpokenScriptPolicy|hasSacredTextPolicy|hasSacredTextShortLine|hasBookPartOpenerPolicy)\}\}[\s\S]*?\{\{\/if\}\}/g;
+  /\{\{#if (?:hasSpokenLanguagePolicy|hasSpokenScriptPolicy|hasSacredTextPolicy|hasSacredTextShortLine|hasBookPartOpenerPolicy\w*|hasBoardTeaching|hasBoardTeachingV16|v16\w+)\}\}[\s\S]*?\{\{\/if\}\}/g;
 const LEGACY_RULE = /\{\{#if legacy\w+\}\}([\s\S]*?)\{\{\/if\}\}/g;
 
 function stripConditionalFamily(template: (typeof TEMPLATES)[number]): string {
-  const text = readFileSync(join(PKG_ROOT, 'templates', template, 'system.md'), 'utf-8')
+  const source = readFileSync(join(PKG_ROOT, 'templates', template, 'system.md'), 'utf-8');
+  // Materialize the newly extracted teaching prose before making the same comparison.
+  // The existing golden stores all other snippets with their original markers.
+  const expanded = source.replace(/\{\{snippet:(teaching-[\w-]+)\}\}/g, (_, name: SnippetId) =>
+    loadSnippet(name, PKG_ROOT),
+  );
+  const text = interpolateVariables(expanded, SLIDE_TEACHING_WORDING)
     .replace(POLICY_BLOCK, '')
     .replace(LEGACY_RULE, '$1');
 

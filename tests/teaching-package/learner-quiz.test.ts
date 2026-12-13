@@ -22,12 +22,18 @@ import {
   parseLearnerAnswers,
   sanitizeLearnerDelivery,
 } from '@/lib/server/teaching-package/learner-quiz';
+import { WHITEBOARD_EPISODE_LEARNER_REFUSAL } from '@/lib/server/teaching-package/learner-quiz-delivery';
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
 import { teachingPackageStageGuardFence } from '@/lib/server/teaching-package/stage-guard';
 import type { AppStage } from '@/lib/document-store/persistence-types';
 import type { AppScene, QuizQuestion } from '@/lib/types/stage';
 import type { KafuoTeacherGuide } from '@/lib/types/teaching-package';
 import { makeDocument, makeSlideScene } from '../agent-runtime/_stage-fixtures';
+import {
+  EPISODE_PRIVATE_STRINGS,
+  whiteboardEpisodeContent,
+  whiteboardEpisodeScene,
+} from '../fixtures/whiteboard-episode/episode-scene';
 
 class PGlitePool {
   constructor(readonly db: PGlite) {}
@@ -246,6 +252,38 @@ describe('sanitizeLearnerDelivery', () => {
     expect(delivered).not.toContain('guideRef');
     expect(delivered).not.toContain('6234');
     expect(delivered).not.toContain('1B');
+  });
+
+  it('refuses a whiteboard episode (WB-C04): its identity and place only, the input untouched', () => {
+    const scene = whiteboardEpisodeScene('scene-episode', STAGE, 3);
+    const before = JSON.stringify(scene);
+    const refused = {
+      id: 'scene-episode',
+      stageId: STAGE,
+      type: 'whiteboard-episode',
+      title: 'Episode 1',
+      order: 3,
+      content: { ...WHITEBOARD_EPISODE_LEARNER_REFUSAL },
+    };
+    expect(sanitizeLearnerDelivery(scene)).toEqual(refused);
+    expect(JSON.stringify(scene)).toBe(before);
+
+    // In a whole document: the quiz beside it is projected as before, nothing of it leaks.
+    const document = { stage: { id: STAGE }, scenes: [quizScene(STAGE), scene] };
+    const delivered = sanitizeLearnerDelivery(document) as { scenes: unknown[] };
+    expect(delivered.scenes[0]).toEqual(sanitizeLearnerDelivery(quizScene(STAGE)));
+    expect(delivered.scenes[1]).toEqual(refused);
+    const text = JSON.stringify(delivered);
+    for (const secret of EPISODE_PRIVATE_STRINGS) expect(text).not.toContain(secret);
+
+    // The content alone, and episode content under another scene type: refused all the same.
+    expect(sanitizeLearnerDelivery(whiteboardEpisodeContent(STAGE))).toEqual(
+      WHITEBOARD_EPISODE_LEARNER_REFUSAL,
+    );
+    expect(sanitizeLearnerDelivery({ ...scene, type: 'slide' })).toEqual({
+      ...refused,
+      type: 'slide',
+    });
   });
 });
 
@@ -560,6 +598,94 @@ describe('learner quiz over HTTP', () => {
       const document = await read(`/documents/${STAGE}`, cookie);
       expect(leaks(document).length).toBeGreaterThan(0);
     }
+  });
+
+  describe('a whiteboard episode (WB-C04): refused on a learner read until WB-DL01', () => {
+    const EPISODE_STAGE = 'stage-episode-v1';
+    const EPISODE_VERSION = 'tpv-episode-v1';
+
+    beforeEach(async () => {
+      const store = createOwnerBoundDocumentStore<AppScene, AppStage>({
+        pool,
+        ownerId: TEACHING_PACKAGE_STAGE_OWNER,
+        validateScene: validateAppScene,
+        validateStage: validateAppStage,
+        mutationFence: teachingPackageStageGuardFence(),
+      });
+      await store.saveDocument(
+        makeDocument(EPISODE_STAGE, 'Episode lesson', [
+          makeSlideScene('scene-ep-slide', EPISODE_STAGE, 0),
+          whiteboardEpisodeScene('scene-episode', EPISODE_STAGE, 1),
+        ]),
+      );
+      await insertVersion(qp(), {
+        id: EPISODE_VERSION,
+        aggregate: { tenantId: TENANT, learningItem: { type: 'lesson', id: 'li-episode' } },
+        version: 1,
+        status: 'approved',
+        currentStageId: EPISODE_STAGE,
+        teachingModel: { key: 'g5', version: 'g5.v3' },
+        now: 1,
+      });
+    });
+
+    function episodeCookie(input: {
+      purpose: 'learner' | 'preview' | 'edit';
+      capability: 'read' | 'write';
+    }): string {
+      const { token } = buildEditorGrantPayload({
+        tenantId: TENANT,
+        versionId: EPISODE_VERSION,
+        stageId: EPISODE_STAGE,
+        ...input,
+      });
+      return `teaching_package_grant=${encodeURIComponent(
+        grantCookieValueForRedeem(new Headers(), token, EPISODE_STAGE),
+      )}`;
+    }
+
+    const refused = {
+      id: 'scene-episode',
+      stageId: EPISODE_STAGE,
+      type: 'whiteboard-episode',
+      title: 'Episode 1',
+      order: 1,
+      content: { ...WHITEBOARD_EPISODE_LEARNER_REFUSAL },
+    };
+
+    // A staff preview is a learner-purpose grant, so the route sends it through the same
+    // `sanitizeLearnerDelivery` call; its own admission (a g5.v16 pin and a verified staff
+    // student) is the Camera track's and is not reproduced here.
+    it('serves a learner grant the refusal — whole document and single scene', async () => {
+      const cookie = episodeCookie({ purpose: 'learner', capability: 'read' });
+      const document = (await read(`/documents/${EPISODE_STAGE}`, cookie)) as {
+        scenes: Array<{ id: string }>;
+      };
+      expect(document.scenes.map((scene) => scene.id)).toEqual(['scene-ep-slide', 'scene-episode']);
+      expect(document.scenes[1]).toEqual(refused);
+      const single = await read(`/documents/${EPISODE_STAGE}/scenes/scene-episode`, cookie);
+      expect(single).toEqual(refused);
+      for (const body of [JSON.stringify(document), JSON.stringify(single)]) {
+        for (const secret of EPISODE_PRIVATE_STRINGS) expect(body).not.toContain(secret);
+      }
+    });
+
+    it('serves preview and edit grants the stored episode unchanged', async () => {
+      const authors = [
+        episodeCookie({ purpose: 'preview', capability: 'read' }),
+        episodeCookie({ purpose: 'edit', capability: 'write' }),
+      ];
+      const stored = whiteboardEpisodeScene('scene-episode', EPISODE_STAGE, 1);
+      for (const cookie of authors) {
+        const document = (await read(`/documents/${EPISODE_STAGE}`, cookie)) as {
+          scenes: AppScene[];
+        };
+        const episode = document.scenes.find((scene) => scene.id === 'scene-episode')!;
+        expect(episode.type).toBe('whiteboard-episode');
+        expect(episode.content).toEqual(stored.content);
+        expect(episode.actions).toEqual(stored.actions);
+      }
+    });
   });
 
   it('grades through the route against the pinned (superseded) version, statelessly', async () => {

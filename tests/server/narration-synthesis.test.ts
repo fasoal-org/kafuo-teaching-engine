@@ -5,11 +5,16 @@
 import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { PGlite } from '@electric-sql/pglite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   generate: vi.fn(),
   usage: vi.fn(),
+  startUsage: vi.fn(async () => ({ id: 'usage-observation' })),
+  finishUsage: vi.fn<typeof import('@/lib/persistence/generation-usage').finishGenerationUsage>(
+    async () => {},
+  ),
   info: vi.fn(),
   warn: vi.fn(),
 }));
@@ -23,6 +28,10 @@ vi.mock('@/lib/audio/tts-providers', async (importOriginal) => ({
   generateTTS: mocks.generate,
 }));
 vi.mock('@/lib/server/usage-storage', () => ({ recordGenerationUsage: mocks.usage }));
+vi.mock('@/lib/persistence/generation-usage', () => ({
+  startGenerationUsage: mocks.startUsage,
+  finishGenerationUsage: mocks.finishUsage,
+}));
 
 import { readSpeechConfig } from '@/lib/server/speech/config';
 import {
@@ -32,6 +41,10 @@ import {
   type SynthesisRequest,
 } from '@/lib/server/speech/narration-synthesis';
 import { prepareNarration } from '@/lib/server/speech/prepare';
+import {
+  createEvaluationSpendState,
+  withEvaluationSpendAttempt,
+} from '@/lib/server/teaching-package/evaluation-spend';
 import type { SpeechAction } from '@/lib/types/action';
 
 /** Synthetic MPEG-2 L3 24 kHz mono frames long enough to pass the plausibility check. */
@@ -69,6 +82,8 @@ let root: string;
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), 'satts-'));
   mocks.usage.mockReset();
+  mocks.startUsage.mockClear();
+  mocks.finishUsage.mockClear();
   mocks.generate.mockReset().mockImplementation(async (_config: unknown, text: string) => ({
     audio: mp3For(text),
     format: 'mp3',
@@ -113,6 +128,72 @@ async function run(
   });
   return { outcome, prepared, config };
 }
+
+describe('lesson 214 voice spend stop', () => {
+  const action: SpeechAction = { id: 'a1', type: 'speech', text: 'نحسب x²' };
+
+  it('refuses a direct narration call without a producing attempt in the isolation lane', async () => {
+    vi.stubEnv('DATABASE_URL', 'postgresql://unused@127.0.0.1:1/openmaic_wave3_lesson214');
+    try {
+      await expect(run(action)).rejects.toMatchObject({ reason: 'scope_invalid' });
+      expect(mocks.generate).not.toHaveBeenCalled();
+      expect(mocks.startUsage).not.toHaveBeenCalled();
+      const transport = vi.fn();
+      vi.stubGlobal('fetch', transport);
+      const { generateTTS } = await vi.importActual<typeof import('@/lib/audio/tts-providers')>(
+        '@/lib/audio/tts-providers',
+      );
+      await expect(
+        generateTTS({ ...fallback, providerId: 'openai-tts' }, action.text),
+      ).rejects.toMatchObject({ reason: 'scope_invalid' });
+      expect(transport).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('keeps a failed provider charge reserved and refuses the retry before dispatch', async () => {
+    const db = new PGlite();
+    try {
+      const pool = {
+        query: db.query.bind(db),
+        connect: async () => ({ query: db.query.bind(db), release() {} }),
+      };
+      const scope = { tenantId: 'fixture-tenant', attemptId: 'fixture-attempt' };
+      const state = createEvaluationSpendState({
+        evaluationId: 'isolated-tts-retry',
+        limitMicros: 10,
+        requestBoundsMicros: {
+          [JSON.stringify(['tts', ON.TTS_AR_PROVIDER, ON.TTS_AR_MODEL, ON.TTS_AR_VOICE])]: 7,
+        },
+      });
+      await db.exec(`CREATE TABLE teaching_package_generation_attempts
+        (id text, tenant_id text, input_snapshot jsonb)`);
+      await db.query(
+        'INSERT INTO teaching_package_generation_attempts VALUES ($1, $2, $3::jsonb)',
+        [scope.attemptId, scope.tenantId, JSON.stringify({ evaluationSpend: state })],
+      );
+      mocks.generate.mockRejectedValueOnce(new Error('provider returned 503'));
+
+      await expect(
+        withEvaluationSpendAttempt(pool, scope, () =>
+          run(action, ON, {
+            transientAttempts: 2,
+            usageScope: { tenantId: scope.tenantId, generationAttemptId: scope.attemptId },
+          }),
+        ),
+      ).rejects.toMatchObject({ reason: 'limit_exceeded' });
+      expect(mocks.generate).toHaveBeenCalledTimes(1);
+      const { rows } = await db.query<{ spend: { reservedMicros: number; stopped: unknown } }>(
+        `SELECT input_snapshot -> 'evaluationSpend' AS spend FROM teaching_package_generation_attempts`,
+      );
+      expect(rows[0]?.spend).toMatchObject({ reservedMicros: 7, stopped: 'limit_exceeded' });
+    } finally {
+      await db.close();
+    }
+  });
+});
 
 describe('O-4 readiness gate (upgrade plan P3)', () => {
   it('while the policy is not approved, production sends the narration as authored', async () => {
@@ -205,11 +286,24 @@ describe('synthesizeNarration — governed scientific path', () => {
     const text = Array.from({ length: 30 }, (_, i) => `ثم نحسب x^{${i}} + y_${i} في الخطوة`).join(
       '، ',
     );
-    const { outcome } = await run({ id: 'long', type: 'speech', text }, ON_EXPERIMENTAL);
+    const { outcome } = await run({ id: 'long', type: 'speech', text }, ON_EXPERIMENTAL, {
+      measureSegments: true,
+    });
     expect(mocks.generate.mock.calls.length).toBeGreaterThan(1);
     for (const [, sent] of mocks.generate.mock.calls)
       expect((sent as string).length).toBeLessThanOrEqual(600);
     expect(outcome.provenance?.segments).toBe(mocks.generate.mock.calls.length);
+    expect(mocks.startUsage).toHaveBeenCalledTimes(mocks.generate.mock.calls.length);
+    expect(mocks.finishUsage).toHaveBeenCalledTimes(mocks.generate.mock.calls.length);
+    const seconds = mocks.finishUsage.mock.calls.map(([_row, status, usage]) => {
+      expect(status).toBe('succeeded');
+      expect(usage).toMatchObject({ inputTokens: 100, outputTokens: 200 });
+      return usage?.seconds ?? 0;
+    });
+    expect(seconds).toEqual(outcome.audio?.segmentDurationsSeconds);
+    expect(seconds.reduce((sum, value) => sum + value, 0)).toBeCloseTo(
+      outcome.audio!.durationSeconds!,
+    );
     expect(await readdir(join(root, 'stage-1', 'audio'))).toHaveLength(1);
   });
 
@@ -227,6 +321,17 @@ describe('synthesizeNarration — governed scientific path', () => {
       error: { code: 'SATTS_E_PROVIDER_INCOMPLETE' },
     });
     expect(action).toEqual({ id: 'a1', type: 'speech', text: 'نحسب x²' });
+    expect(mocks.startUsage).toHaveBeenNthCalledWith(1, expect.objectContaining({ retry: false }));
+    expect(mocks.startUsage).toHaveBeenNthCalledWith(2, expect.objectContaining({ retry: true }));
+    expect(mocks.finishUsage).toHaveBeenCalledTimes(2);
+    for (const at of [1, 2]) {
+      expect(mocks.finishUsage).toHaveBeenNthCalledWith(
+        at,
+        { id: 'usage-observation' },
+        'unusable_output',
+        { seconds: expect.any(Number), providerWorkMs: expect.any(Number) },
+      );
+    }
     await expect(readdir(join(root, 'stage-1', 'audio'))).rejects.toThrow();
   });
 
@@ -248,6 +353,32 @@ describe('synthesizeNarration — governed scientific path', () => {
     });
     expect(outcome.outcome).toBe('generated');
     expect(mocks.generate).toHaveBeenCalledTimes(2);
+    expect(mocks.finishUsage).toHaveBeenNthCalledWith(
+      1,
+      { id: 'usage-observation' },
+      'provider_error',
+      { providerWorkMs: expect.any(Number) },
+    );
+    expect(mocks.finishUsage).toHaveBeenNthCalledWith(
+      2,
+      { id: 'usage-observation' },
+      'succeeded',
+      expect.objectContaining({ seconds: expect.any(Number), providerWorkMs: expect.any(Number) }),
+    );
+  });
+
+  it('leaves seconds unavailable when provider bytes cannot be measured', async () => {
+    mocks.generate.mockResolvedValueOnce({ audio: new Uint8Array([1, 2, 3]), format: 'ogg' });
+    const { outcome } = await run(
+      { id: 'opaque-audio', type: 'speech', text: 'نحسب الناتج الآن.' },
+      { SCIENTIFIC_TTS_MODE: 'off' },
+    );
+    expect(outcome.audio?.durationSeconds).toBeNull();
+    expect(mocks.finishUsage).toHaveBeenCalledExactlyOnceWith(
+      { id: 'usage-observation' },
+      'succeeded',
+      { providerWorkMs: expect.any(Number) },
+    );
   });
 });
 

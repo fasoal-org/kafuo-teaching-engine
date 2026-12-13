@@ -14,11 +14,14 @@ import {
   insertVersion,
 } from '@/lib/persistence/teaching-package';
 import { deriveSceneAlignment } from '@/lib/server/teaching-package/alignment';
+import { editedSinceGeneration } from '@/lib/server/teaching-package/intent-preservation';
+import { slidesNeedingRegeneration } from '@/lib/server/teaching-package/lifecycle';
 import { teachingPackageStageGuardFence } from '@/lib/server/teaching-package/stage-guard';
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
+import { buildDslCourseTools } from '@/lib/server/agent-runtime/dsl-tools';
 import { buildGenerationTools } from '@/lib/server/agent-runtime/generation-tools';
 import type { AppScene } from '@/lib/types/stage';
-import type { AppStage } from '@/lib/document-store/persistence-types';
+import type { AppDocumentOutline, AppStage } from '@/lib/document-store/persistence-types';
 import type { TeachingFlowEntry } from '@/lib/types/teaching-package';
 import { makeDocument, makeSlideScene } from '../teaching-package/../agent-runtime/_stage-fixtures';
 
@@ -167,19 +170,21 @@ describe('generation tools on a governed Stage (W4)', () => {
     });
   }
 
+  const synthesizeTts = vi.fn(async (_input: unknown) => ({
+    available: true,
+    changed: false,
+    generated: 0,
+    skipped: 0,
+    failed: [],
+  }));
+
   function tools() {
     const built = buildGenerationTools({
       store: makeStore() as never,
       stageAccess: async () => ({ kind: 'owned' as const }),
       sessionId: 'session-w4',
       onCheckpoint: vi.fn(),
-      synthesizeTts: vi.fn(async () => ({
-        available: true,
-        changed: false,
-        generated: 0,
-        skipped: 0,
-        failed: [],
-      })),
+      synthesizeTts: synthesizeTts as never,
       aiCall: (async (system: string, user: string) => {
         calls.push({ system, user });
         if (system.includes('Slide Assistance Author')) return ASSISTANCE_REPLY;
@@ -360,6 +365,114 @@ describe('generation tools on a governed Stage (W4)', () => {
     // New generation-origin baseline; the Scene derives current.
     expect(after.alignmentBaseline?.origin).toBe('generation');
     expect(deriveSceneAlignment(after)).toMatchObject({ state: 'current', aligned: true });
+  });
+
+  it('GT-07: on a g5.v16 Stage the workbench output is marked ungoverned, never stamped as governed generation; g5.v15 unchanged', async () => {
+    const run = async (version: string) => {
+      const { stageId } = await seedGovernedStage({ version });
+      const { generateActions, generateScene } = tools();
+      const actionsOutcome = await generateActions.execute(
+        'call-a',
+        { stageId, order: 1 } as never,
+        undefined,
+      );
+      const afterActions = (await makeStore().loadDocument(stageId))!.scenes[0]!;
+      const sceneOutcome = await generateScene.execute(
+        'call-s',
+        { stageId, order: 1, title: 'Opening', brief: 'Rewrite it', type: 'slide' } as never,
+        undefined,
+      );
+      const afterScene = (await makeStore().loadDocument(stageId))!.scenes[0]!;
+      return { actionsOutcome, afterActions, sceneOutcome, afterScene };
+    };
+    const v16 = await run('g5.v16');
+    for (const outcome of [v16.actionsOutcome, v16.sceneOutcome]) {
+      expect((outcome.details as { governance?: string }).governance).toBe('ungoverned_workbench');
+    }
+    for (const scene of [v16.afterActions, v16.afterScene]) {
+      expect(scene.generationIssues?.map((issue) => issue.code)).toContain(
+        'WORKBENCH_UNGOVERNED_OUTPUT',
+      );
+      expect(deriveSceneAlignment(scene)).not.toMatchObject({ state: 'current', aligned: true });
+      // GTP V1.1 D2-rereview M-C: no fresh generation baseline hides the write, so the
+      // teaching-intent check reads the slide as edited (NOT_VOICED, and a later governed
+      // regeneration compares against the tag labels); the mark itself refuses Submit.
+      expect(editedSinceGeneration(scene as never)).toBe(true);
+      // ...and the mark is a Submit/Approve blocker (the lifecycle's own blocker list).
+      expect(slidesNeedingRegeneration([scene as never])[0]?.codes).toContain(
+        'WORKBENCH_UNGOVERNED_OUTPUT',
+      );
+    }
+    const v15 = await run('g5.v15');
+    for (const outcome of [v15.actionsOutcome, v15.sceneOutcome]) {
+      expect(outcome.details).not.toHaveProperty('governance');
+    }
+    expect(v15.afterActions.alignmentBaseline?.origin).toBe('generation');
+    expect(v15.afterActions.generationIssues ?? []).toEqual([]);
+  });
+
+  it('GTP V1.1 E4: generate_actions records measured clip durations on g5.v16 only (stubbed TTS)', async () => {
+    const recordOption = async (version: string) => {
+      const { stageId } = await seedGovernedStage({ version });
+      synthesizeTts.mockClear();
+      const { generateActions } = tools();
+      await generateActions.execute('call-e4', { stageId, order: 1 } as never, undefined);
+      expect(synthesizeTts).toHaveBeenCalledTimes(1);
+      return (synthesizeTts.mock.calls[0]![0] as { recordMeasuredDuration?: boolean })
+        .recordMeasuredDuration;
+    };
+    expect(await recordOption('g5.v16')).toBe(true);
+    expect(await recordOption('g5.v15')).toBeUndefined();
+  });
+
+  it('GT-07 challenge 2: a patch_stage write to a g5.v16 Stage’s actions or content is marked ungoverned (real default lineage read); g5.v15 unchanged', async () => {
+    const patch = async (version: string, op: Record<string, unknown>) => {
+      const { stageId } = await seedGovernedStage({ version });
+      const patchTool = buildDslCourseTools({
+        store: makeStore() as never,
+        stageAccess: async () => ({ kind: 'owned' as const }),
+        onCheckpoint: vi.fn(),
+      }).find((item) => item.name === 'patch_stage')!;
+      const outcome = await patchTool.execute(
+        'call-p',
+        { stageId, target: '/scenes/1', intent: 'Staff edit', ops: [op] } as never,
+        undefined,
+      );
+      return { outcome, after: (await makeStore().loadDocument(stageId))!.scenes[0]! };
+    };
+    const ACTIONS = {
+      op: 'set',
+      path: '/actions',
+      value: [{ id: 'p1', type: 'speech', text: 'x' }],
+    };
+    const CONTENT = {
+      op: 'add_element',
+      element: {
+        type: 'text',
+        left: 20,
+        top: 120,
+        width: 300,
+        height: 60,
+        rotate: 0,
+        content: '<p>Added</p>',
+        defaultFontName: 'Inter',
+        defaultColor: '#111',
+      },
+    };
+    for (const op of [ACTIONS, CONTENT]) {
+      const v16 = await patch('g5.v16', op);
+      expect(v16.outcome).not.toHaveProperty('isError');
+      expect((v16.outcome.details as { governance?: string }).governance).toBe(
+        'ungoverned_workbench',
+      );
+      expect(v16.after.generationIssues?.map((issue) => issue.code)).toContain(
+        'WORKBENCH_UNGOVERNED_OUTPUT',
+      );
+      const v15 = await patch('g5.v15', op);
+      expect(v15.outcome).not.toHaveProperty('isError');
+      expect(v15.outcome.details).not.toHaveProperty('governance');
+      expect(v15.after.generationIssues ?? []).toEqual([]);
+    }
   });
 
   it('g5.v12 (W2.5, review LOW-2): generate_scene and generate_actions pass bookPartOpener; g5.v11 never', async () => {
@@ -714,5 +827,65 @@ describe('generation tools on a governed Stage (W4)', () => {
       }
       calls.length = 0;
     }
+  });
+
+  it('GT-07b / V11-02: generate_actions on g5.v16 flags dropped teaching intents and lost required assessments', async () => {
+    const { stageId } = await seedGovernedStage({ version: 'g5.v16' });
+    const store = makeStore();
+    const doc = (await store.loadDocument(stageId))!;
+    const scene1 = doc.scenes[0]!;
+    // The stored document types `outline` as `unknown`; the seeded one is the app outline.
+    const storedOutline = doc.outline as AppDocumentOutline;
+    // Tag the outline with an open question and seed scene 1 with both that intent and a
+    // required independent_application activity.
+    await store.saveDocument({
+      ...doc,
+      outline: {
+        ...storedOutline,
+        outlines: storedOutline.outlines.map((outline, index) =>
+          index === 0
+            ? {
+                ...outline,
+                description: 'Opening brief [open Q1: why does the rolling ball slow down?]',
+              }
+            : outline,
+        ),
+      },
+      scenes: doc.scenes.map((scene, index) =>
+        index === 0
+          ? ({
+              ...scene,
+              actions: [
+                { id: 's-open', type: 'speech', text: 'Why does the rolling ball slow down?' },
+                {
+                  id: 'act-req',
+                  type: 'activity',
+                  pattern: 'independent_application',
+                  prompt: 'احسب 10 ÷ 2',
+                  inputType: 'numeric',
+                  evaluation: 'deterministic',
+                  key: { kind: 'numeric', value: '5' },
+                  authority: { source: 'calculation' },
+                },
+              ],
+            } as unknown as AppScene)
+          : scene,
+      ),
+    });
+
+    const { generateActions } = tools();
+    const outcome = await generateActions.execute(
+      'call-gt07b',
+      { stageId, order: 1 } as never,
+      undefined,
+    );
+    expect((outcome.details as { error?: unknown }).error).toBeUndefined();
+
+    const after = (await makeStore().loadDocument(stageId))!.scenes[0]!;
+    const codes = (after.generationIssues ?? []).map((issue) => issue.code);
+    expect(codes).toContain('WORKBENCH_UNGOVERNED_OUTPUT');
+    expect(codes).toContain('INTENT_DROPPED');
+    expect(codes).toContain('ACTIVITY_AUTHORITY_MISSING');
+    expect(scene1.id).toBe(after.id);
   });
 });

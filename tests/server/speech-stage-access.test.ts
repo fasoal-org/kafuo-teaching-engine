@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   grant: null as null | Record<string, unknown>,
   meta: null as null | Record<string, unknown>,
   owner: 'anon:owner',
+  archived: false,
   packageDoc: vi.fn(),
   ownerDoc: vi.fn(),
 }));
@@ -18,7 +19,10 @@ vi.mock('@/lib/persistence/server-provider', () => ({
 vi.mock('@/lib/server/teaching-package/editor-grant', () => ({
   readEditorGrant: () => mocks.grant,
 }));
-vi.mock('@/lib/persistence/teaching-package', () => ({ stageBelongsToTenant: async () => true }));
+vi.mock('@/lib/persistence/teaching-package', () => ({
+  stageBelongsToTenant: async () => true,
+  stageIsArchivedComparisonCandidate: async () => mocks.archived,
+}));
 vi.mock('@/lib/persistence/stage-meta', () => ({ readStageMeta: async () => mocks.meta }));
 vi.mock('@/lib/server/agent-runtime/owner', () => ({ resolveRequestOwnerId: () => mocks.owner }));
 vi.mock('@/lib/server/teaching-package/speech-stage', () => ({
@@ -38,11 +42,18 @@ beforeEach(() => {
   mocks.grant = null;
   mocks.meta = { ownerId: 'anon:owner', deletedAt: null };
   mocks.owner = 'anon:owner';
+  mocks.archived = false;
   mocks.packageDoc.mockReset().mockResolvedValue(doc);
   mocks.ownerDoc.mockReset().mockResolvedValue(doc);
 });
 
 describe('loadStageForSpeech', () => {
+  it('does not expose an archived comparison via the Stage-ID speech fallback', async () => {
+    mocks.owner = 'anon:visitor';
+    mocks.archived = true;
+    expect(await loadStageForSpeech(request, 'stage-1', 'read')).toBeNull();
+  });
+
   it('owner: write, read and diagnostics allowed', async () => {
     for (const need of ['write', 'read', 'diagnostics'] as const) {
       expect(await loadStageForSpeech(request, 'stage-1', need)).toMatchObject({

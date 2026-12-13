@@ -62,6 +62,24 @@ describe('summarizeScenes', () => {
     expect(load).not.toHaveBeenCalled();
   });
 
+  it('reads answers only from a reviewed attempt, never from a draft (DG1-WP1 F09)', async () => {
+    const scene = quizScene('q1', 0, [choiceQ('qa', ['a'])]);
+    const draft = vi.fn(async () => ({ state: { phase: 'draft', answers: { qa: 'a' } } }));
+    const reviewed = vi.fn(async () => ({ state: { phase: 'reviewed', answers: { qa: 'a' } } }));
+    await expect(readSceneQuizAnswers(scene, draft)).resolves.toBeUndefined();
+    await expect(readSceneQuizAnswers(scene, reviewed)).resolves.toEqual({ qa: 'a' });
+  });
+
+  it('counts a blank answer as not correct and leaves keyless questions out', async () => {
+    const scene = quizScene('q1', 0, [
+      choiceQ('qa', ['a']),
+      choiceQ('qb', ['b']),
+      { ...choiceQ('qc', ['c']), answer: undefined, hasAnswer: undefined },
+    ]);
+    const summary = await summarizeScenes([scene], async () => ({ qa: 'a', qb: [] }));
+    expect(summary.quiz).toEqual({ correct: 1, total: 2, pct: 50 });
+  });
+
   it('shows the new classroom baseline while its async summary is pending', () => {
     const previousScenes = [quizScene('old', 0, [choiceQ('old-q', ['a'])])];
     const nextScenes = [slide('new-1', 0), slide('new-2', 1)];

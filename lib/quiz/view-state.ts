@@ -73,7 +73,7 @@ export async function persistQuizReview(
 }
 
 export interface QuizViewHydratedState {
-  phase: 'not_started' | 'answering' | 'reviewing';
+  phase: 'not_started' | 'answering' | 'grading' | 'reviewing';
   answers: QuizAnswers;
   results: QuestionResult[];
 }
@@ -88,6 +88,12 @@ export function quizViewStateFromAttempt(
       answers: state.answers,
       results: state.results ?? [],
     };
+  }
+  // GTP fix-plan V1.1 B-review Major 3: a persisted submission resumes its grade with the
+  // answers it was submitted with (the same attemptId never carries different answers; a
+  // learner grade re-posts the same key, an idempotent replay). Never editable again.
+  if (state.phase === 'submitted') {
+    return { phase: 'grading', answers: state.answers, results: [] };
   }
   if (state.phase === 'draft' && Object.keys(state.answers).length === 0) {
     return { phase: 'not_started', answers: {}, results: [] };

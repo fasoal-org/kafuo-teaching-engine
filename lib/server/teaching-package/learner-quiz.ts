@@ -33,6 +33,7 @@ import type { Queryable } from '@openmaic/storage/document/pg';
 import { readRetainedVersionContext, readVersion } from '@/lib/persistence/teaching-package';
 import { resolveAnswerKeyToValue, toArray } from '@/lib/quiz/grading';
 import { getOwnerScopedDocumentStore } from '@/lib/server/agent-runtime/owner-scoped-documents';
+import { isDevelopmentTeachingModel } from '@/lib/server/teaching-package/book-coverage';
 import { LEARNER_HANDOFF_STATUSES } from '@/lib/server/teaching-package/editor-grant';
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
 import {
@@ -43,6 +44,9 @@ import {
 } from '@/lib/server/teaching-package/guide-written-attempts';
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
 import type { AppScene, QuizQuestion } from '@/lib/types/stage';
+import { isTypedQuestionType } from '@/lib/delivery/interactive-compatibility';
+import { answerKeysOfQuestion, gradeTypedResponse } from '@/lib/interaction/typed-answers';
+import type { AnswerCode } from '@/lib/math-evaluator';
 
 import { isQuizContent, isRecord } from './learner-quiz-delivery';
 
@@ -83,7 +87,13 @@ export type LearnerGradeStatus =
   | 'incorrect'
   | 'unanswered'
   | 'pending_review'
-  | 'not_gradable';
+  | 'not_gradable'
+  /**
+   * GTP DG5-WP3, typed questions only: the response cannot be read (not a number, an
+   * ambiguous «3,5», an unparsable expression). Not wrong and not counted, like
+   * `not_gradable`; distinguishable from both (FR-E8-02).
+   */
+  | 'invalid';
 
 export interface LearnerQuestionGrade {
   questionId: string;
@@ -104,6 +114,11 @@ export interface LearnerQuestionGrade {
    * learner payload; the Backend drops it before answering the learner.
    */
   gradingContext?: GuideGradingContext;
+  /**
+   * GTP DG5-WP3, typed questions only: the evaluator's reason (`WITHIN_TOLERANCE`,
+   * `WRONG_UNIT`, `PRECISION`, `NOT_A_NUMBER`…), for feedback. Never the key.
+   */
+  code?: AnswerCode;
 }
 
 export interface LearnerQuizGrade {
@@ -161,6 +176,7 @@ function gradeQuestion(
   question: QuizQuestion,
   submitted: string[] | undefined,
   reveal: boolean,
+  options: { gtp11?: boolean },
 ): LearnerQuestionGrade {
   const possible = typeof question.points === 'number' ? question.points : 1;
   const key = toArray(question.answer);
@@ -169,13 +185,45 @@ function gradeQuestion(
     if (!reveal || isGuideWrittenQuestionId(question.id)) return {};
     const explanation = question.analysis?.trim();
     const correctAnswer =
-      question.type === 'short_answer' ? key : key.map((a) => resolveAnswerKeyToValue(question, a));
+      question.type === 'short_answer' || isTypedQuestionType(question.type)
+        ? key
+        : key.map((a) => resolveAnswerKeyToValue(question, a));
     return {
       ...(correctAnswer.length > 0 ? { correctAnswer } : {}),
       ...(explanation ? { explanation } : {}),
     };
   };
   const base = { questionId: question.id, possible };
+
+  // GTP DG5-WP3: typed questions are graded by the shared deterministic evaluator. A new
+  // branch only: the choice and short-answer rules below are unchanged.
+  if (
+    question.type === 'numeric' ||
+    question.type === 'math_expression' ||
+    question.type === 'true_false'
+  ) {
+    const keys = answerKeysOfQuestion(question, options);
+    if (keys.length === 0) return { ...base, status: 'not_gradable', earned: 0, ...revealed() };
+    if (!isAnswered(submitted)) return { ...base, status: 'unanswered', earned: 0, ...revealed() };
+    const verdict = gradeTypedResponse(submitted[0]!, keys);
+    const status: LearnerGradeStatus =
+      verdict.outcome === 'correct'
+        ? 'correct'
+        : verdict.outcome === 'incorrect'
+          ? 'incorrect'
+          : verdict.outcome === 'blank'
+            ? 'unanswered'
+            : verdict.outcome === 'invalid'
+              ? 'invalid'
+              : 'not_gradable';
+    return {
+      ...base,
+      status,
+      earned: status === 'correct' ? possible : 0,
+      code: verdict.code,
+      ...revealed(),
+    };
+  }
 
   if (question.type === 'short_answer') {
     const accepted = key.map(normalizeAnswerText).filter((entry) => entry !== '');
@@ -220,6 +268,11 @@ export function gradeQuizQuestions(
   questions: QuizQuestion[],
   answers: Record<string, string[]>,
   reveal: boolean,
+  /**
+   * GTP fix-plan V1.1 C-review m10: `gtp11` for a g5.v16 version (scientific notation and
+   * unit aliases in its typed keys). Absent: the pinned reading, byte-identical.
+   */
+  options: { gtp11?: boolean } = {},
 ): Pick<LearnerQuizGrade, 'results' | 'earned' | 'possible' | 'pendingPossible'> {
   const known = new Set(questions.map((question) => question.id));
   const unknown = Object.keys(answers).filter((id) => !known.has(id));
@@ -231,7 +284,7 @@ export function gradeQuizQuestions(
     );
   }
   const results = questions.map((question) =>
-    gradeQuestion(question, answers[question.id], reveal),
+    gradeQuestion(question, answers[question.id], reveal, options),
   );
   let earned = 0;
   let possible = 0;
@@ -283,7 +336,9 @@ export async function gradeLearnerQuiz(
   const questions = (content.questions as QuizQuestion[]).filter(
     (question) => isRecord(question) && typeof question.id === 'string',
   );
-  const graded = gradeQuizQuestions(questions, request.answers, request.reveal);
+  const graded = gradeQuizQuestions(questions, request.answers, request.reveal, {
+    gtp11: isDevelopmentTeachingModel(version.teachingModel),
+  });
   return {
     versionId: version.id,
     stageId: version.currentStageId,

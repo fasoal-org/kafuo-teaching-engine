@@ -1,0 +1,163 @@
+import { createHash } from 'node:crypto';
+import type { Queryable } from '@openmaic/storage/document/pg';
+import type { GenerationAttempt } from '@/lib/types/teaching-package';
+import type { SceneOutline } from '@/lib/types/generation';
+import { TeachingPackageError } from '../errors';
+
+export type RecoveryPlan = {
+  outlines: SceneOutline[];
+  courseTitle: string | null;
+  languageDirective: string;
+};
+export interface WhiteboardRecovery {
+  read(part: string): Promise<string | null>;
+  save(part: string, payload: string): Promise<void>;
+  discard(part: string): Promise<void>;
+}
+const recoveryHash = (value: unknown) =>
+  createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const ttl = 7 * 86_400_000;
+type Row = { payload: string; checksum: string; scope_hash: string };
+function verified(row: Row | undefined, part: string) {
+  return row && recoveryHash([row.scope_hash, part, row.payload]) === row.checksum
+    ? row.payload
+    : null;
+}
+export async function recoverySummary(db: Queryable, id: string) {
+  const { rows } = await db.query<{ scenes: string; audio: string; expires: string }>(
+    `
+ SELECT count(*) FILTER (WHERE part LIKE 'scene:%') AS scenes,
+ count(*) FILTER (WHERE part LIKE 'audio:%') AS audio,
+ max(expires_at) FILTER (WHERE part='plan') AS expires
+ FROM teaching_whiteboard_recovery WHERE attempt_id=$1 AND expires_at>$2`,
+    [id, Date.now()],
+  );
+  const r = rows[0];
+  return r?.expires
+    ? { scenes: Number(r.scenes), audio: Number(r.audio), expiresAt: Number(r.expires) }
+    : undefined;
+}
+// Called in the admission transaction, after inserting the new queued row.
+// Move ownership instead of copying potentially large audio. A crash even before
+// the source download can then be resumed via the newly reclaimed attempt.
+export async function transferRecovery(db: Queryable, previous: string, id: string) {
+  const result = await db.query<{ part: string }>(
+    `
+ UPDATE teaching_whiteboard_recovery r SET attempt_id=$1
+ FROM teaching_package_generation_attempts a, teaching_package_generation_attempts n
+ WHERE r.attempt_id=$2 AND a.id=r.attempt_id AND n.id=$1
+ AND a.status='failed' AND n.status='queued' AND a.tenant_id=n.tenant_id
+ AND a.learning_item_type=n.learning_item_type AND a.learning_item_id=n.learning_item_id
+ AND a.version_id IS NOT DISTINCT FROM n.version_id AND a.request_digest=n.request_digest AND a.kind=n.kind
+ AND a.id=(SELECT p.id FROM teaching_package_generation_attempts p WHERE p.tenant_id=n.tenant_id
+ AND p.learning_item_type=n.learning_item_type AND p.learning_item_id=n.learning_item_id AND p.id<>n.id
+ ORDER BY p.created_at DESC,p.id DESC LIMIT 1)
+ AND r.expires_at>$3 RETURNING r.part`,
+    [id, previous, Date.now()],
+  );
+  if (!result.rows.some((r) => r.part === 'plan'))
+    throw new TeachingPackageError(
+      'INVALID_REQUEST',
+      'Recovery unavailable or inputs changed. Start a fresh build.',
+    );
+}
+
+export async function openRecovery(
+  db: Queryable,
+  attempt: GenerationAttempt,
+  inputs: unknown,
+  previous?: string,
+) {
+  const scope = recoveryHash([
+    'whiteboard-recovery-v1',
+    attempt.tenantId,
+    attempt.learningItem.type,
+    attempt.learningItem.id,
+    attempt.versionId,
+    attempt.requestDigest,
+    inputs,
+  ]);
+  const id = attempt.id;
+  const recovery: WhiteboardRecovery = {
+    async read(part) {
+      if (!previous) return null;
+      const { rows } = await db.query<Row>(
+        'SELECT payload,checksum,scope_hash FROM teaching_whiteboard_recovery WHERE attempt_id=$1 AND part=$2 AND scope_hash=$3 AND expires_at>$4',
+        [id, part, scope, Date.now()],
+      );
+      return verified(rows[0], part);
+    },
+    async save(part, payload) {
+      await db.query(
+        `INSERT INTO teaching_whiteboard_recovery(attempt_id,scope_hash,part,payload,checksum,expires_at)
+ SELECT id,$2,$3,$4,$5,$6 FROM teaching_package_generation_attempts WHERE id=$1 AND status='running'
+ ON CONFLICT (attempt_id,part) DO UPDATE SET payload=EXCLUDED.payload,checksum=EXCLUDED.checksum,
+ scope_hash=EXCLUDED.scope_hash,expires_at=EXCLUDED.expires_at`,
+        [id, scope, part, payload, recoveryHash([scope, part, payload]), Date.now() + ttl],
+      );
+    },
+    async discard(part) {
+      await db.query('DELETE FROM teaching_whiteboard_recovery WHERE attempt_id=$1 AND part=$2', [
+        id,
+        part,
+      ]);
+    },
+  };
+  let plan: RecoveryPlan | undefined;
+  if (previous) {
+    const saved = await recovery.read('plan');
+    if (!saved)
+      throw new TeachingPackageError('INVALID_REQUEST', 'Recovery plan failed integrity checks');
+    plan = JSON.parse(saved);
+  }
+  return { recovery, plan };
+}
+
+export async function cleanRecovery(db: Queryable, id?: string) {
+  await db.query(
+    'DELETE FROM teaching_whiteboard_recovery WHERE expires_at <= $1 OR attempt_id=$2',
+    [Date.now(), id ?? null],
+  );
+}
+
+// Replay only exact inputs. A new Stage gets new protected paths for the same
+// content-addressed book images. Never transfer an old Stage's media URL.
+export function sceneRecovery(store: WhiteboardRecovery, index: number, stageId: string) {
+  const part = 'scene:' + index;
+  const prefix = '/api/classroom-media/' + stageId + '/media/';
+  const neutral = '/api/classroom-media/{current-stage}/media/';
+  const normalize = (value: string) => value.replaceAll(prefix, neutral);
+  const key = (input: unknown) => recoveryHash(normalize(JSON.stringify(input)));
+  type Answer = { key: string; text: string };
+  let loaded: Promise<Answer[]> | undefined;
+  const replies: Answer[] = [];
+  let committedLength = 0;
+  return {
+    async reuse(input: unknown) {
+      loaded ??= store.read(part).then((text) => (text ? (JSON.parse(text) as Answer[]) : []));
+      const answer = (await loaded)[replies.length];
+      return answer?.key === key(input) ? answer.text.replaceAll(neutral, prefix) : null;
+    },
+    // Quiz creation, audit and narration share one ordered transcript. Reuse
+    // must advance it without overwriting a longer checkpoint on interruption.
+    async replayQuizCall(input: unknown) {
+      const text = await this.reuse(input);
+      if (text !== null) {
+        const cleanPrefix = replies.length === committedLength;
+        this.record(input, text);
+        if (cleanPrefix) committedLength = replies.length;
+      }
+      return text;
+    },
+    record(input: unknown, text: string) {
+      replies.push({ key: key(input), text: normalize(text) });
+    },
+    async commit() {
+      if (replies.length <= committedLength) return;
+      const length = replies.length;
+      await store.save(part, JSON.stringify(replies));
+      committedLength = length;
+    },
+  };
+}
+export type SceneRecovery = ReturnType<typeof sceneRecovery>;

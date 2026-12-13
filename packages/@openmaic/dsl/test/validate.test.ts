@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+  boardContractIssues,
   validateStage,
   validateScene,
   validateInteractiveContent,
@@ -61,6 +62,24 @@ describe('validateStage — speech metadata (subjectCode, speechReadingMode)', (
       valid: true,
     });
   });
+});
+
+describe('validateStage — teachingMode (R1-07)', () => {
+  const stage = { id: 's', name: 'n', createdAt: 1, updatedAt: 2 };
+
+  it('accepts an absent teachingMode (legacy stage) and both valid modes', () => {
+    expect(validateStage(stage)).toEqual({ valid: true });
+    expect(validateStage({ ...stage, teachingMode: undefined })).toEqual({ valid: true });
+    expect(validateStage({ ...stage, teachingMode: 'slide' })).toEqual({ valid: true });
+    expect(validateStage({ ...stage, teachingMode: 'whiteboard' })).toEqual({ valid: true });
+  });
+
+  it.each(['automatic', '', 'video', null, 7, {}])(
+    'rejects invalid teachingMode %j at /teachingMode',
+    (teachingMode) => {
+      expect(errors(validateStage({ ...stage, teachingMode }))).toEqual(['/teachingMode']);
+    },
+  );
 });
 
 describe('sanitizeAudioProvenance', () => {
@@ -244,6 +263,176 @@ describe('validateAction', () => {
   it('requires a string id', () => {
     const r = validateAction({ type: 'laser', elementId: 'e' });
     expect(errors(r)).toContain('/id');
+  });
+});
+
+describe('validateAction — the canonical stored form of the lecture board additions', () => {
+  const refer = (elementIds?: unknown) => ({
+    id: 'r',
+    type: 'wb_refer',
+    ...(elementIds === undefined ? {} : { elementIds }),
+  });
+  const DRAWINGS: Record<string, Record<string, unknown>> = {
+    wb_draw_text: { id: 'd', type: 'wb_draw_text', content: 'x', x: 40, y: 60 },
+    wb_draw_shape: {
+      id: 'd',
+      type: 'wb_draw_shape',
+      shape: 'circle',
+      x: 40,
+      y: 60,
+      width: 12,
+      height: 12,
+    },
+    wb_draw_latex: { id: 'd', type: 'wb_draw_latex', latex: 'x = 2', x: 40, y: 60 },
+    wb_draw_table: {
+      id: 'd',
+      type: 'wb_draw_table',
+      x: 40,
+      y: 60,
+      width: 300,
+      height: 90,
+      data: [['a']],
+    },
+    wb_draw_line: { id: 'd', type: 'wb_draw_line', startX: 40, startY: 60, endX: 90, endY: 60 },
+  };
+  const OTHERS: Record<string, Record<string, unknown>> = {
+    speech: { id: 'o', type: 'speech', text: 'x' },
+    wb_open: { id: 'o', type: 'wb_open' },
+    wb_transform: { id: 'o', type: 'wb_transform', elementId: 'wb_1', kind: 'geometric', dx: 4 },
+    wb_delete: { id: 'o', type: 'wb_delete', elementId: 'wb_1' },
+    wb_refer: { id: 'o', type: 'wb_refer', elementIds: ['wb_1'] },
+    wb_draw_chart: {
+      id: 'o',
+      type: 'wb_draw_chart',
+      chartType: 'bar',
+      x: 40,
+      y: 60,
+      width: 300,
+      height: 200,
+      data: { labels: [], legends: [], series: [] },
+    },
+  };
+
+  it.each([
+    ['no elementIds', refer(), ['/elementIds']],
+    ['a string, not a list', refer('wb_1'), ['/elementIds']],
+    ['an empty list', refer([]), ['/elementIds']],
+    ['an empty string item', refer(['']), ['/elementIds/0']],
+    ['a Writer name, not a minted id', refer(['graph']), ['/elementIds/0']],
+    ['a number item', refer(['wb_1', 7]), ['/elementIds/1']],
+    ['a group id, not a drawing id', refer(['wb_1', 'wbg_1']), ['/elementIds/1']],
+    ['two bad items', refer(['wb_', 'wb_2', 'WB_3']), ['/elementIds/0', '/elementIds/2']],
+  ])('rejects a wb_refer with %s, once, at the list or at the item', (_name, action, paths) => {
+    expect(errors(validateAction(action))).toEqual(paths);
+  });
+
+  it.each([[['wb_3']], [['wb_1', 'wb_2']], [['wb_1', 'wb_1']], [['wb_0']], [['wb_120']]])(
+    'accepts a wb_refer with %j (duplicates are valid at the boundary)',
+    (elementIds) => {
+      expect(validateAction(refer(elementIds))).toEqual({ valid: true });
+    },
+  );
+
+  it.each([[''], ['graph'], ['wbg_'], ['wbg_1a'], ['wb_1'], [' wbg_1'], [7], [null], [['wbg_1']]])(
+    'rejects groupId %j on a drawing',
+    (groupId) => {
+      for (const drawing of Object.values(DRAWINGS)) {
+        expect(errors(validateAction({ ...drawing, groupId }))).toEqual(['/groupId']);
+      }
+    },
+  );
+
+  it.each(Object.keys(OTHERS))('rejects groupId "wbg_1" on a %s action', (type) => {
+    expect(errors(validateAction({ ...OTHERS[type], groupId: 'wbg_1' }))).toEqual(['/groupId']);
+    // Without the field the same action is valid.
+    expect(validateAction(OTHERS[type])).toEqual({ valid: true });
+  });
+
+  it.each(Object.keys(DRAWINGS))('accepts %s with groupId "wbg_1", and without one', (type) => {
+    expect(validateAction({ ...DRAWINGS[type], groupId: 'wbg_1' })).toEqual({ valid: true });
+    expect(validateAction({ ...DRAWINGS[type], groupId: 'wbg_27' })).toEqual({ valid: true });
+    expect(validateAction(DRAWINGS[type])).toEqual({ valid: true });
+    // A key that holds `undefined` is an absent field.
+    expect(validateAction({ ...DRAWINGS[type], groupId: undefined })).toEqual({ valid: true });
+    expect(validateAction({ ...OTHERS.speech, groupId: undefined })).toEqual({ valid: true });
+  });
+
+  it('a scene write reports the action and the field, and refuses the whole scene', () => {
+    const scene = {
+      id: 'sc1',
+      stageId: 'st1',
+      type: 'slide',
+      title: 'Board',
+      order: 0,
+      content: { type: 'slide', canvas: { id: 'c' } },
+      actions: [
+        { ...DRAWINGS.wb_draw_text, groupId: 'wbg_1' },
+        { ...OTHERS.speech, groupId: 'wbg_1' },
+        refer(['wb_1', 'eq1']),
+      ],
+    };
+    expect(errors(validateScene(scene))).toEqual(['/actions/1/groupId', '/actions/2/elementIds/1']);
+    expect(
+      validateScene({ ...scene, actions: [scene.actions[0], OTHERS.speech, refer(['wb_1'])] }),
+    ).toEqual({ valid: true });
+  });
+
+  it('boardContractIssues states the same rules, and never quotes the stored value', () => {
+    expect(boardContractIssues(refer(['wb_3']))).toEqual([]);
+    expect(boardContractIssues(DRAWINGS.wb_draw_line!)).toEqual([]);
+    expect(boardContractIssues({ ...OTHERS.speech, groupId: 'سرّي' })).toEqual([
+      { field: 'groupId', path: '/groupId', message: 'speech action must not carry `groupId`' },
+    ]);
+    expect(boardContractIssues({ ...DRAWINGS.wb_draw_latex, groupId: 'سرّي' })).toEqual([
+      {
+        field: 'groupId',
+        path: '/groupId',
+        message: 'wb_draw_latex action field `groupId` must be a string matching ^wbg_[0-9]+$',
+      },
+    ]);
+    expect(boardContractIssues(refer(['سرّي']))).toEqual([
+      {
+        field: 'elementIds',
+        path: '/elementIds/0',
+        message: 'wb_refer action field `elementIds` items must be strings matching ^wb_[0-9]+$',
+      },
+    ]);
+    // The list itself: missing, not a list, or empty.
+    for (const elementIds of [undefined, 'wb_1', {}, []]) {
+      expect(boardContractIssues(refer(elementIds)).map((issue) => issue.path)).toEqual([
+        '/elementIds',
+      ]);
+    }
+    // A wb_refer is never one of the five drawing types.
+    expect(
+      boardContractIssues({ ...refer(['x']), groupId: 'wbg_1' }).map((issue) => issue.path),
+    ).toEqual(['/elementIds/0', '/groupId']);
+  });
+
+  it('a hole in the list is refused: it would be stored as null', () => {
+    // A list of length 1 with nothing in it, and one with a hole between two ids.
+    const empty: unknown[] = new Array(1);
+    const gap: unknown[] = ['wb_1', 'wb_2', 'wb_3'];
+    delete gap[1];
+    expect(boardContractIssues(refer(empty)).map((issue) => issue.path)).toEqual(['/elementIds/0']);
+    expect(errors(validateAction(refer(empty)))).toEqual(['/elementIds/0']);
+    expect(errors(validateAction(refer(gap)))).toEqual(['/elementIds/1']);
+    // What JSON makes of them is refused at the same places.
+    expect(JSON.stringify(gap)).toBe('["wb_1",null,"wb_3"]');
+    expect(errors(validateAction(refer(JSON.parse(JSON.stringify(gap)))))).toEqual([
+      '/elementIds/1',
+    ]);
+  });
+
+  it('an id is written with the ASCII digits only', () => {
+    for (const id of ['wb_١٢', 'wb_１２', 'wb_1٢']) {
+      expect(errors(validateAction(refer([id]))), id).toEqual(['/elementIds/0']);
+    }
+    for (const groupId of ['wbg_١٢', 'wbg_１２']) {
+      expect(errors(validateAction({ ...DRAWINGS.wb_draw_text, groupId })), groupId).toEqual([
+        '/groupId',
+      ]);
+    }
   });
 });
 

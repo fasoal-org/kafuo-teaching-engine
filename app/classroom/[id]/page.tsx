@@ -19,8 +19,10 @@ import { MediaStageProvider } from '@/lib/contexts/media-stage-context';
 import { generateMediaForOutlines } from '@/lib/media/media-orchestrator';
 import { useAgentRegistry } from '@/lib/orchestration/registry/store';
 import { fetchStageMeta } from '@/lib/classroom/stage-meta-client';
+import { purgeOtherLearnerPartitions, watchLearnerIdentity } from '@/lib/classroom/learner-binding';
 import {
   classroomGenerationOwnership,
+  getStageAccessSignal,
   mayStartOwnerGeneration,
   noteStageOwnership,
   retryWhileOwnershipUnresolved,
@@ -107,6 +109,21 @@ export default function ClassroomDetailPage() {
           if (result.outcome === 'found') {
             noteStageOwnership(classroomId, true, {
               isOwner: result.meta.isOwner,
+              learnerDelivery: result.meta.learnerDelivery,
+              // GTP fix-plan V1.1 B2: the Stage grant's own learner key (the panels' binding).
+              learnerKey: result.meta.learnerKey ?? null,
+              // Expandable whiteboard (plan §4.14): the session's player runtime, when the
+              // server selected one. The engines read it at the start of a board lifetime.
+              ...(result.meta.lectureBoardRuntime
+                ? { lectureBoardRuntime: result.meta.lectureBoardRuntime }
+                : {}),
+            });
+            // B2: a sign-out or another learner's sign-in on this browser purges every other
+            // learner partition (activity entries, quiz outbox, draft journals).
+            // B-review Major 2: never the same learner's other lesson (stage-meta's reference).
+            purgeOtherLearnerPartitions({
+              learnerKey: result.meta.learnerKey ?? null,
+              learnerRef: result.meta.learnerRef ?? null,
             });
             useStageStore.getState().setViewerAccess({
               isOwner: result.meta.isOwner,
@@ -125,6 +142,9 @@ export default function ClassroomDetailPage() {
             // serves local-only courses, so the upstream editable default
             // stays; the server's owner-scoped writes remain the authority.
             noteStageOwnership(classroomId, true, null);
+            // B-review minor 7: a signed-out browser opening a local course purges too (the
+            // `local` partition purges every learner's; an unknown learner only unregistered).
+            purgeOtherLearnerPartitions(null);
           }
           return ownership;
         } catch {
@@ -182,6 +202,15 @@ export default function ClassroomDetailPage() {
     // before anything it holds may be generated.
     noteStageGenerationOwnership(classroomId, 'unresolved');
     generationStartedRef.current = false;
+    // Expandable whiteboard (plan §4.14): the player runtime an EARLIER visit to this Stage
+    // was answered is not this visit's answer, so a board lifetime that starts before
+    // stage-meta answers again is on the legacy runtime. Only that key is dropped: `isOwner`
+    // and `learnerDelivery` stay as recorded until the new answer, as they always did.
+    const recorded = getStageAccessSignal(classroomId);
+    if (recorded?.lectureBoardRuntime) {
+      const { lectureBoardRuntime: _earlier, ...kept } = recorded;
+      noteStageOwnership(classroomId, true, kept);
+    }
 
     // Clear previous classroom's media tasks to prevent cross-classroom contamination.
     // Placeholder IDs (gen_img_1, gen_vid_1) are NOT globally unique across stages,
@@ -207,6 +236,10 @@ export default function ClassroomDetailPage() {
       stop();
     };
   }, [classroomId, loadClassroom, stop]);
+
+  // GTP fix-plan V1.1 B-review minor 7: an open classroom purges the learner partitions as
+  // soon as it sees the learner cookie gone (a sign-out), not only at the next load.
+  useEffect(() => watchLearnerIdentity(), []);
 
   // Narration written before this application stored media server-side is a
   // derived key that only this browser can resolve. The owner's browser still

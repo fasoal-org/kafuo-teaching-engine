@@ -133,7 +133,10 @@ describe('gradeChoiceQuestions: consumer paths', () => {
       points: 10,
     };
     const results = gradeChoiceQuestions([question], { q3: 'A' });
-    expect(results[0].correct).toBe(false);
+    // Never silently correct. A key that matches no option cannot be graded, so it
+    // carries no verdict at all (DG1-WP1 F09; the secure grader's `not_gradable`).
+    expect(results[0].correct).not.toBe(true);
+    expect(results[0]).toMatchObject({ status: 'unavailable', earned: 0 });
   });
 
   test('compatibility resolution applies to the persisted key only (negative)', () => {

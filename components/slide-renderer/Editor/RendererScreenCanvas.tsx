@@ -15,6 +15,8 @@ import { createLogger } from '@/lib/logger';
 import { mediaFailureNoticeKey } from '@/lib/media/media-failure';
 import { mediaResolutionCanRetry, type MediaResolution } from '@/lib/media/resolve-media-ref';
 import { SCREEN_ELEMENT_ID_PREFIX } from '../element-dom';
+import { LectureMarksOverlay } from './LectureMarksOverlay';
+import { useLectureMarksView } from './use-lecture-marks';
 
 const log = createLogger('RendererScreenCanvas');
 
@@ -313,6 +315,26 @@ export function RendererScreenCanvas() {
   const laserElementId = useCanvasStore.use.laserElementId();
   const laserOptions = useCanvasStore.use.laserOptions();
   const zoomTarget = useCanvasStore.use.zoomTarget();
+  // GTP DG4: reveal targets stay hidden until revealed; subpart targets and annotate marks
+  // are drawn by the lecture overlay. All absent for today's scenes.
+  const { hiddenElementIds, annotations } = useLectureMarksView(sceneId);
+  const spotlightTarget = spotlightOptions?.target;
+  const laserTarget = laserOptions?.target;
+  const laserColor = laserOptions?.color;
+  const spotlightMark = useMemo(
+    () =>
+      spotlightTarget && spotlightElementId
+        ? { elementId: spotlightElementId, target: spotlightTarget }
+        : null,
+    [spotlightElementId, spotlightTarget],
+  );
+  const laserMark = useMemo(
+    () =>
+      laserTarget && laserElementId
+        ? { elementId: laserElementId, target: laserTarget, color: laserColor }
+        : null,
+    [laserElementId, laserTarget, laserColor],
+  );
 
   const handleScaleChange = useCallback(
     (scale: number) => {
@@ -335,7 +357,8 @@ export function RendererScreenCanvas() {
         dimness: spotlightOptions.dimness,
       };
     }
-    if (laserElementId && laserOptions) {
+    // A laser with a subpart target is drawn by the lecture overlay at the subpart.
+    if (laserElementId && laserOptions && !laserOptions.target) {
       next.laser = {
         elementId: laserElementId,
         color: laserOptions.color,
@@ -356,12 +379,13 @@ export function RendererScreenCanvas() {
     zoomTarget,
   ]);
 
-  return (
+  const canvas = (
     <SlideCanvas
       slide={resolved.slide}
       canvasPercentage={canvasPercentage}
       onScaleChange={handleScaleChange}
       effects={effects}
+      hiddenElementIds={hiddenElementIds}
       elementIdPrefix={SCREEN_ELEMENT_ID_PREFIX}
       renderImage={(element, _src, defaultContent) => (
         <PlaybackImageContent
@@ -383,5 +407,19 @@ export function RendererScreenCanvas() {
       videoInteractive
       chrome
     />
+  );
+  // One stable tree (a fragment adds no DOM): the canvas never remounts when a mark
+  // appears, and with no mark the DOM is exactly today's.
+  return (
+    <>
+      {canvas}
+      {spotlightMark || laserMark || annotations.length > 0 ? (
+        <LectureMarksOverlay
+          spotlight={spotlightMark}
+          laser={laserMark}
+          annotations={annotations}
+        />
+      ) : null}
+    </>
   );
 }

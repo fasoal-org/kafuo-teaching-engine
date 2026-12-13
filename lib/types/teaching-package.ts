@@ -6,6 +6,7 @@
  * runtime state is never present (BR-022). The logical "Teaching Package" is
  * identified by the Learning Item key `(type, id)`; versions are rows.
  */
+import type { StageTeachingMode } from '@openmaic/dsl';
 import type { OutlineDiagnostic, TeachingScenePolicy } from '@openmaic/generation';
 
 import type {
@@ -399,6 +400,7 @@ export type GenerationExecutionInput = GenerateClassroomInput;
  * (BRD §17). No secrets, no raw source content.
  */
 export interface GenerationInputSnapshot {
+  resumeFailedAttemptId?: string;
   learningItem: LearningItemRef;
   teachingModel: TeachingModelLineage;
   learningObjectives: LearningObjectiveRef[];
@@ -605,6 +607,8 @@ export interface TeachingPackageVersion {
   /** Attempt that produced currentStageId; null for a cloned successor. */
   currentAttemptId: string | null;
   teachingModel: TeachingModelLineage;
+  /** The concrete mode of the bound Stage. Absent for legacy versions. */
+  teachingMode?: StageTeachingMode;
   /** Set on successors. */
   predecessorVersionId: string | null;
   supersededByVersionId: string | null;
@@ -1101,6 +1105,7 @@ export interface GenerationSucceededEventData {
     currentStageId: string;
     currentAttemptId: string | null;
     teachingModel: TeachingModelLineage;
+    teachingMode?: StageTeachingMode;
     updatedAt: number;
   };
   allowedActions?: string[];
@@ -1139,6 +1144,7 @@ export interface StatusChangedEventData {
     status: TeachingPackageStatus;
     currentStageId: string;
     teachingModel: TeachingModelLineage;
+    teachingMode?: StageTeachingMode;
     updatedAt: number;
   };
   actorRef: string;

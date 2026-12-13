@@ -53,12 +53,36 @@ export const OUTLINE_PLAN_FIELD_TODAY = {
     '\n### Teaching Skill Selection\n\nEvery outline you return MUST carry \`teachingSkills\`: \`"classification"\` set to \`"instructional"\` or \`"non-instructional"\` by the outline\'s actual pedagogical purpose (never by scene type, never by Skill absence), and when instructional, exactly one \`primary: { "skillId": "<id>", "version": "<version>" }\` plus any intentional \`supporting\` refs — every ref copied exactly from that flow position\'s permitted Skills in the system prompt\'s policy table.\n\nExample outline field: \`"teachingSkills": { "classification": "instructional", "primary": { "skillId": "feynman-learning", "version": "v1" } }\`\n',
 } as const;
 
+/** Presentation words for shared teaching-rule snippets used by the slide Writer. */
+export const SLIDE_TEACHING_WORDING = {
+  teachingSurface: 'slide',
+  teachingUnit: 'slide',
+  teachingContinuityUnit: 'page',
+  teachingFocusCheck: 'points at the element it is speaking about',
+} as const;
+
 const PROMPT_VARIABLE_DEFAULTS = {
   // The in-template Arabic register rule renders unless a server spoken-language
   // policy replaces it (`spokenLanguagePolicyVars`).
   // Likewise its Arabic spoken-formula rules, unless the shared spoken-script
   // policy replaces them (`spokenScriptVars`).
-  'slide-actions': { legacyArabicRegisterRule: true, legacySpokenScriptRule: true },
+  // GTP DG2-WP2: the narrator's identity line renders unless a version with its own Kafuo
+  // teacher identity (g5.v16) replaces it.
+  'slide-actions': {
+    ...SLIDE_TEACHING_WORDING,
+    legacyArabicRegisterRule: true,
+    legacySpokenScriptRule: true,
+    legacyNarratorIdentity: true,
+  },
+  'whiteboard-episode': {
+    teachingSurface: 'whiteboard',
+    teachingUnit: 'episode',
+    teachingContinuityUnit: 'episode',
+    teachingFocusCheck: 'refers to the board object it is speaking about',
+    legacyArabicRegisterRule: true,
+    legacySpokenScriptRule: true,
+    legacyNarratorIdentity: true,
+  },
   'pbl-actions': {
     projectSummary:
       '(No generated milestones are available; introduce the project topic without inventing any.)',
@@ -111,7 +135,7 @@ export function processSnippets(
   template: string,
   promptsDir: string = DEFAULT_PROMPTS_DIR,
 ): string {
-  return template.replace(/\{\{snippet:(\w[\w-]*)\}\}/g, (_, snippetId) => {
+  return template.replace(/\{\{snippet:(\w[\w.-]*)\}\}/g, (_, snippetId) => {
     return loadSnippet(snippetId as SnippetId, promptsDir);
   });
 }
@@ -129,17 +153,37 @@ export function processConditionalBlocks(
   );
 }
 
+const WHITEBOARD_OUTLINE_SECTION = '\n<!-- whiteboard-outline -->\n';
+
+/** The Planner stores its two modes in parallel sections of the same template. */
+function selectOutlineSection(
+  source: string,
+  promptId: PromptId,
+  whiteboardPlanner: boolean,
+): string {
+  if (promptId !== 'requirements-to-outlines') return source;
+  const boundary = source.indexOf(WHITEBOARD_OUTLINE_SECTION);
+  if (!whiteboardPlanner) return boundary === -1 ? source : source.slice(0, boundary);
+  if (boundary === -1) throw new Error('Whiteboard outline template section not found');
+  return source.slice(boundary + WHITEBOARD_OUTLINE_SECTION.length);
+}
+
 /** Load a prompt by ID. */
 export function loadPrompt(
   promptId: PromptId,
   promptsDir: string = DEFAULT_PROMPTS_DIR,
+  whiteboardPlanner = false,
 ): LoadedPrompt | null {
   const promptDir = join(promptsDir, 'templates', promptId);
   const systemPath = join(promptDir, 'system.md');
   let systemPrompt: string;
 
   try {
-    systemPrompt = readFileSync(systemPath, 'utf-8').trim();
+    systemPrompt = selectOutlineSection(
+      readFileSync(systemPath, 'utf-8'),
+      promptId,
+      whiteboardPlanner,
+    ).trim();
   } catch (error) {
     if (isMissingFileError(error)) return null;
     throw error;
@@ -149,7 +193,11 @@ export function loadPrompt(
   const userPath = join(promptDir, 'user.md');
   let userPromptTemplate = '';
   try {
-    userPromptTemplate = readFileSync(userPath, 'utf-8').trim();
+    userPromptTemplate = selectOutlineSection(
+      readFileSync(userPath, 'utf-8'),
+      promptId,
+      whiteboardPlanner,
+    ).trim();
   } catch (error) {
     // user.md is optional, but only when it is genuinely absent.
     if (!isMissingFileError(error)) throw error;
@@ -196,7 +244,7 @@ export function buildPrompt(
   variables: Record<string, unknown>,
   promptsDir: string = DEFAULT_PROMPTS_DIR,
 ): { system: string; user: string } | null {
-  const prompt = loadPrompt(promptId, promptsDir);
+  const prompt = loadPrompt(promptId, promptsDir, variables.whiteboardPlanner === true);
   if (!prompt) return null;
   const resolvedVariables = applyPromptVariableDefaults(promptId, variables);
 

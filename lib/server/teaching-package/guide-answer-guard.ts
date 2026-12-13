@@ -59,10 +59,12 @@ import {
   normalizeGuideDigits,
 } from '@/lib/server/teaching-package/guide-answer-compare';
 import { ATTEMPT_OUTLINE_SUFFIX } from '@/lib/server/teaching-package/attempt-quizzes';
+import { annotationLabels, lectureBoardLines } from '@/lib/whiteboard/lecture-board-text';
 import {
   finalAnswerLine,
   formatGuideAnswer,
   guideItemKey,
+  guideItemQuestionIsOwn,
   guideItemQuestionText,
   keyedInAttempt,
   parseGuideLabel,
@@ -70,6 +72,7 @@ import {
   withGuideItems,
   type GuideOutlinePlan,
   type KeyedGuideItem,
+  type ResolvedGuideItem,
 } from '@/lib/server/teaching-package/guide-answers';
 import type { GuideWrittenAttempt } from '@/lib/server/teaching-package/guide-written-attempts';
 import type { SceneOutline } from '@/lib/types/generation';
@@ -144,6 +147,16 @@ export interface GuideAnswerGuard {
   restore(settlements: ReadonlyArray<Pick<GuideAnswerSettlement, 'outlineId' | 'items'>>): void;
   /** The plan of one outline (settled items out), or undefined when it holds no keyed item. */
   planOf(outlineId: string): GuideOutlinePlan | undefined;
+  /**
+   * GTP fix-plan V1.1 C2: an item's OWN book question text (the activity binding reads it,
+   * as the grader does). Optional: a guard without it binds nothing by restatement.
+   */
+  itemQuestionText?(item: ResolvedGuideItem): string;
+  /**
+   * C-review m4: whether `itemQuestionText` is the item's own question (not the whole-unit
+   * fallback); task semantics are read only from an own text. Absent: own.
+   */
+  itemQuestionIsOwn?(item: ResolvedGuideItem): boolean;
   /** Every outline's plan, settled items out (what a resumed run injects). */
   effectivePlans(): Map<string, GuideOutlinePlan>;
   /** Per solution slide, the exercises a settlement removed (its «left out» note). */
@@ -805,11 +818,17 @@ function keyedValues(question: QuizQuestionLike): string[] {
   return Array.isArray(question.answer) ? (question.answer as unknown[]).map(String) : [];
 }
 
+/** The speech, plus the lecture board's text, formulas and cell rows (whiteboard plan F-19). */
 function spoken(actions: ReadonlyArray<{ type: string; text?: unknown }>): string {
+  // GTP DG1-WP4 T5: the board half is the shared `lectureBoardLines` (the reviewer reads
+  // the same lines); the output is byte-identical to the inline version it replaced.
   return actions
-    .flatMap((action) =>
-      action.type === 'speech' && typeof action.text === 'string' ? [action.text] : [],
-    )
+    .flatMap((action) => {
+      if (action.type === 'speech') return typeof action.text === 'string' ? [action.text] : [];
+      // GTP DG4 B.11 item 5: an `annotate` label is written on the slide (g5.v16 only).
+      if (action.type === 'annotate') return annotationLabels([action]);
+      return lectureBoardLines([action]).map((line) => line.value);
+    })
     .join('\n');
 }
 
@@ -1150,6 +1169,11 @@ export function createGuideAnswerGuard(options: {
       }
     },
     planOf: effective,
+    // GTP fix-plan V1.1 C2: the item's own question text (`bookText` reads only its unit,
+    // label, element, number and letter).
+    itemQuestionText: (item) => bookText(item as KeyedGuideItem),
+    itemQuestionIsOwn: (item) =>
+      guideItemQuestionIsOwn(options.unitTexts.get(item.contentUnitId) ?? '', item),
     effectivePlans() {
       const result = new Map<string, GuideOutlinePlan>();
       for (const id of plans.keys()) {

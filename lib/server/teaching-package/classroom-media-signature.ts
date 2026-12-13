@@ -29,6 +29,11 @@
  * existed, and learner grants without the student block in local development.
  * The `studentRef` is an opaque Kafuo HMAC handle (contracts §1), never a student
  * id; it now appears in media URLs.
+ *
+ * **GTP fix-plan V1.1 A3.** A new-content Stage's learner read signs v3 links
+ * (`…:v3`, `as=` + `vid=<signing version>`). A held file of such a Stage is never
+ * opened by a v1 link or the access cookie, and a v2/v3 link opens it only after
+ * its release (the media route); every other file accepts v1/v2/v3 as before.
  */
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 
@@ -38,6 +43,13 @@ import { grantSecret } from '@/lib/server/teaching-package/signed-token';
 const KEY_LABEL = 'openmaic:classroom-media-url:v1';
 /** Links that carry a learner access scope (`as=`). */
 const SCOPED_KEY_LABEL = 'openmaic:classroom-media-url:v2';
+/**
+ * GTP fix-plan V1.1 A3 rule 1: links that carry a learner access scope AND the signing
+ * version (`vid=`): issued only on a new-content Stage's learner delivery. The media route
+ * reads the protected set and the release state of THAT version (rules 3–4).
+ */
+const VERSIONED_KEY_LABEL = 'openmaic:classroom-media-url:v3';
+const VERSION_PARAM = /^[A-Za-z0-9_-]{1,128}$/;
 
 /** The learner access scope a v2 link carries (the shape `tutor/learner-access.ts` checks). */
 export interface MediaAccessScope {
@@ -115,10 +127,12 @@ function signature(
   segments: readonly string[],
   exp: number,
   scopeParam?: string,
+  versionParam?: string,
 ) {
   const message = `${classroomId}\n${segments.join('/')}\n${exp}`;
+  const scoped = scopeParam === undefined ? message : `${message}\n${scopeParam}`;
   return createHmac('sha256', key)
-    .update(scopeParam === undefined ? message : `${message}\n${scopeParam}`)
+    .update(versionParam === undefined ? scoped : `${scoped}\n${versionParam}`)
     .digest('base64url');
 }
 
@@ -131,19 +145,51 @@ function decodeSegments(encodedPath: string): string[] | null {
   }
 }
 
+/** Whether stored content contains the same classroom file the route will serve. */
+export function hasClassroomMediaReference(
+  content: unknown,
+  classroomId: string,
+  segments: readonly string[],
+): boolean {
+  const canonicalPath = (parts: readonly string[]) =>
+    parts.filter((part) => part !== '' && part !== '.').join('/');
+  const expected = canonicalPath(segments);
+  const contains = (value: unknown): boolean => {
+    if (typeof value === 'string') {
+      for (const [, id, encoded] of value.matchAll(MEDIA_REFERENCE)) {
+        if (id !== classroomId) continue;
+        const path = decodeSegments(encoded!);
+        if (path && canonicalPath(path) === expected) return true;
+      }
+    } else if (value !== null && typeof value === 'object') {
+      return Object.values(value).some(contains);
+    }
+    return false;
+  };
+  return contains(content);
+}
+
 /** Sign every classroom-media reference in one string. */
-function signString(value: string, key: Buffer, exp: number, scopeParam?: string): string {
+function signString(
+  value: string,
+  key: Buffer,
+  exp: number,
+  scopeParam?: string,
+  versionParam?: string,
+): string {
   if (!value.includes('/api/classroom-media/')) return value;
   return value.replace(
     MEDIA_REFERENCE,
     (match, classroomId: string, encodedPath: string, query: string | undefined) => {
       const segments = decodeSegments(encodedPath);
       if (!segments) return match;
-      const sig = signature(key, classroomId, segments, exp, scopeParam);
+      const sig = signature(key, classroomId, segments, exp, scopeParam, versionParam);
       const params =
         scopeParam === undefined
           ? `exp=${exp}&sig=${sig}`
-          : `exp=${exp}&as=${scopeParam}&sig=${sig}`;
+          : versionParam === undefined
+            ? `exp=${exp}&as=${scopeParam}&sig=${sig}`
+            : `exp=${exp}&as=${scopeParam}&vid=${versionParam}&sig=${sig}`;
       // `…/a.png?v=2` becomes `…/a.png?exp=…&sig=…&v=2`.
       return `/api/classroom-media/${classroomId}/${encodedPath}?${params}${query ? '&' : ''}`;
     },
@@ -156,17 +202,28 @@ function signString(value: string, key: Buffer, exp: number, scopeParam?: string
  * configured, so a deployment without the Teaching Package API is untouched.
  * With `scope` (a learner grant with the student block, ET-16 c) every link is a
  * v2 link carrying that scope.
+ *
+ * GTP fix-plan V1.1 A3 rule 1: with `versionId` too (a new-content Stage's learner read,
+ * `signLinks`) every link is a v3 link binding that version. Without it (every pinned or
+ * no-new-content read) the output is byte-identical to before.
  */
 export function signLearnerMediaUrls<T>(
   payload: T,
   expSeconds: number,
   scope?: MediaAccessScope | null,
+  versionId?: string | null,
 ): T {
-  const key = mediaKey(scope ? SCOPED_KEY_LABEL : KEY_LABEL);
+  const versionParam =
+    scope && typeof versionId === 'string' && VERSION_PARAM.test(versionId) ? versionId : undefined;
+  const key = mediaKey(
+    versionParam !== undefined ? VERSIONED_KEY_LABEL : scope ? SCOPED_KEY_LABEL : KEY_LABEL,
+  );
   if (!key) return payload;
   const scopeParam = scope ? encodeScope(scope) : undefined;
   const walk = (value: unknown): unknown => {
-    if (typeof value === 'string') return signString(value, key, expSeconds, scopeParam);
+    if (typeof value === 'string') {
+      return signString(value, key, expSeconds, scopeParam, versionParam);
+    }
     if (Array.isArray(value)) return value.map(walk);
     if (value !== null && typeof value === 'object') {
       const copy: Record<string, unknown> = {};
@@ -189,9 +246,13 @@ export function verifyClassroomMediaSignature(
   sig: string | null,
   nowMs: number = Date.now(),
   scopeParam?: string | null,
+  versionParam?: string | null,
 ): boolean {
   const scoped = scopeParam !== undefined && scopeParam !== null;
-  const key = mediaKey(scoped ? SCOPED_KEY_LABEL : KEY_LABEL);
+  const versioned = versionParam !== undefined && versionParam !== null;
+  // A v3 link always carries its scope: a `vid` without `as` is malformed.
+  if (versioned && (!scoped || !VERSION_PARAM.test(versionParam))) return false;
+  const key = mediaKey(versioned ? VERSIONED_KEY_LABEL : scoped ? SCOPED_KEY_LABEL : KEY_LABEL);
   if (!key || !exp || !sig || !/^\d{1,12}$/.test(exp)) return false;
   if (scoped && decodeMediaAccessScope(scopeParam) === null) return false;
   const expSeconds = Number(exp);
@@ -202,10 +263,48 @@ export function verifyClassroomMediaSignature(
     segments,
     expSeconds,
     scoped ? scopeParam : undefined,
+    versioned ? versionParam : undefined,
   );
   const left = createHash('sha256').update(sig).digest();
   const right = createHash('sha256').update(expected).digest();
   return timingSafeEqual(left, right);
+}
+
+/**
+ * GTP fix-plan V1.1 A3: what a request's signature is: none (or invalid), a v1 link (no
+ * learner scope), a v2 link (scope), or a v3 link (scope + the signing version).
+ */
+export type ClassroomMediaSignature =
+  | { kind: 'none' }
+  | { kind: 'v1' }
+  | { kind: 'v2'; scope: MediaAccessScope }
+  | { kind: 'v3'; scope: MediaAccessScope; versionId: string };
+
+export function readClassroomMediaSignature(input: {
+  classroomId: string;
+  segments: readonly string[];
+  searchParams: URLSearchParams;
+  nowMs?: number;
+}): ClassroomMediaSignature {
+  const search = input.searchParams;
+  const scopeParam = search.get('as');
+  const versionParam = search.get('vid');
+  const valid = verifyClassroomMediaSignature(
+    input.classroomId,
+    input.segments,
+    search.get('exp'),
+    search.get('sig'),
+    input.nowMs ?? Date.now(),
+    scopeParam,
+    versionParam,
+  );
+  if (!valid) return { kind: 'none' };
+  if (scopeParam === null) return { kind: 'v1' };
+  const scope = decodeMediaAccessScope(scopeParam);
+  if (!scope) return { kind: 'none' };
+  return versionParam === null
+    ? { kind: 'v2', scope }
+    : { kind: 'v3', scope, versionId: versionParam };
 }
 
 export type GatedClassroomMediaAccess =
@@ -229,17 +328,9 @@ export function readGatedClassroomMediaAccess(input: {
   if (input.accessCookie && verifyAccessToken(input.accessCookie, input.accessCode)) {
     return { allowed: true, scope: null };
   }
-  const scopeParam = input.searchParams.get('as');
-  const valid = verifyClassroomMediaSignature(
-    input.classroomId,
-    input.segments,
-    input.searchParams.get('exp'),
-    input.searchParams.get('sig'),
-    input.nowMs,
-    scopeParam,
-  );
-  if (!valid) return { allowed: false };
-  return { allowed: true, scope: scopeParam === null ? null : decodeMediaAccessScope(scopeParam) };
+  const signed = readClassroomMediaSignature(input);
+  if (signed.kind === 'none') return { allowed: false };
+  return { allowed: true, scope: signed.kind === 'v1' ? null : signed.scope };
 }
 
 /** {@link readGatedClassroomMediaAccess} as a boolean (the signature/cookie gate only). */

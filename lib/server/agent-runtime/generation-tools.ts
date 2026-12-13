@@ -17,6 +17,7 @@ import {
   validateOutlineSlideSemantics,
   generateSceneActions,
   generateSceneContent,
+  liveIntentsFor,
   PBLGenerationError,
   type AICallFn,
   type ImageMapping,
@@ -32,7 +33,29 @@ import type { SceneOutline } from '@/lib/types/generation';
 import type { Action } from '@/lib/types/action';
 import type { Scene } from '@/lib/types/stage';
 import { buildSceneAlignmentBaseline } from '@/lib/server/teaching-package/alignment';
-import { isBookPartPlacementModel } from '@/lib/server/teaching-package/book-coverage';
+import {
+  ACTIVITY_AUTHORITY_MISSING_CODE,
+  activityAuthorityMissingIssue,
+  persistedRequiredObligationsOf,
+  unsatisfiedRequiredObligations,
+} from '@/lib/server/teaching-package/activity-generation-gate';
+import {
+  INTENT_DROPPED,
+  droppedIntentIds,
+  editedSinceGeneration,
+  hasIntentDropMark,
+  intentDroppedIssue,
+  intentLabelText,
+  spokenTextOf,
+} from '@/lib/server/teaching-package/intent-preservation';
+import {
+  recordsMeasuredSpeechDuration,
+  screenDevelopmentVisualActions,
+} from '@/lib/server/teaching-package/development-visual-actions';
+import {
+  isBookPartPlacementModel,
+  isDevelopmentTeachingModel,
+} from '@/lib/server/teaching-package/book-coverage';
 import type { GovernedRegenerationContext } from '@/lib/server/teaching-package/governed-regeneration';
 import { COURSE_STAGE_ID_DESCRIPTION } from './course-stage';
 import type { CourseToolDeps } from './course-tools';
@@ -362,11 +385,25 @@ export function collectUnresolvedMediaPlaceholders(scene: Scene): UnresolvedMedi
   return placeholders;
 }
 
-export function actionContext(scenes: readonly Scene[], current: Scene): SceneGenerationContext {
+export function actionContext(
+  scenes: readonly Scene[],
+  current: Scene,
+  /**
+   * GTP DG2-WP4 W4 (g5.v16 callers only): the lesson's plan in order and the current
+   * outline's id. The live questions and threads come from the plan (never narration);
+   * on a MATH lesson the context matches full generation: no previous narration, the
+   * previous page as its outline states it. Absent → today's context exactly.
+   */
+  v16?: {
+    outlines: readonly SceneOutline[];
+    currentOutlineId: string;
+    mathIndependent: boolean;
+  },
+): SceneGenerationContext {
   const ordered = [...scenes].sort((a, b) => a.order - b.order);
   const index = ordered.findIndex((scene) => scene.id === current.id);
   const previous = index > 0 ? ordered[index - 1] : undefined;
-  return {
+  const base: SceneGenerationContext = {
     pageIndex: Math.max(0, index) + 1,
     totalPages: ordered.length,
     allTitles: ordered.map((scene) => scene.title),
@@ -376,11 +413,74 @@ export function actionContext(scenes: readonly Scene[], current: Scene): SceneGe
       .filter(Boolean)
       .slice(-3),
   };
+  if (!v16) return base;
+  const planIndex = v16.outlines.findIndex((outline) => outline.id === v16.currentOutlineId);
+  const liveIntents = planIndex >= 0 ? liveIntentsFor(v16.outlines, planIndex + 1) : undefined;
+  const previousOutline = planIndex > 0 ? v16.outlines[planIndex - 1] : undefined;
+  return {
+    ...base,
+    ...(v16.mathIndependent
+      ? {
+          previousSpeeches: [],
+          ...(previousOutline
+            ? {
+                previousPage: {
+                  title: previousOutline.title,
+                  keyPoints: (previousOutline.keyPoints ?? []).filter(
+                    (point) => typeof point === 'string',
+                  ),
+                },
+              }
+            : {}),
+        }
+      : {}),
+    ...(liveIntents ? { liveIntents } : {}),
+  };
+}
+
+/**
+ * GT-07: the staff workbench's `generate_scene` / `generate_actions` are standalone tools.
+ * On a development Teaching Model Stage (g5.v16) they write WITHOUT that version's
+ * generation context (no activity gate, no development verbs, no plan live intents), so
+ * their output is intentionally ungoverned there: never stamped as governed generation
+ * (no generation-origin baseline: it derives validation-required), marked on the Scene
+ * for the reviewer, and named in the tool result. Every other Stage: unchanged.
+ */
+export const UNGOVERNED_WORKBENCH = 'ungoverned_workbench';
+export const UNGOVERNED_WORKBENCH_ISSUE = {
+  code: 'WORKBENCH_UNGOVERNED_OUTPUT',
+  message:
+    'written by a staff workbench tool without the development Teaching Model generation context; regenerate it through the governed path before treating it as governed output',
+} as const;
+
+export function isUngovernedWorkbenchStage(
+  governed: Pick<GovernedRegenerationContext, 'teachingModel'> | null | undefined,
+): boolean {
+  return isDevelopmentTeachingModel(governed?.teachingModel);
+}
+
+/**
+ * The Scene with the workbench mark added once (other issues kept). GT-07 challenge 2:
+ * also `patch_stage` on a development Teaching Model Stage (`dsl-tools.ts`).
+ */
+export function markedUngoverned(scene: Scene): Scene {
+  const issues = scene.generationIssues ?? [];
+  if (issues.some((issue) => issue.code === UNGOVERNED_WORKBENCH_ISSUE.code)) return scene;
+  return { ...scene, generationIssues: [...issues, { ...UNGOVERNED_WORKBENCH_ISSUE }] };
 }
 
 /** Drop action names unknown to the current DSL before they reach persistence. */
 export function filterKnownActions(actions: readonly Action[]): Action[] {
   return actions.filter((action) => isActionType(action.type));
+}
+
+/**
+ * GTP DG4: the agent runtime carries no Teaching Model version, so it never keeps the
+ * DG4 visual additions (`annotate`, `reveal`, `target`, `anchor`): they are dropped as
+ * the action parser dropped them before @openmaic/dsl 0.11.7.
+ */
+function agentRuntimeActions(actions: readonly Action[]): Action[] {
+  return screenDevelopmentVisualActions({ actions: filterKnownActions(actions) }, null).actions;
 }
 
 export function buildGenerationTools(deps: GenerationToolDeps): AgentTool<never, never>[] {
@@ -746,7 +846,7 @@ export function buildGenerationTools(deps: GenerationToolDeps): AgentTool<never,
           true,
         );
       }
-      const actions = filterKnownActions(
+      const actions = agentRuntimeActions(
         await actionGenerator(outline, content, aiCallFor('scene-actions'), {
           // Page position, so first/last-page cues exist on the agent path too.
           ctx: actionContext(
@@ -776,7 +876,14 @@ export function buildGenerationTools(deps: GenerationToolDeps): AgentTool<never,
       );
       if (!built) return result('Page assembly failed; nothing was written.', {}, true);
       if (!legacyInPlace) assertGeneratedSlideScene(built);
-      const scene = (governed ? stampGenerationBaseline(built as Scene) : built) as Scene;
+      const ungoverned = isUngovernedWorkbenchStage(governed);
+      const scene = (
+        ungoverned
+          ? markedUngoverned(built as Scene)
+          : governed
+            ? stampGenerationBaseline(built as Scene)
+            : built
+      ) as Scene;
       await runStageMutation(signal, () =>
         putSceneBringingCurrent(deps.store, params.stageId, scene),
       );
@@ -806,12 +913,13 @@ export function buildGenerationTools(deps: GenerationToolDeps): AgentTool<never,
           mediaPlaceholders.length
             ? ` ${mediaPlaceholders.length} media placeholder(s) still render as skeletons.`
             : ''
-        }`,
+        }${ungoverned ? ` Marked ungoverned: ${UNGOVERNED_WORKBENCH_ISSUE.message}.` : ''}`,
         {
           sceneId: scene.id,
           order: scene.order,
           type: scene.type,
           actionCount: actions.length,
+          ...(ungoverned ? { governance: UNGOVERNED_WORKBENCH } : {}),
           skill: skill?.id,
           ...(skillViolations.length ? { skillViolations } : {}),
           ...(mediaPlaceholders.length ? { mediaPlaceholders } : {}),
@@ -857,7 +965,7 @@ export function buildGenerationTools(deps: GenerationToolDeps): AgentTool<never,
       );
       if (governedRefusal) return governedRefusal;
       const outline = outlineFromScene(scene, doc.outline);
-      const actions = filterKnownActions(
+      const actions = agentRuntimeActions(
         await actionGenerator(
           outline,
           toGenerationContent(scene.content),
@@ -879,9 +987,72 @@ export function buildGenerationTools(deps: GenerationToolDeps): AgentTool<never,
       // generation-origin baseline is stamped after the final Actions exist
       // (governed runs only; buildSceneAlignmentBaseline returns null for an
       // unclassified Scene, which then derives validation-required).
-      const next = (
-        governed ? stampGenerationBaseline({ ...scene, actions } as Scene) : { ...scene, actions }
+      const ungoverned = isUngovernedWorkbenchStage(governed);
+      let next = (
+        ungoverned
+          ? markedUngoverned({ ...scene, actions } as Scene)
+          : governed
+            ? stampGenerationBaseline({ ...scene, actions } as Scene)
+            : { ...scene, actions }
       ) as Scene;
+      // GT-07b / V11-02 (g5.v16 only): run governed teaching-intent preservation and
+      // required-assessment continuity checks on agent `generate_actions` so dropped
+      // planned intents or dropped/weakened required assessments are flagged explicitly
+      // alongside `WORKBENCH_UNGOVERNED_OUTPUT`.
+      let droppedIntents: string[] = [];
+      let requiredAssessmentMissing = false;
+      if (ungoverned) {
+        const outlines = ((doc.outline as AppDocumentOutline | undefined)?.outlines ??
+          []) as SceneOutline[];
+        const outlineId = scene.outlineId ?? scene.id;
+        const planIsBefore =
+          hasIntentDropMark(scene as never) || editedSinceGeneration(scene as never);
+        const beforeText = [
+          spokenTextOf(scene.actions as never),
+          planIsBefore ? intentLabelText(outlines, outlineId) : '',
+        ].join('\n');
+        droppedIntents = droppedIntentIds(
+          outlines,
+          outlineId,
+          beforeText,
+          spokenTextOf(actions as never),
+          { planIsBefore },
+        );
+        const preRequired = persistedRequiredObligationsOf(scene as never, outline);
+        const unresolvedRequired = unsatisfiedRequiredObligations(preRequired, actions as never);
+        const missingRequired = unresolvedRequired.map(() => ({
+          code: 'ACTIVITY_REQUIRED_DROPPED' as const,
+          index: -1,
+          type: 'activity' as const,
+        }));
+        requiredAssessmentMissing = missingRequired.length > 0;
+        const extraIssues: Array<{
+          code: string;
+          message: string;
+          intentIds?: string[];
+          requiredObligations?: typeof unresolvedRequired;
+        }> = [];
+        if (droppedIntents.length > 0) extraIssues.push(intentDroppedIssue(droppedIntents));
+        if (missingRequired.length > 0) {
+          extraIssues.push(activityAuthorityMissingIssue(missingRequired, unresolvedRequired));
+        }
+        if (extraIssues.length > 0) {
+          const extraCodes = new Set(extraIssues.map((issue) => issue.code));
+          const existing = (
+            (next as { generationIssues?: Array<{ code: string; message: string }> })
+              .generationIssues ?? []
+          ).filter(
+            (issue) =>
+              !extraCodes.has(issue.code) &&
+              issue.code !== INTENT_DROPPED &&
+              issue.code !== ACTIVITY_AUTHORITY_MISSING_CODE,
+          );
+          next = {
+            ...next,
+            generationIssues: [...existing, ...extraIssues],
+          } as Scene;
+        }
+      }
       await runStageMutation(signal, () =>
         putSceneBringingCurrent(deps.store, params.stageId, next),
       );
@@ -900,6 +1071,11 @@ export function buildGenerationTools(deps: GenerationToolDeps): AgentTool<never,
           roster: doc.stage.generatedAgentConfigs,
           stage: doc.stage,
           signal,
+          // GTP V1.1 E4: new clips carry their measured duration exactly as the package
+          // build's batch writes it (g5.v16 only; pinned versions keep today's provenance).
+          ...(recordsMeasuredSpeechDuration(governed?.teachingModel)
+            ? { recordMeasuredDuration: true }
+            : {}),
         });
         if (audio.changed) {
           await runStageMutation(signal, () =>
@@ -914,11 +1090,19 @@ export function buildGenerationTools(deps: GenerationToolDeps): AgentTool<never,
           });
         }
       }
-      return result(`Persisted ${actions.length} known actions for "${scene.title}".`, {
-        sceneId: scene.id,
-        actions,
-        ...(audio ? { audio } : {}),
-      });
+      return result(
+        `Persisted ${actions.length} known actions for "${scene.title}".${
+          ungoverned ? ` Marked ungoverned: ${UNGOVERNED_WORKBENCH_ISSUE.message}.` : ''
+        }`,
+        {
+          sceneId: scene.id,
+          actions,
+          ...(ungoverned ? { governance: UNGOVERNED_WORKBENCH } : {}),
+          ...(droppedIntents.length > 0 ? { droppedIntents } : {}),
+          ...(requiredAssessmentMissing ? { requiredAssessmentMissing: true } : {}),
+          ...(audio ? { audio } : {}),
+        },
+      );
     },
   };
 

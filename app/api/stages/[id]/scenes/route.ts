@@ -26,6 +26,7 @@ import { apiError } from '@/lib/server/api-response';
 import { getOwnerScopedDocumentStore } from '@/lib/server/agent-runtime/owner-scoped-documents';
 import { ownerJson, ownerNotFound } from '@/lib/server/agent-runtime/route-response';
 import { withRequestOwnerId } from '@/lib/server/agent-runtime/with-owner';
+import { isArchivedComparisonStage } from '@/lib/server/teaching-package/comparison-candidate';
 
 export const runtime = 'nodejs';
 
@@ -73,7 +74,7 @@ export async function GET(req: NextRequest, { params }: Params) {
     const { id } = await params;
     const store = await getOwnerScopedDocumentStore(ownerId);
     const document = await store.loadDocument(id);
-    if (!document) return ownerNotFound(responseHeaders);
+    if (!document || (await isArchivedComparisonStage(id))) return ownerNotFound(responseHeaders);
     const wanted = new Set(requested);
     const scenes = document.scenes.filter((scene) => wanted.has(scene.id));
     return ownerJson({ scenes }, 200, responseHeaders);

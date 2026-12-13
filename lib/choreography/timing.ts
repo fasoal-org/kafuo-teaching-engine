@@ -42,6 +42,13 @@ export const MAX_VIDEO_WAIT_MS = 5 * 60 * 1000;
 /** wb_open — open animation (slow spring). */
 export const WB_OPEN_MS = 2000;
 
+/**
+ * The lecture board's own open wait (owner, 22 Nov 2026: it opens quickly), media time.
+ * Re-exported by `lib/action/lecture-board.ts`; kept here so the store-free media-time
+ * rule (GTP V1.1 E-review M1) reads the same value.
+ */
+export const LECTURE_WB_OPEN_MS = 500;
+
 /** wb_draw_* (text/shape/chart/latex/table/line) — element fade-in. */
 export const WB_DRAW_MS = 800;
 

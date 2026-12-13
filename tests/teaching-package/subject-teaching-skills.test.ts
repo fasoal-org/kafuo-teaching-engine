@@ -32,6 +32,7 @@ import {
 } from '@/lib/server/teaching-package/skill-policy';
 import {
   assertSubjectTeachingSkillPolicy,
+  SUBJECT_TEACHING_SKILL_VERSION_OVERRIDES,
   SUBJECT_TEACHING_SKILLS,
   subjectTeachingSkillFor,
 } from '@/lib/server/teaching-package/subject-teaching-skills';
@@ -102,7 +103,28 @@ describe('subject → Skill map', () => {
   it('is exactly the shared fixture both repositories pin', () => {
     expect(SHARED_FIXTURE.contract).toBe('kafuo.subject-teaching-skills.v1');
     expect(SUBJECT_TEACHING_SKILLS).toEqual(SHARED_FIXTURE.skills);
+    expect(SUBJECT_TEACHING_SKILL_VERSION_OVERRIDES).toEqual(SHARED_FIXTURE.versionOverrides);
     expect(Object.keys(SUBJECT_TEACHING_SKILLS)).toEqual([...SUBJECTS]);
+  });
+
+  it('pins Mathematics Skill v5 to g5.v15 only and v6 to g5.v16 only (X2, 3 Dec 2026; DEC-12(b))', () => {
+    expect(subjectTeachingSkillFor('MATH', 'g5.v15')).toEqual({
+      skillId: 'mathematics-academic-teaching',
+      version: 'v5',
+    });
+    expect(subjectTeachingSkillFor('MATH', 'g5.v16')).toEqual({
+      skillId: 'mathematics-academic-teaching',
+      version: 'v6',
+    });
+    for (const version of ['g5.v14', 'g5.v13', 'g5.v9', null, undefined]) {
+      expect(subjectTeachingSkillFor('MATH', version)).toEqual({
+        skillId: 'mathematics-academic-teaching',
+        version: 'v4',
+      });
+    }
+    for (const subject of ['PHYSICS', 'CHEMISTRY', 'BIOLOGY', 'ARABIC'] as const) {
+      expect(subjectTeachingSkillFor(subject, 'g5.v15')).toEqual(skillOf(subject));
+    }
   });
 
   it('selects by the routing subject code, as `subjectCodeOf` normalises it', () => {

@@ -10,6 +10,7 @@ packages/mathml2omml/
 # generated build output and the vendored legacy reference under the importer.
 packages/@openmaic/*/dist/
 packages/@openmaic/importer/src1/
+packages/@openmaic/whiteboard-runtime/vendor/upstream/
 
 # Docs site (separate Fumadocs app with its own toolchain)
 packages/docs/

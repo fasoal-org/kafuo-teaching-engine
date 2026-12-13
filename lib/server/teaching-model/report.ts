@@ -30,6 +30,12 @@ import {
 } from '@/lib/persistence/teaching-model-attempts';
 import { INCOMPLETE_DEADLINE_S } from '@/lib/server/teaching-model/accounting-sweeper';
 
+export {
+  buildPairedTeachingModelReport,
+  parsePairedReportArgs,
+  renderPairedTeachingModelReport,
+} from './paired-report';
+
 const CONVERSATIONAL = ['free_chat', 'help'] as const;
 const GENERATION = ['package_generation', 'question_generation'] as const;
 /**

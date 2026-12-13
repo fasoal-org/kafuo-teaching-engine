@@ -1,0 +1,133 @@
+import { describe, it, expect, vi } from 'vitest';
+import {
+  auditMathQuiz,
+  localQuizIssues,
+  quizEvidence,
+  missingNoteFacts,
+  completeProofStem,
+  proofStatements,
+} from '@/lib/server/teaching-package/whiteboard-episode/source-quality';
+import { exerciseQuestionText } from '@/lib/server/teaching-package/attempt-quizzes';
+import type { WhiteboardEpisodeContent } from '@openmaic/dsl';
+
+describe('book-grounded Arabic math', () => {
+  it('keeps a proof separate from previous tasks and supplies only its theorem statement', () => {
+    const text =
+      'المثال 1 في كل من السؤالين الآتيين، بيّن أن المضلعين متطابقان.\nالمثال 2 إذا كان المضلعان متطابقين فأوجد مما يأتي:\nx (10) y (11) z (12) w (13)\nالمثال 3 أوجد قيمة كلّ من x, y في الأسئلة الآتية:\nالمثال 4 (17) برهان: اكتب برهانًا ذا عمودين للنظرية 3.3.\n(18) برهان: رتب العبارات.';
+    const stem = exerciseQuestionText(text, 17, null, true)!;
+    expect(stem).toBe('برهان: اكتب برهانًا ذا عمودين للنظرية 3.3.');
+    const refs = proofStatements([
+      { id: 't', text: 'نظرية 3.3', subtype: 'DEFINITION' },
+      {
+        id: 'u',
+        text: 'نظرية الزاوية الثالثة\nالتعبير اللفظي: نص النظرية\nالبرهان: لا ينقل',
+        subtype: 'DEFINITION',
+      },
+    ]);
+    expect(completeProofStem(stem, refs)).toBe(stem + '\nنص النظرية');
+  });
+  it('rejects hidden figures, unsupported rationale and an incorrect vertex map', () => {
+    expect(
+      localQuizIssues({
+        question: 'في الشكل المجاور إذا كان المثلث RSV مطابقاً للمثلث TVS، فما هي قيمتا x و y؟',
+        analysis: 'الرأس S يتطابق مع الرأس S، حسب المرجع',
+      }),
+    ).toEqual(['unseen_figure', 'reference_instead_of_reason', 'vertex_order']);
+    expect(localQuizIssues({ question: 'RSV ≅ TVS', analysis: 'الرأس S يناظر الرأس V' })).toEqual(
+      [],
+    );
+  });
+  it('passes only associated source visuals and rejects an incomplete verifier response', async () => {
+    const evidence = quizEvidence(
+      [
+        { id: 'a', text: 'احسب' },
+        { id: 'b', text: 'غير مرتبط' },
+      ],
+      ['a'],
+      ['a', 'b'].map((id) => ({ id, pageNumber: 1, sourceContentUnitIds: [id], src: 'img' + id })),
+    );
+    const call = vi
+      .fn()
+      .mockResolvedValueOnce('[]')
+      .mockResolvedValueOnce('[{"question":1,"issues":["wrong_distractor","wrong_source"]}]');
+    const questions = [
+      { id: '1', type: 'single' as const, question: 'احسب', answer: ['A'], points: 1 },
+    ];
+    expect(await auditMathQuiz(questions, evidence, call)).toEqual(['unverified']);
+    expect(await auditMathQuiz(questions, evidence, call)).toEqual([
+      'Q1 wrong_distractor',
+      'Q1 wrong_source',
+    ]);
+    expect(call.mock.calls[0][1]).not.toContain('غير مرتبط');
+    expect(call.mock.calls[0][2]).toEqual([{ id: 'a', src: 'imga' }]);
+  });
+  it('checks what is actually taught, not only the history citation', () => {
+    const note =
+      'تاريخ الرياضيات\nجوهان كارل فردريك\nجاوس (1777م – 1855م) قدّم رمز التطابق. برهان النظرية الأساسية في الجبر.';
+    const episode = (say: string) =>
+      ({ program: { steps: [{ say, ops: [] }] } }) as unknown as WhiteboardEpisodeContent;
+    expect(missingNoteFacts(episode('قدّم جاوس رمز التطابق'), [note])).toEqual([note]);
+    expect(missingNoteFacts(episode(note), [note])).toEqual([]);
+    expect(missingNoteFacts(episode(note.replace('كارل ', '')), [note])).toEqual([note]);
+    expect(missingNoteFacts(episode(note.replace('الجبر', 'الْجَبْر')), [note])).toEqual([]);
+  });
+});
+
+it('checks substitution and the actual value produced by skipping division', () => {
+  const question = {
+    type: 'single' as const,
+    question: 'إذا كانت المعادلة ٢x + ١ = ٩، فما قيمة x؟',
+    analysis: 'الخيار (ب) خطأ ناتج عن نسيان القسمة على ٢.',
+    answer: ['B'],
+    options: [
+      { value: 'A', label: 'x = 4' },
+      { value: 'B', label: 'x = 5' },
+      { value: 'C', label: 'x = 8' },
+    ],
+  };
+  expect(localQuizIssues(question)).toEqual(['wrong_answer', 'wrong_distractor']);
+  expect(
+    localQuizIssues({
+      ...question,
+      answer: ['A'],
+      analysis: question.analysis.replace('(ب)', '(ج)'),
+    }),
+  ).toEqual([]);
+});
+
+it('detects a second valid name for a polygon in reverse order', () => {
+  const q = {
+    type: 'single' as const,
+    question: 'كيف نكتب اسم هذا المضلع؟',
+    analysis: 'وفقاً للنص المرجعي',
+    answer: ['A'],
+    options: [
+      { value: 'A', label: 'GFED' },
+      { value: 'B', label: 'GDEF' },
+    ],
+  };
+  expect(localQuizIssues(q)).toEqual(['reference_instead_of_reason', 'ambiguous']);
+  expect(
+    localQuizIssues({ ...q, question: 'كيف نكتب اسم المضلع باتجاه عقارب الساعة؟', analysis: '' }),
+  ).toEqual([]);
+});
+
+it('rejects a missing solution without substituting x for a different requested expression', () => {
+  const q = {
+    type: 'single' as const,
+    question: 'إذا كانت ٢x + ١ = ٩، فما قيمة x؟',
+    analysis: '',
+    answer: ['A'],
+    options: [
+      { label: '٥', value: 'A' },
+      { label: '٨', value: 'B' },
+    ],
+  };
+  expect(localQuizIssues(q)).toEqual(['wrong_answer']);
+  expect(localQuizIssues({ ...q, question: q.question.replace('قيمة x', 'قيمة x + 1') })).toEqual(
+    [],
+  );
+  expect(localQuizIssues({ ...q, options: [{ label: '٤', value: 'A' }, q.options[1]!] })).toEqual(
+    [],
+  );
+});

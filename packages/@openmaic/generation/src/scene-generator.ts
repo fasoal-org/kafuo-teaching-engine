@@ -13,7 +13,6 @@ import type {
   PPTElement,
   QuizQuestion,
   SlideBackground,
-  SlideContentRole,
   TextDirection,
   WidgetType,
 } from '@openmaic/dsl';
@@ -26,7 +25,6 @@ import {
   type VisibleSlideInput,
 } from './slide-generation-inputs.js';
 import { buildSlideNarrationRoleContext, buildSlideRoleContext } from './slide-role-guidance.js';
-import { flowInstructionsForRole } from './flow-role-instructions.js';
 import { generateSlideAssistance, visibleCanvasText } from './slide-assistance.js';
 import {
   canvasKeyPoints,
@@ -72,6 +70,8 @@ import {
   parseActionsFromStructuredOutput,
   type ScientificIssueReportInput,
 } from './action-parser.js';
+import { screenNonDevelopmentActions } from './development-action-screen.js';
+import { normalizeLectureBoard, type LectureBoardGuardFindings } from './whiteboard-phase-guard.js';
 import { parseJsonResponse } from './json-repair.js';
 import {
   buildCourseContext,
@@ -80,11 +80,7 @@ import {
 } from './prompt-formatters.js';
 import type { PromptId } from './prompts/types.js';
 import { buildPrompt, PROMPT_IDS } from './prompts/index.js';
-import {
-  buildSpokenScriptContext,
-  classifySceneTransition,
-  type SpokenScriptOptions,
-} from './narration-script.js';
+import type { SpokenScriptOptions } from './narration-script.js';
 import type {
   GeneratedInteractiveContent,
   GeneratedPBLContent,
@@ -116,7 +112,29 @@ import {
 } from './slide-layout.js';
 import { PlannerV2Error } from './pbl/planner-core.js';
 import type { PBLPlannerV2Input } from './pbl/types.js';
-import { sacredTextVars, type SacredTextPromptContext } from './sacred-text-policy.js';
+import type { SacredTextPromptContext } from './sacred-text-policy.js';
+import { isDevelopmentModelVersion } from './development-model.js';
+import { kafuoTeacherIdentityFor, type KafuoTeacherIdentity } from './teacher-identity.js';
+import { hasIntentTags, parseIntentTags, stripIntentTags } from './teaching-intent.js';
+import {
+  buildSceneFlowContext,
+  buildSceneSkillContext,
+  buildTeachingRuleVariables,
+  sceneSacredVars,
+  sceneSourceVars,
+  spokenLanguagePolicyVars,
+  spokenScriptVars,
+  type ResolvedSkillDefinition,
+  type SceneFlowContext,
+} from './teaching-rules.js';
+
+export { buildSceneFlowContext, buildSceneSkillContext } from './teaching-rules.js';
+export type {
+  ResolvedSkillDefinition,
+  SceneFlowContext,
+  SceneFlowPromptContext,
+  SceneSkillPromptContext,
+} from './teaching-rules.js';
 
 function isGeneratedMediaPlaceholder(value: string | undefined): value is string {
   return !!value && /^gen_(img|vid)_[\w-]+$/i.test(value);
@@ -293,6 +311,33 @@ export interface SceneActionsOptions {
    */
   bookPartOpener?: boolean;
   /**
+   * Slide only: set by the caller for a board version and subject (lecture whiteboard plan
+   * rev 4 §5.2). An explanation or
+   * worked-example slide is taught the lecture board and its Actions pass the board
+   * guard; any other slide keeps today's prompt and loses any board Action. Absent →
+   * the slide branch is unchanged.
+   */
+  boardTeaching?: true;
+  /**
+   * GTP DG4-L2 (d-14): the checked board (`isBoardV16Model`). With `boardTeaching`, the
+   * guard runs its g5.v16 profile (never deletes speech). Set by the caller, never read
+   * from the Flow context (the native re-narration has none). Absent → today's guard.
+   */
+  boardV16?: true;
+  /**
+   * GTP DG4-L2: receives the g5.v16 guard's findings: the codes of what it removed and
+   * (owner, 7 Dec 2026) the evidence `details` of every correction and removal.
+   */
+  onBoardFindings?: (findings: LectureBoardGuardFindings) => void;
+  /**
+   * GTP final review fix 3: set by the caller whose Teaching Model keeps the development
+   * verbs and fields (the Teaching Engine's `allowsDevelopmentVisualActions`, g5.v16), also
+   * where no Flow context is passed (the native re-narration). Without it, and without a
+   * development Flow version, the parse result is screened (`screenNonDevelopmentActions`).
+   * Never changes a prompt.
+   */
+  developmentActions?: true;
+  /**
    * ONE resolved Teaching Model Flow position (Module 3/4 W1, TAE-RQ-009) —
    * the WHEN this scene teaches, resolved by orchestration. The generator
    * CONSUMES it; it never resolves, chooses, or re-derives it, so this is a
@@ -373,29 +418,6 @@ export interface SceneActionsOptions {
   logger?: GenerationLogger;
 }
 
-/** The sacred-text variables of one scene: the quotes of the units it cites. */
-function sceneSacredVars(
-  outline: SceneOutline,
-  sacredText: SacredTextPromptContext | undefined,
-): Record<string, unknown> {
-  return sacredTextVars(sacredText, outline.sourceContentUnitIds ?? []);
-}
-
-/** Template variables for a slide's approved source text; empty when there is none. */
-function sceneSourceVars(
-  outline: SceneOutline,
-  context: ReturnType<typeof buildSceneSourceContext>,
-  log: GenerationLogger,
-): Record<string, unknown> {
-  if (!context.hasSourceContext) return {};
-  if (context.clippedUnitIds.length > 0) {
-    log.warn(
-      `Source text for "${outline.title}" exceeds ${MAX_SCENE_SOURCE_CHARS} characters; ${context.clippedUnitIds.length} cited unit(s) shown in part or not at all`,
-    );
-  }
-  return { hasSourceContext: true, sourceContextText: context.sourceContextText };
-}
-
 /**
  * g5.v12 (QZ-1, QZ-6): template variables for the book text a quiz's questions, or a
  * try-it slide's question, are written from; empty when there is none (every other
@@ -426,164 +448,24 @@ function questionSourceVars(
     : { hasQuestionSourceContext: true, questionSourceText: context.sourceContextText };
 }
 
-/** Template variables for the spoken-language policy; empty when there is none. */
-function spokenLanguagePolicyVars(policy: string | undefined): Record<string, unknown> {
-  if (!policy) return {};
-  return {
-    hasSpokenLanguagePolicy: true,
-    spokenLanguagePolicy: policy,
-    // The in-template register rule is replaced by the policy, never combined.
-    legacyArabicRegisterRule: false,
-  };
-}
-
-/** Template variables for the spoken-script policy; empty when there is none. */
-function spokenScriptVars(
-  options: SceneActionsOptions,
-  outline: SceneOutline,
-): Record<string, unknown> {
-  if (!options.spokenScript) return {};
-  const ctx = options.ctx;
-  return {
-    ...buildSpokenScriptContext(
-      options.spokenScript,
-      classifySceneTransition(outline, ctx),
-      ctx?.previousSpeeches[0],
-    ),
-    // The shared policy replaces the slide template's own Arabic wording and
-    // formula rules, never combined with them.
-    legacyArabicRegisterRule: false,
-    legacySpokenScriptRule: false,
-  };
-}
-
 /** Append a validation rejection to an Action prompt's user message. */
-export function withActionsCorrection(userPrompt: string, correctiveContext: string): string {
-  return `${userPrompt}\n\n---\n\n## Correction Required\n\nYour previous answer was REJECTED by validation:\n\n${correctiveContext}\n\nAnswer again with the complete JSON array, fixing every issue above.`;
+export function withActionsCorrection(
+  userPrompt: string,
+  correctiveContext: string,
+  responseShape: 'JSON array' | 'JSON object' = 'JSON array',
+): string {
+  return `${userPrompt}\n\n---\n\n## Correction Required\n\nYour previous answer was REJECTED by validation:\n\n${correctiveContext}\n\nAnswer again with the complete ${responseShape}, fixing every issue above.`;
 }
 
 /**
- * ONE resolved Teaching Model Flow position (Module 3/4 W1 — plan §7.1.2). No
- * array, no index lookup: orchestration resolved WHICH entry this Scene
- * teaches at; the generator only renders it. The structural twin of the app's
- * flow-context shape — the package cannot import from `lib/`, exactly as
- * `TeachingStageRef` / `SceneSkillRef` / `TeachingSkillPolicy` are twinned in
- * `outline-types.ts`.
+ * g5.v13, g5.v14 (owner, 2 Dec 2026: g5.v13 under a new identity) and g5.v15 (owner,
+ * 3 Dec 2026: g5.v14 under a new identity) share every behaviour here, and so does
+ * g5.v16 (owner DEC-09: g5.v15 under its own identity, the development version).
  */
-export interface SceneFlowContext {
-  teachingModelKey: string;
-  teachingModelVersion: string;
-  stageKey: string;
-  flowIndex: number;
-  instructions: string;
-}
-
-/**
- * One exact canonical Teaching Skill definition, pre-resolved server-side
- * (Module 2 W11). The ROLE (primary/supporting) is derived from the outline's
- * `teachingSkills` carrier at pairing time — definitions themselves are
- * role-free (plan §B.10: identity rides the outline, text rides this option).
- */
-export interface ResolvedSkillDefinition {
-  skillId: string;
-  version: string;
-  /** The resolved SKILL.md body for this exact immutable version. */
-  definition: string;
-}
-
-export interface SceneSkillPromptContext {
-  hasSkillContext: boolean;
-  skillContextText: string;
-}
-
-const NO_SKILL_CONTEXT: SceneSkillPromptContext = { hasSkillContext: false, skillContextText: '' };
-
-/** g5.v13 and g5.v14 (owner, 2 Dec 2026: g5.v13 under a new identity) share every behaviour. */
 function isLessonBudgetVersion(version: string | undefined): boolean {
-  return version === 'g5.v13' || version === 'g5.v14';
-}
-
-export interface SceneFlowPromptContext {
-  hasFlowContext: boolean;
-  flowContextText: string;
-}
-
-const NO_FLOW_CONTEXT: SceneFlowPromptContext = { hasFlowContext: false, flowContextText: '' };
-
-/**
- * Render the ONE resolved Teaching Model Flow position (Module 3/4 W1,
- * TAE-RQ-009/005/012 — plan §7.1.2). Pure: takes the already-resolved context
- * and NOTHING else — no `SceneOutline`, no `teachingStage` read, no Flow array,
- * no index lookup. The generator consumes WHEN; it never resolves WHEN, and
- * this signature makes that architectural invariant structural. Absent
- * `flowContext` → `NO_FLOW_CONTEXT`, which is what keeps every non-governed
- * call site byte-identical.
- */
-export function buildSceneFlowContext(
-  flowContext: SceneFlowContext | undefined,
-  options?: { role?: SlideContentRole },
-): SceneFlowPromptContext {
-  if (!flowContext) return NO_FLOW_CONTEXT;
-  const instructions = options?.role
-    ? flowInstructionsForRole(flowContext.instructions, options.role)
-    : flowContext.instructions;
-  return {
-    hasFlowContext: true,
-    flowContextText: [
-      '## Teaching Model Flow Authority — WHEN this scene teaches (MANDATORY)',
-      `Teaching Model: ${flowContext.teachingModelKey}@${flowContext.teachingModelVersion}`,
-      `Flow position:  ${flowContext.stageKey} (position ${flowContext.flowIndex + 1})`,
-      'Authoritative Flow Instructions for this position:',
-      instructions,
-      [
-        'These instructions decide what this position teaches and when; they outrank',
-        'every pedagogical default in this prompt, and within them the Teaching Skills',
-        'below decide how it is taught. Generate Actions ONLY for this flow position. Do not',
-        "teach another position's material, do not choose a different position, do not",
-        'add or reorder positions, and do not emit Actions that navigate, advance,',
-        'skip, re-enter, or select a flow position — the system owns ordering, not the',
-        'Actions. Safety, source grounding, factual integrity, the language directive,',
-        'valid element references, and the JSON output schema remain binding.',
-      ].join('\n'),
-    ].join('\n'),
-  };
-}
-
-/**
- * Pair the outline's Teaching Skills carrier (identity) with the run's
- * pre-resolved definitions (text). Every prompt-assembly change downstream is
- * gated on the result being non-empty, which is what keeps the three non-Kafuo
- * call sites byte-identical: without `resolvedSkills` no block renders even
- * when a carrier is present.
- */
-export function buildSceneSkillContext(
-  outline: Pick<SceneOutline, 'teachingSkills'>,
-  resolvedSkills: ResolvedSkillDefinition[] | undefined,
-): SceneSkillPromptContext {
-  const carrier = outline.teachingSkills;
-  if (!resolvedSkills || resolvedSkills.length === 0) return NO_SKILL_CONTEXT;
-  if (!carrier || (!carrier.primary && !(carrier.supporting && carrier.supporting.length > 0))) {
-    return NO_SKILL_CONTEXT;
-  }
-
-  const find = (ref: { skillId: string; version: string }) =>
-    resolvedSkills.find((skill) => skill.skillId === ref.skillId && skill.version === ref.version);
-
-  const sections: string[] = [];
-  if (carrier.primary) {
-    const definition = find(carrier.primary);
-    sections.push(
-      `PRIMARY SKILL: ${carrier.primary.skillId}@${carrier.primary.version}\n\n${definition?.definition ?? '(definition was not supplied for this exact version)'}`,
-    );
-  }
-  for (const ref of carrier.supporting ?? []) {
-    const definition = find(ref);
-    sections.push(
-      `SUPPORTING SKILL: ${ref.skillId}@${ref.version} — a technique that supplements the primary strategy without replacing it. Use only the parts that fit this scene: it adds no scenes, projects, assessments or activities, never simulates learner answers or assumes understanding, and uses interaction methods (such as a teach-back cycle) only where this scene really has interaction.\n\n${definition?.definition ?? '(definition was not supplied for this exact version)'}`,
-    );
-  }
-  if (sections.length === 0) return NO_SKILL_CONTEXT;
-  return { hasSkillContext: true, skillContextText: sections.join('\n\n---\n\n') };
+  return (
+    version === 'g5.v13' || version === 'g5.v14' || version === 'g5.v15' || version === 'g5.v16'
+  );
 }
 
 // ==================== Backward Compatibility Helpers ====================
@@ -721,7 +603,16 @@ export async function generateSceneContent(
       // Typed boundary: the canvas generator receives the learner-visible
       // content and the planner guidance — never the whole outline, so the
       // hidden `assistancePlan` is structurally absent from its inputs.
-      const guidance = toPlannerGuidance(outline);
+      const plannedGuidance = toPlannerGuidance(outline);
+      // GTP DG2-WP3 Option A (A5, g5.v16 only): the teaching-intent tags are plan text for
+      // the narration; the canvas and every content-side prompt get the description
+      // without them. Pinned versions carry no tags and keep the same object.
+      const guidance =
+        isDevelopmentModelVersion(options.flowContext?.teachingModelVersion) &&
+        typeof plannedGuidance.description === 'string' &&
+        hasIntentTags(plannedGuidance.description)
+          ? { ...plannedGuidance, description: stripIntentTags(plannedGuidance.description) }
+          : plannedGuidance;
       const isLessonBudget = isLessonBudgetVersion(options.flowContext?.teachingModelVersion);
       const contextVars = {
         ...buildSceneFlowContext(options.flowContext, { role: outline.contentRole }),
@@ -763,6 +654,7 @@ export async function generateSceneContent(
           contextVars,
           options.visibleWorkingSteps,
           options.bookPartOpener,
+          kafuoTeacherIdentityFor(options.flowContext?.teachingModelVersion),
         );
       let slide = await generateCanvas();
       if (!slide) return null;
@@ -814,6 +706,7 @@ export async function generateSceneContent(
           contextVars,
           options.visibleWorkingSteps,
           options.bookPartOpener,
+          kafuoTeacherIdentityFor(options.flowContext?.teachingModelVersion),
         );
         const stillMissing = native
           ? plannedVisualIssue({ mode: 'native' }, native.elements)
@@ -896,7 +789,12 @@ export async function generateSceneContent(
     }
     case 'quiz':
       return generateQuizContent(
-        outline,
+        // GTP DG2-WP3 (g5.v16): a stray teaching-intent tag on a quiz outline never
+        // reaches the question writer. Pinned versions carry none: the same outline.
+        isDevelopmentModelVersion(options.flowContext?.teachingModelVersion) &&
+          hasIntentTags(outline.description)
+          ? { ...outline, description: stripIntentTags(outline.description) }
+          : outline,
         aiCall,
         languageDirective,
         log,
@@ -907,6 +805,10 @@ export async function generateSceneContent(
           ...sceneSacredVars(outline, options.sacredText),
           // g5.v12 (QZ-1): the questions are written from the cited units' book text.
           ...questionSourceVars(outline, options.sourceUnits, options.bookGroundedQuestions, log),
+          // GTP DG5 W1 (D-2, g5.v16): how a typed question carries its key.
+          ...(isDevelopmentModelVersion(options.flowContext?.teachingModelVersion)
+            ? { v16TypedAnswers: true }
+            : {}),
         },
       );
     case 'pbl':
@@ -1291,6 +1193,8 @@ async function generateSlideContent(
   visibleWorkingSteps?: boolean,
   /** g5.v12 (W2.5): the opener carries no objectives and no big idea. */
   bookPartOpener?: boolean,
+  /** GTP DG2-WP2 (g5.v16 only): the Kafuo teacher identity's canvas persona. */
+  teacherIdentity?: KafuoTeacherIdentity | null,
 ): Promise<GeneratedSlideContent | null> {
   // Build assigned images description for the prompt
   let assignedImagesText = '无可用图片，禁止插入任何 image 元素';
@@ -1395,7 +1299,7 @@ async function generateSlideContent(
   const canvasWidth = 1000;
   const canvasHeight = 562.5;
 
-  const teacherContext = formatTeacherPersonaForPrompt(agents);
+  const teacherContext = formatTeacherPersonaForPrompt(agents, teacherIdentity);
 
   const prompts = buildPrompt(PROMPT_IDS.SLIDE_CONTENT, {
     title: visible.title,
@@ -2556,9 +2460,41 @@ export async function generateSceneActions(
       isLessonBudget && Array.isArray(outline.narrationPoints)
         ? outline.narrationPoints.map((p) => p.trim()).filter((p) => p.length > 0)
         : [];
+    const boardTeaching = options.boardTeaching === true;
+    // Owner, 7 Dec 2026 (the checked board, g5.v16): the PLANNER decides. A slide is taught
+    // on the board only when its plan carries `[board: …]`, and then the writer is told to
+    // use it (a command, not an offer). Every other board run keeps the role rule alone.
+    const boardPlanned = options.boardV16 ? parseIntentTags(outline.description).board : null;
+    const boardEligible =
+      boardTeaching &&
+      (outline.contentRole === 'explanation' || outline.contentRole === 'worked_example') &&
+      (!options.boardV16 || boardPlanned !== null);
+    // GTP DG2 (owner DEC-09): the development Teaching Model's narration edits. Every other
+    // version, and a call without a Flow, renders today's bytes.
+    const developmentModel = isDevelopmentModelVersion(options.flowContext?.teachingModelVersion);
     const prompts = buildPrompt(PROMPT_IDS.SLIDE_ACTIONS, {
-      ...spokenLanguagePolicyVars(options.spokenLanguagePolicy),
-      ...spokenScriptVars(options, outline),
+      ...(boardEligible
+        ? {
+            hasBoardTeaching: true,
+            boardTeachingLead:
+              boardPlanned !== null ? boardTeachingCommand(boardPlanned) : BOARD_TEACHING_OFFER,
+            // Vertical expandable whiteboard P3 (plan v1.4 §4.2): the checked board's guard
+            // applies no count cap and no bottom, so its two sentences say so. Every other
+            // board run keeps the sentences the snippet always carried.
+            boardStepRule: options.boardV16 ? BOARD_STEP_RULE_V16 : BOARD_STEP_RULE,
+            boardSizeRule: options.boardV16 ? BOARD_SIZE_RULE_V16 : BOARD_SIZE_RULE,
+          }
+        : {}),
+      // GTP DG4-L5 (g5.v16 checked board): build order and progressive writing.
+      ...(boardEligible && options.boardV16 ? { hasBoardTeachingV16: true } : {}),
+      // GTP DG5 W1 (g5.v16): in-slide participation, the WP4 pattern table (the TE's
+      // activity gate judges every activity and pause this prompt invites).
+      ...(developmentModel ? { v16Participation: true } : {}),
+      // Challenge 2 (WB03–WB06, DG4 B.11 item 2; g5.v16): ask for the spotlight/laser
+      // `target`, `annotate` and `reveal` the runtime already plays. GTP fix-plan V1.1 E3:
+      // a capped quoted-words `anchor` the Teaching Engine places by a split before TTS.
+      ...(developmentModel ? { v16VisualActions: true } : {}),
+      ...buildTeachingRuleVariables(outline, options, sourceContext, log),
       ...learnerFirstNarrationVars(learnerFirst, outline.contentRole),
       title: visible.title,
       keyPoints: keyPoints.map((p, i) => `${i + 1}. ${p}`).join('\n'),
@@ -2571,22 +2507,31 @@ export async function generateSceneActions(
       description: guidance.description,
       elements: elementsText,
       // g5.v12 (W2.5, re-review NIT-c): page 1 is the short opener, not a course intro.
+      // C1c (g5.v16): the opener's length is the Teaching Model Flow's.
       courseContext: buildCourseContext(
         ctx,
-        options.bookPartOpener ? { bookPartOpener: true } : {},
+        options.bookPartOpener
+          ? { bookPartOpener: true, ...(developmentModel ? { openerLengthFromFlow: true } : {}) }
+          : {},
       ),
-      ...(options.bookPartOpener ? { hasBookPartOpenerPolicy: true } : {}),
+      // C1b (g5.v16): the opener length clause is split out of the opener policy line.
+      ...(options.bookPartOpener
+        ? {
+            hasBookPartOpenerPolicy: true,
+            ...(developmentModel
+              ? { hasBookPartOpenerPolicyV16Length: true }
+              : { hasBookPartOpenerPolicyLegacyLength: true }),
+          }
+        : {}),
       agents: agentsText,
       userProfile: userProfile || '',
       languageDirective: languageDirective || '',
-      ...buildSceneFlowContext(options.flowContext, { role: outline.contentRole }),
-      ...buildSceneSkillContext(guidance, options.resolvedSkills),
+      // C1a (g5.v16): the opener rule defers its length to the Flow.
       ...buildSlideNarrationRoleContext(guidance, {
         ...(learnerFirst ? { learnerFirst } : {}),
         ...(options.bookPartOpener ? { bookPartOpener: true } : {}),
+        ...(developmentModel ? { developmentModel: true } : {}),
       }),
-      ...sceneSourceVars(outline, sourceContext, log),
-      ...sceneSacredVars(outline, options.sacredText),
       ...(options.scientificIssueReporting ? { hasScientificIssueReporting: true } : {}),
     });
 
@@ -2601,12 +2546,21 @@ export async function generateSceneActions(
         ? withActionsCorrection(prompts.user, options.correctiveContext)
         : prompts.user,
     );
-    const { actions, scientificIssueReports } = parseActionsAndReportsFromStructuredOutput(
+    // Expandable whiteboard (plan v1.4 §4.1, §4.3): a teaching-target reference is asked for
+    // by name only here, where the g5.v16 board guard reads the reply below. The list admits
+    // `wb_refer` and filters no other type, so this call keeps what it kept before. Every
+    // other call (a slide with no board, a pinned board, quiz, interactive, PBL) still loses
+    // a stray one at the parse.
+    const parsed = parseActionsAndReportsFromStructuredOutput(
       response,
       outline.type,
       undefined,
       log,
+      boardTeaching && options.boardV16 ? ['wb_refer'] : undefined,
     );
+    const { scientificIssueReports } = parsed;
+    // GTP final review fix 3: a non-development version keeps only what DSL 0.11.6 parsed.
+    const actions = screenParsedActions(parsed.actions, options, log);
 
     if (actions.length > 0) {
       // Defence in depth: speech that reads out an internal identifier is a bad
@@ -2614,26 +2568,45 @@ export async function generateSceneActions(
       const speech = actions.map((action) => ('text' in action ? String(action.text ?? '') : ''));
       const leaks = findInternalLeaks(speech);
       if (leaks.length === 0) {
-        if (
-          options.scientificIssueReporting &&
-          scientificIssueReports.length > 0 &&
-          options.onScientificIssueReports
-        ) {
-          const allowedUnitIds = new Set(sourceContext.shownUnitIds);
-          const sanitized = sanitizeScientificIssueReports(
-            scientificIssueReports,
-            content.elements,
-            allowedUnitIds,
-            log,
-          );
-          if (sanitized.length > 0) {
-            options.onScientificIssueReports(sanitized);
+        // Lecture whiteboard plan §5.4: at most one checked board phase, before the
+        // spotlight and discussion repairs; a list left with no speech takes the defaults.
+        const guarded = boardTeaching
+          ? normalizeLectureBoard(actions, {
+              eligible: boardEligible,
+              logger: log,
+              ...(options.boardV16
+                ? {
+                    profile: 'g5.v16' as const,
+                    ...(options.onBoardFindings
+                      ? { onBoardFindings: options.onBoardFindings }
+                      : {}),
+                  }
+                : {}),
+            })
+          : actions;
+        if (!boardTeaching || guarded.some((action) => action.type === 'speech')) {
+          if (
+            options.scientificIssueReporting &&
+            scientificIssueReports.length > 0 &&
+            options.onScientificIssueReports
+          ) {
+            const allowedUnitIds = new Set(sourceContext.shownUnitIds);
+            const sanitized = sanitizeScientificIssueReports(
+              scientificIssueReports,
+              content.elements,
+              allowedUnitIds,
+              log,
+            );
+            if (sanitized.length > 0) {
+              options.onScientificIssueReports(sanitized);
+            }
           }
+          // Validate and fill in Action IDs
+          return processActions(guarded, content.elements, agents, log, developmentModel);
         }
-        // Validate and fill in Action IDs
-        return processActions(actions, content.elements, agents, log);
+      } else {
+        log.error(`Narration for "${outline.title}" exposes internal text (${leaks.join(', ')})`);
       }
-      log.error(`Narration for "${outline.title}" exposes internal text (${leaks.join(', ')})`);
     }
 
     options.onFallback?.({ code: 'invalid-model-output' });
@@ -2649,7 +2622,13 @@ export async function generateSceneActions(
       ...spokenScriptVars(options, outline),
       title: outline.title,
       keyPoints: (outline.keyPoints || []).map((p, i) => `${i + 1}. ${p}`).join('\n'),
-      description: outline.description,
+      // GTP DG2-WP3 (g5.v16): tags belong to slide outlines; a stray one never reaches
+      // the quiz narration. Pinned versions carry none and keep the same text.
+      description:
+        isDevelopmentModelVersion(options.flowContext?.teachingModelVersion) &&
+        hasIntentTags(outline.description)
+          ? stripIntentTags(outline.description)
+          : outline.description,
       questions: questionsText,
       courseContext: buildCourseContext(ctx),
       agents: agentsText,
@@ -2670,7 +2649,11 @@ export async function generateSceneActions(
         ? withActionsCorrection(prompts.user, options.correctiveContext)
         : prompts.user,
     );
-    const actions = parseActionsFromStructuredOutput(response, outline.type, undefined, log);
+    const actions = screenParsedActions(
+      parseActionsFromStructuredOutput(response, outline.type, undefined, log),
+      options,
+      log,
+    );
 
     if (actions.length > 0) {
       return processActions(actions, [], agents, log);
@@ -2719,10 +2702,9 @@ export async function generateSceneActions(
         ? withActionsCorrection(prompts.user, options.correctiveContext)
         : prompts.user,
     );
-    const actions = parseActionsFromStructuredOutput(
-      response,
-      outline.type,
-      INTERACTIVE_WIDGET_ACTIONS,
+    const actions = screenParsedActions(
+      parseActionsFromStructuredOutput(response, outline.type, INTERACTIVE_WIDGET_ACTIONS, log),
+      options,
       log,
     );
 
@@ -2765,7 +2747,11 @@ export async function generateSceneActions(
         ? withActionsCorrection(prompts.user, options.correctiveContext)
         : prompts.user,
     );
-    const actions = parseActionsFromStructuredOutput(response, outline.type, undefined, log);
+    const actions = screenParsedActions(
+      parseActionsFromStructuredOutput(response, outline.type, undefined, log),
+      options,
+      log,
+    );
 
     if (actions.length > 0) {
       return processActions(actions, [], agents, log);
@@ -3019,6 +3005,69 @@ function formatQuestionsForPrompt(questions: QuizQuestion[]): string {
 }
 
 /**
+ * The lecture whiteboard snippet's first sentence (`{{boardTeachingLead}}`). Without a
+ * planner decision (every board run but the checked board) it is the offer the snippet
+ * always carried, byte for byte.
+ */
+const BOARD_TEACHING_OFFER =
+  'On this slide you may work the example step by step on a whiteboard while you speak.';
+
+/**
+ * Owner, 7 Dec 2026 (the checked board, g5.v16): the lesson plan chose the whiteboard for
+ * this slide (`[board: …]`), so the writer is commanded to use it. `planned` is the plan's
+ * own words for what is worked on the board.
+ */
+function boardTeachingCommand(planned: string): string {
+  return `The lesson plan chose the whiteboard for this slide: ${planned}. You MUST work it step by step on a whiteboard while you speak. This is required, not optional: an answer with no board steps is wrong.`;
+}
+
+/**
+ * The lecture whiteboard snippet's step sentence (`{{boardStepRule}}`) and size sentence
+ * (`{{boardSizeRule}}`). Every board run but the checked board keeps the sentences the
+ * snippet always carried, byte for byte.
+ */
+const BOARD_STEP_RULE =
+  'Then up to **6 steps**. A step is 1–4 drawing actions followed by the `text` that explains them, or by its short question and then the answer said right after. At most 12 drawings in all.';
+const BOARD_SIZE_RULE =
+  'The board is 1000 wide and 562 high. Keep every drawing inside x 20–980 and y 20–542.';
+
+/**
+ * Vertical expandable whiteboard P3 (plan v1.4 §4.2; the checked board, g5.v16): its guard
+ * applies no step or drawing count and no bottom, so the writer is told neither. The bounds
+ * that stay are the ones the guard and the Whiteboard Checker hold: x 20–980 and y 20 or more.
+ */
+const BOARD_STEP_RULE_V16 =
+  'Then as many steps as the explanation needs. A step is the drawing actions for one idea followed by the `text` that explains them, or by its short question and then the answer said right after.';
+const BOARD_SIZE_RULE_V16 =
+  'The board is 1000 wide and starts 562 high. It grows downward as you write. Keep every drawing inside x 20–980, with y 20 or more. There is no bottom limit.';
+
+/**
+ * GTP final review fix 3: a parse result as its version may keep it, judged before the
+ * empty/fallback decision and before any reader. A development version (its Flow version,
+ * or the caller's `developmentActions`) keeps everything; every other version (pinned or
+ * ungoverned) loses the development verbs and fields, as DSL 0.11.6 dropped the verbs (with
+ * the same log line) and the Teaching Engine's G-9 screen drops the rest later anyway. The
+ * SAME list when nothing is screened.
+ */
+function screenParsedActions(
+  actions: Action[],
+  options: Pick<SceneActionsOptions, 'flowContext' | 'developmentActions'>,
+  log: GenerationLogger,
+): Action[] {
+  if (
+    options.developmentActions === true ||
+    isDevelopmentModelVersion(options.flowContext?.teachingModelVersion)
+  ) {
+    return actions;
+  }
+  const screened = screenNonDevelopmentActions(actions);
+  for (let dropped = actions.length - screened.length; dropped > 0; dropped -= 1) {
+    log.warn('[Action parser] ACTION_TYPE_UNKNOWN: dropped one action item');
+  }
+  return screened;
+}
+
+/**
  * Process and validate Actions
  */
 function processActions(
@@ -3026,13 +3075,30 @@ function processActions(
   elements: PPTElement[],
   agents?: AgentInfo[],
   log: GenerationLogger = noopGenerationLogger,
+  /**
+   * GTP DG4 B.11 item 3 (g5.v16 only, lead R-310 Q8): a spotlight with a subpart `target`
+   * whose element does not exist is dropped (a code in the log), never moved to another
+   * element where its target would point at the wrong thing. Absent → today's retarget.
+   */
+  developmentModel?: boolean,
 ): Action[] {
   const elementIds = new Set(elements.map((el) => el.id));
   const agentIds = new Set(agents?.map((a) => a.id) || []);
   const studentAgents = agents?.filter((a) => a.role === 'student') || [];
   const nonTeacherAgents = agents?.filter((a) => a.role !== 'teacher') || [];
 
-  return actions.map((action) => {
+  const kept = developmentModel
+    ? actions.filter((action) => {
+        const targeted =
+          action.type === 'spotlight' &&
+          (action as { target?: unknown }).target !== undefined &&
+          (!action.elementId || !elementIds.has(action.elementId));
+        if (targeted) log.warn('[Spotlight] SPOTLIGHT_TARGET_ELEMENT_MISSING dropped');
+        return !targeted;
+      })
+    : actions;
+
+  return kept.map((action) => {
     // Ensure each action has an ID
     const processedAction: Action = {
       ...action,

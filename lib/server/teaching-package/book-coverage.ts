@@ -20,7 +20,18 @@
  * detectable hidden-step types. A g5.v7 attempt — new, resumed or corrected —
  * never carries the mark, so it is checked exactly as before.
  */
-import { hiddenStepCatalogue, type OutlineDiagnostic } from '@openmaic/generation';
+import { isSlideContentRole } from '@openmaic/dsl';
+import {
+  isTeachingScene,
+  isWhiteboardOpening,
+  teachingRoleOf,
+} from '@/lib/server/teaching-package/teaching-scene';
+import {
+  hasIntentTags,
+  hiddenStepCatalogue,
+  stripIntentTags,
+  type OutlineDiagnostic,
+} from '@openmaic/generation';
 import {
   isSacredExerciseScene,
   withoutSacredItems,
@@ -116,6 +127,10 @@ const TEACHER_PARITY_VERSIONS: ReadonlySet<string> = new Set([
   'g5.v13',
   // g5.v14 (owner, 2 Dec 2026): g5.v13 under its own identity, every behaviour unchanged.
   'g5.v14',
+  // g5.v15 (owner, 3 Dec 2026): g5.v14 under its own identity, every behaviour unchanged.
+  'g5.v15',
+  // g5.v16 (owner DEC-09): g5.v15 under its own identity.
+  'g5.v16',
 ]);
 
 /** The ONE g5.v8–g5.v12 teacher-parity switch: an explicit Teaching Model identity check. */
@@ -166,11 +181,48 @@ export const LESSON_BUDGET_TEACHING_MODEL = { key: 'g5', version: 'g5.v13' } as 
  */
 export const LESSON_BUDGET_V14_TEACHING_MODEL = { key: 'g5', version: 'g5.v14' } as const;
 
+/**
+ * g5.v15 (owner, 3 Dec 2026, decision X1): g5.v14 under a new identity; every g5.v14
+ * behaviour applies to it unchanged, and a MATH lesson on it also gets the Mathematics
+ * Skill v5 teaching-depth policy ({@link isMathV5Path}: no duration-triggered narration
+ * trim, scene numbers as references reported as warnings). Approved file table:
+ * `docs/frds/mathematics-scaffolding-skill-review-2026-12-02/mathematics-v5-protected-file-modification-table.md`.
+ */
+export const LESSON_BUDGET_V15_TEACHING_MODEL = { key: 'g5', version: 'g5.v15' } as const;
+
+/**
+ * g5.v16 (owner DEC-09, 3 Dec 2026): the development Teaching Model, g5.v15 under its own
+ * identity; every g5.v15 behaviour applies unchanged, Math Skill v5 pinned explicitly;
+ * assigned to no curriculum.
+ */
+export const LESSON_BUDGET_V16_TEACHING_MODEL = { key: 'g5', version: 'g5.v16' } as const;
+
 /** The Teaching Model versions that get every g5.v13 lesson-budget behaviour. */
 const LESSON_BUDGET_VERSIONS: ReadonlySet<string> = new Set([
   LESSON_BUDGET_TEACHING_MODEL.version,
   LESSON_BUDGET_V14_TEACHING_MODEL.version,
+  LESSON_BUDGET_V15_TEACHING_MODEL.version,
+  LESSON_BUDGET_V16_TEACHING_MODEL.version,
 ]);
+
+/**
+ * The development Teaching Model versions (GTP DG2, owner DEC-09): the only versions that
+ * get the DG2 teaching-performance prompt changes. Pinned versions never join this set.
+ */
+const DEVELOPMENT_TEACHING_MODEL_VERSIONS: ReadonlySet<string> = new Set([
+  LESSON_BUDGET_V16_TEACHING_MODEL.version,
+]);
+
+/** The ONE DG2 switch: an explicit development Teaching Model identity check. */
+export function isDevelopmentTeachingModel(
+  model: { key?: string | null; version?: string | null } | null | undefined,
+): boolean {
+  return (
+    model?.key === LESSON_BUDGET_V16_TEACHING_MODEL.key &&
+    typeof model?.version === 'string' &&
+    DEVELOPMENT_TEACHING_MODEL_VERSIONS.has(model.version)
+  );
+}
 
 /** The Teaching Model versions that get every g5.v10 learner-first behaviour. */
 const LEARNER_FIRST_VERSIONS: ReadonlySet<string> = new Set([
@@ -238,6 +290,70 @@ export function isLessonBudgetModel(
 }
 
 /**
+ * Lecture whiteboard plan rev 4 (owner D-3, 18 Nov 2026): MATH first; physics and
+ * chemistry in W4 (owner, 23 Nov 2026), now that a board showing a verse or hadith is
+ * removed before audio (`screenLectureBoardSacredText`).
+ */
+export const BOARD_TEACHING_SUBJECTS: readonly string[] = ['MATH', 'PHYSICS', 'CHEMISTRY'];
+
+/**
+ * The Teaching Model versions whose slides may teach on the lecture board. Owner, 5 Dec
+ * 2026 (GTP run 2, O-3): `g5.v16` only. g5.v14 and g5.v15 land without the board, so
+ * their generation stays exactly as before the landing (the board never ran in
+ * production); d-10 makes the development version `g5.v16` the board version. Its own
+ * set, never borrowed from another switch, so a later version gets the board only when
+ * it is added here.
+ */
+const BOARD_TEACHING_VERSIONS: ReadonlySet<string> = new Set([
+  LESSON_BUDGET_V16_TEACHING_MODEL.version,
+]);
+
+/**
+ * Board subjects a single version adds to {@link BOARD_TEACHING_SUBJECTS}, never shared
+ * with another version. Owner, 5 Dec 2026 (GTP run 2, d-13): BIOLOGY teaches on the board
+ * on g5.v16 only; the base subject list is unchanged for every other version.
+ */
+const BOARD_TEACHING_EXTRA_SUBJECTS_BY_VERSION: ReadonlyMap<string, readonly string[]> = new Map([
+  [LESSON_BUDGET_V16_TEACHING_MODEL.version, ['BIOLOGY']],
+]);
+
+/**
+ * The lecture board's ONE switch: a {@link BOARD_TEACHING_VERSIONS} version on a board
+ * subject (the base list, plus that version's own extra subjects). Both values come from
+ * the stored request, so a replay or resume reads the same answer.
+ */
+export function isBoardTeachingModel(
+  model: { key?: string | null; version?: string | null } | null | undefined,
+  subjectCode: string | null | undefined,
+): boolean {
+  if (
+    model?.key !== LESSON_BUDGET_V14_TEACHING_MODEL.key ||
+    typeof model?.version !== 'string' ||
+    !BOARD_TEACHING_VERSIONS.has(model.version)
+  ) {
+    return false;
+  }
+  const subject = subjectCode ?? '';
+  return (
+    BOARD_TEACHING_SUBJECTS.includes(subject) ||
+    (BOARD_TEACHING_EXTRA_SUBJECTS_BY_VERSION.get(model.version) ?? []).includes(subject)
+  );
+}
+
+/**
+ * GTP DG4 (owner d-14, lead R-310): the CHECKED lecture board — a development Teaching
+ * Model version on a board subject. Only here are the board validators enforced and the
+ * g5.v16 guard profile (never deletes speech) used; every other board run keeps today's
+ * guard and is validated warn-only.
+ */
+export function isBoardV16Model(
+  model: { key?: string | null; version?: string | null } | null | undefined,
+  subjectCode: string | null | undefined,
+): boolean {
+  return isDevelopmentTeachingModel(model) && isBoardTeachingModel(model, subjectCode);
+}
+
+/**
  * g5.v10 quality plan W4: the outline checks' learner-first visual rules, with the
  * book's exercise units («تمارين»; never the checks): an exercise slide shows no
  * image of its exercise list.
@@ -298,6 +414,22 @@ export interface CoverageBookStructure extends KafuoBookStructure {
    * with no separate `check_understanding` slide and no check attempt quiz.
    */
   oneSlideChecks?: true;
+  /**
+   * g5.v15 MATH only (owner, 3 Dec 2026, D4/D5): the mathematics v5 path
+   * ({@link isMathV5Path}). The scene and duration numbers are references reported as
+   * warnings, never enforced by a trim, a refused insert or a folded repair.
+   */
+  mathV5Depth?: true;
+  /**
+   * GTP DG2 (g5.v16 only): the plan may carry teaching-intent tags in `description`; the
+   * coverage checks read the description without them (review m2).
+   */
+  developmentModel?: true;
+  /**
+   * Owner, 7 Dec 2026: the lesson teaches on the checked lecture board (`isBoardV16Model`),
+   * so a slide the repair plans decides its own whiteboard use (`[board: …]`).
+   */
+  boardPlan?: true;
 }
 
 /** The units whose text the g5.v8 gates read: checks and exercises. */
@@ -353,7 +485,7 @@ export function resolveSacredExerciseUnitIds(
           isSacredExerciseScene(
             {
               id: outline.id,
-              content: { contentRole: outline.contentRole },
+              content: { contentRole: teachingRoleOf(outline) },
               teachingStage: outline.teachingStage,
             } as Parameters<typeof isSacredExerciseScene>[0],
             {},
@@ -430,6 +562,31 @@ export function isOneSlideCheckLesson(
   return isLessonBudgetModel(teachingModel) && (subjectCode ?? '').trim().toUpperCase() === 'MATH';
 }
 
+/**
+ * The ONE switch for the mathematics v5 path (owner, 3 Dec 2026, decisions D4/D5 and X1):
+ * a MATH lesson on g5.v15. On it the 30-minute and 30-scene numbers are references reported
+ * as warnings: no duration-triggered narration trim, no refused scene insert, no repair
+ * folded into an existing slide because of the scene count, and no blocking budget
+ * diagnostic. Every other lesson (g5.v14 included) keeps today's behaviour exactly.
+ * g5.v16 (owner DEC-09) keeps g5.v15's MATH depth path, so the versions are a set.
+ */
+const MATH_V5_DEPTH_VERSIONS: ReadonlySet<string> = new Set([
+  LESSON_BUDGET_V15_TEACHING_MODEL.version,
+  LESSON_BUDGET_V16_TEACHING_MODEL.version,
+]);
+
+export function isMathV5Path(
+  teachingModel: { key?: string | null; version?: string | null } | null | undefined,
+  subjectCode: string | null | undefined,
+): boolean {
+  return (
+    teachingModel?.key === LESSON_BUDGET_V15_TEACHING_MODEL.key &&
+    typeof teachingModel?.version === 'string' &&
+    MATH_V5_DEPTH_VERSIONS.has(teachingModel.version) &&
+    (subjectCode ?? '').trim().toUpperCase() === 'MATH'
+  );
+}
+
 export function teacherParityBook(
   book: KafuoBookStructure | undefined,
   teachingModel: { key?: string | null; version?: string | null } | null | undefined,
@@ -452,6 +609,9 @@ export function teacherParityBook(
     ...(isBookPartPlacementModel(teachingModel) ? { bookPartPlacement: true as const } : {}),
     ...(isLessonBudgetModel(teachingModel) ? { lessonBudget: true as const } : {}),
     ...(isOneSlideCheckLesson(teachingModel, subjectCode) ? { oneSlideChecks: true as const } : {}),
+    ...(isMathV5Path(teachingModel, subjectCode) ? { mathV5Depth: true as const } : {}),
+    ...(isDevelopmentTeachingModel(teachingModel) ? { developmentModel: true as const } : {}),
+    ...(isBoardV16Model(teachingModel, subjectCode) ? { boardPlan: true as const } : {}),
   };
 }
 
@@ -468,7 +628,12 @@ function cites(outline: SceneOutline, unitId: string): boolean {
 
 /** A teaching slide: a slide that is not a cover, contents, transition or end slide. */
 export function teaches(outline: SceneOutline): boolean {
-  return outline.type === 'slide' && !STRUCTURAL_SLIDE_TYPES.has(String(outline.slideType ?? ''));
+  return (
+    isTeachingScene(outline) &&
+    (outline.type === 'whiteboard-episode'
+      ? isSlideContentRole(outline.teachingRole) && !isWhiteboardOpening(outline)
+      : !STRUCTURAL_SLIDE_TYPES.has(String(outline.slideType ?? '')))
+  );
 }
 
 function describe(unit: { contentUnitId: string; kind: string | null; partIndex?: number }) {
@@ -577,9 +742,9 @@ export function findBookCoverageGaps(
   // D2 (28 Nov 2026): a summary unit (`SECTION_SUMMARY`, etc.) IS satisfied by a summary
   // slide that cites it, so the coverage repair never inserts a duplicate teaching slide.
   const sideNoteNotTaughtOn = (outline: SceneOutline, unit: KafuoBookStructureUnit): boolean =>
-    outline.contentRole === 'orientation' ||
-    (outline.contentRole === 'summary' && !isSummaryUnit(unit)) ||
-    (outline.contentRole === 'check_understanding' &&
+    teachingRoleOf(outline) === 'orientation' ||
+    (teachingRoleOf(outline) === 'summary' && !isSummaryUnit(unit)) ||
+    (teachingRoleOf(outline) === 'check_understanding' &&
       !(unit.attachesToUnitId !== undefined && cites(outline, unit.attachesToUnitId)));
   // g5.v13 (owner, 2 Dec 2026): the closing summary slide covers the book's summary box even
   // when the planner gives it the `end` slide type (lesson 349: SECTION_SUMMARY 6777 was cited
@@ -589,8 +754,8 @@ export function findBookCoverageGaps(
     unit: KafuoBookStructureUnit,
   ): boolean =>
     book.lessonBudget === true &&
-    outline.type === 'slide' &&
-    outline.contentRole === 'summary' &&
+    isTeachingScene(outline) &&
+    teachingRoleOf(outline) === 'summary' &&
     isSummaryUnit(unit);
   const taughtOn = (outline: SceneOutline, unit: KafuoBookStructureUnit): boolean =>
     (teaches(outline) || summarySlideCoversSummaryUnit(outline, unit)) &&
@@ -598,8 +763,8 @@ export function findBookCoverageGaps(
     !(
       checkIds !== null &&
       isIdeaUnit(unit) &&
-      (outline.contentRole === 'orientation' ||
-        (outline.contentRole === 'summary' && !isSummaryUnit(unit)) ||
+      (teachingRoleOf(outline) === 'orientation' ||
+        (teachingRoleOf(outline) === 'summary' && !isSummaryUnit(unit)) ||
         citedIds(outline).some((id) => checkIds.has(id)))
     ) &&
     !(checkIds !== null && unit.element === 'supporting' && sideNoteNotTaughtOn(outline, unit));
@@ -640,7 +805,7 @@ export function findBookCoverageGaps(
     const tryIt = outlines.findIndex(
       (outline) =>
         teaches(outline) &&
-        outline.contentRole === 'check_understanding' &&
+        teachingRoleOf(outline) === 'check_understanding' &&
         cites(outline, unit.contentUnitId),
     );
     if (tryIt < 0) {
@@ -651,7 +816,7 @@ export function findBookCoverageGaps(
         const solutionIdx = outlines.findIndex(
           (outline) =>
             teaches(outline) &&
-            outline.contentRole === 'worked_example' &&
+            teachingRoleOf(outline) === 'worked_example' &&
             cites(outline, unit.contentUnitId),
         );
         if (solutionIdx >= 0) {
@@ -695,7 +860,7 @@ export function findBookCoverageGaps(
       .some(
         (outline) =>
           teaches(outline) &&
-          outline.contentRole === 'worked_example' &&
+          teachingRoleOf(outline) === 'worked_example' &&
           cites(outline, unit.contentUnitId),
       );
     if (early) {
@@ -710,7 +875,7 @@ export function findBookCoverageGaps(
       .some(
         (outline) =>
           teaches(outline) &&
-          outline.contentRole === 'worked_example' &&
+          teachingRoleOf(outline) === 'worked_example' &&
           cites(outline, unit.contentUnitId),
       );
     if (!solved) {
@@ -789,7 +954,7 @@ export function missingExampleGaps(
   );
   const ownSlide = (outline: SceneOutline) =>
     teaches(outline) &&
-    outline.contentRole !== 'check_understanding' &&
+    teachingRoleOf(outline) !== 'check_understanding' &&
     !(outline.sourceContentUnitIds ?? []).some((id) => checks.has(String(id)));
   const gaps: BookCoverageGap[] = [];
   book.units.forEach((unit, position) => {
@@ -801,7 +966,7 @@ export function missingExampleGaps(
       ? outlines.findIndex(
           (outline) =>
             teaches(outline) &&
-            outline.contentRole === 'check_understanding' &&
+            teachingRoleOf(outline) === 'check_understanding' &&
             cites(outline, check.contentUnitId),
         )
       : -1;
@@ -835,7 +1000,7 @@ export function missingExampleGaps(
 }
 
 function isSolutionOf(outline: SceneOutline, unitId: string): boolean {
-  return teaches(outline) && outline.contentRole === 'worked_example' && cites(outline, unitId);
+  return teaches(outline) && teachingRoleOf(outline) === 'worked_example' && cites(outline, unitId);
 }
 
 function sameStage(a: SceneOutline | undefined, b: SceneOutline | undefined): boolean {
@@ -978,13 +1143,13 @@ export function examplesTaughtTwice(
       const citesAny = (ids: ReadonlySet<string>) =>
         (outline.sourceContentUnitIds ?? []).some((id) => ids.has(String(id)));
       if (citesAny(checkIds) || citesAny(exerciseIds)) return;
-      if (outline.contentRole === 'check_understanding') {
+      if (teachingRoleOf(outline) === 'check_understanding') {
         // The «جرّب» repeat: it teaches the example and checks nothing of its own.
         // Without a check in the book this is the "one similar item" slide: kept.
         if (checkId !== undefined) repeats.push(index);
         return;
       }
-      if (outline.contentRole === 'worked_example') {
+      if (teachingRoleOf(outline) === 'worked_example') {
         if (firstIndex === undefined) firstIndex = index;
         else repeats.push(index);
       }
@@ -1013,7 +1178,7 @@ export function duplicateSolutionSlides(
     const tryIt = outlines.findIndex(
       (outline) =>
         teaches(outline) &&
-        outline.contentRole === 'check_understanding' &&
+        teachingRoleOf(outline) === 'check_understanding' &&
         cites(outline, unit.contentUnitId),
     );
     const indexes: number[] = [];
@@ -1055,7 +1220,10 @@ export function mergedCheckSlides(
     if (!teaches(outline)) return;
     const ids = citedIds(outline);
     if (ids.some((id) => exercises.has(id))) return;
-    if (outline.contentRole !== 'check_understanding' && outline.contentRole !== 'worked_example') {
+    if (
+      teachingRoleOf(outline) !== 'check_understanding' &&
+      teachingRoleOf(outline) !== 'worked_example'
+    ) {
       return;
     }
     const checks = book.units.filter((unit) => isCheck(unit) && ids.includes(unit.contentUnitId));
@@ -1097,8 +1265,8 @@ export function ideasMergedSlides(
   outlines.forEach((outline, index) => {
     if (
       !teaches(outline) ||
-      outline.contentRole === 'summary' ||
-      outline.contentRole === 'orientation'
+      teachingRoleOf(outline) === 'summary' ||
+      teachingRoleOf(outline) === 'orientation'
     ) {
       return;
     }
@@ -1166,6 +1334,7 @@ export function titleOnlyTransitions(
   book: KafuoBookStructure,
 ): number[] {
   const lessonBudget = (book as CoverageBookStructure).lessonBudget === true;
+  const developmentModel = (book as CoverageBookStructure).developmentModel === true;
   const exercises = new Set(
     book.units.filter((unit) => unit.element === 'exercise').map((unit) => unit.contentUnitId),
   );
@@ -1182,7 +1351,13 @@ export function titleOnlyTransitions(
       if (EXERCISES_TITLE.test(outline.title ?? '')) return [];
     }
     if ((outline.suggestedImageIds ?? []).length > 0) return [];
-    const lines = [...(outline.keyPoints ?? []), outline.description ?? '']
+    // GTP DG2 (review m2, g5.v16 only): teaching-intent tags are plan text, never slide
+    // content, so they never make a title-only transition look full.
+    const description =
+      developmentModel && outline.description && hasIntentTags(outline.description)
+        ? stripIntentTags(outline.description)
+        : (outline.description ?? '');
+    const lines = [...(outline.keyPoints ?? []), description]
       .map((line) => line.trim())
       .filter((line) => line !== '');
     const tooLittle = lines.length < 2 && lines.join(' ').length <= TITLE_ONLY_MAX_CHARS;
@@ -1538,7 +1713,7 @@ function teacherParityDiagnostics(
     outlines,
     (outline) =>
       teaches(outline) &&
-      outline.contentRole !== 'summary' &&
+      teachingRoleOf(outline) !== 'summary' &&
       !(outline.sourceContentUnitIds ?? []).some((id) => exerciseIds.has(String(id))) &&
       book.units.some(
         (unit) =>
@@ -1548,7 +1723,7 @@ function teacherParityDiagnostics(
           cites(outline, unit.contentUnitId),
       ),
   );
-  const summary = lastIndexWhere(outlines, (outline) => outline.contentRole === 'summary');
+  const summary = lastIndexWhere(outlines, (outline) => teachingRoleOf(outline) === 'summary');
   const allowAfterSummary =
     book.bookPartPlacement === true && exercisesAfterSummaryInBook(book, cited);
   const firstExercise = exerciseSlides[0];
@@ -1609,7 +1784,7 @@ function teacherParityDiagnostics(
       const tryIt = outlines.findIndex(
         (outline) =>
           teaches(outline) &&
-          outline.contentRole === 'check_understanding' &&
+          teachingRoleOf(outline) === 'check_understanding' &&
           cites(outline, unit.contentUnitId),
       );
       solutions = outlines.filter(
@@ -2127,7 +2302,10 @@ function learnerFirstRequirement(
  * any other Teaching Model, without an `exercisePolicy`, or with no usable
  * exercise.
  */
-export function exerciseBlockRequirement(book: CoverageBookStructure | undefined): string {
+export function exerciseBlockRequirement(
+  book: CoverageBookStructure | undefined,
+  whiteboard = false,
+): string {
   if (!book?.teacherParity) return '';
   const selection = selectExercises(book, book.unitFacts);
   if (!selection) return '';
@@ -2149,9 +2327,15 @@ export function exerciseBlockRequirement(book: CoverageBookStructure | undefined
       });
       return `- exercise slide ${index + 1} solves the units ${units.join(', ')};`;
     }),
-    'Each exercise slide cites exactly its units above (and may also cite the',
-    'reason=instructions_only unit paired with the same example). Do not cite any other',
-    'exercise unit anywhere in the lesson.',
+    ...(whiteboard
+      ? [
+          'Each exercise episode cites exactly the listed EXERCISE units. Also cite the paired instructions and any immediately following non-exercise unit that continues an unfinished selected question (e.g. المعطيات and المطلوب of a proof) in the same book part. Use it only for that question. Never cite another exercise unit.',
+        ]
+      : [
+          'Each exercise slide cites exactly its units above (and may also cite the',
+          'reason=instructions_only unit paired with the same example). Do not cite any other',
+          'exercise unit anywhere in the lesson.',
+        ]),
     ...(selection.slideQuestions
       ? [
           'A unit listed with questions holds several numbered questions: that slide states and',
@@ -2303,7 +2487,7 @@ export function bookPartPlacementWarnings(
       (outline) => teaches(outline) && cites(outline, unit.contentUnitId),
     );
     const first = outlines[index];
-    if (!first || first.contentRole !== 'explanation' || first.contentKind === 'definition') {
+    if (!first || teachingRoleOf(first) !== 'explanation' || first.contentKind === 'definition') {
       continue;
     }
     warnings.push({
@@ -2371,7 +2555,7 @@ export function bookPartPlacementWarnings(
       });
     }
   }
-  if (!outlines.some((outline) => outline.contentRole === 'summary')) {
+  if (!outlines.some((outline) => teachingRoleOf(outline) === 'summary')) {
     warnings.push({
       code: NO_CLOSING_SUMMARY,
       message: 'the plan has no closing summary slide',

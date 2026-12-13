@@ -20,6 +20,11 @@
  * A paused candidate is never bound: binding still requires `running`.
  */
 import { createHash } from 'node:crypto';
+import { isLesson214EvaluationLane } from '@/lib/server/teaching-package/evaluation-admission';
+import {
+  assertEvaluationSpendNotStopped,
+  withEvaluationSpendAttempt,
+} from '@/lib/server/teaching-package/evaluation-spend';
 
 import type { Queryable } from '@openmaic/storage/document/pg';
 import {
@@ -156,14 +161,15 @@ async function patchSnapshotPlanReview(
   );
   const snapshot = current.rows[0]?.input_snapshot;
   if (!snapshot) return;
-  const { planReview: previous, ...rest } = snapshot;
+  const previous = snapshot.planReview;
   const next = patch(previous as StoredPlanReview | undefined);
   if (next === previous) return;
   await tx.query(
     `UPDATE teaching_package_generation_attempts
-        SET input_snapshot = $3::jsonb
+        SET input_snapshot = CASE WHEN $3::jsonb IS NULL THEN input_snapshot - 'planReview'
+          ELSE jsonb_set(input_snapshot, '{planReview}', $3::jsonb) END
       WHERE id = $1 AND tenant_id = $2`,
-    [attemptId, scope.tenantId, JSON.stringify(next ? { ...rest, planReview: next } : rest)],
+    [attemptId, scope.tenantId, next ? JSON.stringify(next) : null],
   );
 }
 
@@ -651,50 +657,61 @@ export async function runCheckpointPlanReview(
       const aiCall = deps.aiCall ?? createPlanReviewAiCall({ attempt, generationRun });
       const book = diagnosisContext.bookStructure;
       const units = checkpoint.sourceRefs.contentUnits ?? [];
-      const reviewed = await reviewPlan(outlines, blocking, aiCall, {
-        phase: 'outline',
-        flow,
-        // A checkpoint keeps the units' ids, roles and titles, never their text.
-        units: units.map((unit) => ({
-          id: String(unit.id),
-          role: unit.role,
-          element:
-            book?.units.find((entry) => String(entry.contentUnitId) === String(unit.id))?.element ??
-            null,
-          title: unit.title,
-          text: '',
-        })),
-        requiredUnitIds: (book?.units ?? [])
-          .filter((unit) => unit.required)
-          .map((unit) => String(unit.contentUnitId)),
-        essentialUnitIds: (checkpoint.sourceRefs.essentialContentUnitIds ?? []).map(String),
-        bookSummary: book
-          ? book.units
-              .map(
-                (unit) =>
-                  `${unit.contentUnitId}: ${unit.element}${unit.required ? ' (required)' : ''}`,
-              )
-              .join('\n')
-          : null,
-        language:
-          typeof attempt.inputSnapshot.generationContext?.language === 'string'
-            ? attempt.inputSnapshot.generationContext.language
-            : 'ar-SA',
-        languageDirective: checkpoint.languageDirective,
-        // Only the prompt's policy text (S-9); it guards nothing by itself.
-        sacredMode: 'full',
-        // A checkpoint keeps no unit text and no run quotes, so a new working step
-        // could be neither grounded nor checked for verses: no `set keyPoints` here.
-        allowKeyPoints: false,
-        diagnose,
-        editContext: {
+      const review = () =>
+        reviewPlan(outlines, blocking, aiCall, {
           phase: 'outline',
           flow,
-          sourceRefs: checkpoint.sourceRefs,
-          pendingOutlineIds: null,
-          ...(book ? { bookStructure: book } : {}),
+          // A checkpoint keeps the units' ids, roles and titles, never their text.
+          units: units.map((unit) => ({
+            id: String(unit.id),
+            role: unit.role,
+            element:
+              book?.units.find((entry) => String(entry.contentUnitId) === String(unit.id))
+                ?.element ?? null,
+            title: unit.title,
+            text: '',
+          })),
+          requiredUnitIds: (book?.units ?? [])
+            .filter((unit) => unit.required)
+            .map((unit) => String(unit.contentUnitId)),
+          essentialUnitIds: (checkpoint.sourceRefs.essentialContentUnitIds ?? []).map(String),
+          bookSummary: book
+            ? book.units
+                .map(
+                  (unit) =>
+                    `${unit.contentUnitId}: ${unit.element}${unit.required ? ' (required)' : ''}`,
+                )
+                .join('\n')
+            : null,
+          language:
+            typeof attempt.inputSnapshot.generationContext?.language === 'string'
+              ? attempt.inputSnapshot.generationContext.language
+              : 'ar-SA',
+          languageDirective: checkpoint.languageDirective,
+          // Only the prompt's policy text (S-9); it guards nothing by itself.
+          sacredMode: 'full',
+          // A checkpoint keeps no unit text and no run quotes, so a new working step
+          // could be neither grounded nor checked for verses: no `set keyPoints` here.
+          allowKeyPoints: false,
+          diagnose,
+          editContext: {
+            phase: 'outline',
+            flow,
+            sourceRefs: checkpoint.sourceRefs,
+            pendingOutlineIds: null,
+            ...(book ? { bookStructure: book } : {}),
+          },
+        });
+      const reviewed = await withEvaluationSpendAttempt(
+        pool,
+        { tenantId: scope.tenantId, attemptId },
+        async () => {
+          const result = await review();
+          await assertEvaluationSpendNotStopped();
+          return result;
         },
-      });
+        { requireMarker: isLesson214EvaluationLane() },
+      );
       // A failed call (its route included) keeps nothing of the AI review: neither a
       // round kept before it nor the step 7 fallback, as a routed run that fails on
       // its route keeps none of it. The rule fixes stay.

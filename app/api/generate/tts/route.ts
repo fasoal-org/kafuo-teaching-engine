@@ -46,6 +46,7 @@ import {
   hasAccessCookieOrNoGate,
 } from '@/lib/server/teaching-package/editor-grant-tenant-access';
 import { resolveRegenerationGrant } from '@/lib/server/teaching-package/regeneration-grant';
+import { withMeasuredDuration } from '@/lib/server/teaching-package/development-visual-actions';
 import { validateUrlForSSRF } from '@/lib/server/ssrf-guard';
 import { VOXCPM_AUTO_VOICE_ID, VOXCPM_TTS_PROVIDER_ID } from '@/lib/audio/voxcpm';
 import { QwenVoiceCloneError, qwenVoiceCloneErrorMessage } from '@/lib/audio/qwen-voice-clone';
@@ -55,6 +56,19 @@ const log = createLogger('TTS API');
 
 // B-6 (approved): room for multi-segment Actions at the governed 90 s per-call timeout.
 export const maxDuration = 120;
+
+/** GTP V1.1 E4: the Stage is the current Stage of a g5.v16 package version (lineage read). */
+async function recordsMeasuredDurationFor(stageId: string): Promise<boolean> {
+  try {
+    // No package lineage without a database (the read answers false there too).
+    if (!process.env.DATABASE_URL) return false;
+    const { isDevelopmentModelStage } =
+      await import('@/lib/server/teaching-package/governed-regeneration');
+    return await isDevelopmentModelStage(stageId);
+  } catch {
+    return false;
+  }
+}
 
 export async function POST(req: NextRequest) {
   let ttsProviderId: string | undefined;
@@ -278,6 +292,15 @@ export async function POST(req: NextRequest) {
 
     // Convert to base64
     const base64 = Buffer.from(outcome.audio.bytes).toString('base64');
+    const returnsProvenance = !dynamic && speechConfig.mode !== 'off' && !!outcome.provenance;
+    // GTP V1.1 E4: the client generation (`generateTTSForScene`) and the editor's line
+    // regenerate stamp this provenance; on a development (g5.v16) package Stage it carries
+    // the clip's measured duration, exactly as the server batch writes it. A failed
+    // lineage read records nothing (today's provenance).
+    const provenance =
+      returnsProvenance && stageAccess && stageId && (await recordsMeasuredDurationFor(stageId))
+        ? withMeasuredDuration(outcome.provenance, outcome.audio.durationSeconds)
+        : outcome.provenance;
 
     return apiSuccess({
       audioId,
@@ -287,9 +310,7 @@ export async function POST(req: NextRequest) {
       // Not with the flag off: the route read no Stage then, so a provenance
       // stamped now would not match the Stage-aware plan later (DEC-027); the
       // audio stays `legacy`, which later passes keep.
-      ...(!dynamic && speechConfig.mode !== 'off' && outcome.provenance
-        ? { provenance: outcome.provenance }
-        : {}),
+      ...(returnsProvenance ? { provenance } : {}),
       ...(outcome.warnings.length > 0 ? { warnings: outcome.warnings.map((w) => w.code) } : {}),
     });
   } catch (error) {

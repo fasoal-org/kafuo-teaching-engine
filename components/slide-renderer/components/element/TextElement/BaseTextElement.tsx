@@ -4,19 +4,25 @@ import type { PPTTextElement } from '@openmaic/dsl';
 import { useElementShadow } from '../hooks/useElementShadow';
 import { ElementOutline } from '../ElementOutline';
 import { useLineDirections } from '../hooks/useLineDirections';
+import { useFormationFrame } from '../hooks/useFormationFrame';
 
 export interface BaseTextElementProps {
   elementInfo: PPTTextElement;
   target?: string;
+  /** The whiteboard's screen elements: a formed lecture line is written part by part. */
+  animate?: boolean;
 }
 
 /**
  * Base text element component (read-only)
  * Renders static text content with styling
  */
-export function BaseTextElement({ elementInfo, target }: BaseTextElementProps) {
+export function BaseTextElement({ elementInfo, target, animate }: BaseTextElementProps) {
   const { shadowStyle } = useElementShadow(elementInfo.shadow);
-  const { ref: textRef, innerHTML } = useLineDirections<HTMLDivElement>(elementInfo.content);
+  const frame = useFormationFrame(elementInfo.formation, animate);
+  const { ref: textRef, innerHTML } = useLineDirections<HTMLDivElement>(
+    frame ?? elementInfo.content,
+  );
 
   return (
     <div

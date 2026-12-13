@@ -9,6 +9,9 @@ import {
   type ModelAnswerGuideItem,
 } from '@/lib/server/teaching-package/guide-answers';
 import { guideWrittenQuestionId } from '@/lib/server/teaching-package/guide-written-attempts';
+import { slidesNeedingRegeneration } from '@/lib/server/teaching-package/lifecycle';
+import { generationIssueFindings } from '@/lib/server/teaching-package/package-review';
+import { reviewSlidesOf } from '@/lib/server/teaching-package/package-review-input';
 import type { SceneOutline } from '@/lib/types/generation';
 
 /**
@@ -848,5 +851,251 @@ describe('generateClassroom — g5.v11 guide answer drawings (owner, 17 Nov 2026
     expect(canvasText(result.scenes.find((scene) => scene.outlineId === 'sol')!)).not.toContain(
       'guide_1',
     );
+  });
+});
+
+// GTP DG5 T1 (H-1): a run's narration passes the activity gate on g5.v16 only: a slide's
+// leaking activity is re-asked once (codes-only note) and stripped (speech kept); a quiz
+// narration loses its activity without a re-ask (D-10). g5.v15 never re-asks.
+describe('generateClassroom — DG5 T1 activity gate', () => {
+  const ACTIVITY_ACTIONS = JSON.stringify([
+    { type: 'text', content: 'Canonical narration.' },
+    {
+      type: 'action',
+      name: 'activity',
+      params: {
+        pattern: 'understanding_check',
+        prompt: 'الجواب 5 ، اكتبه',
+        inputType: 'numeric',
+        evaluation: 'deterministic',
+        key: { kind: 'numeric', value: '5' },
+      },
+    },
+  ]);
+  const routeActivityModel = () => {
+    const narrations: string[] = [];
+    mocks.callLLM.mockImplementation(
+      async (request: { messages: Array<{ role: string; content: string }> }) => {
+        const system = request.messages.find((m) => m.role === 'system')?.content ?? '';
+        const user = request.messages.find((m) => m.role === 'user')?.content ?? '';
+        if (/Action Generator/.test(system)) {
+          narrations.push(user);
+          return { text: ACTIVITY_ACTIONS };
+        }
+        if (/^# Quiz Content Generator/m.test(system)) return { text: quizContent('A') };
+        return { text: slideContent('Body') };
+      },
+    );
+    return narrations;
+  };
+  const runFor = (version: string) =>
+    run({
+      ...baseInput,
+      governed: { ...baseInput.governed, teachingModel: { key: 'g5', version } },
+    });
+
+  it('g5.v16: each slide narration is asked once more, then the activity leaves', async () => {
+    const narrations = routeActivityModel();
+    const result = await runFor('g5.v16');
+    const corrected = narrations.filter((user) => user.includes('ACTIVITY_ANSWER_LEAK'));
+    // Two slides re-asked once each; the quiz narration never re-asked.
+    expect(corrected).toHaveLength(2);
+    expect(corrected.every((user) => !user.includes('الجواب 5 ،'))).toBe(true);
+    expect(narrations).toHaveLength(5);
+    for (const scene of result.scenes) {
+      expect((scene.actions ?? []).some((action) => action.type === 'activity')).toBe(false);
+      expect((scene.actions ?? []).some((action) => action.type === 'speech')).toBe(true);
+    }
+    const slide = result.scenes.find((scene) => scene.outlineId === 'open')!;
+    expect(
+      (slide as { generationIssues?: Array<{ code: string }> }).generationIssues?.map(
+        (issue) => issue.code,
+      ),
+    ).toContain('ACTIVITY_GATE_STRIPPED');
+  });
+
+  // GTP fix-plan V1.1 F4-review M1: a removal that is ONLY a recheck that could never play
+  // (ACTIVITY_CONDITIONAL_INVALID alone) is the advisory ACTIVITY_RECHECK_DROPPED: no re-ask,
+  // no blocking issue, no G1 for the fix loop. A mixed removal keeps ACTIVITY_GATE_STRIPPED.
+  const RECHECK = {
+    type: 'action',
+    name: 'activity',
+    params: {
+      pattern: 'understanding_check',
+      prompt: 'كم يساوي 8 × 7؟',
+      inputType: 'numeric',
+      evaluation: 'deterministic',
+      key: { kind: 'numeric', value: '56' },
+      conditional: { when: 'incorrect' },
+    },
+  };
+  const routeNarration = (items: unknown[]) => {
+    const narrations: string[] = [];
+    mocks.callLLM.mockImplementation(
+      async (request: { messages: Array<{ role: string; content: string }> }) => {
+        const system = request.messages.find((m) => m.role === 'system')?.content ?? '';
+        const user = request.messages.find((m) => m.role === 'user')?.content ?? '';
+        if (/Action Generator/.test(system)) {
+          narrations.push(user);
+          return { text: JSON.stringify(items) };
+        }
+        if (/^# Quiz Content Generator/m.test(system)) return { text: quizContent('A') };
+        return { text: slideContent('Body') };
+      },
+    );
+    return narrations;
+  };
+  const slideCodesOf = (result: Awaited<ReturnType<typeof runFor>>, outlineId: string) =>
+    (
+      result.scenes.find((scene) => scene.outlineId === outlineId) as {
+        generationIssues?: Array<{ code: string }>;
+      }
+    ).generationIssues?.map((issue) => issue.code) ?? [];
+
+  it('F4-review M1: a recheck-only removal is the advisory ACTIVITY_RECHECK_DROPPED (no re-ask, no block)', async () => {
+    const narrations = routeNarration([{ type: 'text', content: 'Canonical narration.' }, RECHECK]);
+    const result = await runFor('g5.v16');
+    // One narration per scene: a dropped recheck costs no re-ask.
+    expect(narrations).toHaveLength(3);
+    for (const outlineId of ['open', 'sol']) {
+      expect(slideCodesOf(result, outlineId)).toContain('ACTIVITY_RECHECK_DROPPED');
+      expect(slideCodesOf(result, outlineId)).not.toContain('ACTIVITY_GATE_STRIPPED');
+    }
+    const slides = result.scenes.filter((scene) => scene.type === 'slide');
+    for (const scene of slides) {
+      expect((scene.actions ?? []).some((action) => action.type === 'activity')).toBe(false);
+    }
+    // A note only: no Submit block, no G1 the fix loop would regenerate.
+    expect(slidesNeedingRegeneration(slides as never)).toEqual([]);
+    expect(generationIssueFindings(slides as never, reviewSlidesOf(slides as never))).toEqual([]);
+  });
+
+  it('F4-review M1: a mixed removal (a failing activity beside the dropped recheck) still blocks', async () => {
+    const leaking = JSON.parse(ACTIVITY_ACTIONS)[1];
+    const narrations = routeNarration([
+      { type: 'text', content: 'Canonical narration.' },
+      leaking,
+      RECHECK,
+    ]);
+    const result = await runFor('g5.v16');
+    expect(narrations).toHaveLength(5);
+    expect(slideCodesOf(result, 'open')).toContain('ACTIVITY_GATE_STRIPPED');
+    expect(slideCodesOf(result, 'open')).not.toContain('ACTIVITY_RECHECK_DROPPED');
+    const open = result.scenes.filter((scene) => scene.outlineId === 'open');
+    expect(slidesNeedingRegeneration(open as never)).toHaveLength(1);
+    expect(generationIssueFindings(open as never, reviewSlidesOf(open as never))).toHaveLength(1);
+  });
+
+  // GTP fix-plan V1.1 F4-review m2: the guide-leak re-narration settles its activity gate
+  // WITHOUT a second re-ask (the failing activity leaves at once, the speech stays). Before:
+  // a third narration for the scene.
+  it('F4-review m2: the guide-leak re-narration is gated without a re-ask', async () => {
+    const lesson = [slideOutline('open', 1, 'Opening'), slideOutline('try', 2, 'Leaky try')];
+    mocks.generateSceneOutlinesFromRequirements.mockResolvedValue({
+      success: true,
+      data: { languageDirective: 'Arabic.', outlines: lesson },
+    });
+    const leaking = JSON.parse(ACTIVITY_ACTIONS)[1];
+    // The try's narration states the answer until the guide-leak correction; the re-narration
+    // then carries a failing activity. A gate re-ask is a call with the gate's correction.
+    const asked = { guide: 0, gate: 0 };
+    mocks.callLLM.mockImplementation(
+      async (request: { messages: Array<{ role: string; content: string }> }) => {
+        const system = request.messages.find((m) => m.role === 'system')?.content ?? '';
+        const user = request.messages.find((m) => m.role === 'user')?.content ?? '';
+        if (/Action Generator/.test(system)) {
+          if (!user.includes('Leaky try')) return { text: ACTIONS };
+          if (user.includes('CORRECTION (in-slide activities')) asked.gate += 1;
+          const guided = user.includes("comes BEFORE the learner's try of item 1A");
+          if (guided) asked.guide += 1;
+          return {
+            text: JSON.stringify(
+              guided
+                ? [{ type: 'text', content: 'جرّب بنفسك.' }, leaking]
+                : [{ type: 'text', content: 'الحد التالي هو 12' }],
+            ),
+          };
+        }
+        return { text: slideContent('Body') };
+      },
+    );
+    const result = await run({
+      ...baseInput,
+      governed: { ...baseInput.governed, teachingModel: { key: 'g5', version: 'g5.v16' } },
+      guideAnswerGuard: guard({ try: { role: 'try', items: [ITEM] } }),
+    });
+    // One guide-leak re-ask; never a gate re-ask on top of it.
+    expect(asked).toEqual({ guide: 1, gate: 0 });
+    const tryScene = result.scenes.find((scene) => scene.outlineId === 'try')!;
+    expect((tryScene.actions ?? []).some((action) => action.type === 'activity')).toBe(false);
+    expect((tryScene.actions ?? []).some((action) => action.type === 'speech')).toBe(true);
+  });
+
+  it('g5.v15: no gate, every narration asked once', async () => {
+    const narrations = routeActivityModel();
+    const result = await runFor('g5.v15');
+    expect(narrations).toHaveLength(3);
+    expect(narrations.some((user) => user.includes('ACTIVITY_'))).toBe(false);
+    for (const scene of result.scenes) {
+      expect((scene.actions ?? []).some((action) => action.type === 'activity')).toBe(false);
+    }
+  });
+});
+
+// GTP DG5 T2 (D-2): a run's check quiz keeps a typed question whose key is the approved
+// answer on g5.v16 only; every other version keeps today's rule (it cannot be checked).
+describe('generateClassroom — DG5 T2 typed check-quiz keys', () => {
+  const REFERENCE = {
+    tag: 'ITEM_1',
+    item: { ...ITEM, answer: { type: 'number' as const, value: 12 } },
+    question: 'ما الحد التالي؟ 3، 6، 9، ...',
+  };
+  const typedQuiz = JSON.stringify([
+    {
+      id: 'n1',
+      type: 'numeric',
+      question: 'ما الحد التالي؟ 3، 6، 9، ...',
+      answer: ['12'],
+      numeric: {},
+      points: 1,
+      reference: 'ITEM_1',
+    },
+  ]);
+  const runFor = (version: string) => {
+    let quizCalls = 0;
+    mocks.callLLM.mockImplementation(
+      async (request: { messages: Array<{ role: string; content: string }> }) => {
+        const system = request.messages.find((m) => m.role === 'system')?.content ?? '';
+        if (/Action Generator/.test(system)) return { text: ACTIONS };
+        if (/^# Quiz Content Generator/m.test(system)) {
+          quizCalls += 1;
+          return { text: typedQuiz };
+        }
+        return { text: slideContent('Body') };
+      },
+    );
+    return run({
+      ...baseInput,
+      governed: { ...baseInput.governed, teachingModel: { key: 'g5', version } },
+      checkQuizKeys: {
+        referencesOf: (outline: SceneOutline) =>
+          outline.id === 'sol-attempt' ? [REFERENCE] : null,
+      },
+    }).then((result) => ({ result, quizCalls }));
+  };
+  const quizOf = (result: Awaited<ReturnType<typeof run>>) =>
+    result.scenes.find((scene) => scene.outlineId === 'sol-attempt');
+
+  it('g5.v16 keeps the verified typed question (one quiz call); g5.v15 drops it', async () => {
+    const v16 = await runFor('g5.v16');
+    expect(v16.quizCalls).toBe(1);
+    const kept = quizOf(v16.result);
+    expect(kept?.content).toMatchObject({ questions: [{ type: 'numeric' }] });
+    const v15 = await runFor('g5.v15');
+    expect(v15.quizCalls).toBe(2);
+    const dropped = quizOf(v15.result);
+    const questions = (dropped?.content as { questions?: Array<{ type: string }> } | undefined)
+      ?.questions;
+    expect((questions ?? []).some((question) => question.type === 'numeric')).toBe(false);
   });
 });

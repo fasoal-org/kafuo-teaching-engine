@@ -111,6 +111,10 @@ export function createDefaultContent(type: SceneType): SceneContent {
       return createDefaultInteractiveContent();
     case 'pbl':
       return createDefaultPBLContent();
+    case 'whiteboard-episode':
+      // WB-C04: a board program needs a title and a lesson language this API does not
+      // receive, so it has no default content yet; refused explicitly, never invented.
+      throw new Error('Scene type "whiteboard-episode" has no default content: not yet supported');
     default:
       throw new Error(`Unknown scene type: ${type}`);
   }

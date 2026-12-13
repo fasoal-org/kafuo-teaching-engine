@@ -3,17 +3,18 @@
 // The universal lesson skeleton (Stage / Scene / SceneContent / Whiteboard /
 // VideoManifest / SlideContent / QuizContent / …) now lives in `@openmaic/dsl` and
 // is re-exported below. `Scene` is generic there: the contract owns the
-// structure and all four persisted content kinds, while richer interactive
+// structure and all five persisted content kinds, while richer interactive
 // widget payloads and PBL learner/runtime state are composed in here.
 //
 // `Scene` is re-exported as an alias of the app's fully-instantiated
 // `Scene<Action, AppSceneContent>`, so existing `import { Scene }` callers keep
-// the same semantics (actions are `Action[]`, content spans all four kinds).
+// the same semantics (actions are `Action[]`, content spans all five kinds).
 import type {
   InteractiveContent as DslInteractiveContent,
   PBLContent as DslPBLContent,
   Scene as DslScene,
   SceneContent as DslSceneContent,
+  WhiteboardEpisodeContent as DslWhiteboardEpisodeContent,
 } from '@openmaic/dsl';
 import type { Action } from '@/lib/types/action';
 import type { WidgetConfig } from '@/lib/types/widgets';
@@ -104,7 +105,8 @@ export type QuizQuestionType = import('@openmaic/dsl').QuizQuestion['type'];
 
 // The contract's compatibility-default `SceneContent` is slide | quiz. Reach it
 // under a distinct name; the contract-owned interactive and PBL shapes are
-// widened below before composing the app's full four-way union.
+// widened below, and the whiteboard episode added, before composing the app's
+// full five-way union.
 export type { SceneContent as SceneContentBase } from '@openmaic/dsl';
 
 // The raw, generic contract Scene is reachable under a distinct name for
@@ -132,16 +134,28 @@ export type PBLContent = DslPBLContent & {
 };
 
 /**
- * The app's full scene-content union: the contract's universal kinds plus the
- * app-widened feature kinds. This is what `@/lib/types/stage` callers have
- * always known as `SceneContent` (all four cases).
+ * Whiteboard episode content (WB-C02 / WB-C04, TC-01 route A): one episode of
+ * Whiteboard-Only teaching, carrying a board program. Contract-owned, composed
+ * here unchanged. A learner read refuses it until the per-episode projection
+ * exists (`learner-quiz-delivery.ts`).
  */
-export type AppSceneContent = DslSceneContent | InteractiveContent | PBLContent;
+export type WhiteboardEpisodeContent = DslWhiteboardEpisodeContent;
 
 /**
- * The app's `SceneContent` — the full four-way union. Overrides the contract's
+ * The app's full scene-content union: the contract's universal kinds plus the
+ * app-widened feature kinds and the whiteboard episode. This is what
+ * `@/lib/types/stage` callers know as `SceneContent` (all five cases).
+ */
+export type AppSceneContent =
+  | DslSceneContent
+  | InteractiveContent
+  | PBLContent
+  | WhiteboardEpisodeContent;
+
+/**
+ * The app's `SceneContent` — the full five-way union. Overrides the contract's
  * narrower `SceneContentBase` (slide | quiz) so call sites that switch on all
- * four `content.type` cases keep compiling.
+ * five `content.type` cases keep compiling.
  */
 export type SceneContent = AppSceneContent;
 
@@ -151,7 +165,7 @@ export type SceneContent = AppSceneContent;
  *
  * Aliased as `Scene` so existing `import { Scene } from '@/lib/types/stage'`
  * callers keep their original semantics (actions are `Action[]`, content spans
- * all four kinds).
+ * all five kinds).
  */
 export type AppScene = DslScene<Action, SceneContent> & {
   /**
@@ -206,6 +220,12 @@ export type AppScene = DslScene<Action, SceneContent> & {
    */
   generationIssues?: SceneGenerationIssue[];
   /**
+   * GTP DG4-L1 (g5.v16 checked board only): what the board validators and the g5.v16
+   * guard decided for this scene. App-layer, optional, additive; reviewer-facing only —
+   * learner reads and the video export drop it (owner d-12).
+   */
+  visualValidation?: SceneVisualValidation;
+  /**
    * W6 one question source (1 Nov 2026): `'bank'` on a Kafuo quiz Scene at an
    * objective's `outcome_check_understanding` position. Its content carries no
    * questions (`{ questions: [] }`); the classroom reads the objective's
@@ -220,12 +240,194 @@ export type Scene = AppScene;
 /** Where a quiz Scene's questions come from (see `AppScene.questionSource`). */
 export type SceneQuestionSource = 'bank';
 
+/**
+ * One thing the checked board's guard or validators did to one board element, with its
+ * evidence (owner, 7 Dec 2026: correction before removal, nothing removed silently).
+ * Reviewer-facing; every value is a plain JSON value (a non-finite number is stored as
+ * its name, e.g. `"NaN"`).
+ */
+export interface SceneBoardEvidence {
+  /** `guard`: the g5.v16 board guard (before the screen); `validator`: the board validators. */
+  source: 'guard' | 'validator';
+  code: string;
+  /** The exact sub-rule, when the source names one (`latex.grammar`, `dependent`, …). */
+  rule?: string;
+  /** One short English sentence: what was wrong. Never board text. */
+  reason: string;
+  actionType: string;
+  elementId?: string;
+  /** The action (or its params) as it was. */
+  original: Record<string, unknown>;
+  /** The changed fields, when `outcome` is `corrected`. */
+  corrected?: Record<string, unknown>;
+  /**
+   * `corrected`: changed and kept; `removed`: this element (or a dependent of a removed
+   * one) was taken off and the rest of the board kept; `kept-flagged`: left as written for
+   * a person to judge; `board-removed`: the whole board went.
+   */
+  outcome: 'corrected' | 'removed' | 'kept-flagged' | 'board-removed';
+  /** What the validators said about the board after this action: `not-run` when they did not run. */
+  revalidation: 'pass' | 'fail' | 'unverifiable' | 'not-run';
+  /**
+   * A guard entry only: the minted id (`wb_N`) of its drawing, beside the authored name in
+   * `elementId`, so the entry joins the validators' entries, which use minted ids.
+   */
+  mintedId?: string;
+  /**
+   * `WB_LAYOUT_OCCLUSION` only: the other drawing of the pair, the predicate that found the
+   * pair and what it measured. Ids and numbers, never board text.
+   */
+  pair?: { with: string; predicate: string; measure: number };
+}
+
+/**
+ * One code of the board guard's evidence summary, counted before any cap: how many
+ * findings, the rules seen, the first minted ids concerned and the strongest outcome.
+ */
+export interface SceneBoardGuardSummaryEntry {
+  code: string;
+  count: number;
+  rules: string[];
+  elementIds: string[];
+  outcome: 'corrected' | 'dropped' | 'board-removed';
+}
+
+/** One finding of the render pre-flight: a code and the minted ids it names. */
+export interface SceneBoardPreflightFinding {
+  code: string;
+  elementIds: string[];
+}
+
+/** Bounded, server-owned evidence measured by the native authoring preview. */
+export interface SceneWhiteboardRenderedEvidence {
+  /** Stage, scene, ordered authored program prefix and runtime used to measure. */
+  inputDigest: string;
+  runtimeSha256: string;
+  /** Revisions of the stored input before the evidence write advanced them. */
+  captureStageRev: number;
+  captureSceneRev: number;
+  /** Fingerprints only. The corresponding PNG bytes stay in private Stage storage. */
+  rendition?: import('@/lib/server/teaching-package/whiteboard-episode/derived-rendition').WhiteboardDerivedRendition;
+  boxes: import('@/packages/@openmaic/whiteboard-runtime/src/host-protocol').WhiteboardMeasuredBox[];
+  lint: Record<
+    'hard' | 'soft',
+    Array<
+      Omit<
+        import('@/packages/@openmaic/whiteboard-runtime/src/host-protocol').WhiteboardLintEntry,
+        'msg'
+      >
+    >
+  >;
+  snapshots: Array<{
+    stepId: string;
+    objects: Array<
+      Pick<
+        import('@/packages/@openmaic/whiteboard-runtime/src/host-protocol').WhiteboardBoardStateObject,
+        'id' | 'type' | 'bbox' | 'color' | 'step' | 'groupId'
+      >
+    >;
+    widgets: import('@/packages/@openmaic/whiteboard-runtime/src/host-protocol').WhiteboardBoardWidgetState[];
+  }>;
+}
+
+/**
+ * GTP DG4-L1: the checked board's verdict on one scene. `codes` only, never board text in
+ * logs. `removed` holds the drawings a VALIDATOR strip of the whole board took off (after
+ * the sacred screen).
+ *
+ * `outcome` (additive since 7 Dec 2026; a record written before then holds `stripped` or
+ * `unverified` and no `evidence`):
+ * - `stripped`: the whole board was removed (by the validators or the guard);
+ * - `unverified`: the board is kept, something on it could not be verified;
+ * - `partial`: some elements were removed, the rest of the board is kept;
+ * - `corrected`: an element was corrected deterministically, nothing was removed;
+ * - `flagged`: the board is kept with a presentational fault (overlap, size, contrast,
+ *   mixed direction).
+ *
+ * `boardStandalone` and `boardPreflight` are written for a scene whose board is in the
+ * expandable format only (a `groupId` or a `wb_refer` among its stored board actions). A
+ * legacy-format board never carries either. Both are results of validation, written by the
+ * server; they are read by the Submit and Approve warning and by nothing else.
+ */
+export interface SceneVisualValidation {
+  board?: {
+    outcome: 'stripped' | 'unverified' | 'partial' | 'corrected' | 'flagged';
+    codes: string[];
+    removed?: unknown[];
+    validator: string;
+    /** What was corrected, removed or flagged, element by element (absent when empty). */
+    evidence?: SceneBoardEvidence[];
+    /**
+     * The guard's evidence summary, when the guard gave one: exact counts for each code,
+     * whatever the evidence limit left out of `evidence`.
+     */
+    guardSummary?: SceneBoardGuardSummaryEntry[];
+    /**
+     * The codes of the validators' own findings on the board as it was checked (`[]` when
+     * they found nothing). Written for a board in the expandable format only. `codes`
+     * holds the guard's codes and the validators' together, and `evidence` is limited, so
+     * this list is what says whose a code is when its entries were left out.
+     */
+    validatorCodes?: string[];
+  };
+  /** Slide LaTeX the strict check flags (never stripped, Q3). */
+  slideLatex?: { codes: string[]; elementIds: string[] };
+  /**
+   * Whether the narration of the board's steps is complete without the board, decided by
+   * code: `complete`, `dependent` (the narration points at the board) or `unknown`
+   * (everything else, handled like `dependent`). `codes` say why. The state counts only for
+   * the input it was computed from: `inputDigest` is the digest of that input.
+   */
+  boardStandalone?: {
+    state: 'complete' | 'dependent' | 'unknown';
+    codes: string[];
+    inputDigest: string;
+  };
+  /**
+   * What the render pre-flight found: codes and minted ids only. These codes are stored
+   * here and nowhere else, and act only through their own warning.
+   */
+  boardPreflight?: { findings: SceneBoardPreflightFinding[] };
+  /** Rendered evidence from the registered native authoring capture. */
+  whiteboardEpisode?: SceneWhiteboardRenderedEvidence;
+}
+
 /** One problem package generation recorded on a scene it kept. */
 export interface SceneGenerationIssue {
   /** The typed failure code that used to fail the package (e.g. ORIENTATION_VISUAL_MISSING). */
   code: string;
   /** The human-readable reason, shown to the reviewer. */
   message: string;
+  /**
+   * GTP Fix Plan V1.1 D2-rereview (minor 1): on a teaching-intent mark (`INTENT_DROPPED`,
+   * `INTENT_DROPPED_AFTER_FIX`) only, the tagged question/thread ids it names, written by
+   * the server. Absent (an older mark) → every tag of the slide counts.
+   */
+  intentIds?: string[];
+  /**
+   * GTP Fix Plan V1.1 P4 (GT-07a): derived insertion/payoff obligations persisted on
+   * `INTENT_DROPPED` / `INTENT_DROPPED_AFTER_FIX` so narration-only regeneration, full
+   * regeneration, and lifecycle rechecks evaluate the exact same obligation even when the
+   * inserted `ins_*` outline is absent from `outlineSnapshot`.
+   */
+  intentObligations?: Array<{
+    id: string;
+    label: string;
+    kind: 'open' | 'thread' | 'resolve' | 'payoff';
+  }>;
+  /**
+   * GTP Fix Plan V1.1 P4 (V11-02): unresolved required assessment obligations persisted on
+   * `ACTIVITY_AUTHORITY_MISSING` so repeated regenerations and saves keep the blocker until
+   * a verified required task satisfies the same learning objective / source identity.
+   */
+  requiredObligations?: Array<{
+    pattern: 'independent_application';
+    inputType?: string;
+    taskIdentity?: string;
+    sourceContentUnitIds?: string[];
+    learningObjectives?: string[];
+    objectiveWords?: string[];
+  }>;
 }
 
 /**
@@ -235,7 +437,7 @@ export interface SceneGenerationIssue {
  * `Partial<AppScene>` is unusable here: `AppScene` is a discriminated union, and
  * `Partial<>` *distributes* over it into a union of per-kind partials
  * (`Partial<SlideScene> | Partial<QuizScene> | …`). A generic patch such as
- * `{ content }`, where `content: SceneContent` spans all four kinds, then matches
+ * `{ content }`, where `content: SceneContent` spans all five kinds, then matches
  * none of those members. `ScenePatch` is a single (non-distributive) object type
  * that keeps `type` and `content` as independently-optional wide unions, which is
  * exactly what a shallow-merge patch needs.

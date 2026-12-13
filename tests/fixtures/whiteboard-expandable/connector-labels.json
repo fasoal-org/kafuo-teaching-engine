@@ -1,0 +1,247 @@
+{
+  "_comment": [
+    "Hand-stated expectations for a connector label's place on an expandable-format board",
+    "(@openmaic/dsl board-connector.ts and board-geometry.ts).",
+    "A label is 160 x 36 and axis-aligned. It is tried at the stroke's midpoint, then at its quarter and",
+    "three-quarter points; at each, on the side to the right first (above first for a horizontal stroke),",
+    "then on the other side. It stands 8 units clear of the stroke's edge, so its centre is",
+    "80 x |nx| + 18 x |ny| + width / 2 + 8 from the centre line along the normal (nx, ny).",
+    "A place outside x 0-1000 or above y 0 is left out. The last candidate is the legacy place.",
+    "Coordinates are rounded to one decimal, as connector ends are."
+  ],
+  "candidates": [
+    {
+      "name": "a vertical stroke: right then left of the midpoint, of the quarter point, of the three-quarter point; reach 80 + 1 + 8 = 89",
+      "segment": { "startX": 300, "startY": 200, "endX": 300, "endY": 300 },
+      "strokeWidth": 2,
+      "places": [
+        [309, 232],
+        [131, 232],
+        [309, 207],
+        [131, 207],
+        [309, 257],
+        [131, 257],
+        [308, 232]
+      ]
+    },
+    {
+      "name": "a horizontal stroke: above then below; reach 18 + 1 + 8 = 27",
+      "segment": { "startX": 200, "startY": 230, "endX": 500, "endY": 230 },
+      "strokeWidth": 2,
+      "places": [
+        [270, 185],
+        [270, 239],
+        [195, 185],
+        [195, 239],
+        [345, 185],
+        [345, 239],
+        [358, 212]
+      ]
+    },
+    {
+      "name": "the same stroke drawn from right to left: the same places, the quarter points swapped",
+      "segment": { "startX": 500, "startY": 230, "endX": 200, "endY": 230 },
+      "strokeWidth": 2,
+      "places": [
+        [270, 185],
+        [270, 239],
+        [345, 185],
+        [345, 239],
+        [195, 185],
+        [195, 239],
+        [358, 212]
+      ]
+    },
+    {
+      "name": "a wider stroke stands the label further out: reach 80 + 2 + 8 = 90",
+      "segment": { "startX": 300, "startY": 200, "endX": 300, "endY": 300 },
+      "strokeWidth": 4,
+      "places": [
+        [310, 232],
+        [130, 232],
+        [310, 207],
+        [130, 207],
+        [310, 257],
+        [130, 257],
+        [308, 232]
+      ]
+    },
+    {
+      "name": "near the right edge: every place to the right leaves the board and is left out",
+      "segment": { "startX": 930, "startY": 100, "endX": 930, "endY": 200 },
+      "strokeWidth": 2,
+      "places": [
+        [761, 132],
+        [761, 107],
+        [761, 157],
+        [840, 132]
+      ]
+    },
+    {
+      "name": "near the top edge: every place above leaves the board and is left out",
+      "segment": { "startX": 200, "startY": 10, "endX": 500, "endY": 10 },
+      "strokeWidth": 2,
+      "places": [
+        [270, 19],
+        [195, 19],
+        [345, 19],
+        [358, 0]
+      ]
+    },
+    {
+      "name": "a stroke of no length: right, left, above, below",
+      "segment": { "startX": 400, "startY": 300, "endX": 400, "endY": 300 },
+      "strokeWidth": 2,
+      "places": [
+        [409, 282],
+        [231, 282],
+        [320, 255],
+        [320, 309],
+        [408, 282]
+      ]
+    },
+    {
+      "name": "a diagonal stroke: the side to the right is up and to the right; reach 98 x 0.70711 + 9 = 78.296, 55.364 on each axis",
+      "segment": { "startX": 100, "startY": 100, "endX": 200, "endY": 200 },
+      "strokeWidth": 2,
+      "places": [
+        [125.4, 76.6],
+        [14.6, 187.4],
+        [100.4, 51.6],
+        [150.4, 101.6],
+        [39.6, 212.4],
+        [158, 132]
+      ]
+    }
+  ],
+  "placements": [
+    {
+      "name": "nothing in the way: the first place",
+      "context": {
+        "stroke": { "startX": 300, "startY": 200, "endX": 300, "endY": 300, "width": 2 },
+        "arrows": { "end": true },
+        "live": []
+      },
+      "expect": {
+        "box": { "x": 309, "y": 232, "width": 160, "height": 36 },
+        "candidate": 0,
+        "clear": true
+      }
+    },
+    {
+      "name": "a text above the midpoint of a horizontal stroke: the other side of the stroke is tried before moving along it",
+      "context": {
+        "stroke": { "startX": 200, "startY": 230, "endX": 500, "endY": 230, "width": 2 },
+        "arrows": { "end": true },
+        "live": [{ "shape": "box", "box": { "x": 250, "y": 150, "width": 200, "height": 60 } }]
+      },
+      "expect": {
+        "box": { "x": 270, "y": 239, "width": 160, "height": 36 },
+        "candidate": 1,
+        "clear": true
+      }
+    },
+    {
+      "name": "texts above and below the midpoint (x 350-410): both sides there share 60 x 25 with one, so the quarter point is next, where the place above shares only 5 units of width",
+      "context": {
+        "stroke": { "startX": 200, "startY": 230, "endX": 500, "endY": 230, "width": 2 },
+        "live": [
+          { "shape": "box", "box": { "x": 350, "y": 150, "width": 60, "height": 60 } },
+          { "shape": "box", "box": { "x": 350, "y": 250, "width": 60, "height": 60 } }
+        ]
+      },
+      "expect": {
+        "box": { "x": 195, "y": 185, "width": 160, "height": 36 },
+        "candidate": 2,
+        "clear": true
+      }
+    },
+    {
+      "name": "a marker on the first place and a line through the second: the quarter point, to the right",
+      "context": {
+        "stroke": { "startX": 300, "startY": 200, "endX": 300, "endY": 300, "width": 2 },
+        "live": [
+          { "shape": "disc", "disc": { "cx": 389, "cy": 250, "r": 12 } },
+          {
+            "shape": "stroke",
+            "stroke": { "startX": 100, "startY": 250, "endX": 280, "endY": 250, "width": 2 }
+          }
+        ]
+      },
+      "expect": {
+        "box": { "x": 309, "y": 207, "width": 160, "height": 36 },
+        "candidate": 2,
+        "clear": true
+      }
+    },
+    {
+      "name": "texts 120 wide above and below the midpoint: no place off the stroke is clear (969 of ink covered at the best), so the least covered place is taken, the legacy one on the stroke (135 x 2 = 270), and the caller reports it",
+      "context": {
+        "stroke": { "startX": 200, "startY": 230, "endX": 500, "endY": 230, "width": 2 },
+        "live": [
+          { "shape": "box", "box": { "x": 290, "y": 150, "width": 120, "height": 60 } },
+          { "shape": "box", "box": { "x": 290, "y": 250, "width": 120, "height": 60 } }
+        ]
+      },
+      "covered": [2040, 2040, 969, 969, 969, 969, 270],
+      "expect": {
+        "box": { "x": 358, "y": 212, "width": 160, "height": 36 },
+        "candidate": 6,
+        "clear": false
+      }
+    }
+  ],
+  "obstructions": [
+    {
+      "name": "the legacy place of a horizontal stroke lies on the stroke: 135 units of it run through the label's ink",
+      "candidate": { "x": 358, "y": 212, "width": 160, "height": 36 },
+      "context": {
+        "stroke": { "startX": 200, "startY": 230, "endX": 500, "endY": 230, "width": 2 },
+        "live": []
+      },
+      "expect": { "clear": false, "covered": 270 }
+    },
+    {
+      "name": "a place whose ink is 2 right of and 2 below an arrowhead of radius 3: refused for the arrowhead alone",
+      "candidate": { "x": 494, "y": 224, "width": 160, "height": 36 },
+      "context": {
+        "stroke": { "startX": 200, "startY": 230, "endX": 500, "endY": 230, "width": 2 },
+        "arrows": { "end": true },
+        "live": []
+      },
+      "expect": { "clear": false, "covered": 1 }
+    },
+    {
+      "name": "the same place when that end has no arrowhead",
+      "candidate": { "x": 494, "y": 224, "width": 160, "height": 36 },
+      "context": {
+        "stroke": { "startX": 200, "startY": 230, "endX": 500, "endY": 230, "width": 2 },
+        "arrows": { "start": true },
+        "live": []
+      },
+      "expect": { "clear": true, "covered": 0 }
+    },
+    {
+      "name": "a text that shares 7 x 36 with the place: below 8 shared units, so the place is clear, and none of the label's ink is under it",
+      "candidate": { "x": 270, "y": 239, "width": 160, "height": 36 },
+      "context": {
+        "stroke": { "startX": 200, "startY": 230, "endX": 500, "endY": 230, "width": 2 },
+        "live": [{ "shape": "box", "box": { "x": 423, "y": 230, "width": 200, "height": 60 } }]
+      },
+      "expect": { "clear": true, "covered": 0 }
+    }
+  ],
+  "ranking": {
+    "name": "a text over the whole board: no place is clear, every place off the stroke has 144 x 20 = 2880 of ink covered, and the earliest of them is taken",
+    "context": {
+      "stroke": { "startX": 200, "startY": 230, "endX": 500, "endY": 230, "width": 2 },
+      "live": [{ "shape": "box", "box": { "x": 0, "y": 0, "width": 1000, "height": 562 } }]
+    },
+    "covered": [2880, 2880, 2880, 2880, 2880, 2880, 3150],
+    "expect": {
+      "box": { "x": 270, "y": 185, "width": 160, "height": 36 },
+      "candidate": 0,
+      "clear": false
+    }
+  }
+}

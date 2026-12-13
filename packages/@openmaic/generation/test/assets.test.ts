@@ -28,6 +28,7 @@ const PROMPT_IDS = [
   'visualization3d-content',
   'procedural-skill-content',
   'slide-actions',
+  'whiteboard-episode',
   'slide-assistance',
   'quiz-actions',
   'interactive-actions',
@@ -46,6 +47,23 @@ const SNIPPET_IDS = [
   'spoken-language-policy',
   'sacred-text-policy',
   'sacred-text-short-line',
+  'slide-whiteboard',
+  // g5.v16 only (slide-actions): DG4-L5 checked board, DG5-W1 participation, challenge 2
+  // visual actions.
+  'slide-whiteboard-v16',
+  'slide-participation-v16',
+  'slide-visual-actions-v16',
+  'teaching-mission',
+  'teaching-single-voice',
+  'teaching-speech-accuracy',
+  'teaching-quality',
+  'teaching-saudi-register',
+  'teaching-continuity',
+  'teaching-pacing',
+  'teaching-self-review',
+  'whiteboard-protocol-v1',
+  'whiteboard-protocol-v1.1-widgets',
+  'whiteboard-kafuo-visual',
 ] as const satisfies readonly SnippetId[];
 
 const GRANDFATHERED_NON_CAMEL_CASE_PLACEHOLDERS = [
@@ -84,6 +102,7 @@ describe('packaged prompt assets', () => {
   const expectedFiles = [
     ...expectedTemplateFiles,
     ...expectedSnippetFiles,
+    'templates/whiteboard-episode/LICENSE',
     ...expectedRoleFiles,
     ...SPOKEN_SCRIPT_ASSETS,
     // The hidden-step catalogue (g5.v8 visible working), resolved in TypeScript.
@@ -128,7 +147,7 @@ describe('packaged prompt assets', () => {
     const references = new Set<string>();
     for (const templateFile of expectedTemplateFiles) {
       const source = readFileSync(join(PACKAGE_ROOT, templateFile), 'utf8');
-      for (const match of source.matchAll(/\{\{snippet:(\w[\w-]*)\}\}/g)) {
+      for (const match of source.matchAll(/\{\{snippet:(\w[\w.-]*)\}\}/g)) {
         references.add(match[1]);
       }
     }

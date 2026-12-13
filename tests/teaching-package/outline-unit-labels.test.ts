@@ -52,6 +52,23 @@ describe('stripContentUnitIdLabels', () => {
     expect(cleaned).toBe(input[0]);
   });
 
+  it('cleans native titles without changing empty shared fields or board instructions', () => {
+    const episode: SceneOutline = {
+      id: 'intro',
+      order: 1,
+      type: 'whiteboard-episode',
+      title: '6820 | الميل',
+      description: '',
+      keyPoints: [],
+      teachingRole: 'orientation',
+      boardNeeds: ['ارسم المستقيم'],
+      cameraNeeds: [],
+      narrationBeats: ['الميل'],
+      predecessorEpisodeIds: [],
+    };
+    expect(stripContentUnitIdLabels([episode], ['6820'])).toEqual([{ ...episode, title: 'الميل' }]);
+  });
+
   it('returns the plan unchanged when no unit ids are known', () => {
     const input = [outline(['4386 | التكلفة والمواعيد'])];
     expect(stripContentUnitIdLabels(input, [])).toBe(input);

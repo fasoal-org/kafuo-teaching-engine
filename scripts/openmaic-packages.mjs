@@ -30,7 +30,15 @@ import { fileURLToPath } from 'node:url';
  * scripts to hide a change can edit the production sources directly, and code
  * review, not tooling, is what stands in the way of that.
  */
-export const OPENMAIC_PACKAGES = ['dsl', 'generation', 'storage', 'renderer', 'editor', 'importer'];
+export const OPENMAIC_PACKAGES = [
+  'dsl',
+  'generation',
+  'storage',
+  'renderer',
+  'editor',
+  'importer',
+  'whiteboard-runtime',
+];
 
 /** The packages that depend on other owned packages, and on which ones. */
 export const INTERNAL_DEPENDENTS = {

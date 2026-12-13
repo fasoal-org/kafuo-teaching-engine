@@ -53,6 +53,11 @@
  *    `anchor`, `checks`); `cited` keeps it. A forward reference, a unit taught only on the
  *    mixed slide, a check and an exercise are none, so each keeps its finding.
  */
+import {
+  isTeachingScene,
+  isWhiteboardOpening,
+  teachingRoleOf,
+} from '@/lib/server/teaching-package/teaching-scene';
 import type { OutlineDiagnostic } from '@openmaic/generation';
 import {
   exercisesAfterSummaryInBook,
@@ -105,6 +110,8 @@ export interface PlacedUnit {
   id: string;
   /** Book order: the unit's index in `bookStructure.units`. */
   position: number;
+  /** A printed section number can be cited but cannot order a concept. */
+  labelOnly?: boolean;
   partIndex: number;
   /** The flow position of the objective block that owns the unit's part. */
   flowIndex: number;
@@ -379,6 +386,11 @@ export interface BookPartsRequirementOptions {
   reservedAttemptQuizzes?: number;
   /** g5.v13 only (W5): total scene cap (default 20). */
   maxScenes?: number;
+  /**
+   * g5.v15 MATH only (owner, 3 Dec 2026, D5): the scene number is a reference, not a limit,
+   * and the "aim for 10–15" target is not given (`isMathV5Path`).
+   */
+  mathV5Depth?: boolean;
 }
 
 /**
@@ -417,7 +429,9 @@ export function bookPartsRequirement(
     const reserved = Math.max(0, options.reservedAttemptQuizzes ?? 0);
     const maxOther = Math.max(1, maxScenes - reserved);
     budgetLines.push(
-      `LESSON SCENE BUDGET (g5.v13): plan at most ${maxScenes} scenes total including the ${reserved} attempt quiz${reserved === 1 ? '' : 'zes'} that will be injected after planning (this lesson reserves ${reserved} attempt quiz${reserved === 1 ? '' : 'zes'}; plan at most ${maxOther} other scenes; aim for 10–15 total). This lesson budget replaces any general duration or scenes-per-minute guidance.`,
+      options.mathV5Depth
+        ? `LESSON SCENE REFERENCE (g5.v15): about ${maxScenes} scenes is a reference, not a limit; plan the scenes the content and its teaching requirements need, with no repetition. ${reserved} reserved attempt quiz${reserved === 1 ? '' : 'zes'} will be added after planning. This reference replaces any general duration or scenes-per-minute guidance.`
+        : `LESSON SCENE BUDGET (g5.v13): plan at most ${maxScenes} scenes total including the ${reserved} attempt quiz${reserved === 1 ? '' : 'zes'} that will be injected after planning (this lesson reserves ${reserved} attempt quiz${reserved === 1 ? '' : 'zes'}; plan at most ${maxOther} other scenes; aim for 10–15 total). This lesson budget replaces any general duration or scenes-per-minute guidance.`,
     );
   }
   return [
@@ -523,7 +537,11 @@ export function placementOf(
   map: BookPartMap,
   taughtAlone?: ReadonlySet<string>,
 ): SlidePlacement | null {
-  if (outline.type !== 'slide' || STRUCTURAL_SLIDE_TYPES.has(String(outline.slideType ?? ''))) {
+  if (
+    !isTeachingScene(outline) ||
+    isWhiteboardOpening(outline) ||
+    (outline.type === 'slide' && STRUCTURAL_SLIDE_TYPES.has(String(outline.slideType ?? '')))
+  ) {
     return null;
   }
   const cited = (outline.sourceContentUnitIds ?? [])
@@ -535,7 +553,8 @@ export function placementOf(
     ? cited.filter((unit) => !isBackReference(unit, cited, taughtAlone))
     : cited;
   const checks = own.filter((unit) => unit.element === 'try_it');
-  const pool = checks.length > 0 ? checks : own;
+  const substantive = own.filter((unit) => !unit.labelOnly);
+  const pool = checks.length > 0 ? checks : substantive.length ? substantive : own;
   const last = checks.length > 0;
   const anchor = pool.reduce((chosen, unit) =>
     (last ? unit.position > chosen.position : unit.position < chosen.position) ? unit : chosen,
@@ -588,7 +607,7 @@ export function isBlockTail(
   next: SceneOutline | undefined,
   map: BookPartMap,
 ): boolean {
-  if (outline.slideType === 'end' || outline.contentRole === 'summary') return true;
+  if (outline.slideType === 'end' || teachingRoleOf(outline) === 'summary') return true;
   if (solvesExercises(outline, map)) return true;
   // The «تمارين» transition opens the exercises block.
   return isExercisesTransition(outline, next, map);
@@ -612,7 +631,7 @@ function tailPlacement(
   if (outline.slideType === 'end') {
     return { flowIndex: own, group: 2, key: 3, rank: 1, tie: index, sub: 0 };
   }
-  if (outline.contentRole === 'summary') {
+  if (teachingRoleOf(outline) === 'summary') {
     return {
       flowIndex: own,
       group: 2,
@@ -732,7 +751,7 @@ export function findBookOrderDiagnostics(
           },
         );
       } else {
-        const tryIt = outline.contentRole === 'check_understanding';
+        const tryIt = teachingRoleOf(outline) === 'check_understanding';
         const key = anchor.position;
         const rank = tryIt ? 0 : 1;
         for (const before of seen) {
@@ -766,7 +785,7 @@ export function findBookOrderDiagnostics(
           }
         }
       }
-      seen.push({ index, place, tryIt: outline.contentRole === 'check_understanding' });
+      seen.push({ index, place, tryIt: teachingRoleOf(outline) === 'check_understanding' });
     });
   }
   return diagnostics;
@@ -854,7 +873,7 @@ export function placeOutlinesByBookPart(
         flowIndex: teaching.flowIndex,
         group: 1,
         key: teaching.key,
-        rank: outline.contentRole === 'check_understanding' ? 0 : 1,
+        rank: teachingRoleOf(outline) === 'check_understanding' ? 0 : 1,
         tie: index,
         sub: 0,
       };

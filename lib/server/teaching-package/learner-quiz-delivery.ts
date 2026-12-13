@@ -6,7 +6,14 @@
  * `{ type, questions: [{ id, type, question, options: [{ label, value }],
  * points }] }`. Answer keys (`answer`), explanations (`analysis`), rubrics
  * (`commentPrompt`), `hasAnswer` and any field added later are withheld.
+ *
+ * WB-C04: a whiteboard episode is refused on a LEARNER read until its per-episode
+ * projection exists (WB-DL01): the scene is rebuilt through an allowlist that keeps
+ * its identity and place and nothing it teaches ({@link WHITEBOARD_EPISODE_LEARNER_REFUSAL}).
  */
+import { isActivityAction, learnerActivityAction } from '@/lib/delivery/interactive-compatibility';
+import type { WhiteboardBridgeProgram } from '@/packages/@openmaic/whiteboard-runtime/src/host-protocol';
+
 // --------------------------------------------------------------------------
 // Delivery: the learner-safe projection
 // --------------------------------------------------------------------------
@@ -30,6 +37,11 @@ function learnerQuestion(raw: unknown): Record<string, unknown> | null {
   if (typeof raw.points === 'number' && Number.isFinite(raw.points)) {
     question.points = raw.points;
   }
+  // GTP DG5-WP3: a `numeric` question shows its expected unit (part of the task, not the
+  // key). Absent on every other question, so their projection is unchanged.
+  if (raw.type === 'numeric' && isRecord(raw.numeric) && typeof raw.numeric.unit === 'string') {
+    question.unit = raw.numeric.unit;
+  }
   return question;
 }
 
@@ -37,14 +49,76 @@ export function isQuizContent(value: unknown): value is Record<string, unknown> 
   return isRecord(value) && value.type === 'quiz' && Array.isArray(value.questions);
 }
 
+// --------------------------------------------------------------------------
+// WB-C04: the whiteboard episode is refused on a learner read
+// --------------------------------------------------------------------------
+
+/**
+ * What a LEARNER grant reads as the content of a whiteboard episode until the
+ * per-episode learner projection exists (WB-DL01, which replaces this refusal): no
+ * board program, no episode, step, sentence or object id, no narration, no media.
+ */
+export const WHITEBOARD_EPISODE_LEARNER_REFUSAL = Object.freeze({
+  type: 'whiteboard-episode',
+  unavailable: 'not_yet_supported',
+} as const);
+
+/** What a refused episode scene keeps: its identity and its place, nothing it teaches. */
+const REFUSED_EPISODE_SCENE_FIELDS = ['id', 'stageId', 'type', 'title', 'order'] as const;
+
+/** A whiteboard episode scene, or its content, anywhere in a delivered payload. */
+function isWhiteboardEpisode(value: Record<string, unknown>): boolean {
+  return (
+    value.type === 'whiteboard-episode' ||
+    (isRecord(value.content) && value.content.type === 'whiteboard-episode')
+  );
+}
+
+function learnerWhiteboardScene(
+  value: Record<string, unknown>,
+  program?: WhiteboardBridgeProgram,
+): Record<string, unknown> {
+  // Content alone (no scene around it): the refusal is the whole answer.
+  if (!('content' in value)) return { ...WHITEBOARD_EPISODE_LEARNER_REFUSAL };
+  const scene: Record<string, unknown> = {};
+  for (const field of REFUSED_EPISODE_SCENE_FIELDS) {
+    if (field in value) scene[field] = value[field];
+  }
+  scene.content = program
+    ? { type: 'whiteboard-episode', formatVersion: 1, program }
+    : { ...WHITEBOARD_EPISODE_LEARNER_REFUSAL };
+  return scene;
+}
+
 /**
  * Deep-copies [payload], replacing every quiz content object (`{ type: 'quiz',
- * questions }`) with its learner projection. Works on any documents GET shape —
- * a whole document, a single scene, or anything nesting them.
+ * questions }`) with its learner projection and every whiteboard episode with its
+ * refusal. Works on any documents GET shape — a whole document, a single scene, or
+ * anything nesting them.
  */
-export function sanitizeLearnerDelivery(payload: unknown): unknown {
-  if (Array.isArray(payload)) return payload.map(sanitizeLearnerDelivery);
+export function sanitizeLearnerDelivery(
+  payload: unknown,
+  completedWhiteboardPrograms?: ReadonlyMap<string, WhiteboardBridgeProgram>,
+): unknown {
+  return sanitizeLearnerNode(payload, completedWhiteboardPrograms, true);
+}
+
+function sanitizeLearnerNode(
+  payload: unknown,
+  completedWhiteboardPrograms?: ReadonlyMap<string, WhiteboardBridgeProgram>,
+  documentRoot = false,
+): unknown {
+  if (Array.isArray(payload)) return payload.map((entry) => sanitizeLearnerNode(entry));
   if (!isRecord(payload)) return payload;
+  // WB-C04/DL01: the server may provide a new allowlisted program for this read.
+  // The stored episode's fields are never copied.
+  if (isWhiteboardEpisode(payload)) {
+    const program = typeof payload.id === 'string' && completedWhiteboardPrograms?.get(payload.id);
+    return learnerWhiteboardScene(payload, program || undefined);
+  }
+  // GTP DG5-WP4: an in-slide activity's key and full explanation never reach a learner,
+  // whatever the client declares (allowlist, like quiz content).
+  if (isActivityAction(payload)) return learnerActivityAction(payload);
   if (isQuizContent(payload)) {
     return {
       type: 'quiz',
@@ -54,6 +128,29 @@ export function sanitizeLearnerDelivery(payload: unknown): unknown {
     };
   }
   const copy: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(payload)) copy[key] = sanitizeLearnerDelivery(value);
-  return copy;
+  for (const [key, value] of Object.entries(payload)) {
+    // Document and per-scene GET are the only payload shapes for a projected program.
+    copy[key] =
+      documentRoot && key === 'scenes' && Array.isArray(value) && completedWhiteboardPrograms
+        ? value.map((scene) => sanitizeLearnerNode(scene, completedWhiteboardPrograms))
+        : sanitizeLearnerNode(value);
+  }
+  return withoutActivityFallbackExplanation(copy);
+}
+
+/**
+ * GTP review m7: an activity without its own `help` falls back to the slide's
+ * `content.assistance` as its rungs (`activity-panel.tsx`), whose `explanation` is the full
+ * worked answer. On a scene that carries an activity, that explanation never reaches a
+ * learner; the hint and help rungs stay (they are not the solution).
+ */
+function withoutActivityFallbackExplanation(
+  scene: Record<string, unknown>,
+): Record<string, unknown> {
+  if (!Array.isArray(scene.actions) || !scene.actions.some(isActivityAction)) return scene;
+  const content = scene.content;
+  if (!isRecord(content) || !isRecord(content.assistance)) return scene;
+  if (!('explanation' in content.assistance)) return scene;
+  const { explanation: _withheld, ...assistance } = content.assistance;
+  return { ...scene, content: { ...content, assistance } };
 }

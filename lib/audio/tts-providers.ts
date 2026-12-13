@@ -92,6 +92,10 @@
  * - URL-based: For providers returning audio URL (download in second step)
  */
 
+import {
+  evaluationTtsRedirect,
+  type EvaluationDispatchPermit,
+} from '@/lib/server/teaching-package/evaluation-spend';
 import type { TTSModelConfig } from './types';
 import { isCustomTTSProvider } from './types';
 import {
@@ -246,7 +250,9 @@ export function throwIfTtsRateLimited(provider: string, status: number): void {
 export async function generateTTS(
   config: TTSModelConfig,
   text: string,
+  dispatch?: EvaluationDispatchPermit,
 ): Promise<TTSGenerationResult> {
+  const redirect = evaluationTtsRedirect(dispatch, config.providerId, config.modelId, config.voice);
   const provider = TTS_PROVIDERS[config.providerId as keyof typeof TTS_PROVIDERS];
 
   // Validate API key if required (only for built-in providers with known config)
@@ -258,7 +264,7 @@ export async function generateTTS(
   try {
     switch (config.providerId) {
       case 'openai-tts':
-        return await generateOpenAITTS(config, text, signal);
+        return await generateOpenAITTS(config, text, signal, redirect);
 
       case 'azure-tts':
         return await generateAzureTTS(config, text, signal);
@@ -267,7 +273,7 @@ export async function generateTTS(
         return await generateGLMTTS(config, text, signal);
 
       case 'qwen-tts':
-        return await generateQwenTTS(config, text, signal);
+        return await generateQwenTTS(config, text, signal, redirect);
 
       case 'voxcpm-tts':
         return await generateVoxCPMTTS(config, text, signal);
@@ -316,6 +322,7 @@ async function generateOpenAITTS(
   config: TTSModelConfig,
   text: string,
   signal: AbortSignal,
+  redirect?: 'error',
 ): Promise<TTSGenerationResult> {
   const baseUrl = config.baseUrl || TTS_PROVIDERS['openai-tts'].defaultBaseUrl;
 
@@ -336,6 +343,7 @@ async function generateOpenAITTS(
   if (sse) body.stream_format = 'sse';
   const response = await fetch(`${baseUrl}/audio/speech`, {
     method: 'POST',
+    redirect,
     headers: {
       Authorization: `Bearer ${config.apiKey}`,
       'Content-Type': 'application/json; charset=utf-8',
@@ -922,6 +930,7 @@ async function generateQwenTTS(
   config: TTSModelConfig,
   text: string,
   signal: AbortSignal,
+  redirect?: 'error',
 ): Promise<TTSGenerationResult> {
   const baseUrl = config.baseUrl || TTS_PROVIDERS['qwen-tts'].defaultBaseUrl;
   const cloneVoice = isQwenCloneVoice(config.voice);
@@ -949,7 +958,7 @@ async function generateQwenTTS(
 
   const modelId = resolveTTSModelForVoice('qwen-tts', config.voice, config.modelId);
   if (isQwenAudioSynthesizerModel(modelId)) {
-    return await generateQwenAudioSynthesizerTTS(config, text, modelId!, signal);
+    return await generateQwenAudioSynthesizerTTS(config, text, modelId!, signal, redirect);
   }
 
   // Calculate speed: Qwen3 uses rate parameter from -500 to 500
@@ -1038,10 +1047,12 @@ async function generateQwenAudioSynthesizerTTS(
   text: string,
   modelId: string,
   signal: AbortSignal,
+  redirect?: 'error',
 ): Promise<TTSGenerationResult> {
   const baseUrl = qwenAudioSynthesizerBaseUrl(config.baseUrl);
   const response = await fetch(`${baseUrl}${QWEN_AUDIO_SYNTHESIZER_PATH}`, {
     method: 'POST',
+    redirect,
     headers: {
       Authorization: `Bearer ${config.apiKey}`,
       'Content-Type': 'application/json; charset=utf-8',

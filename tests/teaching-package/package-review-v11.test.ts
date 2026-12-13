@@ -5,6 +5,13 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 
+// These reviews belong to ordinary attempts without an evaluation spend marker.
+const ordinaryAttemptPool = {
+  query: async (sql: string) => ({
+    rows: sql.includes('AS has_spend') ? [{ has_spend: false, spend: null }] : [],
+  }),
+};
+
 const mocks = vi.hoisted(() => ({
   readAttemptById: vi.fn(),
   readContentUnitsForAttempt: vi.fn(),
@@ -381,7 +388,7 @@ describe('callPackageReviewer picks the rubric and the input by the Teaching Mod
       review: review as never,
       units: [{ id: 'book', title: null, role: null, text: 'x' }],
       slides,
-      pool: {} as never,
+      pool: ordinaryAttemptPool as never,
     });
     return mocks.runReviewerCall.mock.calls.at(-1)![0] as { system: string; prompt: string };
   }
@@ -525,7 +532,7 @@ describe('the package review fixes a slide kept with a GUIDE_ANSWER_LEAK issue',
     });
     const run = () =>
       runPackageReview('review-1', {
-        pool: {} as never,
+        pool: ordinaryAttemptPool as never,
         now: () => 5,
         workerId: 'w',
         callReviewer: callReviewer as never,
@@ -770,7 +777,7 @@ describe('the label-script check in the review run (D2)', () => {
     });
     const run = () =>
       runPackageReview('review-1', {
-        pool: {} as never,
+        pool: ordinaryAttemptPool as never,
         now: () => 5,
         workerId: 'w',
         callReviewer: callReviewer as never,

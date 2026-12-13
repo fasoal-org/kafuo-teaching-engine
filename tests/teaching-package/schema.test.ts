@@ -10,6 +10,10 @@ import {
   insertAttempt,
   insertVersion,
   readAttempt,
+  readComparisonCandidates,
+  recordComparisonCandidate,
+  recordVersionTeachingMode,
+  stageIsArchivedComparisonCandidate,
 } from '@/lib/persistence/teaching-package';
 import type { GenerationInputSnapshot } from '@/lib/types/teaching-package';
 
@@ -139,6 +143,58 @@ describe('teaching package schema', () => {
     await expect(ensureTeachingPackageSchema(qp())).resolves.toBeUndefined();
   });
 
+  it('keeps comparison Stage identities under the exact aggregate without a second version', async () => {
+    const aggregate = { tenantId: 'tenant-a', learningItem: { type: 'lesson' as const, id: 'li' } };
+    await seedStageRow(pool, 'stage-current');
+    await seedStageRow(pool, 'stage-archived');
+    const version = await insertVersion(qp(), {
+      id: 'tpv-compare',
+      aggregate,
+      version: 3,
+      status: 'draft',
+      currentStageId: 'stage-current',
+      teachingModel: { key: 'g5', version: 'g5.v1' },
+      now: 1,
+    });
+    expect(await readComparisonCandidates(qp(), aggregate)).toEqual([]);
+    await recordComparisonCandidate(qp(), version, {
+      teachingMode: 'whiteboard',
+      stageId: 'stage-current',
+      revision: 5,
+    });
+    await recordComparisonCandidate(qp(), version, {
+      teachingMode: 'slide',
+      stageId: 'stage-archived',
+      revision: 8,
+    });
+    await ensureTeachingPackageSchema(qp());
+
+    expect(await readComparisonCandidates(qp(), aggregate)).toEqual([
+      {
+        teachingMode: 'slide',
+        versionId: version.id,
+        versionNumber: 3,
+        stageId: 'stage-archived',
+        revision: 8,
+      },
+      {
+        teachingMode: 'whiteboard',
+        versionId: version.id,
+        versionNumber: 3,
+        stageId: 'stage-current',
+        revision: 5,
+      },
+    ]);
+    expect(await readComparisonCandidates(qp(), { ...aggregate, tenantId: 'tenant-b' })).toEqual(
+      [],
+    );
+    expect(await stageIsArchivedComparisonCandidate(qp(), 'stage-current')).toBe(false);
+    expect(await stageIsArchivedComparisonCandidate(qp(), 'stage-archived')).toBe(true);
+    await expect(
+      pool.query("DELETE FROM document_stages WHERE id = 'stage-archived'"),
+    ).rejects.toMatchObject(expectPgErrorCode('23503'));
+  });
+
   it('evolves an existing reviewer table: the review-fix columns are added in place (idempotent)', async () => {
     // A database whose reviewer tables were created before the review fixes.
     await pool.query(`ALTER TABLE teaching_question_reviews DROP COLUMN reviewed_at`);
@@ -164,6 +220,47 @@ describe('teaching package schema', () => {
       { table_name: 'teaching_package_reviews', column_name: 'reviewed_stage_rev' },
       { table_name: 'teaching_question_reviews', column_name: 'reviewed_at' },
     ]);
+  });
+
+  it('evolves an existing version table: the teaching_mode mark is added in place (WB-C01, idempotent)', async () => {
+    // A database whose version table predates the mode (K-06: no migration file).
+    await pool.query(`ALTER TABLE teaching_package_versions DROP COLUMN teaching_mode`);
+    await ensureTeachingPackageSchema(qp());
+    await ensureTeachingPackageSchema(qp());
+    const columns = await pool.query<{ data_type: string; is_nullable: string }>(
+      `SELECT data_type, is_nullable FROM information_schema.columns
+        WHERE table_name = 'teaching_package_versions' AND column_name = 'teaching_mode'`,
+    );
+    expect(columns.rows).toEqual([{ data_type: 'text', is_nullable: 'YES' }]);
+    await seedStageRow(pool, 'stage-mode');
+    const created = await insertVersion(qp(), {
+      id: 'tpv-mode-1',
+      aggregate: { tenantId: 'tenant-a', learningItem: { type: 'lesson', id: 'li-mode' } },
+      version: 1,
+      status: 'draft',
+      currentStageId: 'stage-mode',
+      teachingModel: { key: 'g5', version: 'g5.v1' },
+      now: 1,
+    });
+    // The mark is never part of a version read.
+    expect(created).not.toHaveProperty('teachingMode');
+    const markOf = async () =>
+      (
+        await pool.query<{ teaching_mode: string | null }>(
+          `SELECT teaching_mode FROM teaching_package_versions WHERE id = 'tpv-mode-1'`,
+        )
+      ).rows[0]!.teaching_mode;
+    expect(await markOf()).toBeNull();
+    await recordVersionTeachingMode(qp(), 'tpv-mode-1', 'whiteboard');
+    expect(await markOf()).toBe('whiteboard');
+    await recordVersionTeachingMode(qp(), 'tpv-mode-1', null);
+    expect(await markOf()).toBeNull();
+    // `automatic` is a request, never a stored result.
+    await expect(
+      pool.query(
+        `UPDATE teaching_package_versions SET teaching_mode = 'automatic' WHERE id = 'tpv-mode-1'`,
+      ),
+    ).rejects.toMatchObject(expectPgErrorCode('23514'));
   });
 
   it('creates only tenant-scoped unique indexes on a fresh database', async () => {

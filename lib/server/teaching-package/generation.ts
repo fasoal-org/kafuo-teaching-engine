@@ -13,6 +13,7 @@
  * marks the attempt succeeded — or fails the attempt and tombstones the orphan
  * Stage when the version side cannot complete.
  */
+import { recoverySummary, transferRecovery } from './whiteboard-episode/recovery';
 import { createHash, randomBytes } from 'node:crypto';
 
 import type { Queryable } from '@openmaic/storage/document/pg';
@@ -20,6 +21,8 @@ import {
   nodePostgresTransaction,
   type ConnectableQueryable,
 } from '@openmaic/storage/server/reference';
+import { lesson214EvaluationPin } from '@/lib/server/teaching-package/evaluation-admission';
+import { createEvaluationSpendState } from '@/lib/server/teaching-package/evaluation-spend';
 
 import {
   insertAttempt,
@@ -29,9 +32,12 @@ import {
   readAttemptById,
   readAttemptByRequestId,
   readAttemptForUpdate,
+  readComparisonCandidates,
   readVersion,
   readVersionForUpdate,
   reclaimStaleAttempts,
+  recordComparisonCandidate,
+  recordVersionTeachingMode,
   updateAttempt,
 } from '@/lib/persistence/teaching-package';
 import { tombstoneStageMeta } from '@/lib/persistence/stage-meta';
@@ -45,10 +51,16 @@ import {
 import { isPgUniqueViolation, TeachingPackageError } from '@/lib/server/teaching-package/errors';
 import {
   assertActorRef,
+  comparisonStageRevision,
   createInitialVersion,
   itemLockKey,
   replaceStageAfterRegeneration,
 } from '@/lib/server/teaching-package/lifecycle';
+import { isReviewCopyItem } from '@/lib/server/teaching-package/review-copy-item';
+import type {
+  KafuoTeachingMode,
+  ResolvedTeachingMode,
+} from '@/lib/server/teaching-package/kafuo-request';
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
 import { storedScenesNeedingReview } from '@/lib/server/teaching-package/scenes-needing-review';
 import type {
@@ -96,6 +108,7 @@ export interface StartGenerationAttemptRequest {
   /** ---- Kafuo structured-request fields (plan §4.1.4) ---- */
   /** Semantic request digest; MANDATORY for Kafuo-shaped requests. */
   requestDigest?: string;
+  resumeFailedAttemptId?: string;
   /**
    * Teaching Skills governance marker (Module 2 W6): present ⇒ the attempt is
    * Module-2 governed; `null`/absent ⇒ legacy. Mode derived ONCE by the parse
@@ -118,6 +131,13 @@ export interface StartGenerationAttemptRequest {
   normalizedContentResource?: GenerationInputSnapshot['normalizedContentResource'];
   /** "Regenerate as the original" (plan D-18): the attempt whose route was pinned. */
   routePin?: GenerationInputSnapshot['routePin'];
+  /**
+   * Whiteboard Teaching Mode plan v1.2 S1 (WB-C01): the request's `teachingMode` as sent
+   * (`automatic` included), kept on the snapshot and echoed in the 202. Absent ⇒ today.
+   */
+  teachingMode?: KafuoTeachingMode;
+  /** The mode the package is made in, when admission knows it; never `automatic`. */
+  resolvedTeachingMode?: ResolvedTeachingMode;
 }
 
 /** The request's canonical aggregate scope (plan §4.1.2). */
@@ -177,6 +197,9 @@ export function toGenerationInputSnapshot(
       ? { normalizedContentResource: request.normalizedContentResource }
       : {}),
     ...(request.requestDigest ? { requestDigest: request.requestDigest } : {}),
+    ...(request.resumeFailedAttemptId
+      ? { resumeFailedAttemptId: request.resumeFailedAttemptId }
+      : {}),
     // Policy lineage rides the same JSONB snapshot as teachingFlow (plan §F):
     // identifiers and digests only — no URLs, no credentials — so the
     // snapshot-secrecy rules hold and the predecessor walk resolves it.
@@ -185,6 +208,9 @@ export function toGenerationInputSnapshot(
       : {}),
     ...(request.skillPolicyDigest ? { skillPolicyDigest: request.skillPolicyDigest } : {}),
     ...(request.routePin ? { routePin: request.routePin } : {}),
+    // WB-C01: absent on every request without a mode, so its snapshot is today's.
+    ...(request.teachingMode ? { teachingMode: request.teachingMode } : {}),
+    ...(request.resolvedTeachingMode ? { resolvedTeachingMode: request.resolvedTeachingMode } : {}),
   };
 }
 
@@ -291,6 +317,12 @@ function reuseOrConflict(
   existing: GenerationAttempt,
   request: StartGenerationAttemptRequest,
 ): GenerationAttempt {
+  if (existing.inputSnapshot.resumeFailedAttemptId !== request.resumeFailedAttemptId) {
+    throw new TeachingPackageError(
+      'IDEMPOTENCY_CONFLICT',
+      'This command used a different recovery source',
+    );
+  }
   if (request.requestDigest !== undefined) {
     if (existing.requestDigest === null || existing.requestDigest !== request.requestDigest) {
       throw new TeachingPackageError(
@@ -311,7 +343,11 @@ export async function startGenerationAttempt(
   request: StartGenerationAttemptRequest,
 ): Promise<GenerationAdmission> {
   validateStartRequest(request);
-  const snapshot = toGenerationInputSnapshot(request);
+  const evaluation = lesson214EvaluationPin(request);
+  const snapshot = {
+    ...toGenerationInputSnapshot(request),
+    ...(evaluation ? { evaluationSpend: createEvaluationSpendState(evaluation) } : {}),
+  };
   const aggregate = aggregateOf(request);
   const kind = request.versionId ? 'regeneration' : 'initial';
 
@@ -358,6 +394,25 @@ export async function startGenerationAttempt(
         itemLockKey(aggregate),
       ]);
 
+      if (evaluation) {
+        // This database is reserved for one producing attempt, even if it fails.
+        const previous = await tx.query<{ request_id: string | null; guarded: boolean }>(
+          `SELECT request_id, input_snapshot ? 'evaluationSpend' AS guarded
+             FROM teaching_package_generation_attempts
+            WHERE tenant_id = $1 AND learning_item_type = $2 AND learning_item_id = $3`,
+          [aggregate.tenantId, aggregate.learningItem.type, aggregate.learningItem.id],
+        );
+        if (
+          previous.rows.length > 1 ||
+          previous.rows.some((row) => !row.guarded || row.request_id !== request.requestId)
+        ) {
+          throw new TeachingPackageError(
+            'IDEMPOTENCY_CONFLICT',
+            'The isolated Lesson 214 evaluation already has a producing attempt',
+          );
+        }
+      }
+
       // Idempotency: the same requestId returns the existing attempt (digest
       // enforced for Kafuo requests). A replay, never an insert.
       if (request.requestId) {
@@ -367,9 +422,8 @@ export async function startGenerationAttempt(
 
       // A crashed runner leaves `queued`/`running` rows that would block the
       // in-flight index forever; reclaim them by age under the same lock. The
-      // execution input was never persisted, so a crashed attempt cannot resume.
+      // new command reacquires its source and may claim saved whiteboard parts.
       await reclaimStaleAttempts(tx, aggregate, Date.now() - attemptStaleMs());
-
       if (kind === 'initial') {
         const active = await readActiveVersion(tx, aggregate);
         const next = await nextVersionNumber(tx, aggregate);
@@ -402,6 +456,9 @@ export async function startGenerationAttempt(
           inputSnapshot: snapshot,
           now: Date.now(),
         });
+        if (request.resumeFailedAttemptId) {
+          await transferRecovery(tx, request.resumeFailedAttemptId, inserted.id);
+        }
         await tx.query('RELEASE SAVEPOINT tpa_admission_insert');
         return { attempt: inserted, created: true };
       } catch (error) {
@@ -488,12 +545,14 @@ async function emitGenerationSucceeded(
   attempt: GenerationAttempt,
   version: TeachingPackageVersion,
   now: number,
+  teachingMode: ResolvedTeachingMode | null,
   review: { id: string; status: 'queued' } | null = null,
 ): Promise<void> {
   const aggregate: TeachingPackageAggregateKey = {
     tenantId: attempt.tenantId,
     learningItem: attempt.learningItem,
   };
+  const comparisonCandidates = await readComparisonCandidates(tx, aggregate);
   await enqueueWebhookEvent(tx, aggregate, 'teaching_package.generation_succeeded', () => ({
     requestId: attempt.requestId ?? '',
     attempt: {
@@ -521,10 +580,12 @@ async function emitGenerationSucceeded(
       currentStageId: version.currentStageId,
       currentAttemptId: version.currentAttemptId,
       teachingModel: version.teachingModel,
+      ...(teachingMode ? { teachingMode } : {}),
       updatedAt: version.updatedAt,
     },
     // Additive (contract §3.1): only a reviewed (Kafuo) binding carries it.
     ...(review ? { review } : {}),
+    ...(comparisonCandidates.length > 0 ? { comparisonCandidates } : {}),
   }));
   // Agent API wave B: one `narration_audio_failed` per scene the build kept with the
   // mark, after the version it belongs to, in the same binding transaction.
@@ -575,6 +636,7 @@ export async function failGenerationAttempt(
     completedAt: Date.now(),
   });
   if (before) {
+    const recovery = await recoverySummary(pool, attemptId).catch(() => undefined);
     const aggregate: TeachingPackageAggregateKey = {
       tenantId: before.tenantId,
       learningItem: before.learningItem,
@@ -589,6 +651,7 @@ export async function failGenerationAttempt(
           id: before.id,
           kind: before.kind,
           status: 'failed',
+          ...(recovery ? { recovery } : {}),
           versionId: before.versionId,
           producedStageId: before.producedStageId,
           startedAt: before.startedAt,
@@ -726,6 +789,16 @@ export async function recordEngineBuild(
 }
 
 /**
+ * The mode an attempt's Stage was made in, as its snapshot records it (Whiteboard
+ * Teaching Mode plan v1.2 S1, WB-C01): an explicit slide or whiteboard from admission.
+ * Null when none is recorded — no mode requested, or `automatic` not yet resolved (PPD-08).
+ */
+function resolvedTeachingModeOfAttempt(attempt: GenerationAttempt): ResolvedTeachingMode | null {
+  const mode = (attempt.inputSnapshot as unknown as Record<string, unknown>).resolvedTeachingMode;
+  return mode === 'slide' || mode === 'whiteboard' ? mode : null;
+}
+
+/**
  * The completion transaction (§8.3 step 3), run after the Stage save committed
  * in its own owner-bound transaction. Links version history and marks the
  * attempt succeeded; on a version-side failure the Stage is tombstoned and the
@@ -755,7 +828,7 @@ export async function completeGenerationAttempt(
   // Stage's media directory is irreversible filesystem work, and doing it
   // inside a transaction that then rolls back would destroy the media of a
   // Stage that is still the version's live one.
-  let retiredStageId: string | null = null;
+  const retiredStageIds: string[] = [];
   let committed: GenerationAttempt | null;
   try {
     committed = await withTransaction(async (tx) => {
@@ -765,11 +838,25 @@ export async function completeGenerationAttempt(
       const locked = await readAttemptForUpdate(tx, attemptId, { tenantId: attempt.tenantId });
       // Reclaimed or already finished elsewhere: nothing to do.
       if (!locked || locked.status !== 'running') return locked;
-      await lockLiveServiceStage(tx, stageId);
       const now = Date.now();
 
+      // WB-C01: the version row is marked with the mode its new Stage was made in.
+      const usedMode = resolvedTeachingModeOfAttempt(locked);
       if (locked.kind === 'initial') {
+        await lockLiveServiceStage(tx, stageId);
         const created = await createInitialVersion(tx, { attempt: locked, stageId, now });
+        // A new row is NULL already: an attempt without a used mode writes nothing.
+        if (usedMode) {
+          await recordVersionTeachingMode(tx, created.id, usedMode);
+          if (!isReviewCopyItem(aggregate.learningItem)) {
+            const revision = await comparisonStageRevision(tx, stageId, usedMode);
+            await recordComparisonCandidate(tx, created, {
+              teachingMode: usedMode,
+              stageId,
+              revision,
+            });
+          }
+        }
         const succeeded = await markAttemptSucceeded(tx, locked.id, {
           stageId,
           versionId: created.id,
@@ -778,25 +865,46 @@ export async function completeGenerationAttempt(
         const review = options.review
           ? await queuePackageReview(tx, succeeded!, created, stageId, options.review, now)
           : null;
-        await emitGenerationSucceeded(tx, succeeded!, created, now, review);
+        await emitGenerationSucceeded(tx, succeeded!, created, now, usedMode, review);
         return succeeded;
       }
 
+      // The aggregate lock protects the observed pointer. Follow the lifecycle's
+      // Stage-before-version order, including the archived candidate being replaced.
+      const observed = await readVersion(tx, locked.versionId!, { tenantId: locked.tenantId });
+      if (!observed) throw new TeachingPackageError('NOT_FOUND', 'the version disappeared');
+      const existing = await readComparisonCandidates(tx, aggregate);
+      const comparisonMode = usedMode ?? (existing.length > 0 ? 'slide' : null);
+      const comparison =
+        comparisonMode && !isReviewCopyItem(aggregate.learningItem)
+          ? { teachingMode: comparisonMode, existing }
+          : undefined;
+      const replacedCandidate = comparison?.existing.find(
+        (candidate) => candidate.teachingMode === comparison.teachingMode,
+      );
+      const stageIds = new Set([stageId, observed.currentStageId]);
+      if (replacedCandidate) stageIds.add(replacedCandidate.stageId);
+      for (const id of [...stageIds].sort()) await lockLiveServiceStage(tx, id);
       const version = await readVersionForUpdate(tx, locked.versionId!, {
         tenantId: locked.tenantId,
       });
-      if (!version) throw new TeachingPackageError('NOT_FOUND', 'the version disappeared');
-      const previousStageId = version.currentStageId;
-      if (previousStageId !== stageId) {
-        await lockLiveServiceStage(tx, previousStageId);
+      if (!version || version.currentStageId !== observed.currentStageId) {
+        throw new TeachingPackageError('STALE_STATE', 'the version Stage changed during binding');
       }
       const replacement = await replaceStageAfterRegeneration(tx, {
         attempt: locked,
         version,
         stageId,
         now,
+        comparison,
       });
-      retiredStageId = replacement.retiredStageId;
+      if (replacement.retiredStageId) retiredStageIds.push(replacement.retiredStageId);
+      if (replacement.retiredComparisonStageId) {
+        retiredStageIds.push(replacement.retiredComparisonStageId);
+      }
+      // Always written on a regeneration (NULL when this attempt has no used mode), so a
+      // version never keeps the mark of the Stage it just retired.
+      await recordVersionTeachingMode(tx, version.id, usedMode);
       // The version as the relink left it (new Stage, attempt, status `draft`): the
       // webhook's `version` must name the Stage the version is now on, never the one it
       // just retired (Kafuo's projection keeps `currentStageId` as the slot's stage).
@@ -810,7 +918,7 @@ export async function completeGenerationAttempt(
       const review = options.review
         ? await queuePackageReview(tx, succeeded!, relinked, stageId, options.review, now)
         : null;
-      await emitGenerationSucceeded(tx, succeeded!, relinked, now, review);
+      await emitGenerationSucceeded(tx, succeeded!, relinked, now, usedMode, review);
       return succeeded;
     });
   } catch (error) {
@@ -828,11 +936,13 @@ export async function completeGenerationAttempt(
     );
     return readAttemptById(pool, attemptId);
   }
-  // Committed: the version is on the new Stage and the old one is tombstoned,
-  // so its media can go. Failure here is logged, never fatal — the lifecycle is
+  // Committed: only the tombstoned Stages' media can go.
+  // Failure here is logged, never fatal — the lifecycle is
   // already correct and an orphaned directory is a benign leak, whereas failing
   // the attempt now would report a completed regeneration as failed.
-  if (retiredStageId) {
+  // GTP fix-plan V1.1 A3 rule 6: the version's Stage changed; drop cached media sets.
+  (await import('@/lib/server/teaching-package/protected-media')).invalidateProtectedMedia();
+  for (const retiredStageId of retiredStageIds) {
     await removeStageMediaDir(retiredStageId).catch((error: unknown) => {
       console.warn(
         `Failed to remove media for replaced stage ${retiredStageId}`,

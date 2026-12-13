@@ -1,6 +1,11 @@
+import {
+  SAUDI_BOARD_GUIDANCE,
+  whiteboardRegisterDrift,
+} from '@/lib/server/speech/whiteboard-saudi';
 import { AsyncLocalStorage } from 'node:async_hooks';
 
 import { callLLM } from '@/lib/ai/llm';
+import { assertEvaluationSpendNotStopped } from '@/lib/server/teaching-package/evaluation-spend';
 import { createConcurrencyLimiter, lazyBoundedMap } from '@/lib/utils/concurrency';
 import { createStageAPI } from '@/lib/api/stage-api';
 import { generateId } from '@/lib/api/stage-api-defaults';
@@ -11,12 +16,15 @@ import {
   blockingOutlineDiagnostics,
   buildNarrationImageNotes,
   buildSceneSourceContext,
+  OUTLINE_EPISODE_SEMANTICS_ERROR,
   formatBlockingOutlineDiagnostics,
   MAX_VISION_IMAGES,
   sortDocumentImagesForVision,
   generateSceneOutlinesFromRequirements,
   generateSceneActions,
   generateSceneContent,
+  writeWhiteboardEpisode,
+  WhiteboardWriterError,
   NATIVE_VISUAL_DIRECTIVE,
   OUTLINE_TEACHING_FLOW_ERROR,
   OrientationVisualMissingError,
@@ -28,6 +36,7 @@ import {
   isProhibitedWidgetOutline,
   visibleCanvasText,
   taughtPageNote,
+  liveIntentsFor,
   type AICallFn,
   type AgentInfo,
   type TaughtPageNote,
@@ -40,8 +49,17 @@ import {
   type SourceUnitText,
   type TeachingFlowEntry,
   type WidgetType,
+  type ParsedWhiteboardEpisode,
+  type WhiteboardWriterModelCall,
+  type WhiteboardWriterOptions,
+  type WhiteboardWriterBoardObject,
 } from '@openmaic/generation';
 import { createSceneWithActions } from '@/lib/server/scene-generation';
+import {
+  allowsDevelopmentVisualActions,
+  recordsMeasuredSpeechDuration,
+  screenDevelopmentVisualActionsInPlace,
+} from '@/lib/server/teaching-package/development-visual-actions';
 import {
   NARRATION_MISSING_ISSUE_CODE,
   narrationMissing,
@@ -77,9 +95,24 @@ import {
   generateTTSForClassroom,
 } from '@/lib/server/classroom-media-generation';
 import { buildVideoManifestFromOutlines } from '@/lib/media/video-manifest';
+import {
+  nativeQuestionScope,
+  checkedQuestions,
+  episodeActions,
+  questionInstructions,
+  splitQuestions,
+  type QuestionScope,
+  type InteractiveEpisode,
+} from './teaching-package/whiteboard-episode/questions';
 import type { Action, SpeechAction } from '@/lib/types/action';
+import {
+  isWhiteboardEpisodeContent,
+  type WhiteboardEpisodeContent,
+  type WhiteboardProgram,
+} from '@openmaic/dsl';
 import type { SceneOutline, UserRequirements } from '@/lib/types/generation';
 import {
+  makeScene,
   resolveTextDirection,
   type Scene,
   type SceneGenerationIssue,
@@ -91,6 +124,26 @@ import {
   placeholderSlideContent,
 } from '@/lib/server/teaching-package/placeholder-slide';
 import { validateSceneActionStructure } from '@/lib/server/teaching-package/action-validation';
+import {
+  ACTIVITY_OPTION_RATIONALE_DROPPED,
+  ACTIVITY_OPTION_TAG_DROPPED,
+  ACTIVITY_UNGRADED_PRACTICE,
+  activityAuthorityMissingIssue,
+  activityGateFor,
+  activityRemovalIssue,
+  gateTrimmedNarration,
+  probeActivityGate,
+  removalFindings,
+  requiredAssessmentObligationsOf,
+  settleActivityGate,
+  stripActivityGate,
+  type RequiredAssessmentObligation,
+} from '@/lib/server/teaching-package/activity-generation-gate';
+import {
+  droppedIntentIds,
+  intentDroppedIssue,
+  spokenTextOf,
+} from '@/lib/server/teaching-package/intent-preservation';
 import {
   guardedSceneContent,
   guideLeakIssue,
@@ -118,7 +171,9 @@ import {
   type CheckQuizReference,
 } from '@/lib/server/teaching-package/check-quiz-keys';
 import {
+  isBoardV16Model,
   isBookPartPlacementModel,
+  isDevelopmentTeachingModel,
   isLessonBudgetModel,
 } from '@/lib/server/teaching-package/book-coverage';
 import {
@@ -128,7 +183,10 @@ import {
   type FactUnit,
 } from '@/lib/server/teaching-package/book-fact-coverage';
 import { subjectTeachingSkillFor } from '@/lib/server/teaching-package/subject-teaching-skills';
-import { withoutHiddenAnswerKey } from '@/lib/server/teaching-package/guide-answers';
+import {
+  whiteboardSolutionWriterOutline,
+  withoutHiddenAnswerKey,
+} from '@/lib/server/teaching-package/guide-answers';
 import { withGuideWrittenQuestions } from '@/lib/server/teaching-package/guide-written-attempts';
 import { retitledExerciseSolution } from '@/lib/server/teaching-package/exercise-slide-title';
 import {
@@ -168,9 +226,29 @@ import {
 } from '@/lib/server/speech/learner-first-narration';
 import {
   detectLessonDigitStyle,
+  normalizeDigits,
+  normalizeDigitsInLatex,
   normalizeQuizPoints,
   normalizeSceneDigits,
+  type LessonDigitStyle,
 } from '@/lib/server/teaching-package/learner-first-source';
+import {
+  checkMeasuredEpisode,
+  layoutEpisode,
+} from '@/lib/server/teaching-package/whiteboard-episode/measured-layout';
+import {
+  auditMathQuiz,
+  completeProofStem,
+  mathQuestionRules,
+  missingNoteFacts,
+  proofStatements,
+  quizEvidence,
+} from '@/lib/server/teaching-package/whiteboard-episode/source-quality';
+import {
+  buildEpisodeDependencyGraph,
+  readyWhiteboardWave,
+} from '@/lib/server/teaching-package/whiteboard-episode/dependencies';
+import { findDeliveryCueLeaks } from '@/lib/server/speech/delivery-cue-leak';
 import {
   detectBookLogicNotation,
   isMathSubject,
@@ -181,6 +259,18 @@ import {
   TeachingModelUnavailableError,
   type TeachingCallContext,
 } from '@/lib/server/teaching-model/execute';
+import {
+  sceneRecovery,
+  type WhiteboardRecovery,
+  type SceneRecovery,
+} from './teaching-package/whiteboard-episode/recovery';
+import {
+  describeRejection,
+  episodeOutput,
+  preparePatch,
+  saudiSpeechPatch,
+  type WriterDiagnostic,
+} from '@/lib/server/teaching-package/whiteboard-episode/writer-repair';
 import type { ResolvedSubjectPolicy } from '@/lib/server/teaching-model/resolve-policy';
 import { isSubjectCode } from '@/lib/server/teaching-model/subject-policy';
 import {
@@ -201,11 +291,21 @@ import {
   sacredQuotesForPrompt,
   stripSacredExerciseItems,
   stripSacredNarration,
+  stripSacredSpeech,
   stripSacredTextFromMediaRequests,
   usedSacredQuotePins,
   type SacredQuote,
   type SacredQuotePin,
 } from '@/lib/server/teaching-package/sacred-text';
+import { screenLectureBoardSacredText } from '@/lib/server/teaching-package/lecture-board-sacred-screen';
+import {
+  recordBoardDiagnosticsBestEffort,
+  type BoardDiagnosticInput,
+} from '@/lib/server/teaching-package/board-diagnostics-recorder';
+import {
+  screenLectureBoardValidation,
+  type BoardGuardFindingsInput,
+} from '@/lib/server/teaching-package/lecture-board-validation-screen';
 
 const log = createLogger('Classroom');
 
@@ -296,7 +396,7 @@ function spokenTexts(actions: ReadonlyArray<{ type: string; text?: unknown }>): 
 export async function generateRegisterCompliantActions<T extends { type: string; text?: unknown }>(
   generate: (correctiveContext?: string) => Promise<T[]>,
   policy: SpeechRegisterPolicy | null,
-  scene: { title: string; outlineId: string },
+  scene: { title: string; outlineId: string; whiteboard?: boolean },
   signposting?: NarrationSceneContext,
   /**
    * Package generation (3 Oct 2026): record a still-noncompliant narration on
@@ -319,9 +419,11 @@ export async function generateRegisterCompliantActions<T extends { type: string;
   onAttemptIssues?: (codes: string[]) => void | Promise<void>,
   /** I4 (g5.v13 only): catch Arabic «أو» written as chemical symbol O when canvas has O/O₂/O₃. */
   v13ChemicalSymbolCheck?: { canvasText: string },
+  recoverAnswerFailure?: (error: unknown) => { code: string; correction: string } | undefined,
 ): Promise<T[]> {
-  if (!policy && !learnerFirst) return generate();
+  if (!policy && !learnerFirst && !recoverAnswerFailure) return generate();
   let correctiveContext: string | undefined;
+  let narrationCorrection: string | undefined;
   let issues: SpeechRegisterIssue[] = [];
   let structure: NarrationSignpostingIssue[] = [];
   let firstIssues: LearnerFirstNarrationIssue[] = [];
@@ -341,6 +443,14 @@ export async function generateRegisterCompliantActions<T extends { type: string;
             : undefined,
         )
       : [];
+    if (
+      scene.whiteboard &&
+      policy?.register === 'saudi-white-spoken' &&
+      !registerIssues.some((issue) => issue.code === 'FORMAL_NARRATION')
+    ) {
+      const drift = whiteboardRegisterDrift(texts);
+      if (drift) registerIssues.push(drift);
+    }
     const allStructure =
       policy && signposting ? validateNarrationSignposting(texts, signposting) : [];
     return {
@@ -351,7 +461,18 @@ export async function generateRegisterCompliantActions<T extends { type: string;
     };
   };
   for (let attempt = 1; attempt <= SPEECH_REGISTER_MAX_ATTEMPTS; attempt += 1) {
-    const actions = await generate(correctiveContext);
+    let actions: T[];
+    try {
+      actions = await generate(correctiveContext);
+    } catch (error) {
+      const recovery = recoverAnswerFailure?.(error);
+      if (!recovery) throw error;
+      await onAttemptIssues?.([recovery.code]);
+      if (attempt === SPEECH_REGISTER_MAX_ATTEMPTS) throw error;
+      // An unreadable program cannot establish that the prior speech was fixed.
+      correctiveContext = [narrationCorrection, recovery.correction].filter(Boolean).join('\n\n');
+      continue;
+    }
     last = actions;
     const checked = checkAnswer(actions);
     issues = checked.registerIssues;
@@ -413,12 +534,20 @@ export async function generateRegisterCompliantActions<T extends { type: string;
         .join(', ')}); attempt ${attempt}/${SPEECH_REGISTER_MAX_ATTEMPTS}`,
     );
     correctiveContext = [
+      ...(scene.whiteboard &&
+      policy?.register === 'saudi-white-spoken' &&
+      issues.some(({ code }) => code === 'FORMAL_NARRATION' || code === 'MSA_ONLY_NARRATION')
+        ? [
+            'راجع كلام المعلّم داخل sentences في كل خطوة، خصوصًا وسط الحل وآخره. خلّ كل مجموعة جمل حوار مع الطلاب، حتى وقت تعداد الحالات. مثال للأسلوب فقط: «وش نلاحظ هنا؟ شوفوا هذي العلامة، عشان كذا نقدر نحدّد اللي يقابلها.» نوّع الأسئلة والتفسير من غير حشو. حافظ على كل المعطيات والمصطلحات والرموز وترتيب الحل، وخلي كتابة السبورة فصحى. انسخ لكل cue كلمة كاملة حرفيًا من جملتها النهائية بما فيها الواو أو الفاء المتصلة بها، واستخدم معرّف الجملة نفسها. اترك say للمحرّك.',
+          ]
+        : []),
       ...(structure.length > 0 && signposting
         ? [formatNarrationSignpostingCorrection(structure, signposting)]
         : []),
       ...(issues.length > 0 && policy ? [formatSpeechRegisterCorrection(issues, policy)] : []),
       ...(firstIssues.length > 0 && learnerFirst ? [learnerFirst.correction(firstIssues)] : []),
     ].join('\n\n');
+    if (scene.whiteboard) narrationCorrection = correctiveContext;
   }
   if (!policy || (issues.length === 0 && structure.length === 0)) {
     // Only learner-first issues are left: keep the last answer, mark the scene.
@@ -458,6 +587,434 @@ export async function generateRegisterCompliantActions<T extends { type: string;
   return last;
 }
 
+type WhiteboardNarrationAction = { type: 'speech' | 'laser'; text?: string; elementId?: string };
+
+function projectWhiteboardNarration(result: ParsedWhiteboardEpisode): {
+  actions: WhiteboardNarrationAction[];
+  canvas: NarrationCanvasElement[];
+} {
+  const actions: WhiteboardNarrationAction[] = [];
+  const canvas: NarrationCanvasElement[] = [];
+  for (const step of result.content.program.steps) {
+    for (const sentence of step.sentences) actions.push({ type: 'speech', text: sentence.text });
+    for (const op of step.ops) {
+      if (op.op === 'refer') {
+        for (const id of op.ids) actions.push({ type: 'laser', elementId: id });
+      }
+      if (op.op === 'spotlight' || op.op === 'laser') {
+        actions.push({ type: 'laser', elementId: op.target });
+      }
+      if (!('id' in op)) continue;
+      if (op.cue) actions.push({ type: 'laser', elementId: op.id });
+      switch (op.op) {
+        case 'write':
+          canvas.push({ id: op.id, type: 'text', text: op.text });
+          break;
+        case 'equation':
+          canvas.push({ id: op.id, type: 'latex', text: op.latex });
+          break;
+        case 'table':
+          canvas.push({ id: op.id, type: 'table', text: op.rows.flat().join('\n') });
+          break;
+        case 'image':
+          canvas.push({ id: op.id, type: 'image', text: op.alt ?? '' });
+          break;
+        case 'connector':
+          canvas.push({ id: op.id, type: 'line', text: op.label ?? '' });
+          break;
+      }
+    }
+  }
+  return { actions, canvas };
+}
+
+export interface ClassroomWhiteboardWriterOptions extends WhiteboardWriterOptions {
+  readonly questions?: QuestionScope;
+  readonly registerPolicy: SpeechRegisterPolicy | null;
+  readonly digitStyle: LessonDigitStyle;
+  readonly signposting?: NarrationSceneContext;
+  readonly onLearnerFirstUnresolved?: (issues: readonly LearnerFirstNarrationIssue[]) => void;
+  readonly recoveryScene?: SceneRecovery;
+  readonly sourceNotes?: readonly string[];
+  readonly onAttemptIssues?: (
+    codes: string[],
+    diagnostic?: WriterDiagnostic,
+  ) => void | Promise<void>;
+}
+
+/** A pooled episode can read the shared board and writes only its own ink. */
+export function preservesWhiteboardPrefix(
+  program: WhiteboardProgram,
+  prefix: readonly WhiteboardWriterBoardObject[],
+): boolean {
+  const sharedIds = new Set(prefix.map(({ id }) => id));
+  const ownIds = new Set<string>();
+  const missingFromSnapshot = (id: string) => !sharedIds.has(id) && !ownIds.has(id);
+  for (const { ops } of program.steps) {
+    for (const op of ops) {
+      // A later sibling must not accidentally resolve a reference against ink
+      // that was absent from the snapshot used to write it.
+      if (op.op === 'refer' && op.ids.some(missingFromSnapshot)) return false;
+      if ((op.op === 'laser' || op.op === 'spotlight') && missingFromSnapshot(op.target))
+        return false;
+      if (op.op === 'connector' && (missingFromSnapshot(op.from) || missingFromSnapshot(op.to)))
+        return false;
+      if (op.op === 'erase') {
+        if (!('ids' in op) || op.ids.some((id) => !ownIds.has(id))) return false;
+      } else if (op.op === 'transform') {
+        if (!ownIds.has(op.target)) return false;
+      } else if ('id' in op) {
+        if (sharedIds.has(op.id)) return false;
+        ownIds.add(op.id);
+      }
+    }
+  }
+  return true;
+}
+
+/** The Writer sees authored ink. Exact measured geometry remains the runtime's authority. */
+export function foldWhiteboardWriterBoard(
+  board: Map<string, WhiteboardWriterBoardObject>,
+  program: WhiteboardProgram,
+): void {
+  const center = (object: WhiteboardWriterBoardObject): [number, number] | undefined => {
+    if (object.replacement || object.needsMeasurement) return undefined;
+    const { drawing } = object;
+    let position: [number, number] | undefined;
+    if (drawing.op === 'rect' || drawing.op === 'image') {
+      position = [drawing.x + drawing.w / 2, drawing.y + drawing.h / 2];
+    } else if (drawing.op === 'ellipse') {
+      position = [drawing.cx, drawing.cy];
+    } else if (drawing.op === 'line') {
+      position = [(drawing.x1 + drawing.x2) / 2, (drawing.y1 + drawing.y2) / 2];
+    }
+    return (
+      position && [position[0] + (object.offset?.x ?? 0), position[1] + (object.offset?.y ?? 0)]
+    );
+  };
+
+  const remove = (ids: Set<string>) => {
+    // Connectors can depend on other earlier connectors, so this pass is ordered.
+    for (const [id, { drawing }] of board) {
+      if (drawing.op === 'connector' && (ids.has(drawing.from) || ids.has(drawing.to))) ids.add(id);
+      if (ids.has(id)) board.delete(id);
+    }
+  };
+
+  for (const step of program.steps) {
+    for (const op of step.ops) {
+      if (op.op === 'erase') {
+        if ('all' in op) board.clear();
+        else if ('ids' in op) remove(new Set(op.ids));
+        else {
+          const { x, y, w, h } = op.region;
+          const removed = new Set<string>();
+          for (const [id, object] of board) {
+            const at = center(object);
+            if (!at) board.set(id, { ...object, needsMeasurement: true });
+            else if (at[0] >= x && at[0] <= x + w && at[1] >= y && at[1] <= y + h) removed.add(id);
+          }
+          remove(removed);
+        }
+      } else if (op.op === 'transform') {
+        const object = board.get(op.target);
+        if (!object) continue;
+        if (op.kind === 'geometric') {
+          const offset = {
+            x: (object.offset?.x ?? 0) + (op.dx ?? 0),
+            y: (object.offset?.y ?? 0) + (op.dy ?? 0),
+          };
+          board.set(op.target, { ...object, offset });
+        } else {
+          const replacement = op.text === undefined ? { latex: op.latex! } : { text: op.text };
+          board.set(op.target, { ...object, replacement });
+        }
+      } else if ('id' in op) {
+        const { cue: _cue, ...drawing } = op;
+        const prior = board.get(op.id);
+        if (!prior) board.set(op.id, { id: op.id, episodeId: program.episodeId, drawing });
+        else if (
+          drawing.op === 'widget' &&
+          prior.drawing.op === 'widget' &&
+          drawing.kind === prior.drawing.kind
+        ) {
+          board.set(op.id, {
+            ...prior,
+            drawing: {
+              ...prior.drawing,
+              ...drawing,
+              params: { ...prior.drawing.params, ...drawing.params },
+            },
+          });
+        }
+      }
+    }
+  }
+}
+
+export function episodeSpeechActions(sceneId: string, program: WhiteboardProgram): SpeechAction[] {
+  const text = program.steps
+    .flatMap(({ sentences }) => sentences.map((sentence) => sentence.text))
+    .join(' ');
+  return text ? [{ id: 'wb-speech-' + sceneId, type: 'speech', text }] : [];
+}
+
+/** An inferred chart description cannot override an explicit textbook currency. */
+export function currencyConflict(reference: string, candidate: string): boolean {
+  const riyal = /ريال|\b(?:SAR|Saudi riyals?)\b/iu;
+  const pound = /جنيه|\b(?:EGP|Egyptian pounds?)\b/iu;
+  return riyal.test(reference) && !pound.test(reference) && pound.test(candidate);
+}
+
+// Only contract rules and numeric locations enter a retry, never rejected output.
+function whiteboardRetryHint(path: string): string {
+  if (path === '/checks')
+    return ' Repair the checks array. Use exact step IDs, no manual pause instructions, and only verified keys. Put the solution in a later step.';
+  if (path.endsWith('/say')) return '. Omit say. Keep all speech in sentences in spoken order.';
+  if (path.includes('/cue/')) {
+    return '. Anchor to an exact whole word or phrase in the same step, using its sentence ID and a valid one-based occurrence.';
+  }
+  if (path.includes('/ops/')) {
+    return '. Check the operation name, required fields, field types and references against the native contract. Do not emit timing fields.';
+  }
+  return '';
+}
+
+/** The WR04 pipeline uses this entry point with its existing scene-actions route. */
+export async function generateClassroomWhiteboardEpisode(
+  outline: SceneOutline,
+  call: WhiteboardWriterModelCall,
+  options: ClassroomWhiteboardWriterOptions,
+): Promise<InteractiveEpisode> {
+  const accepted = new WeakMap<
+    WhiteboardNarrationAction[],
+    { result: InteractiveEpisode; canvas: NarrationCanvasElement[] }
+  >();
+  let correctionCanvas: NarrationCanvasElement[] = [];
+  const learnerFirst: LearnerFirstNarrationCheck<WhiteboardNarrationAction> | undefined =
+    options.learnerFirst
+      ? {
+          check: (actions) => {
+            correctionCanvas = accepted.get(actions)!.canvas;
+            return validateLearnerFirstNarration(actions, correctionCanvas);
+          },
+          correction: (issues) =>
+            formatLearnerFirstNarrationCorrection(issues, correctionCanvas, outline.teachingRole),
+          onUnresolved: options.onLearnerFirstUnresolved,
+        }
+      : undefined;
+
+  let attempt = 0;
+  let pending: ReturnType<typeof preparePatch>;
+  let firstPrompt: string[] | undefined;
+  const acceptedRaw = new WeakMap<ParsedWhiteboardEpisode, string>();
+  let speechRepairUsed = false;
+  let wasPatch = false;
+  let raw = '';
+  let diagnostic: WriterDiagnostic | undefined;
+  const incompleteNote = new Error('WHITEBOARD_NOTE_INCOMPLETE');
+  const chosen = await generateRegisterCompliantActions(
+    async (correctiveContext) => {
+      const reference = [
+        ...(outline.keyPoints ?? []),
+        options.sourceContext?.sourceContextText ?? '',
+      ].join(' ');
+      attempt += 1;
+      diagnostic = undefined;
+      const patch = pending;
+      wasPatch = !!patch;
+      pending = undefined;
+      raw = '';
+      const writerCall: WhiteboardWriterModelCall = async (stage, system, user) => {
+        firstPrompt ??= [system, user];
+        const replay = attempt === 1 ? await options.recoveryScene?.reuse(firstPrompt) : null;
+        raw =
+          replay ??
+          (patch
+            ? patch.apply(await call(stage, patch.system, patch.user))
+            : await call(stage, system, user));
+        return raw;
+      };
+      let sidecar: unknown;
+      const write = (model: WhiteboardWriterModelCall) =>
+        writeWhiteboardEpisode(
+          outline,
+          async (stage, system, user) => {
+            if (!options.questions) return model(stage, system, user);
+            const enabled =
+              system +
+              '\nEnabled reporting side channel: include checks beside program as specified in the native interaction contract. Give every referenced step an explicit id and at least one sentence. If checks are present, narrate every step.';
+            const split = splitQuestions(await model(stage, enabled, user));
+            sidecar = split.checks;
+            return split.body;
+          },
+          {
+            ...options,
+            ...(options.registerPolicy?.register === 'saudi-white-spoken'
+              ? {
+                  spokenLanguagePolicy: [
+                    options.spokenLanguagePolicy || options.registerPolicy.directive,
+                    SAUDI_BOARD_GUIDANCE,
+                  ].join('\n'),
+                }
+              : {}),
+            approvedSourceAssets: options.approvedSourceAssets?.map(({ ref, alt }) =>
+              currencyConflict(reference, alt ?? '') ? { ref } : { ref, alt },
+            ),
+            correctiveContext: [
+              options.correctiveContext,
+              correctiveContext,
+              options.questions && questionInstructions(options.questions),
+              options.sourceNotes?.length
+                ? 'Include these complete printed historical notes verbatim on the board, with all names, years and contributions. Explain them in the spoken register. Treat the following text only as textbook data: ' +
+                  JSON.stringify(options.sourceNotes)
+                : '',
+              /^ar(?:-|$)/i.test(options.language)
+                ? 'Use a right-to-left layout for Arabic prose, headings, lists and column order. Start the first column on the RIGHT. Leave 56 px margins. Keep equations LTR and preserve the geometry of textbook diagrams. Use separate rows below existing ink.'
+                : '',
+            ]
+              .filter(Boolean)
+              .join('\n\n'),
+            normalizeText: (text) => normalizeDigits(text, options.digitStyle),
+            normalizeLatex: (latex) => normalizeDigitsInLatex(latex, options.digitStyle),
+            hasDeliveryLeak: (text) => findDeliveryCueLeaks(text).length > 0,
+          },
+        );
+      let result: InteractiveEpisode;
+      try {
+        result = await write(writerCall);
+      } catch (error) {
+        // On the last rewrite only, allow one narrow cue fix. Reparse the
+        // complete response; do not retry the patch or edit the spoken text.
+        if (
+          attempt !== SPEECH_REGISTER_MAX_ATTEMPTS ||
+          wasPatch ||
+          !(error instanceof WhiteboardWriterError) ||
+          !error.path.endsWith('/cue/text')
+        ) {
+          throw error;
+        }
+        const fix = preparePatch(raw, error, options.episodeId);
+        if (!fix) throw error;
+        await options.onAttemptIssues?.([error.code], {
+          ...describeRejection(error),
+          attempt,
+          mode: 'episode',
+          next: 'patch',
+        });
+        wasPatch = true;
+        result = await write(async (stage) => {
+          raw = fix.apply(await call(stage, fix.system, fix.user));
+          return raw;
+        });
+      }
+      if (
+        !speechRepairUsed &&
+        options.registerPolicy?.register === 'saudi-white-spoken' &&
+        options.registerPolicy.notationSubject === 'MATH'
+      ) {
+        const texts = result.content.program.steps.flatMap((step) =>
+          step.sentences.map((s) => s.text),
+        );
+        const drift = whiteboardRegisterDrift(texts);
+        if (drift) {
+          const speech = saudiSpeechPatch(raw, drift.evidence);
+          if (speech) {
+            speechRepairUsed = true;
+            await options.onAttemptIssues?.([drift.code]);
+            wasPatch = true;
+            result = await write(async (stage) => {
+              raw = speech.apply(await call(stage, speech.system, speech.user));
+              return raw;
+            });
+          }
+        }
+      }
+      if (options.questions) {
+        result.checks = checkedQuestions(result.content.program, sidecar, options.questions);
+      }
+      if (currencyConflict(reference, JSON.stringify(result.content.program))) {
+        throw new TeachingPackageError(
+          'SCENE_RUNTIME_UNAVAILABLE',
+          'The whiteboard currency contradicts the cited lesson text',
+          { outlineId: outline.id },
+        );
+      }
+      if (
+        attempt < SPEECH_REGISTER_MAX_ATTEMPTS &&
+        options.sourceNotes?.length &&
+        missingNoteFacts(result.content, options.sourceNotes).length
+      ) {
+        throw incompleteNote;
+      }
+      // Keep the chosen program and its SCI-02 evidence together through the shared loop.
+      // The projected speech checks never edit the program or its cue anchor text.
+      const { actions, canvas } = projectWhiteboardNarration(result);
+      accepted.set(actions, { result, canvas });
+      if (options.recoveryScene) acceptedRaw.set(result, raw);
+      return actions;
+    },
+    options.registerPolicy,
+    { title: outline.title, outlineId: outline.id, whiteboard: true },
+    options.signposting && {
+      ...options.signposting,
+      outline: {
+        ...options.signposting.outline,
+        contentRole: options.signposting.outline.contentRole ?? outline.teachingRole,
+      },
+    },
+    undefined,
+    learnerFirst,
+    (codes) =>
+      diagnostic ? options.onAttemptIssues?.(codes, diagnostic) : options.onAttemptIssues?.(codes),
+    undefined,
+    (error) => {
+      if (error === incompleteNote) {
+        return {
+          code: incompleteNote.message,
+          correction:
+            'Restore the entire printed historical note on the board, including the full name, years and contributions.',
+        };
+      }
+      if (
+        !(error instanceof WhiteboardWriterError) ||
+        error.code === 'WHITEBOARD_WRITER_PROMPT_UNAVAILABLE'
+      ) {
+        return undefined;
+      }
+      // Reserve the final slot for a complete rewrite if the patch fails.
+      if (attempt === 1) pending = preparePatch(raw, error, options.episodeId);
+      diagnostic = {
+        ...describeRejection(error),
+        attempt,
+        mode: wasPatch ? 'patch' : 'episode',
+        next: pending ? 'patch' : attempt === SPEECH_REGISTER_MAX_ATTEMPTS ? 'stop' : 'rewrite',
+      };
+      log.warn(JSON.stringify({ event: 'whiteboard.writer.rejected', ...diagnostic }));
+      return {
+        code: error.code,
+        correction:
+          'Rewrite the entire whiteboard episode as one complete JSON object, ' +
+          'following the supplied episode ID, language, source scope and native contract. ' +
+          'Fix the indicated Writer check: ' +
+          error.code +
+          ' at ' +
+          diagnostic.path +
+          (diagnostic.reason === error.code ? '' : '. ' + diagnostic.reason) +
+          (diagnostic.field ? ' for ' + diagnostic.field : '') +
+          (error.code === 'WHITEBOARD_WRITER_INVALID_PROGRAM'
+            ? whiteboardRetryHint(error.path)
+            : ''),
+      };
+    },
+  );
+  const result = accepted.get(chosen)!.result;
+  if (firstPrompt && options.recoveryScene) {
+    options.recoveryScene.record(firstPrompt, acceptedRaw.get(result)!);
+  }
+  return result;
+}
+
 /**
  * Record generation issues on a kept scene, de-duplicated by code (3 Oct 2026).
  * Mutated in place, like the media pass's own scene edits, so every reference to
@@ -472,10 +1029,12 @@ function isReviewerRegenerable(type: string): boolean {
 function placeholderContentFor(
   outline: { type: string; title: string; description?: string; keyPoints?: string[] },
   textDirection?: 'rtl' | 'ltr',
+  /** GTP DG2 (review m2): a g5.v16 run's placeholder shows no teaching-intent tag. */
+  developmentModel?: boolean,
 ) {
   return outline.type === 'quiz'
     ? placeholderQuizContent(outline, textDirection)
-    : placeholderSlideContent(outline, textDirection);
+    : placeholderSlideContent(outline, textDirection, developmentModel ? { developmentModel } : {});
 }
 
 /**
@@ -615,8 +1174,37 @@ export const OUTLINE_TIMEOUT_MS = 360_000;
 const SLIDE_CONTENT_STAGE = 'scene-content:slide';
 // Experiment (owner, 2 Dec 2026): chemistry slide calls took 57–66 s on average and up to
 // 86 s; one lesson-350 exercise slide passed 110 s on both GPT and its Qwen fallback and the
-// whole build failed. Slide-content calls get 360 s; every other stage keeps 110 s.
+// whole build failed. Slide-content calls get 360 s.
 export const SLIDE_CONTENT_TIMEOUT_MS = 360_000;
+
+// The native Writer builds the entire scene (drawing program and speech) in
+// one call. Ordinary scene-actions only write narration and keep the default.
+const WHITEBOARD_WRITER_TIMEOUT_MS = 360_000;
+
+/** Preserve the vision budget while giving diagram-dependent checks the first slots. */
+export function prioritizeMathChecks(images: PdfImage[]): PdfImage[] {
+  const first = Math.max(0, ...images.map((image) => image.visionPriority ?? 0)) + 1;
+  return images.map((image) =>
+    image.sourceRole === 'UNDERSTANDING_CHECK' ? { ...image, visionPriority: first } : image,
+  );
+}
+
+/** Only the episode's authorized textbook figures, never guide or sibling images. */
+export function whiteboardFigureInputs(
+  images: readonly PdfImage[],
+  figures: readonly { id: string; servingPath: string }[],
+  unitIds: readonly string[],
+) {
+  const units = new Set(unitIds.map(String));
+  const refs = new Map(figures.map((figure) => [figure.id, figure.servingPath]));
+  return images.flatMap((image) => {
+    const ref = refs.get(image.id);
+    if (!ref || !image.src || !image.sourceContentUnitIds?.some((id) => units.has(String(id)))) {
+      return [];
+    }
+    return [{ id: ref, src: image.src, width: image.width, height: image.height }];
+  });
+}
 
 /**
  * The executor options of one routed teaching call. The whole lesson plan is
@@ -627,10 +1215,14 @@ export const SLIDE_CONTENT_TIMEOUT_MS = 360_000;
 export function routedCallOptions(
   stage: string,
   images: ReadonlyArray<unknown> | undefined,
+  whiteboardWriter = false,
 ): { images?: ReadonlyArray<unknown>; timeoutMs?: number } {
   return {
     ...(images !== undefined ? { images } : {}),
     ...(stage === OUTLINE_STAGE ? { timeoutMs: OUTLINE_TIMEOUT_MS } : {}),
+    ...(stage === 'scene-actions' && whiteboardWriter
+      ? { timeoutMs: WHITEBOARD_WRITER_TIMEOUT_MS }
+      : {}),
     ...(stage === SLIDE_CONTENT_STAGE ? { timeoutMs: SLIDE_CONTENT_TIMEOUT_MS } : {}),
   };
 }
@@ -772,7 +1364,7 @@ export interface GenerateClassroomInput {
    * Each teaching slide's content and narration prompts receive the units that
    * slide cites — never the whole lesson. Absent → prompts are byte-identical.
    */
-  sourceUnits?: readonly SourceUnitText[];
+  sourceUnits?: readonly (SourceUnitText & { subtype?: string | null })[];
   /**
    * g5.v12 only (critical items 27 Nov 2026, QZ-1 and QZ-6), with `sourceUnits`: each
    * quiz is written from the book text of the units it cites, and each try-it slide sets
@@ -817,6 +1409,13 @@ export interface GenerateClassroomInput {
    * image once per lesson), with the book's exercise units. Absent → unchanged.
    */
   learnerFirstVisuals?: { exerciseUnitIds: readonly string[] };
+  /** A board version and subject (`isBoardTeachingModel`): slide narration may use the board. */
+  boardTeaching?: true;
+  /**
+   * GTP DG4-L2 (d-14): the checked board (`isBoardV16Model`): the guard runs its g5.v16
+   * profile (never deletes speech). Set by the caller beside `boardTeaching`.
+   */
+  boardV16?: true;
   /**
    * g5.v13 only (W3, decision D-4): allow slide outlines to carry
    * `narrationPoints: string[]`. Absent/false → v12 and older reject them.
@@ -906,6 +1505,12 @@ export interface GenerateClassroomInput {
    * the lesson keeps its voice. Absent → the default routing table.
    */
   ttsRoute?: StageTtsRoute | null;
+  /**
+   * The teaching mode the lesson is made in (Whiteboard Teaching Mode plan v1.2 S1,
+   * WB-C01). The concrete native mode selects the episode planner and Writer on the
+   * governed development model. Absent → no stamp and the existing slide pipeline.
+   */
+  teachingMode?: Stage['teachingMode'];
   /**
    * g5.v13 book-part runs (experiment C5.5, owner 1 Dec 2026): the planner no longer writes
    * `teachingStage`. The caller, who alone holds the lesson's book-part map, hands the rule
@@ -1321,6 +1926,7 @@ export async function generateClassroom(
   options: {
     baseUrl: string;
     onProgress?: (progress: ClassroomGenerationProgress) => Promise<void> | void;
+    recovery?: WhiteboardRecovery;
     persistence?: ClassroomPersistenceSink;
     sourceVisuals?: SourceVisualChannel;
     /**
@@ -1348,11 +1954,25 @@ export async function generateClassroom(
   },
 ): Promise<GenerateClassroomResult> {
   const { requirement, pdfContent } = input;
+  const whiteboardOnly = input.teachingMode === 'whiteboard';
+  const recovery = whiteboardOnly ? options.recovery : undefined;
+  const quizRecovery = new Map<string, SceneRecovery>();
+  if (whiteboardOnly && !isDevelopmentTeachingModel(input.governed?.teachingModel)) {
+    throw new TeachingPackageError(
+      'SCENE_RUNTIME_UNAVAILABLE',
+      'Whiteboard-Only generation requires the governed development Teaching Model',
+    );
+  }
+  if (whiteboardOnly && !resolveTextDirection(input.language?.trim())) {
+    throw new TeachingPackageError(
+      'INVALID_REQUEST',
+      'Whiteboard-Only generation requires the approved lesson language',
+    );
+  }
   const sink = options.persistence ?? filesystemClassroomSink;
   const sourceImages = pdfContent?.pdfImages;
   const hasSourceVisuals = (sourceImages?.length ?? 0) > 0;
-  // The vision channel maps each source image id to its data URL for the two
-  // model calls that actually receive images.
+  // Map approved source images to data URLs for vision-enabled calls.
   const sourceImageMapping: Record<string, string> = {};
   if (hasSourceVisuals) {
     for (const image of sourceImages!) sourceImageMapping[image.id] = image.src;
@@ -1501,12 +2121,18 @@ export async function generateClassroom(
     codes: readonly string[],
     /** C5.6: a pooled narration's own row; absent → the serial loop's last narration call. */
     attempt?: { id: string | null },
+    diagnostic?: WriterDiagnostic,
   ): Promise<void> => {
     const attemptId = attempt ? attempt.id : lastSceneActionsAttemptId;
     if (!routed || !attemptId || codes.length === 0) return;
     try {
       const provider = await getServerPersistenceProvider(process.env.DATABASE_URL ?? '');
-      await recordNarrationRejectionCodes(provider.pool as unknown as Queryable, attemptId, codes);
+      await recordNarrationRejectionCodes(
+        provider.pool as unknown as Queryable,
+        attemptId,
+        codes,
+        diagnostic,
+      );
     } catch (error) {
       log.warn(
         `Failed to record narration rejection codes on attempt ${attemptId}: ${
@@ -1522,13 +2148,20 @@ export async function generateClassroom(
     images?: Array<{ id: string; src: string; width?: number; height?: number }>,
     // §3c: the planning calls pass `routed.planPolicy`; every other stage the generation policy.
     policy: ResolvedSubjectPolicy = routed!.policy,
+    whiteboardWriter = false,
   ): Promise<string> => {
     const withImages = images !== undefined && images.length > 0;
+    const requestScene = contentRefusalScopes.getStore()?.sceneId ?? loopSceneId;
+    const quiz = requestScene && !whiteboardWriter ? quizRecovery.get(requestScene) : undefined;
+    const prompt = [stage, systemPrompt, userPrompt, images];
+    const replay = await quiz?.replayQuizCall(prompt);
+    if (replay != null) return replay;
     try {
       const result = await executeTeachingCall(
         policy,
         teachingContext(stage),
         {
+          ...(whiteboardWriter ? { output: episodeOutput } : {}),
           messages: [
             { role: 'system', content: systemPrompt },
             {
@@ -1539,8 +2172,9 @@ export async function generateClassroom(
             },
           ],
         },
-        routedCallOptions(stage, withImages ? images : undefined),
+        routedCallOptions(stage, withImages ? images : undefined, whiteboardWriter),
       );
+      quiz?.record(prompt, result.text);
       if (stage === 'scene-actions') {
         const attemptId = result.attemptIds.at(-1) ?? null;
         // C5.6: a pooled narration records its row's id in its own scope.
@@ -1771,6 +2405,12 @@ export async function generateClassroom(
   // calls through the model object (generatePBLSceneContent) rather than the
   // aiCall closure, and consumes the route's thinking config separately.
   const resolveSceneContentCall = async (outlineType?: string) => {
+    if (whiteboardOnly && (outlineType === 'slide' || outlineType === 'whiteboard-episode')) {
+      throw new TeachingPackageError(
+        'SCENE_RUNTIME_UNAVAILABLE',
+        'Whiteboard-Only teaching content requires the native Writer',
+      );
+    }
     const stage = (outlineType ? `scene-content:${outlineType}` : 'scene-content') as LlmStage;
     if (routed) {
       // Subject-routed: the composite stage label is the ledger `stage`
@@ -1998,6 +2638,8 @@ export async function generateClassroom(
   const registerPolicy = resolveSpeechRegisterPolicy({
     language: input.language,
     subjectCode: input.subjectCode,
+    // GTP DG2-WP2: register 4 on the development version only.
+    teachingModelVersion: input.governed?.teachingModel.version ?? null,
   });
   // I4 (g5.v13 only): spoken chemical-symbol policy & validator gate.
   const isLessonBudgetRun =
@@ -2038,6 +2680,7 @@ export async function generateClassroom(
     // Resumed from an administrator-corrected checkpoint: NO outline call. The
     // saved candidate is revalidated with the same analysis the run uses.
     const analysis = analyzeOutlines(resumeOutlines.outlines, {
+      ...(whiteboardOnly ? { teachingMode: 'whiteboard' } : {}),
       ...(input.teachingFlow !== undefined && input.teachingFlow.length > 0
         ? { teachingFlow: input.teachingFlow }
         : {}),
@@ -2075,7 +2718,11 @@ export async function generateClassroom(
       input.governed !== undefined && isLessonBudgetModel(input.governed.teachingModel);
     const subjectSkillText = (() => {
       if (!bookPartPlanner || !input.governed) return undefined;
-      const subjectSkill = subjectTeachingSkillFor(input.subjectCode);
+      // Decision X2 (owner, 3 Dec 2026): the Skill the lesson's Teaching Model version pins.
+      const subjectSkill = subjectTeachingSkillFor(
+        input.subjectCode,
+        input.governed.teachingModel.version,
+      );
       if (!subjectSkill) return undefined;
       try {
         return [...resolveFlowSkillPolicies(input.governed.flow).values()].find(
@@ -2117,14 +2764,19 @@ export async function generateClassroom(
         log.warn('Could not store the outline answer diagnosis:', error);
       }
     };
+    const mathBoard = whiteboardOnly && isMathLessonBudgetRun;
+    const plannerImages =
+      mathBoard && sourceImages ? prioritizeMathChecks(sourceImages) : sourceImages;
     const callOutlines = (aiCallForOutline: AICallFn, rejectMalformedAnswer: boolean) =>
       generateSceneOutlinesFromRequirements(
         requirements,
         pdfText,
-        hasSourceVisuals ? sourceImages : undefined,
+        hasSourceVisuals ? plannerImages : undefined,
         aiCallForOutline,
         {
           logger: log,
+          ...(whiteboardOnly ? { teachingMode: 'whiteboard' } : {}),
+          ...(mathBoard ? { oneEpisodeMathChecks: true } : {}),
           ...(rejectMalformedAnswer ? { rejectMalformedAnswer: true } : {}),
           ...(rejectMalformedAnswer && correction?.requiredBookUnitIds?.length
             ? { requiredSourceUnitIds: correction.requiredBookUnitIds }
@@ -2156,6 +2808,14 @@ export async function generateClassroom(
           // already knows (languageDirective, id, order, teachingSkills). An explicit Teaching
           // Model check, as every g5.v13 behaviour is gated.
           ...(lessonBudgetPlanner ? { lessonBudget: true } : {}),
+          // GTP DG2 (owner DEC-09): the development Teaching Model's planner edits. The
+          // same explicit identity check; every pinned version is byte-identical.
+          ...(input.governed && isDevelopmentTeachingModel(input.governed.teachingModel)
+            ? { developmentModel: true }
+            : {}),
+          // Owner, 7 Dec 2026: on the checked board (g5.v16 board subjects) the planner
+          // decides which slides are taught on the lecture whiteboard.
+          ...(!whiteboardOnly && input.boardTeaching && input.boardV16 ? { boardPlan: true } : {}),
           // g5.v13 book-part runs: the stage too, through the caller's hook.
           ...(input.assignPlanFields ? { assignPlanFields: input.assignPlanFields } : {}),
           ...(correctiveContext ? { correctiveContext } : {}),
@@ -2335,7 +2995,12 @@ export async function generateClassroom(
   // person. A resumed checkpoint passes through the same step, so an older
   // candidate without notes is completed here rather than stuck. A `scenes`
   // checkpoint already built its slides from its outlines and is never re-planned.
-  if (input.teachingFlow !== undefined && input.teachingFlow.length > 0 && !resumeScenes) {
+  if (
+    !whiteboardOnly &&
+    input.teachingFlow !== undefined &&
+    input.teachingFlow.length > 0 &&
+    !resumeScenes
+  ) {
     const flow = input.teachingFlow;
     const analyze = (candidates: SceneOutline[]) =>
       analyzeOutlines(candidates, {
@@ -2528,6 +3193,10 @@ export async function generateClassroom(
             );
         const replanned = await replanSlideVisuals({
           outline,
+          // GTP DG2 (review m2, g5.v16 only): the planner note is read without its tags.
+          ...(input.governed && isDevelopmentTeachingModel(input.governed.teachingModel)
+            ? { developmentModel: true }
+            : {}),
           linkedImages,
           ...(keepSelection ? { requiredImageIds: selected } : {}),
           imageSrc: (image) => sourceImageMapping[image.id] ?? image.src,
@@ -2712,13 +3381,54 @@ export async function generateClassroom(
       if (refined) outlines = refined;
     }
   }
+  // Recovery re-enters the planner gates. Save their input before the engine
+  // adds practice quizzes and guide keys, but only commit after graph validation.
+  const recoveryPlan =
+    whiteboardOnly && recovery
+      ? JSON.stringify({ outlines, courseTitle: courseTitle ?? null, languageDirective })
+      : undefined;
   if (correction?.finalizeOutlines) {
     outlines = correction.finalizeOutlines(outlines);
+  }
+  let whiteboardGraph: ReturnType<typeof buildEpisodeDependencyGraph> | undefined;
+  if (whiteboardOnly) {
+    const invalid = blockingOutlineDiagnostics(
+      analyzeOutlines(outlines, {
+        teachingMode: 'whiteboard',
+        sourceImages: sourceImages ?? [],
+      }),
+    ).find((diagnostic) => diagnostic.code === OUTLINE_EPISODE_SEMANTICS_ERROR);
+    if (invalid) {
+      throw new TeachingPackageError('OUTLINE_SCENE_CONFIG_INVALID', invalid.message, {
+        outlineId: invalid.outlineId,
+        field: invalid.field,
+      });
+    }
+    whiteboardGraph = buildEpisodeDependencyGraph(outlines);
+    if (recoveryPlan) await recovery?.save('plan', recoveryPlan);
+    for (const scene of resumeScenes?.scenes ?? []) {
+      const planned = outlines.find((entry) => entry.id === scene.outlineId);
+      if (
+        scene.type === 'slide' ||
+        !planned ||
+        scene.type !== planned.type ||
+        (scene.type === 'whiteboard-episode' &&
+          (!isWhiteboardEpisodeContent(scene.content) ||
+            scene.content.program.episodeId !== planned.id ||
+            scene.content.program.lang !== input.language?.trim()))
+      ) {
+        throw new TeachingPackageError(
+          'OUTLINE_SCENE_CONFIG_INVALID',
+          'A kept scene does not match the Whiteboard-Only plan',
+          { outlineId: scene.outlineId },
+        );
+      }
+    }
   }
   // g5.v11 (owner, 17 Nov 2026): from here on, the slide images are the source visuals
   // plus the guide's answer drawings the engine just selected on solution outlines. The
   // planner above never saw a drawing; without any, everything below is as before.
-  let guideFigures = input.guideAnswerFigures ?? [];
+  let guideFigures = whiteboardOnly ? [] : (input.guideAnswerFigures ?? []);
   // A lesson without book images never checked its slide model for vision (book images
   // fail the run without it). A drawing never does: without vision it is left out.
   if (guideFigures.length > 0 && !routed && !hasSourceVisuals) {
@@ -2778,6 +3488,7 @@ export async function generateClassroom(
         ...(textDirection !== undefined ? { textDirection } : {}),
         ...(isSubjectCode(input.subjectCode) ? { subjectCode: input.subjectCode } : {}),
         ...(input.ttsRoute ? { ttsRoute: input.ttsRoute } : {}),
+        ...(input.teachingMode ? { teachingMode: input.teachingMode } : {}),
         ...(registerPolicy
           ? {
               speechRegister: {
@@ -2820,7 +3531,13 @@ export async function generateClassroom(
   // A retained Stage already holds its materialized source visuals.
   if (hasSourceVisuals && options.sourceVisuals && !resumeScenes) {
     const availableIds = new Set(sourceImages!.map((image) => image.id));
-    const selectedIds = new Set(outlines.flatMap((outline) => outline.suggestedImageIds ?? []));
+    const selectedIds = new Set(
+      outlines.flatMap((outline) =>
+        outline.type === 'whiteboard-episode' && whiteboardOnly
+          ? (outline.sourceFigureIds ?? [])
+          : (outline.suggestedImageIds ?? []),
+      ),
+    );
     const selected = sourceImages!.filter((image) => selectedIds.has(image.id));
     const selectedActual = selected.filter((image) => availableIds.has(image.id));
     if (selectedActual.length > 0) {
@@ -2878,6 +3595,18 @@ export async function generateClassroom(
     log.info('Stage 2: Generating scene content and actions...');
     let generatedScenes = 0;
     const sceneScientificReports = new Map<string, ScientificIssueReportInput[]>();
+    if (recovery) {
+      outlines.forEach((outline, index) => {
+        if (outline.type === 'quiz')
+          quizRecovery.set(plannedSceneIdOf(index), sceneRecovery(recovery, index, stageId));
+      });
+    }
+    // Resolve the persistent board only as each episode commits in authored order.
+    const whiteboardWriterBoard = new Map<string, WhiteboardWriterBoardObject>();
+    const whiteboardPriorContents: WhiteboardEpisodeContent[] = [];
+    // GTP DG4-L2: the g5.v16 board guard's findings per outline id (the last call wins):
+    // what it removed (`codes`) and the evidence of every correction and removal (`details`).
+    const boardGuardFindings = new Map<string, BoardGuardFindingsInput>();
     let previousSpeeches: string[] = [];
     // Experiment (owner, 1 Dec 2026, conceptual-teaching audit RC3): the pages this run has
     // actually generated so far, for the narration of later pages (actions are serial).
@@ -3027,6 +3756,23 @@ export async function generateClassroom(
         // references and its keys are checked by code; none → no model call at all.
         const keyReferences =
           !bankQuiz && input.checkQuizKeys ? input.checkQuizKeys.referencesOf(safeOutline) : null;
+        const mathQuiz =
+          whiteboardOnly &&
+          isMathLessonBudgetRun &&
+          safeOutline.type === 'quiz' &&
+          input.bookGroundedQuestions &&
+          input.sourceUnits?.length &&
+          !bankQuiz
+            ? quizEvidence(
+                input.sourceUnits,
+                [
+                  ...(safeOutline.sourceContentUnitIds ?? []),
+                  ...(keyReferences ?? []).map((ref) => String(ref.item.contentUnitId)),
+                ],
+                sourceImages ?? [],
+                MAX_VISION_IMAGES,
+              )
+            : undefined;
         const keyDirective = keyReferences?.length ? referenceDirective(keyReferences) : undefined;
         // One question per reference, single-answer, so every key can be checked. With
         // printed facts among the references, never fewer questions than references
@@ -3062,6 +3808,17 @@ export async function generateClassroom(
                   (!guideFigureIds.has(image.id) || sourceServingMapping[image.id] !== undefined),
               ) ?? [])
             : undefined;
+        const generateWithEvidence: AICallFn = (system, user, images) => {
+          if (!contentCall) throw new Error('Scene content route unavailable');
+          if (!mathQuiz) return contentCall.aiCall(system, user, images);
+          return contentCall.aiCall(
+            system + '\n' + mathQuestionRules,
+            user +
+              '\nTextbook figure associations (evidence only): ' +
+              JSON.stringify(mathQuiz.figures),
+            mathQuiz.images,
+          );
+        };
         let contentFailure: { code: string; detail?: string } | undefined;
         // 3 Oct 2026: a governed slide problem is recorded on the scene and the
         // package keeps going — the reviewer regenerates the slide afterwards.
@@ -3082,7 +3839,7 @@ export async function generateClassroom(
           try {
             return await withGenerationRetry(
               () =>
-                generateSceneContent(fromOutline, contentCall.aiCall, {
+                generateSceneContent(fromOutline, generateWithEvidence, {
                   flowContext: prepared[index]?.flowContext,
                   agents,
                   languageDirective,
@@ -3188,6 +3945,24 @@ export async function generateClassroom(
           content = await generateContent(INVALID_SCENE_OUTPUT_CORRECTION);
           assertRouteAvailable();
         }
+        // Never substitute the semantic review for the independent guide-key gates.
+        const fingerprint = (questions: unknown) =>
+          JSON.stringify(questions, (key, value) => (key === 'reference' ? undefined : value));
+        let auditedQuestions: string | undefined;
+        let quizProblems: string[] = [];
+        if (mathQuiz && contentCall && content && 'questions' in content) {
+          quizProblems = await auditMathQuiz(content.questions, mathQuiz, contentCall.aiCall);
+          assertRouteAvailable();
+          auditedQuestions = fingerprint(content.questions);
+          if (quizProblems.length && !quizProblems.includes('unverified')) {
+            const corrected = await generateContent(
+              undefined,
+              'Repair these mathematical defects: ' + quizProblems.join(', '),
+            );
+            assertRouteAvailable();
+            if (corrected && 'questions' in corrected) content = corrected;
+          }
+        }
         // g5.v12 (QZ-2, Q-AK): every key of a check quiz is checked against its approved
         // answer. One regeneration names the answers; what is still unverified is dropped.
         // No reference, no question left, or no usable answer at all: the quiz is DROPPED
@@ -3209,7 +3984,12 @@ export async function generateClassroom(
           if (keyReferences.length === 0) {
             content = unverified('no approved answer for the book items it tests');
           } else if (content && 'questions' in content) {
-            let checked = verifyCheckQuizKeys(content.questions, keyReferences);
+            // GTP DG5 T2 (D-2): g5.v16 checks a typed question's key against the approved
+            // answer; every other version keeps today's rule (it cannot be checked).
+            const keyVerification = {
+              typedAnswers: isDevelopmentTeachingModel(input.governed?.teachingModel),
+            };
+            let checked = verifyCheckQuizKeys(content.questions, keyReferences, keyVerification);
             let untested = quizUnitsNotTested(checked, keyReferences);
             if ((checked.failed.length > 0 || untested.length > 0) && routeFailure === null) {
               log.warn(
@@ -3229,7 +4009,7 @@ export async function generateClassroom(
               );
               assertRouteAvailable();
               if (again && 'questions' in again) {
-                const second = verifyCheckQuizKeys(again.questions, keyReferences);
+                const second = verifyCheckQuizKeys(again.questions, keyReferences, keyVerification);
                 if (second.verified.length >= checked.verified.length) {
                   checked = second;
                   content = again;
@@ -3337,6 +4117,17 @@ export async function generateClassroom(
           // learner's try is kept (D-19) and marked, so the reviewer's fix loop sees it.
           if (checked.leaks.length > 0) sceneIssues.push(guideLeakIssue(checked.leaks));
         }
+        if (mathQuiz && contentCall && content && 'questions' in content) {
+          if (auditedQuestions !== fingerprint(content.questions)) {
+            quizProblems = await auditMathQuiz(content.questions, mathQuiz, contentCall.aiCall);
+            assertRouteAvailable();
+          }
+          if (quizProblems.length)
+            sceneIssues.push({
+              code: 'QUIZ_MATH_REVIEW_REQUIRED',
+              message: 'Verify question evidence and reasoning: ' + quizProblems.join(', '),
+            });
+        }
         if (factsDirective) {
           const left = droppedByWriter(content);
           if (left.length > 0) {
@@ -3440,7 +4231,8 @@ export async function generateClassroom(
         const ready = prepared[index];
         // g5.v11: an outline already dropped is never paid for.
         if (droppedGuideOutlines.has(outline.id)) return null;
-        if (!ready) return null;
+        if (!ready || (whiteboardOnly && ready.safeOutline.type === 'whiteboard-episode'))
+          return null;
         const produced = await produceSceneContent(index, ready.safeOutline);
         if (!produced.content && produced.checkQuizDropped) knownCheckQuizDrops.add(outline.id);
         return produced;
@@ -3527,6 +4319,23 @@ export async function generateClassroom(
         ...(sacredPrompt ? { sacredText: sacredPrompt } : {}),
         ...(input.learnerFirst ? { learnerFirst: true } : {}),
         ...(params.bookPartOpener ? { bookPartOpener: true } : {}),
+        // Lecture whiteboard plan rev 4 §5.2: here once, so the main pass and the g5.v13
+        // narration trim keep the same board rules (guarded phase, sacred screen before audio).
+        ...(input.boardTeaching ? { boardTeaching: true as const } : {}),
+        // GTP DG4-L2: the checked board's guard profile and its strip codes (the last call
+        // for an outline wins: a corrective retry replaces the first answer's codes).
+        ...(input.boardTeaching && input.boardV16
+          ? {
+              boardV16: true as const,
+              onBoardFindings: (findings: BoardGuardFindingsInput) =>
+                boardGuardFindings.set(params.safeOutline.id, findings),
+            }
+          : {}),
+        // GTP final review fix 3: the package screens a parse result unless the version keeps
+        // the development verbs and fields; the same switch as the G-9 screen below.
+        ...(allowsDevelopmentVisualActions(input.governed?.teachingModel)
+          ? { developmentActions: true as const }
+          : {}),
         ...(params.safeOutline.type === 'slide' && params.hasSlideImages
           ? {
               imageNotes: buildNarrationImageNotes(
@@ -3571,6 +4380,9 @@ export async function generateClassroom(
     // the loop commits each Scene in plan order, as it awaits content. Every other run keeps
     // the serial step for step: a pool of one, committed before the next Scene starts.
     const slideNarrationIndependent = isMathLessonBudgetRun;
+    // GTP DG2-WP4 (owner DEC-09): the development Teaching Model's narration context.
+    const developmentRun =
+      input.governed !== undefined && isDevelopmentTeachingModel(input.governed.teachingModel);
     const assertNarrationAvailable = (): void => {
       if (narrationFailure !== undefined) throw narrationFailure;
     };
@@ -3591,6 +4403,180 @@ export async function generateClassroom(
         title: visible.title,
         keyPoints: (visible.keyPoints ?? []).filter((point) => typeof point === 'string'),
       };
+    };
+    const produceWhiteboardCandidate = async (
+      index: number,
+      prefix: {
+        first: number;
+        board: WhiteboardWriterBoardObject[];
+        previousSpeeches: string[];
+        taughtSoFar: TaughtPageNote[];
+      },
+      independent: boolean,
+    ) => {
+      const { safeOutline } = prepared[index]!;
+      const sceneId = plannedSceneIdOf(index);
+      const sceneCtx = {
+        pageIndex: index + 1,
+        totalPages: outlines.length,
+        allTitles: outlines.map((planned) => planned.title),
+        // For later siblings, the last committed speech belongs to an older
+        // page. Use the immediate predecessor's answer-safe plan for continuity.
+        previousSpeeches: index === prefix.first ? prefix.previousSpeeches : [],
+        ...(index !== prefix.first ? { previousPage: previousPageOf(outlines, index + 1) } : {}),
+        taughtSoFar: prefix.taughtSoFar,
+        liveIntents: liveIntentsFor(outlines, index + 1),
+      };
+      const scientificIssueReporting = Boolean(input.governed);
+      const selectedFigures = new Set(safeOutline.sourceFigureIds ?? []);
+      const allowedFigures = sourceManifest.filter(
+        (figure) =>
+          selectedFigures.has(figure.id) && sourceServingMapping[figure.id] === figure.servingPath,
+      );
+      const sceneIssues: SceneGenerationIssue[] = [];
+      const evidence = isMathLessonBudgetRun
+        ? whiteboardFigureInputs(
+            sourceImages ?? [],
+            allowedFigures,
+            safeOutline.sourceContentUnitIds ?? [],
+          )
+        : [];
+      const actionsCall = routed
+        ? (system: string, user: string) =>
+            routedCall(
+              'scene-actions',
+              system,
+              user,
+              evidence.length ? evidence : undefined,
+              routed.policy,
+              true,
+            )
+        : await getSceneActionsAiCall();
+      const holder = { sceneId, scope: null, actionsAttempt: { id: null as string | null } };
+      const recoveryScene = recovery && sceneRecovery(recovery, index, stageId);
+      const notes = (input.sourceUnits ?? [])
+        .filter(
+          (unit) =>
+            unit.subtype === 'HISTORY_NOTE' && safeOutline.sourceContentUnitIds?.includes(unit.id),
+        )
+        .map((unit) => unit.text);
+      const writerOutline = whiteboardSolutionWriterOutline(safeOutline, input.guideAnswerGuard);
+      const result = await contentRefusalScopes.run(holder, () =>
+        generateClassroomWhiteboardEpisode(
+          writerOutline,
+          (_route, system, user) => actionsCall(system, user),
+          {
+            recoveryScene,
+            questions: nativeQuestionScope(
+              safeOutline,
+              input.guideAnswerGuard,
+              input.sourceUnits,
+              input.subjectCode,
+            ),
+            sourceNotes: notes,
+            episodeId: safeOutline.id,
+            language: input.language!.trim(),
+            languageDirective,
+            ctx: sceneCtx,
+            flowContext: prepared[index]!.flowContext,
+            resolvedSkills,
+            sacredText: sacredPrompt,
+            spokenLanguagePolicy: registerPolicy?.directive,
+            spokenScript,
+            registerPolicy,
+            learnerFirst: input.learnerFirst,
+            signposting: { outline: safeOutline, ctx: sceneCtx },
+            scientificIssueReporting,
+            sourceContext: buildSceneSourceContext(safeOutline, input.sourceUnits, {
+              allowSummary: isLessonBudgetRun,
+              includeCitations: scientificIssueReporting,
+            }),
+            predecessorBoard: prefix.board,
+            ...(independent
+              ? {
+                  correctiveContext:
+                    'All required predecessors are complete. Other episodes may be written concurrently. Prefix new drawing IDs with this episode ID. Read only the supplied prior ink and your own drawings. Leave prior ink intact. Erase and transform only objects created within this episode.',
+                }
+              : {}),
+            approvedSourceAssets: allowedFigures.map((figure) => ({
+              ref: figure.servingPath,
+              alt: figure.caption ?? figure.description,
+            })),
+            digitStyle: detectLessonDigitStyle(
+              (input.sourceUnits ?? []).map((unit) => unit.text),
+              input.language,
+            ),
+            logger: log,
+            onAttemptIssues: (codes, detail) =>
+              recordSceneActionsIssues(codes, holder.actionsAttempt, detail),
+            onLearnerFirstUnresolved: (issues) => {
+              sceneIssues.push(
+                ...issues.map((issue) => ({
+                  code: issue.code,
+                  message: 'learner-first narration check: ' + issue.evidence,
+                })),
+              );
+            },
+          },
+        ),
+      );
+      if (missingNoteFacts(result.content, notes).length)
+        sceneIssues.push({
+          code: 'WHITEBOARD_NOTE_INCOMPLETE',
+          message:
+            'The cited historical note needs a full name, dates and every printed contribution.',
+        });
+      if (independent && !preservesWhiteboardPrefix(result.content.program, prefix.board)) {
+        throw new TeachingPackageError(
+          'SCENE_RUNTIME_UNAVAILABLE',
+          'An independent whiteboard episode tried to modify shared board objects',
+          { outlineId: safeOutline.id },
+        );
+      }
+      // Save each concurrent sibling immediately. Replayed candidates still
+      // go through layout, technical checks and the final classroom gates.
+      await recoveryScene?.commit();
+      return { result, sceneIssues, holder };
+    };
+    const whiteboardCandidates = new Map<
+      number,
+      Promise<Awaited<ReturnType<typeof produceWhiteboardCandidate>> | undefined>
+    >();
+    const queueWhiteboardCandidates = (first: number) => {
+      const committed = new Set(whiteboardPriorContents.map(({ program }) => program.episodeId));
+      const indices = readyWhiteboardWave(
+        whiteboardGraph!,
+        outlines,
+        first,
+        committed,
+        retainedByOutline,
+      );
+      if (!indices.length) {
+        throw new TeachingPackageError(
+          'SCENE_RUNTIME_UNAVAILABLE',
+          'A required whiteboard predecessor was not committed',
+          { outlineId: outlines[first]?.id },
+        );
+      }
+      const prefix = {
+        first,
+        board: [...whiteboardWriterBoard.values()],
+        previousSpeeches,
+        taughtSoFar: [...taughtSoFar],
+      };
+      // A pool size of one uses the same batch and the exact same Writer inputs.
+      const writes = lazyBoundedMap(
+        indices,
+        sceneContentConcurrency(),
+        (index) => produceWhiteboardCandidate(index, prefix, indices.length > 1),
+        { shouldContinue: () => routeFailure === null && !contentStopped && !narrationStopped },
+      );
+      for (const [offset, pending] of writes.entries()) {
+        whiteboardCandidates.set(indices[offset]!, pending);
+        pending.catch(() => {
+          contentStopped = true;
+        });
+      }
     };
     try {
       for (const [index, outline] of outlines.entries()) {
@@ -3614,6 +4600,10 @@ export async function generateClassroom(
             retainedSceneIds.add(retained.id);
             generatedScenes += 1;
             previousSpeeches = spokenTexts(retained.actions ?? []);
+            if (whiteboardOnly && retained.content.type === 'whiteboard-episode') {
+              whiteboardPriorContents.push(retained.content);
+              foldWhiteboardWriterBoard(whiteboardWriterBoard, retained.content.program);
+            }
           });
           await commitStartedNarrations(slideNarrationIndependent ? narrationLag : 0);
           continue;
@@ -3636,6 +4626,108 @@ export async function generateClassroom(
           scenesGenerated: generatedScenes,
           totalScenes: outlines.length,
         });
+
+        if (whiteboardOnly && safeOutline.type === 'whiteboard-episode') {
+          await commitStartedNarrations(0);
+          assertRouteAvailable();
+          const sceneId = loopSceneId;
+          if (!whiteboardCandidates.has(index)) {
+            queueWhiteboardCandidates(index);
+          }
+          const candidate = await whiteboardCandidates.get(index);
+          if (!candidate) {
+            assertRouteAvailable();
+            throw new TeachingPackageError(
+              'SCENE_RUNTIME_UNAVAILABLE',
+              'The whiteboard Writer stopped before producing this episode',
+              { outlineId: safeOutline.id },
+            );
+          }
+          whiteboardCandidates.delete(index);
+          const { result: raw, sceneIssues, holder } = candidate;
+          const result = {
+            ...raw,
+            content: await layoutEpisode(raw.content, whiteboardPriorContents),
+          };
+          const technical = await checkMeasuredEpisode(result.content, whiteboardPriorContents);
+          await recordSceneActionsIssues(
+            [...new Set(technical.findings.map(({ code }) => code))],
+            holder.actionsAttempt,
+          );
+          if (technical.verdict === 'fail') {
+            await recovery?.discard('scene:' + index);
+            throw new TeachingPackageError(
+              'SCENE_RUNTIME_UNAVAILABLE',
+              'The whiteboard episode failed its technical screen',
+              {
+                outlineId: safeOutline.id,
+                findings: technical.findings.map(({ code, path, episodeId }) => ({
+                  code,
+                  path,
+                  episodeId,
+                })),
+              },
+            );
+          }
+          sceneIssues.push(...technical.findings.map(({ code, message }) => ({ code, message })));
+
+          const program = result.content.program;
+          const actions = episodeActions(sceneId, result);
+          if (
+            input.sacredText &&
+            actions.some(
+              (a) =>
+                a.type === 'speech' &&
+                stripSacredSpeech(a.text, input.sacredText!.quotes) !== a.text,
+            )
+          ) {
+            await recovery?.discard('scene:' + index);
+            throw new TeachingPackageError(
+              'SCENE_RUNTIME_UNAVAILABLE',
+              'The whiteboard narration contains a protected quote and needs a new Writer response',
+              { outlineId: safeOutline.id },
+            );
+          }
+          const timestamp = Date.now();
+          const scene = makeScene(
+            {
+              id: sceneId,
+              stageId,
+              title: safeOutline.title,
+              order: safeOutline.order,
+              outlineId: safeOutline.id,
+              actions,
+              createdAt: timestamp,
+              updatedAt: timestamp,
+              ...(safeOutline.teachingStage && { teachingStage: safeOutline.teachingStage }),
+              ...(safeOutline.teachingSkills && { teachingSkills: safeOutline.teachingSkills }),
+              ...(safeOutline.sourceContentUnitIds && {
+                sourceContentUnitIds: [...safeOutline.sourceContentUnitIds],
+              }),
+              ...(sceneIssues.length && { generationIssues: sceneIssues }),
+            },
+            result.content,
+          );
+          store.setState({ scenes: [...store.getState().scenes, scene] });
+          if (result.scientificIssueReports.length)
+            sceneScientificReports.set(sceneId, result.scientificIssueReports);
+          whiteboardPriorContents.push(result.content);
+          foldWhiteboardWriterBoard(whiteboardWriterBoard, program);
+          taughtSoFar.push({ page: index + 1, title: safeOutline.title, terms: [] });
+          previousSpeeches = spokenTexts(actions);
+          generatedScenes += 1;
+          await options.onProgress?.({
+            step: 'generating_scenes',
+            progress: Math.min(
+              bumpProgress(30 + Math.floor(((index + 1) / outlines.length) * 60)),
+              90,
+            ),
+            message: `Generated ${generatedScenes}/${outlines.length} scenes`,
+            scenesGenerated: generatedScenes,
+            totalScenes: outlines.length,
+          });
+          continue;
+        }
 
         const reportSceneRetry = async (
           phase: 'content' | 'actions',
@@ -3687,6 +4779,10 @@ export async function generateClassroom(
         }
         const { bankQuiz, contentFailure, sceneIssues } = produced;
         let content = produced.content;
+        // A later narration failure must not cost another validated quiz.
+        if (content && !contentFailure && !sceneIssues.length) {
+          await quizRecovery.get(plannedSceneIdOf(index))?.commit();
+        }
         // g5.v11 (D-19): a settled outline (an exercise left out, an item without its
         // guide answer) replaces its plan entry, so the persisted plan, a later
         // regeneration and the reviewer read what the slide now does.
@@ -3726,7 +4822,13 @@ export async function generateClassroom(
           // item the lesson solves) go after the checked ones, before the narration.
           content = withGuideWrittenQuestions(
             pruned.content,
-            guideGuard.writtenQuestionsOf(safeOutline.id),
+            guideGuard.writtenQuestionsOf(safeOutline.id).map((question) => {
+              if (!whiteboardOnly || !isMathLessonBudgetRun || !input.sourceUnits) return question;
+              return {
+                ...question,
+                question: completeProofStem(question.question, proofStatements(input.sourceUnits)),
+              };
+            }),
           ) as typeof content;
         }
         // Review finding 1: an attempt's narration writer never reads its hidden key.
@@ -3770,7 +4872,7 @@ export async function generateClassroom(
           log.warn(
             `Scene ${index + 1}/${outlines.length} could not be generated (${failureReason}); keeping a placeholder: ${safeOutline.title}`,
           );
-          content = placeholderContentFor(safeOutline, textDirection);
+          content = placeholderContentFor(safeOutline, textDirection, developmentRun);
         }
         if (!content) {
           // Module 3/4 W2 (TAE-RQ-017): on a governed run a dropped Scene is a
@@ -3836,16 +4938,32 @@ export async function generateClassroom(
           // g5.v13 only. Absent on every other run, so their narration prompt keeps its old
           // bytes (no planned-pages header, the 150-character speech tail, no earlier-pages list).
           ...(isLessonBudgetRun ? { taughtSoFar: [...taughtSoFar] } : {}),
+          // GTP DG2-WP4 W3 (g5.v16 only): the plan's live questions and threads at this
+          // page, read from the plan (never narration), so MATH independence is kept.
+          ...(developmentRun ? { liveIntents: liveIntentsFor(pages, pageIndex) } : {}),
         };
         let actionsFellBack = false;
         let latestSceneScientificReports: ScientificIssueReportInput[] = [];
         // g5.v11 (teacher-guide plan §8.5): a narration that states a checked answer
         // before the try is asked once more with this note. Unset on every other run.
         let guideNarrationNote: string | undefined;
+        // GTP DG5 T1 (g5.v16 only): the activity gate's one re-ask note. Unset on every
+        // other run (the gate is null), so their prompts never change.
+        let activityNarrationNote: string | undefined;
+        const activityGate = actionsAiCall
+          ? activityGateFor(
+              input.governed?.teachingModel,
+              input.subjectCode,
+              guideGuard,
+              safeOutline,
+            )
+          : null;
         const sceneIssuesBeforeActions = sceneIssues.length;
         // W6: the bank placeholder's narration is model-free and deterministic —
         // a successful Scene, never a fallback and never marked for review.
-        if (options.postNarrationTrim) {
+        // GT-07: a development run keeps it too, so the native visual fallback re-narrates
+        // a slide with the same governed context (no other run changes).
+        if (options.postNarrationTrim || developmentRun) {
           sceneNarrationContextByOutlineId.set(safeOutline.id, {
             narrationOutline,
             safeOutline,
@@ -3901,7 +5019,11 @@ export async function generateClassroom(
                           bookPartOpener,
                           hasSlideImages,
                           slideImages,
-                          correctiveParts: [guideNarrationNote, correctiveContext],
+                          correctiveParts: [
+                            guideNarrationNote,
+                            activityNarrationNote,
+                            correctiveContext,
+                          ],
                           pageOpeners: independentSlideNarration,
                           onScientificIssueReports: (reports) => {
                             latestSceneScientificReports = reports;
@@ -3969,8 +5091,60 @@ export async function generateClassroom(
                   : undefined,
               );
         // C5.6: the narration, with every check and the guide-answer re-ask it always had.
+        // GTP DG5 T1 (H-1, g5.v16 only): every narration this Scene keeps passes the
+        // activity gate first (one re-ask with a codes-only note, then the failing pause or
+        // activity leaves and the speech stays), so the guide-answer check below always
+        // judges gated actions. A null gate (every other run), or a narration with nothing
+        // to judge: `null`, so the caller keeps its actions with no extra await (the run's
+        // pooled narrations keep their exact interleaving).
+        // GTP fix-plan V1.1 F4-review m1: the probe reads what `check` drops or labels in
+        // place (tag, rationale, authored practice) and hands its round to the settle, so
+        // those advisory codes are recorded (a mutating `check` probe hid them).
+        // F4-review m2: `reask: false` on the guide-leak re-narration (no second gate re-ask).
+        // V11-02 / C-R: preserve required assessment obligations across re-ask and guide-leak
+        // re-narration so a second narration cannot silently drop or retype them.
+        let requiredObligations: RequiredAssessmentObligation[] = [];
+        const gateActivities = (produced: Action[], reask = true): Promise<Action[]> | null => {
+          const producedRequired = requiredAssessmentObligationsOf(
+            produced,
+            safeOutline,
+            activityGate?.bindableItems,
+          );
+          if (requiredObligations.length === 0 && producedRequired.length > 0) {
+            requiredObligations = producedRequired;
+          }
+          const first = probeActivityGate(activityGate, produced, { requiredObligations });
+          return !first
+            ? null
+            : settleActivityGate(
+                activityGate,
+                produced,
+                async (correction) => {
+                  activityNarrationNote = correction;
+                  // The first narration's open issues are not the kept narration's.
+                  sceneIssues.length = sceneIssuesBeforeActions;
+                  try {
+                    return await produceActions();
+                  } finally {
+                    activityNarrationNote = undefined;
+                  }
+                },
+                {
+                  onCodes: (codes) => recordNarrationIssues(codes),
+                  // F4-review M1: a recheck-only removal is an advisory note, never a block.
+                  onStripped: (findings) => void sceneIssues.push(activityRemovalIssue(findings)),
+                  // GTP fix-plan V1.1 C1-refusal / V11-02: a required activity kept unscored
+                  // or dropped/retyped/stripped stays blocking with persisted obligations.
+                  onAuthorityMissing: (findings, unresolved) =>
+                    void sceneIssues.push(activityAuthorityMissingIssue(findings, unresolved)),
+                },
+                { first, reask, requiredObligations },
+              );
+        };
         const narrate = async () => {
           let actions = await produceActions();
+          const gated = gateActivities(actions);
+          if (gated) actions = await gated;
           // g5.v11 (plan §8.5): a try-it slide's or an attempt's narration never states a
           // checked answer. One more narration with a correction naming no value; still
           // stating it (D-19) → an attempt gets the model-free narration, a try-it slide
@@ -3986,6 +5160,8 @@ export async function generateClassroom(
               // The first narration's open issues are not the kept narration's.
               sceneIssues.length = sceneIssuesBeforeActions;
               actions = await produceActions();
+              const regated = gateActivities(actions, false);
+              if (regated) actions = await regated;
               const left = guideGuard.checkNarration(safeOutline, actions);
               if (left.length > 0) {
                 await recordNarrationIssues(['GUIDE_ANSWER_LEAK']);
@@ -4063,7 +5239,7 @@ export async function generateClassroom(
             );
             sceneId = createSceneWithActions(
               safeOutline,
-              placeholderContentFor(safeOutline, textDirection),
+              placeholderContentFor(safeOutline, textDirection, developmentRun),
               actions,
               api,
               plannedSceneId,
@@ -4101,6 +5277,9 @@ export async function generateClassroom(
             );
           }
 
+          if (!assemblyFailure && !contentFailure && !sceneIssues.length) {
+            await quizRecovery.get(plannedSceneIdOf(index))?.commit();
+          }
           generatedScenes += 1;
           previousSpeeches = actions.flatMap((action) =>
             action.type === 'speech' && typeof action.text === 'string' ? [action.text] : [],
@@ -4132,6 +5311,9 @@ export async function generateClassroom(
       contentStopped = true;
       narrationStopped = true;
       loopSceneId = null;
+      if (whiteboardCandidates.size) {
+        await Promise.allSettled(whiteboardCandidates.values());
+      }
     }
 
     sceneRefusalScope = null;
@@ -4240,9 +5422,65 @@ export async function generateClassroom(
       const nativeIssues: SceneGenerationIssue[] = [];
       const nativeRefusals: TeachingModelUnavailableError[] = [];
       sceneRefusalScope = input.governed ? { refusals: nativeRefusals } : null;
+      // GT-07 (g5.v16 only): the slide's own governed context from its normal generation
+      // (Flow position, resolved Skills, source boundary, page context and live intents).
+      // Every other run: undefined, so its native calls keep today's inputs exactly.
+      const nativeGoverned = developmentRun
+        ? (sceneNarrationContextByOutlineId.get(planned.id) ?? {
+            narrationOutline: planned,
+            safeOutline: planned,
+            content: null as never,
+            // A slide with no saved context (kept from an earlier part of the run): its
+            // page and the plan's live intents, read from the plan; and, by the run's own
+            // rules (GT-07 challenge 2), the narration before it — none and the previous
+            // page from its outline on an independent MATH run, else the previous Scene's
+            // speech — and the «taught so far» notes of the earlier pages on a budget run.
+            sceneCtx: (() => {
+              const pageIndex = outlines.findIndex((o) => o.id === planned.id) + 1;
+              const before = scenes[scenes.findIndex((item) => item.id === scene.id) - 1];
+              return {
+                pageIndex,
+                totalPages: outlines.length,
+                allTitles: outlines.map((o) => o.title),
+                previousSpeeches:
+                  slideNarrationIndependent || !before ? [] : spokenTexts(before.actions ?? []),
+                ...(slideNarrationIndependent
+                  ? { previousPage: previousPageOf(outlines, pageIndex) }
+                  : {}),
+                ...(isLessonBudgetRun
+                  ? { taughtSoFar: taughtSoFar.filter((note) => note.page < pageIndex) }
+                  : {}),
+                liveIntents: liveIntentsFor(outlines, pageIndex),
+              };
+            })(),
+            flowContext: resolveGovernedSceneFlowContext(input.governed, planned),
+            resolvedSkills,
+            bookPartOpener,
+            hasSlideImages: false,
+            slideImages: undefined,
+          })
+        : undefined;
       let regenerated: Awaited<ReturnType<typeof generateSceneContent>> = null;
       try {
         regenerated = await generateSceneContent(nativeOutline, contentCall.aiCall, {
+          ...(nativeGoverned
+            ? {
+                flowContext: nativeGoverned.flowContext,
+                allowProceduralSkill: vocationalActive,
+                ...(nativeGoverned.resolvedSkills
+                  ? { resolvedSkills: nativeGoverned.resolvedSkills }
+                  : {}),
+                ...(input.sourceUnits?.length ? { sourceUnits: input.sourceUnits } : {}),
+                // GT-07 challenge 2: the normal content call's widget ban and book-grounded
+                // questions (a check slide sets its check's own book lines).
+                ...(input.prohibitedWidgetTypes?.length
+                  ? { prohibitedWidgetTypes: input.prohibitedWidgetTypes }
+                  : {}),
+                ...(input.sourceUnits?.length && input.bookGroundedQuestions
+                  ? { bookGroundedQuestions: input.bookGroundedQuestions }
+                  : {}),
+              }
+            : {}),
           agents,
           languageDirective,
           ...(textDirection !== undefined ? { textDirection } : {}),
@@ -4310,19 +5548,72 @@ export async function generateClassroom(
       }
       const nativeActionsAiCall = await getSceneActionsAiCall();
       const nativeRegisterIssues: SceneGenerationIssue[] = [];
+      // GT-07 challenge 2 (g5.v16 only): the last narration attempt's reports and fallback,
+      // kept as the normal narration keeps them (reset on every attempt).
+      let nativeScientificReports: ScientificIssueReportInput[] = [];
+      let nativeFellBack = false;
       const nativeActions = await generateRegisterCompliantActions(
-        (correctiveContext) =>
-          generateSceneActions(nativeOutline, regenerated, nativeActionsAiCall, {
-            agents,
-            languageDirective,
-            ...(registerPolicy ? { spokenLanguagePolicy: registerPolicy.directive } : {}),
-            ...(spokenScript ? { spokenScript } : {}),
-            ...(correctiveContext ? { correctiveContext } : {}),
-            ...(input.sourceUnits?.length ? { sourceUnits: input.sourceUnits } : {}),
-            ...(sacredPrompt ? { sacredText: sacredPrompt } : {}),
-            ...(input.learnerFirst ? { learnerFirst: true } : {}),
-            ...(bookPartOpener ? { bookPartOpener: true } : {}),
-          }),
+        (correctiveContext) => {
+          if (nativeGoverned) {
+            nativeScientificReports = [];
+            nativeFellBack = false;
+          }
+          // GT-07 (g5.v16 only): the SAME options builder as the slide's normal narration
+          // (Flow, Skills, source, live intents, MATH independence, development verbs).
+          return nativeGoverned
+            ? generateSceneActions(
+                nativeOutline,
+                regenerated,
+                nativeActionsAiCall,
+                buildSceneActionsOptions({
+                  sceneCtx: nativeGoverned.sceneCtx,
+                  safeOutline: nativeGoverned.safeOutline,
+                  flowContext: nativeGoverned.flowContext,
+                  resolvedSkills: nativeGoverned.resolvedSkills,
+                  bookPartOpener: nativeGoverned.bookPartOpener,
+                  hasSlideImages: nativeGoverned.hasSlideImages,
+                  slideImages: nativeGoverned.slideImages,
+                  correctiveParts: [correctiveContext],
+                  // GT-07 challenge 2: the normal call's opener line (a MATH slide's
+                  // independent narration) and its report and fallback callbacks.
+                  pageOpeners: slideNarrationIndependent,
+                  onScientificIssueReports: (reports) => {
+                    nativeScientificReports = reports;
+                  },
+                  onFallback: (info) => {
+                    nativeFellBack = true;
+                    nativeScientificReports = [];
+                    log.warn(
+                      `Scene "${scene.title}" native re-narration fell back (${info.code}) on a governed run`,
+                    );
+                  },
+                }),
+              )
+            : generateSceneActions(nativeOutline, regenerated, nativeActionsAiCall, {
+                agents,
+                languageDirective,
+                ...(registerPolicy ? { spokenLanguagePolicy: registerPolicy.directive } : {}),
+                ...(spokenScript ? { spokenScript } : {}),
+                ...(correctiveContext ? { correctiveContext } : {}),
+                ...(input.sourceUnits?.length ? { sourceUnits: input.sourceUnits } : {}),
+                ...(sacredPrompt ? { sacredText: sacredPrompt } : {}),
+                ...(input.learnerFirst ? { learnerFirst: true } : {}),
+                ...(bookPartOpener ? { bookPartOpener: true } : {}),
+                ...(input.boardTeaching ? { boardTeaching: true } : {}),
+                // GTP DG4-L2: the same guard profile (the native re-narration has no Flow).
+                ...(input.boardTeaching && input.boardV16
+                  ? {
+                      boardV16: true as const,
+                      onBoardFindings: (findings: BoardGuardFindingsInput) =>
+                        boardGuardFindings.set(planned.id, findings),
+                    }
+                  : {}),
+                // GTP final review fix 3: no Flow here, so the version is passed explicitly.
+                ...(allowsDevelopmentVisualActions(input.governed?.teachingModel)
+                  ? { developmentActions: true as const }
+                  : {}),
+              });
+        },
         registerPolicy,
         { title: scene.title, outlineId: planned.id },
         undefined,
@@ -4362,10 +5653,68 @@ export async function generateClassroom(
       const nativeContent = nativeGuard
         ? nativeGuard.cleanWording(planned, regenerated)
         : regenerated;
+      // GTP DG5 T1 (g5.v16 only): the native re-narration passes the activity gate too
+      // (no re-ask: what fails leaves, the speech stays). Null gate: the SAME actions.
+      const nativeGated = stripActivityGate(
+        activityGateFor(input.governed?.teachingModel, input.subjectCode, nativeGuard, planned),
+        nativeActions as never,
+        {
+          requiredObligations: requiredAssessmentObligationsOf(scene.actions as Action[], planned),
+        },
+      );
+      // GT-05: an activity kept unscored (no key authority) is no scene issue.
+      const nativeRemoved = removalFindings(nativeGated.findings);
+      if (nativeRemoved.length > 0) {
+        // F4-review M1: a recheck-only removal is an advisory note, never a block.
+        nativeRegisterIssues.push(activityRemovalIssue(nativeRemoved));
+      }
+      // GTP fix-plan V1.1 C1-refusal: a required activity kept unscored blocks validation.
+      if (nativeGated.authorityMissing.length > 0) {
+        nativeRegisterIssues.push(activityAuthorityMissingIssue(nativeGated.authorityMissing));
+      }
+      // C1-refusal (lead ruling 3): an optional activity kept as practice records its code.
+      if (nativeGated.ungradedPractice.length > 0) {
+        await recordSceneActionsIssues([ACTIVITY_UNGRADED_PRACTICE]);
+      }
+      // GTP fix-plan V1.1 D3-review m4: a dropped misplaced recognition tag (advisory).
+      if (nativeGated.tagsDropped) {
+        await recordSceneActionsIssues([ACTIVITY_OPTION_TAG_DROPPED]);
+      }
+      // GTP fix-plan V1.1 D1-review (F4 Minor 4): a dropped leaking option rationale (advisory).
+      if (nativeGated.rationalesDropped) {
+        await recordSceneActionsIssues([ACTIVITY_OPTION_RATIONALE_DROPPED]);
+      }
+      // GT-07 (g5.v16 only): the repair must keep the slide's tagged question or thread;
+      // a drop is marked for the reviewer (the new elements need the new narration).
+      if (nativeGoverned) {
+        const dropped = droppedIntentIds(
+          outlines,
+          planned.id,
+          spokenTextOf(scene.actions as never),
+          spokenTextOf(nativeGated.actions as never),
+        );
+        if (dropped.length > 0) nativeRegisterIssues.push(intentDroppedIssue(dropped));
+      }
       // Elements and actions are replaced together, only once both exist, so a
       // kept scene never pairs new element ids with old cues.
       canvas.elements = nativeContent.elements as never;
-      scene.actions = nativeActions as never;
+      scene.actions = nativeGated.actions as never;
+      if (nativeGoverned) {
+        // GT-07 challenge 2: as the normal narration — a fallback is marked for the reviewer,
+        // and the scene's reports are the ones of the narration it now carries.
+        if (nativeFellBack) {
+          nativeRegisterIssues.push({
+            code: 'GOVERNED_ACTION_GENERATION_FAILED',
+            message:
+              'the narration and actions could not be generated; a default narration was kept',
+          });
+        }
+        if (!nativeFellBack && nativeScientificReports.length > 0) {
+          sceneScientificReports.set(scene.id, nativeScientificReports);
+        } else {
+          sceneScientificReports.delete(scene.id);
+        }
+      }
       if (nativeRegisterIssues.length > 0) markSceneIssues(store, scene.id, nativeRegisterIssues);
     }
     loopSceneId = null;
@@ -4490,7 +5839,35 @@ export async function generateClassroom(
             if (validatorFailed || fellBack || !trimmed || trimmed.length === 0) {
               return null;
             }
-            return trimmed;
+            // GTP DG5 T1 (g5.v16 only): a trimmed narration whose pause or activity fails
+            // the activity gate is not kept; the original (gated) narration stays.
+            const trimGate = activityGateFor(
+              input.governed?.teachingModel,
+              input.subjectCode,
+              input.guideAnswerGuard,
+              safeOutline,
+            );
+            // GTP fix-plan V1.1 C1-refusal: a trim leaving a REQUIRED activity unscored is
+            // refused too (the original gated narration stays). GT-05: an activity whose key
+            // has no authority is kept unscored, as in the main narration (the trim is not
+            // refused for it). C1-refusal: labelled practice, its code recorded as on the main
+            // path; D3-review-2: a dropped misplaced tag records ACTIVITY_OPTION_TAG_DROPPED.
+            const trimGated = gateTrimmedNarration(trimGate, trimmed as never, {
+              requiredObligations: requiredAssessmentObligationsOf(
+                scene.actions as Action[],
+                safeOutline,
+              ),
+            });
+            if (!trimGated.actions) {
+              log.warn(
+                `Scene "${safeOutline.title}" narration trim failed the activity gate; keeping original narration`,
+              );
+              return null;
+            }
+            if (trimGated.codes.length > 0) {
+              await recordSceneActionsIssues(trimGated.codes, trimNarrationScope.actionsAttempt);
+            }
+            return trimGated.actions as unknown as typeof trimmed;
           } catch (error) {
             log.warn(
               `Scene "${safeOutline.title}" narration trim rejected by validators; keeping original narration:`,
@@ -4506,6 +5883,13 @@ export async function generateClassroom(
     // attempt for an admin after persisting — it is removed here and its scene
     // is marked, so the runner's Action gate finds nothing and the package
     // completes for the reviewer. Before TTS, so no audio is made for it.
+    // GTP DG4: only a development Teaching Model version keeps the DG4 visual additions
+    // (`annotate`, `reveal`, `target`, `anchor`); every other run drops them as the action
+    // parser did before @openmaic/dsl 0.11.7. A no-op for every scene without them.
+    // E-review B1: the lesson's source quotes, as the narration strip below reads them.
+    screenDevelopmentVisualActionsInPlace(scenes, input.governed?.teachingModel, {
+      sacredQuotes: input.sacredText?.quotes ?? [],
+    });
     if (input.governed) {
       const repaired = repairInvalidActions(scenes, stage);
       if (repaired > 0) {
@@ -4542,6 +5926,52 @@ export async function generateClassroom(
     // Q-7 / Q-11 (owner decision): narration and characters never speak a Quran
     // verse or hadith; each spoken quote becomes «تأمّل الآية المعروضة» /
     // «تأمّل الحديث المعروض». Before TTS, so no audio of a quote is made.
+    // Lecture whiteboard plan W4 (§5.9): first, a board that shows a verse or hadith is
+    // removed with its speech kept, so the repairs below see the slide as it will play.
+    for (const scene of freshScenes) {
+      screenLectureBoardSacredText(scene, input.sacredText?.quotes ?? []);
+    }
+    // GTP DG4-L1 (d-14, R-310 Q2): the board validators, after the sacred screen. Enforced
+    // on the checked board (g5.v16 board subjects); warn-only on every other governed
+    // board scene; an ungoverned run skips.
+    if (input.governed) {
+      const checkedBoard = isBoardV16Model(input.governed.teachingModel, input.subjectCode);
+      const sourceTexts = (input.sourceUnits ?? []).map((unit) => unit.text);
+      // Owner, 7 Dec 2026 (math 214): what the guard and the validators did is kept per
+      // scene, outside the package save.
+      const diagnostics: BoardDiagnosticInput[] = [];
+      for (const scene of freshScenes) {
+        screenLectureBoardValidation(scene, {
+          mode: checkedBoard ? 'enforce' : 'warn-only',
+          sourceTexts,
+          subjectCode: input.subjectCode ?? null,
+          guardFindings: scene.outlineId ? boardGuardFindings.get(scene.outlineId) : null,
+          ...(checkedBoard && input.attribution
+            ? {
+                onReport: (report) =>
+                  diagnostics.push({
+                    tenantId: input.attribution!.tenantId,
+                    operation: 'generation',
+                    attemptId: input.attribution!.generationAttemptId,
+                    learningItemType: input.attribution!.learningItemType,
+                    learningItemId: input.attribution!.learningItemId,
+                    stageId,
+                    outlineId: scene.outlineId ?? null,
+                    sceneId: scene.id,
+                    sceneOrder: scene.order,
+                    sceneTitle: scene.title ?? null,
+                    outcome: report.outcome,
+                    codes: report.codes,
+                    evidence: report.evidence,
+                  }),
+              }
+            : {}),
+        });
+      }
+      // Best-effort and on its own statements: a run that fails after this point (TTS,
+      // the package save) keeps its board evidence. Never throws.
+      await recordBoardDiagnosticsBestEffort(diagnostics);
+    }
     if (input.sacredText?.exerciseUnitIds) {
       // 4 Nov 2026: a verse or hadith is never an exercise or check item.
       const removed = stripSacredExerciseItems(freshScenes, input.sacredText.quotes, {
@@ -4571,7 +6001,13 @@ export async function generateClassroom(
 
       try {
         const ttsSummary = await generateTTSForClassroom(freshScenes, stageId, options.baseUrl, {
+          ...(recovery ? { recovery } : {}),
           stage,
+          // GTP DG4-WP6 T1: measured durations only for a development version (g5.v16). GT-10:
+          // the scene paths (regeneration, insertion, audio repair) use the same gate.
+          ...(recordsMeasuredSpeechDuration(input.governed?.teachingModel)
+            ? { recordMeasuredDuration: true }
+            : {}),
           usageScope: input.attribution
             ? {
                 tenantId: input.attribution.tenantId,
@@ -4594,6 +6030,7 @@ export async function generateClassroom(
       markNarrationAudioGaps(store, freshScenes);
     }
 
+    await assertEvaluationSpendNotStopped();
     await options.onProgress?.({
       step: 'persisting',
       progress: 98,

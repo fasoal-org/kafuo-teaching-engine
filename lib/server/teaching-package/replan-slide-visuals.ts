@@ -21,6 +21,8 @@
 import {
   parseJsonResponse,
   type AICallFn,
+  hasIntentTags,
+  stripIntentTags,
   type ImagePlan,
   type PdfImage,
   type SceneOutline,
@@ -32,6 +34,11 @@ export const MAX_REPLAN_IMAGES = 6;
 
 export interface ReplanSlideVisualsInput {
   outline: SceneOutline;
+  /**
+   * GTP DG2 (review m2, g5.v16 only): the planner note is sent without its teaching-intent
+   * tags (plan text, never visual guidance). Absent → today's prompt.
+   */
+  developmentModel?: boolean;
   /** The source images linked to the slide's Content Units, by vision priority. */
   linkedImages: readonly PdfImage[];
   /** The image bytes / URL the model sees, per image id. */
@@ -80,7 +87,13 @@ function userPrompt(input: ReplanSlideVisualsInput, images: readonly PdfImage[])
       ? [`Language and register policy: ${input.languageDirective}`]
       : []),
     `Slide title: ${input.outline.title}`,
-    `Slide purpose (planner note): ${input.outline.description}`,
+    `Slide purpose (planner note): ${
+      input.developmentModel &&
+      input.outline.description &&
+      hasIntentTags(input.outline.description)
+        ? stripIntentTags(input.outline.description)
+        : input.outline.description
+    }`,
     'Current key points:',
     ...(input.outline.keyPoints ?? []).map((point, index) => `${index + 1}. ${point}`),
     '',

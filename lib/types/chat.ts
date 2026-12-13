@@ -337,6 +337,13 @@ export interface StatelessChatRequest {
     outlines?: SceneOutline[];
     currentSceneId: string | null;
     mode: StageMode;
+    /**
+     * GTP DG2-WP2 T4 (additive, optional): the Teaching Model version of the loaded
+     * package (`TeachingModelLineage.version`). It only selects the teacher's persona text
+     * (`teacherIdentityFor`) and grants nothing. Absent, or any pinned version: the
+     * teacher speaks with the agent's own persona, exactly as before.
+     */
+    teachingModelVersion?: string;
     whiteboardOpen: boolean;
     /** Browser-owned manual visibility revision captured for this request. */
     whiteboardManualVisibilityRevision?: number;
@@ -354,7 +361,8 @@ export interface StatelessChatRequest {
       results: Array<{
         questionId: string;
         correct: boolean | null;
-        status: 'correct' | 'incorrect';
+        /** `unavailable`: graded nowhere in the browser (no key delivered); no verdict. */
+        status: 'correct' | 'incorrect' | 'unanswered' | 'unavailable';
         earned: number;
         aiComment?: string;
       }>;
@@ -362,6 +370,8 @@ export interface StatelessChatRequest {
   };
   /** Optional Pi-only, identity-only reference to one classroom component. */
   elementReference?: ElementReference;
+  /** Player observation. A signed audio URL binds it to the current delivered step. */
+  whiteboardObservation?: { audioUrl: string; sentenceId: string };
   /** Agent configuration */
   config: {
     agentIds: string[];

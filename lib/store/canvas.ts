@@ -3,7 +3,8 @@ import { createSelectors } from '@/lib/utils/create-selectors';
 import type { TextAttrs } from '@/lib/prosemirror/utils';
 import { defaultRichTextAttrs } from '@/lib/prosemirror/utils';
 import type { TextFormatPainter, ShapeFormatPainter, CreatingElement } from '@/lib/types/edit';
-import type { PercentageGeometry } from '@/lib/types/action';
+import type { ActionTarget, PercentageGeometry } from '@/lib/types/action';
+import type { BoardBandIndex } from '@/lib/whiteboard/board-band-index';
 import type { Whiteboard } from '@openmaic/dsl';
 
 /**
@@ -13,6 +14,8 @@ export interface SpotlightOptions {
   radius?: number; // Spotlight radius (pixels)
   dimness?: number; // Background dimming level (0-1)
   transition?: number; // Transition animation duration (milliseconds)
+  /** GTP DG4-WP3: a subpart of the element, drawn by the lecture overlay. */
+  target?: ActionTarget;
 }
 
 /**
@@ -31,6 +34,72 @@ export interface HighlightOverlayOptions {
 export interface LaserOptions {
   color?: string; // Laser pointer color, default red
   duration?: number; // Duration (milliseconds)
+  /** GTP DG4-WP3: a subpart of the element; the lecture overlay points at it instead. */
+  target?: ActionTarget;
+}
+
+/**
+ * What a lecture board operation of the expandable runtime carries: where and when it
+ * started. A record keeps the token it was created under as its owner, and a write whose
+ * token is not current for that owner is dropped.
+ */
+export interface LectureBoardToken {
+  /** The playback generation of the engine when the operation started. */
+  generation: number;
+  /** The lecture board epoch then. */
+  epoch: number;
+  /** The scene the engine plays. */
+  sceneId: string | null;
+}
+
+/**
+ * The lecture's own board (whiteboard plan rev 4 §5.7 W2). Playback-local: it is never
+ * written to `stage.whiteboard`, so a seek, a minimize or a Stage save never touches the
+ * tutor's board, and the tutor's board never covers it.
+ */
+export interface LectureBoardState {
+  sceneId: string | null;
+  whiteboard: Whiteboard;
+  /** A lecture phase holds the board (lecture `wb_open` until its `wb_close`). */
+  open: boolean;
+  clearing: boolean;
+  /** The learner hid it; the slide shows until they bring it back or the phase reopens. */
+  minimized: boolean;
+  /**
+   * GTP DG4-L5: bumped by a fence, the board's end and a playback pause; an element still
+   * forming part by part completes to its final value when it changes.
+   */
+  settle: number;
+  /**
+   * The runtime that opened the board: `expandable`, or absent for the legacy runtime. Only
+   * a record that says `expandable` holds the fields below and is drawn by the expandable
+   * branch of the canvas. Playback-local like the whole record: never persisted, never sent.
+   */
+  runtime?: 'expandable';
+  /** The board's height in logical units, from the state fold. Never less than the base sheet. */
+  extent?: number;
+  /** The teaching view: the top of the window, a logical `y`, from the state fold. */
+  view?: number;
+  /**
+   * The longest the eased move to `view` may take, in ms: the engine bounds it by the next
+   * landing it knows of, so the destination is painted before that landing. Absent: the
+   * canvas's own default.
+   */
+  viewMoveMs?: number;
+  /** The viewer may pan and zoom: true whenever the lecture is not playing. */
+  navigable?: boolean;
+  /** Which elements meet a vertical range, kept by the same write that changes an element. */
+  index?: BoardBandIndex;
+  /**
+   * The token under which the record was created (an open, or a reconstruction's
+   * publication) or re-owned. Only an operation whose token is current for it writes.
+   */
+  owner?: LectureBoardToken;
+  /**
+   * A board fault ended this board: it is not shown for the rest of its lifetime, and no
+   * board operation opens it or writes to it. It goes with the record.
+   */
+  failed?: boolean;
 }
 
 /** Canvas selection intent shared by the narration timeline and edit dock. */
@@ -76,6 +145,8 @@ interface CanvasState {
   highlightOptions: HighlightOverlayOptions | null; // Highlight configuration
   laserElementId: string; // Element focused by laser pointer
   laserOptions: LaserOptions | null; // Laser pointer configuration
+  /** Playback rate (> 1 scales pointer/spotlight exit fades to preserve media-time retirement). */
+  effectPlaybackRate: number;
   zoomTarget: { elementId: string; scale: number } | null; // Zoom target
   // Timeline "pick element on canvas" mode: when set, the editor canvas lets the
   // user click an element to bind it to the given scene action (ActionsBar cue).
@@ -125,6 +196,8 @@ interface CanvasState {
     whiteboard: Whiteboard | null;
   } | null;
   runtimeWhiteboardProjectionGeneration: number;
+  /** The lecture's own board (whiteboard plan rev 4 §5.7 W2); never part of the Stage. */
+  lectureBoard: LectureBoardState | null;
 
   // ===== Other =====
   thumbnailsFocus: boolean; // Whether left thumbnail area is focused
@@ -186,6 +259,7 @@ interface CanvasState {
     whiteboard: Whiteboard | null;
   }) => void;
   clearRuntimeWhiteboardProjection: () => void;
+  setLectureBoard: (board: LectureBoardState | null) => void;
 
   // ----- Other -----
   setThumbnailsFocus: (focus: boolean) => void;
@@ -205,6 +279,7 @@ interface CanvasState {
   clearHighlight: () => void;
   setLaser: (elementId: string, options?: LaserOptions) => void;
   clearLaser: () => void;
+  setEffectPlaybackRate: (rate: number) => void;
   setPickTarget: (target: PickTarget | null) => void;
   setZoom: (elementId: string, scale: number) => void;
   clearZoom: () => void;
@@ -262,6 +337,7 @@ const initialState = {
   whiteboardManualVisibilityRevision: 0,
   runtimeWhiteboardProjection: null,
   runtimeWhiteboardProjectionGeneration: 0,
+  lectureBoard: null,
 
   // Other: false,
   editorAreaFocus: false,
@@ -278,6 +354,7 @@ const initialState = {
   highlightOptions: null,
   laserElementId: '',
   laserOptions: null,
+  effectPlaybackRate: 1,
   zoomTarget: null,
   pickTarget: null,
 };
@@ -397,6 +474,9 @@ const useCanvasStoreBase = create<CanvasState>((set, get) => ({
       runtimeWhiteboardProjection: null,
       runtimeWhiteboardProjectionGeneration: state.runtimeWhiteboardProjectionGeneration + 1,
     })),
+  setLectureBoard: (board) => set({ lectureBoard: board }),
+  setEffectPlaybackRate: (rate) =>
+    set({ effectPlaybackRate: rate > 0 && Number.isFinite(rate) ? rate : 1 }),
 
   // ===== Other Actions =====
 

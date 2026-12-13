@@ -8,7 +8,9 @@ import { RendererScreenCanvas } from './RendererScreenCanvas';
 import { useSlideBackgroundStyle } from '@/lib/hooks/use-slide-background-style';
 import { useCanvasStore } from '@/lib/store';
 import { useSyncCanvasViewportFromSlide } from '@/lib/store/sync-canvas-viewport';
-import { useSceneSelector } from '@/lib/contexts/scene-context';
+import { useSceneData, useSceneSelector } from '@/lib/contexts/scene-context';
+import { LectureMarksOverlay } from './LectureMarksOverlay';
+import { useLectureMarksView } from './use-lecture-marks';
 import { findElementGeometry } from '@/lib/utils/geometry';
 import type { SlideContent } from '@/lib/types/stage';
 import type { PPTElement, SlideBackground } from '@openmaic/dsl';
@@ -39,6 +41,35 @@ export function ScreenCanvas() {
   const laserElementId = useCanvasStore.use.laserElementId();
   const laserOptions = useCanvasStore.use.laserOptions();
   const zoomTarget = useCanvasStore.use.zoomTarget();
+  // GTP DG4: reveal targets stay hidden until revealed; subpart targets and annotate marks
+  // are drawn by the lecture overlay. All absent for today's scenes.
+  const { sceneId } = useSceneData<SlideContent>();
+  const { hiddenElementIds, annotations } = useLectureMarksView(sceneId);
+  const shownElements = useMemo(
+    () =>
+      hiddenElementIds
+        ? elements.filter((element) => !hiddenElementIds.includes(element.id))
+        : elements,
+    [elements, hiddenElementIds],
+  );
+  const spotlightElementId = useCanvasStore.use.spotlightElementId();
+  const spotlightTarget = useCanvasStore.use.spotlightOptions()?.target;
+  const laserTarget = laserOptions?.target;
+  const laserColor = laserOptions?.color;
+  const spotlightMark = useMemo(
+    () =>
+      spotlightTarget && spotlightElementId
+        ? { elementId: spotlightElementId, target: spotlightTarget }
+        : null,
+    [spotlightElementId, spotlightTarget],
+  );
+  const laserMark = useMemo(
+    () =>
+      laserTarget && laserElementId
+        ? { elementId: laserElementId, target: laserTarget, color: laserColor }
+        : null,
+    [laserElementId, laserTarget, laserColor],
+  );
 
   // Compute laser pointer geometry
   const laserGeometry = useMemo<PercentageGeometry | null>(() => {
@@ -94,8 +125,12 @@ export function ScreenCanvas() {
             transform: `scale(${canvasScale})`,
           }}
         >
-          {elements.map((element, index) => (
-            <ScreenElement key={element.id} elementInfo={element} elementIndex={index + 1} />
+          {shownElements.map((element) => (
+            <ScreenElement
+              key={element.id}
+              elementInfo={element}
+              elementIndex={elements.indexOf(element) + 1}
+            />
           ))}
 
           {/* Highlight overlay - stacked above elements */}
@@ -110,7 +145,7 @@ export function ScreenCanvas() {
           <div className="relative w-full h-full">
             {/* Laser pointer overlay */}
             <AnimatePresence>
-              {laserElementId && laserGeometry && (
+              {laserElementId && laserGeometry && !laserTarget && (
                 <LaserOverlay
                   key={`laser-${laserElementId}`}
                   geometry={laserGeometry}
@@ -122,6 +157,14 @@ export function ScreenCanvas() {
           </div>
         </div>
       </div>
+      {/* GTP DG4 lecture overlay: mounted only while there is a target or a mark. */}
+      {spotlightMark || laserMark || annotations.length > 0 ? (
+        <LectureMarksOverlay
+          spotlight={spotlightMark}
+          laser={laserMark}
+          annotations={annotations}
+        />
+      ) : null}
     </div>
   );
 }

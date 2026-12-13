@@ -1,4 +1,6 @@
 import type { AgentTool } from '@earendil-works/pi-agent-core';
+import { hasIntentTags, stripIntentTags } from '@openmaic/generation';
+import { annotationLabels } from '@/lib/whiteboard/lecture-board-text';
 import { Type, type Static } from 'typebox';
 import { resolveSceneOutline } from '@/lib/agent/client/resolve-scene-outline';
 import { buildStateContext } from '@/lib/orchestration/summarizers/state-context';
@@ -54,8 +56,13 @@ function buildSceneEvidence(body: StatelessChatRequest, sceneId: string): string
       body.storeState.quizResults?.sceneId === scene.id ? body.storeState.quizResults : undefined,
   });
   const outlineContext = [
-    `Outline description: ${outline.description || '(none)'}`,
+    // GTP DG2-WP3 (§5.1): a g5.v16 plan's teaching-intent tags stay out of Pi's view.
+    `Outline description: ${(outline.description && hasIntentTags(outline.description) ? stripIntentTags(outline.description) : outline.description) || '(none)'}`,
     `Outline key points: ${outline.keyPoints?.join('; ') || '(none)'}`,
+    // GTP DG4 B.11 item 5 (g5.v16 only): labels the teacher writes on the slide.
+    ...(annotationLabels(scene.actions).length > 0
+      ? [`Slide annotations: ${annotationLabels(scene.actions).join('; ')}`]
+      : []),
   ].join('\n');
   const featureBoundary =
     scene.type === 'interactive' || scene.type === 'pbl'

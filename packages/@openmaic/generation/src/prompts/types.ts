@@ -14,6 +14,7 @@ export type PromptId =
   | 'visualization3d-content'
   | 'procedural-skill-content'
   | 'slide-actions'
+  | 'whiteboard-episode'
   | 'slide-assistance'
   | 'quiz-actions'
   | 'interactive-actions'
@@ -31,7 +32,28 @@ export type SnippetId =
   | 'slide-video-instructions'
   | 'spoken-language-policy'
   | 'sacred-text-policy'
-  | 'sacred-text-short-line';
+  | 'sacred-text-short-line'
+  | 'slide-whiteboard'
+  | 'slide-whiteboard-v16'
+  | 'teaching-mission'
+  | 'teaching-single-voice'
+  | 'teaching-speech-accuracy'
+  | 'teaching-quality'
+  | 'teaching-saudi-register'
+  | 'teaching-continuity'
+  | 'teaching-pacing'
+  | 'teaching-self-review'
+  | 'whiteboard-protocol-v1'
+  | 'whiteboard-protocol-v1.1-widgets'
+  | 'whiteboard-kafuo-visual'
+  /** GTP DG5 W1: in-slide participation (activity, pause) on the development version. */
+  | 'slide-participation-v16'
+  /**
+   * Challenge 2 (WB03–WB06): spotlight/laser target, annotate, reveal. GTP fix-plan V1.1
+   * E3: sentence-first, with at most two quoted-words anchors per slide (the Teaching
+   * Engine splits the narration there before TTS).
+   */
+  | 'slide-visual-actions-v16';
 
 /** Loaded prompt template. */
 export interface LoadedPrompt {

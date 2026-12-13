@@ -3,9 +3,9 @@
  *
  * This module owns the *structural* part of a lesson: the top-level `Stage`
  * container and a per-page `Scene` whose `content` is a discriminated union of
- * the universal content kinds (`SlideContent`, `QuizContent`). Interactive and
- * PBL content contracts are exported alongside them and compose through
- * `Scene`'s generic content parameter. `Scene`'s
+ * the universal content kinds (`SlideContent`, `QuizContent`). Interactive, PBL
+ * and whiteboard episode content contracts are exported alongside them and
+ * compose through `Scene`'s generic content parameter. `Scene`'s
  * playback `actions` default to the contract's standard {@link Action} union
  * (defined in `./action.ts`); apps can still extend widget payloads and action
  * sets through `Scene`'s generic parameters.
@@ -49,6 +49,13 @@ export interface StageTtsRoute {
   settingKey: string;
 }
 
+/**
+ * The teaching mode a Stage was made in (Whiteboard Teaching Mode plan v1.2 S1, WB-C01):
+ * `slide` (Slide-Based) or `whiteboard` (Whiteboard-Only). The request's reserved
+ * `automatic` value is a request, never a Stage's mode.
+ */
+export type StageTeachingMode = 'slide' | 'whiteboard';
+
 /** Frozen set of every valid {@link SpeechReadingMode}. */
 export const SPEECH_READING_MODES = [
   'natural',
@@ -60,8 +67,12 @@ export function isSpeechReadingMode(value: unknown): value is SpeechReadingMode 
   return typeof value === 'string' && (SPEECH_READING_MODES as readonly string[]).includes(value);
 }
 
-/** All scene kinds owned by the contract. */
-export type SceneType = 'slide' | 'quiz' | 'interactive' | 'pbl';
+/**
+ * All scene kinds owned by the contract. `whiteboard-episode` is one episode of
+ * Whiteboard-Only teaching, whose content is a board program
+ * (`WhiteboardEpisodeContent`, `./whiteboard-episode.ts`).
+ */
+export type SceneType = 'slide' | 'quiz' | 'interactive' | 'pbl' | 'whiteboard-episode';
 
 /** Frozen set of every valid {@link SceneType}, for cheap membership checks. */
 export const SCENE_TYPES = [
@@ -69,6 +80,7 @@ export const SCENE_TYPES = [
   'quiz',
   'interactive',
   'pbl',
+  'whiteboard-episode',
 ] as const satisfies readonly SceneType[];
 
 // Compile-time exhaustiveness: every SceneType must appear in SCENE_TYPES.
@@ -227,6 +239,12 @@ export interface Stage {
    * legacy Stages and on subjects left on the default routing table.
    */
   ttsRoute?: StageTtsRoute;
+  /**
+   * The teaching mode the Stage was made in, stamped at generation when the mode used is
+   * known (an explicit request mode). Absent on legacy Stages, on Stages generated
+   * without a mode, and while an automatic selection is unresolved (PPD-08).
+   */
+  teachingMode?: StageTeachingMode;
   style?: string;
   // Whiteboard data
   whiteboard?: Whiteboard[];
@@ -295,9 +313,31 @@ export interface QuizOption {
   value: string; // Selection key: "A", "B", "C", "D"
 }
 
+/**
+ * Typed answer questions (additive, GTP DG5-WP3, FR-E8-02). Their `answer` holds the
+ * key as text: `numeric` → the value (a decimal or `a/b`), `math_expression` → one or
+ * more accepted expressions or equations, `true_false` → `'true'` or `'false'`. They are
+ * graded by the shared deterministic evaluator on the server only, and are delivered as
+ * themselves only to a client that declares `typed_answer_v1`.
+ */
+export const TYPED_QUIZ_QUESTION_TYPES = ['numeric', 'math_expression', 'true_false'] as const;
+export type TypedQuizQuestionType = (typeof TYPED_QUIZ_QUESTION_TYPES)[number];
+
+/** Grading rule of a `numeric` question (a grading secret, like `answer`). */
+export interface QuizNumericRule {
+  /** Accept within `max(absolute, relative·|key|)`. Absent: exact. */
+  tolerance?: { absolute?: number; relative?: number };
+  /** The answer is asked rounded to this many decimals. */
+  decimals?: number;
+  /** Checked only when set (`m/s`, `g mol^-1`, `%`). Also shown to the learner. */
+  unit?: string;
+  /** With `unit`: a response with no unit is incorrect (`MISSING_UNIT`). */
+  unitRequired?: boolean;
+}
+
 export interface QuizQuestion {
   id: string;
-  type: 'single' | 'multiple' | 'short_answer';
+  type: 'single' | 'multiple' | 'short_answer' | TypedQuizQuestionType;
   question: string;
   options?: QuizOption[];
   answer?: string[]; // Correct answer values: ["A"], ["A","C"], or undefined for text
@@ -305,6 +345,10 @@ export interface QuizQuestion {
   commentPrompt?: string; // Grading guidance for text questions
   hasAnswer?: boolean; // Whether auto-grading is possible
   points?: number; // Points per question (default 1)
+  /** `numeric` only (GTP DG5-WP3). */
+  numeric?: QuizNumericRule;
+  /** `math_expression` only: how the key is written (default `plain`). */
+  expressionSyntax?: 'plain' | 'board_tex';
 }
 
 /**
@@ -317,8 +361,9 @@ export interface QuizContent {
 
 /**
  * The universal scene-content subset used by {@link Scene}'s compatibility
- * default. Interactive and PBL content are also contract-owned and are composed
- * into concrete scene unions through the generic content parameter.
+ * default. Interactive, PBL and whiteboard episode content are also
+ * contract-owned and are composed into concrete scene unions through the
+ * generic content parameter.
  */
 export type SceneContent = SlideContent | QuizContent;
 
@@ -372,8 +417,8 @@ export interface SceneCore<TAction = Action> {
  * per member of the content union, so the default `Scene<Action, SlideContent |
  * QuizContent>` is `({ type: 'slide'; content: SlideContent } | { type: 'quiz';
  * content: QuizContent }) & SceneCore`; consumers compose the exported
- * interactive and PBL types into `TContent`, and every member ties its own
- * `type` to its shape.
+ * interactive, PBL and whiteboard episode types into `TContent`, and every
+ * member ties its own `type` to its shape.
  *
  * ```ts
  * // app side — widen content; widen actions only if the app adds its own

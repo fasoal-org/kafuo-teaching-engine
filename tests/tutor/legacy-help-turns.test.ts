@@ -11,18 +11,24 @@ import {
   readAttempt,
   type TeachingModelAttemptRow,
 } from '@/lib/persistence/teaching-model-attempts';
-import { readVersionScene } from '@/lib/server/teaching-package/learner-scene';
+import { WHITEBOARD_EPISODE_LEARNER_REFUSAL } from '@/lib/server/teaching-package/learner-quiz-delivery';
+import { readLearnerScene, readVersionScene } from '@/lib/server/teaching-package/learner-scene';
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
 import { renderSceneText } from '@/lib/server/teaching-package/question-generation';
 import { BASE_RATE_CARD } from '@/lib/server/teaching-model/rate-card';
 import { computeHelpTurnDigest } from '@/lib/server/tutor/canonical-json';
 import { SAFETY_BOUNDARY_MESSAGE_AR } from '@/lib/server/tutor/experiment-guard';
+import { HELD_ANSWER_REPLY_AR } from '@/lib/server/tutor/held-answer-guard';
 import { IDENTITY_REPLY_AR } from '@/lib/server/tutor/identity-guard';
 import { countTokens, effectiveCap } from '@/lib/server/tutor/token-budget';
 import { HELP_QUESTION_TEXT } from '@/lib/server/tutor/tutor-rules';
 import type { AppScene } from '@/lib/types/stage';
 
 import { makeDocument, makeSlideScene } from '../agent-runtime/_stage-fixtures';
+import {
+  EPISODE_PRIVATE_STRINGS,
+  whiteboardEpisodeScene,
+} from '../fixtures/whiteboard-episode/episode-scene';
 import { createTutorPool, ok, RecordingPool, STUDENT_REF, T0_MS } from './tutor-test-harness';
 
 /**
@@ -305,6 +311,60 @@ describe('POST /api/teaching-model/help-turns', () => {
     });
   });
 
+  it('G2-01 replaces a computed answer from a held native observation', async () => {
+    const learnerScene = await import('@/lib/server/teaching-package/learner-scene');
+    const observation = await import('@/lib/server/tutor/whiteboard-observed-sentence');
+    const scene = whiteboardEpisodeScene('scene-episode', 'stage-episode', 1);
+    const document = makeDocument(scene.stageId, 'المعادلات', [scene]);
+    const readScene = vi.spyOn(learnerScene, 'readVersionScene').mockResolvedValue({
+      scene,
+      document,
+      sceneTitle: scene.title,
+      sceneText: '',
+      version: {
+        id: 'tpv-episode',
+        currentStageId: scene.stageId,
+        submittedStageRev: 1,
+        learningItem: { type: 'lesson', id: '77' },
+        teachingModel: { version: 'g5.v16' },
+      },
+    } as Awaited<ReturnType<typeof readVersionScene>>);
+    const readObservation = vi.spyOn(observation, 'readObservedWhiteboardSentence');
+    readObservation
+      .mockResolvedValueOnce({
+        text: 'نجمع العددين.',
+        heldAnswers: [{ answer: { type: 'number', value: 7 }, bookText: 'احسب 3 + 4' }],
+      })
+      .mockResolvedValueOnce({ text: 'نجمع العددين.' });
+    const answer = 'الناتج هو 7.';
+    mocks.callLLM.mockResolvedValue(ok(answer));
+    const helpScope = {
+      kind: 'help_card',
+      slide: { versionId: 'tpv-episode', sceneId: scene.id },
+      whiteboardObservation: {
+        audioUrl: '/authorized-audio',
+        sentenceId: 'visible',
+        learnerRef: 'signed-staff-learning-session',
+      },
+    };
+    try {
+      const held = await post(body({ turnId: 'native-help-held', helpScope }));
+      expect(held.status).toBe(200);
+      expect(await held.json()).toMatchObject({
+        text: HELD_ANSWER_REPLY_AR,
+        safety: { reason: 'held_answer' },
+      });
+
+      const open = await post(body({ turnId: 'native-help-released', helpScope }));
+      expect(open.status).toBe(200);
+      expect(await open.json()).toMatchObject({ text: answer });
+      expect(mocks.callLLM).toHaveBeenCalledTimes(2);
+    } finally {
+      readScene.mockRestore();
+      readObservation.mockRestore();
+    }
+  });
+
   it('Primary 429 → Fallback with two origin=kafuo_backend ledger rows', async () => {
     mocks.callLLM
       .mockRejectedValueOnce(apiError(429))
@@ -523,6 +583,292 @@ describe('POST /api/teaching-model/help-turns', () => {
     await expect(missing.json()).resolves.toMatchObject({ groundingMode: 'insufficient' });
   });
 
+  it('GTP DG5 T4: a held slide’s reply stating its answer is replaced with the "try first" reply; an unheld slide keeps its reply', async () => {
+    const { setLegacyHelpDepsForTests } = await import('@/app/api/teaching-model/help-turns/route');
+    const slideText = 'ما الحد التالي؟ 3، 6، 9، ...';
+    const loadSlide = vi.fn(async (input: { sceneId: string }) => ({
+      sceneTitle: 'تحقق',
+      sceneText: slideText,
+      ...(input.sceneId === 'scene-held'
+        ? { heldAnswers: [{ answer: { type: 'number' as const, value: 12 }, bookText: '' }] }
+        : {}),
+    }));
+    setLegacyHelpDepsForTests({
+      queryable: pool as never,
+      now,
+      workerId: 'host:1:test',
+      executor: {
+        rateCard: BASE_RATE_CARD,
+        completionRetryDelaysMs: [0, 0, 0],
+        idFactory: () => `tma-${++ids}`,
+      },
+      loadSlide,
+    });
+    const scope = (sceneId: string) => ({
+      kind: 'help_card',
+      label: 'تحقق',
+      cardKey: sceneId,
+      stepNumber: null,
+      intent: 'give_hint',
+      slide: { versionId: 'tpv-1', sceneId },
+      intentHint: 'hint',
+    });
+    mocks.callLLM.mockResolvedValueOnce(ok('الحد التالي هو 12 لأننا نضيف 3 كل مرة.'));
+    const held = await post(
+      body({
+        turnId: 'op:held',
+        grounding: { units: [], truncated: false },
+        helpScope: scope('scene-held'),
+      }),
+    );
+    expect(held.status).toBe(200);
+    expect(await held.json()).toMatchObject({
+      text: HELD_ANSWER_REPLY_AR,
+      safety: { triggered: true, boundary: true, reason: 'held_answer' },
+    });
+    // The same reply on a slide that is not held is kept as it came.
+    mocks.callLLM.mockResolvedValueOnce(ok('الحد التالي هو 12 لأننا نضيف 3 كل مرة.'));
+    const open = await post(
+      body({
+        turnId: 'op:open',
+        grounding: { units: [], truncated: false },
+        helpScope: scope('scene-open'),
+      }),
+    );
+    expect(await open.json()).toMatchObject({
+      text: 'الحد التالي هو 12 لأننا نضيف 3 كل مرة.',
+      safety: { boundary: false },
+    });
+  });
+
+  // GTP fix-plan V1.1 A-review M2 (owner ruling A2-Q): a held slide with an EMPTY guard set,
+  // and a new-content slide whose held set cannot be computed (SCENE_RUNTIME_UNAVAILABLE),
+  // get the answer-free reply; any other slide miss still falls back as before.
+  it('A-review M2: an empty guard set or a context fault on new content → the answer-free reply', async () => {
+    const { setLegacyHelpDepsForTests } = await import('@/app/api/teaching-model/help-turns/route');
+    const { TeachingPackageError } = await import('@/lib/server/teaching-package/errors');
+    const loadSlide = vi.fn(async (input: { sceneId: string }) => {
+      if (input.sceneId === 'scene-fault') {
+        throw new TeachingPackageError('SCENE_RUNTIME_UNAVAILABLE', 'retry');
+      }
+      if (input.sceneId === 'scene-gone') throw new TeachingPackageError('NOT_FOUND', 'gone');
+      return { sceneTitle: 'تحقق', sceneText: 'ما الحد التالي؟', heldAnswers: [] };
+    });
+    setLegacyHelpDepsForTests({
+      queryable: pool as never,
+      now,
+      workerId: 'host:1:test',
+      executor: {
+        rateCard: BASE_RATE_CARD,
+        completionRetryDelaysMs: [0, 0, 0],
+        idFactory: () => `tma-${++ids}`,
+      },
+      loadSlide,
+    });
+    const scope = (sceneId: string) => ({
+      kind: 'help_card',
+      label: 'تحقق',
+      cardKey: sceneId,
+      stepNumber: null,
+      intent: 'give_hint',
+      slide: { versionId: 'tpv-1', sceneId },
+      intentHint: 'hint',
+    });
+    for (const sceneId of ['scene-empty', 'scene-fault']) {
+      mocks.callLLM.mockResolvedValueOnce(ok('لاحظ أننا نضيف 3 كل مرة.'));
+      const response = await post(
+        body({
+          turnId: `op:${sceneId}`,
+          grounding: { units: [], truncated: false },
+          helpScope: scope(sceneId),
+        }),
+      );
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        text: HELD_ANSWER_REPLY_AR,
+        safety: { triggered: true, boundary: true, reason: 'held_answer' },
+      });
+    }
+    // GTP V1.1 P2 (GT-01b): a NOT_FOUND miss on an unknown version (not positively confirmed
+    // pinned legacy) fails closed to the answer-free reply without calling the model.
+    mocks.callLLM.mockClear();
+    mocks.callLLM.mockResolvedValueOnce(ok('لاحظ أننا نضيف 3 كل مرة.'));
+    const gone = await post(
+      body({
+        turnId: 'op:scene-gone',
+        grounding: { units: [], truncated: false },
+        helpScope: scope('scene-gone'),
+      }),
+    );
+    expect(await gone.json()).toMatchObject({
+      text: HELD_ANSWER_REPLY_AR,
+      safety: { triggered: true, boundary: true, reason: 'held_answer' },
+      attemptIds: [],
+    });
+    expect(mocks.callLLM).not.toHaveBeenCalled();
+  });
+
+  // GTP fix-plan V1.1 B-review Major 5 (lead ruling): on the fault path (a new-content slide
+  // that cannot be read) the reply is the answer-free one WITHOUT a model call: nothing is
+  // grounded on the book units, nothing is metered.
+  it('B-review Major 5: the fault path answers answer-free with no model call', async () => {
+    const { setLegacyHelpDepsForTests } = await import('@/app/api/teaching-model/help-turns/route');
+    const { TeachingPackageError } = await import('@/lib/server/teaching-package/errors');
+    setLegacyHelpDepsForTests({
+      queryable: pool as never,
+      now,
+      workerId: 'host:1:test',
+      executor: {
+        rateCard: BASE_RATE_CARD,
+        completionRetryDelaysMs: [0, 0, 0],
+        idFactory: () => `tma-${++ids}`,
+      },
+      loadSlide: vi.fn(async () => {
+        throw new TeachingPackageError('SCENE_RUNTIME_UNAVAILABLE', 'retry');
+      }),
+    });
+    mocks.callLLM.mockResolvedValue(ok('الجواب هو 12.'));
+    const response = await post(
+      body({
+        // The default body carries a book unit: the fault path must not ground on it.
+        turnId: 'op:b-review-m5',
+        helpScope: {
+          kind: 'help_card',
+          label: 'تحقق',
+          cardKey: 'scene-fault',
+          stepNumber: null,
+          intent: 'give_hint',
+          slide: { versionId: 'tpv-1', sceneId: 'scene-fault' },
+          intentHint: 'hint',
+        },
+      }),
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      text: HELD_ANSWER_REPLY_AR,
+      safety: { triggered: true, boundary: true, reason: 'held_answer' },
+      attemptIds: [],
+    });
+    expect(mocks.callLLM).not.toHaveBeenCalled();
+  });
+
+  // GTP fix-plan V1.1 F4-review (owner ruling A2-Q, never fail open): a raw read fault on a
+  // slide whose version this process never read leaves the protection context unresolved:
+  // the answer-free reply with no model call (was: the unguarded book-unit card).
+  it('F4-review: a raw read fault on a never-read version answers answer-free with no model call', async () => {
+    const { setLegacyHelpDepsForTests } = await import('@/app/api/teaching-model/help-turns/route');
+    setLegacyHelpDepsForTests({
+      queryable: pool as never,
+      now,
+      workerId: 'host:1:test',
+      executor: {
+        rateCard: BASE_RATE_CARD,
+        completionRetryDelaysMs: [0, 0, 0],
+        idFactory: () => `tma-${++ids}`,
+      },
+      loadSlide: vi.fn(async () => {
+        throw new Error('db down');
+      }),
+    });
+    mocks.callLLM.mockResolvedValue(ok('الجواب هو 12.'));
+    const response = await post(
+      body({
+        // The default body carries a book unit: the fault must not ground on it.
+        turnId: 'op:f4-raw-fault',
+        helpScope: {
+          kind: 'help_card',
+          label: 'تحقق',
+          cardKey: 'scene-raw-fault',
+          stepNumber: null,
+          intent: 'give_hint',
+          slide: { versionId: 'tpv-never-read', sceneId: 'scene-raw-fault' },
+          intentHint: 'hint',
+        },
+      }),
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      text: HELD_ANSWER_REPLY_AR,
+      safety: { triggered: true, boundary: true, reason: 'held_answer' },
+      groundingMode: 'insufficient',
+      attemptIds: [],
+    });
+    expect(mocks.callLLM).toHaveBeenCalledTimes(0);
+  });
+
+  it.each([
+    { name: 'unknown', modelVersion: 'g5.v99', pinned: false },
+    { name: 'null', modelVersion: null, pinned: false },
+    { name: 'empty', modelVersion: '', pinned: false },
+    { name: 'g5.v12', modelVersion: 'g5.v12', pinned: true },
+  ])('W2-01 keeps book-unit fallback limited to pinned versions ($name)', async (version) => {
+    const { setLegacyHelpDepsForTests } = await import('@/app/api/teaching-model/help-turns/route');
+    const versionId = `tpv-w2-01-${version.name}`;
+    const query = vi.fn(async (text: string, params?: unknown[]) => {
+      if (text.includes('FROM teaching_package_versions')) {
+        expect(params).toEqual([versionId, '1']);
+        return {
+          rows: [
+            {
+              id: versionId,
+              tenant_id: '1',
+              current_stage_id: `stage-${versionId}`,
+              teaching_model_key: 'g5',
+              teaching_model_version: version.modelVersion,
+            },
+          ],
+        };
+      }
+      return pool.query(text, params);
+    });
+    setLegacyHelpDepsForTests({
+      queryable: { query, connect: pool.connect.bind(pool) } as never,
+      now,
+      workerId: 'host:1:test',
+      executor: {
+        rateCard: BASE_RATE_CARD,
+        completionRetryDelaysMs: [0, 0, 0],
+        idFactory: () => `tma-${++ids}`,
+      },
+      loadSlide: async ({ sceneId }) => {
+        if (sceneId === 'scene-fault') throw new Error('slide read failed');
+        return null;
+      },
+      knownNewContent: async () => false,
+    });
+    const bookReply = 'لاحظ العلاقة بين القوة والتسارع.';
+    mocks.callLLM.mockResolvedValue(ok(bookReply));
+
+    for (const sceneId of ['scene-miss', 'scene-fault']) {
+      const response = await post(
+        body({
+          turnId: `op:w2-01-${version.name}-${sceneId}`,
+          helpScope: {
+            kind: 'help_card',
+            label: 'تحقق',
+            cardKey: sceneId,
+            stepNumber: null,
+            intent: 'give_hint',
+            slide: { versionId, sceneId },
+            intentHint: 'hint',
+          },
+        }),
+      );
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toMatchObject(
+        version.pinned
+          ? { text: bookReply, groundingMode: 'scene' }
+          : { text: HELD_ANSWER_REPLY_AR, groundingMode: 'insufficient', attemptIds: [] },
+      );
+    }
+
+    expect(query).toHaveBeenCalledWith(expect.stringContaining('FROM teaching_package_versions'), [
+      versionId,
+      '1',
+    ]);
+    expect(mocks.callLLM).toHaveBeenCalledTimes(version.pinned ? 2 : 0);
+  });
+
   it('rejects a malformed slide anchor or an unknown intent hint', async () => {
     const bad = (helpScope: Record<string, unknown>) =>
       post(
@@ -719,6 +1065,76 @@ describe('Help grounding of a quiz slide (O-3)', () => {
       // Other callers are unchanged: question generation still reads the explanation.
       expect(renderSceneText(scene)).toContain(`Explanation: ${ANALYSIS}`);
       expect(renderSceneText(scene)).not.toContain('ANSWER-MARK');
+    } finally {
+      await pool.end();
+    }
+  });
+
+  // WB-C04 (A0-2): a learner's Help gets nothing of a whiteboard episode until the
+  // per-episode projection exists (WB-DL01); a slide beside it grounds exactly as before.
+  it('a stored whiteboard episode gives Help an empty text and the learner refusal; a slide beside it is unchanged', async () => {
+    const pool = await createTutorPool([], { packageSchema: true });
+    try {
+      const store = createOwnerBoundDocumentStore<AppScene, AppStage>({
+        pool: pool as never,
+        ownerId: TEACHING_PACKAGE_STAGE_OWNER,
+        validateScene: validateAppScene,
+        validateStage: validateAppStage,
+      });
+      const stageId = 'stage-episode';
+      const slide = {
+        ...makeSlideScene('scene-slide', stageId, 1, 'الشرح'),
+        actions: [{ id: 'sp-slide', type: 'speech', text: 'نشرح المعادلة قبل الحل.' }],
+      } as AppScene;
+      const episode = whiteboardEpisodeScene('scene-episode', stageId, 2);
+      await store.saveDocument(makeDocument(stageId, 'المعادلات', [slide, episode]));
+      await insertVersion(pool as never, {
+        id: 'tpv-episode',
+        aggregate: { tenantId: '1', learningItem: { type: 'lesson', id: 'li-episode' } },
+        version: 1,
+        status: 'approved',
+        currentStageId: stageId,
+        currentAttemptId: null,
+        teachingModel: { key: 'g5', version: 'g5.v1' },
+        now: 1,
+      });
+      const deps = {
+        pool: pool as never,
+        loadStageDocument: (id: string) => store.loadDocument(id),
+      };
+      const pair = { versionId: 'tpv-episode', stageId };
+
+      const stageHelp = await readLearnerScene(
+        deps,
+        { tenantId: '1', ...pair },
+        { ...pair, sceneId: 'scene-episode' },
+      );
+      const helpCard = await readVersionScene(deps, {
+        tenantId: '1',
+        versionId: 'tpv-episode',
+        sceneId: 'scene-episode',
+      });
+      for (const read of [stageHelp, helpCard]) {
+        expect(read.sceneText).toBe('');
+        expect(read.sceneTitle).toBe('Episode 1');
+        expect(read.scene.content).toEqual(WHITEBOARD_EPISODE_LEARNER_REFUSAL);
+        expect(read.scene).not.toHaveProperty('actions');
+        const json = JSON.stringify({ scene: read.scene, text: read.sceneText });
+        for (const secret of EPISODE_PRIVATE_STRINGS) expect(json).not.toContain(secret);
+      }
+
+      // Every other scene type takes the existing path: the stored scene and its full text.
+      const slideRead = await readLearnerScene(
+        deps,
+        { tenantId: '1', ...pair },
+        { ...pair, sceneId: 'scene-slide' },
+      );
+      const storedSlide = (await store.loadDocument(stageId))!.scenes.find(
+        (entry) => entry.id === 'scene-slide',
+      )!;
+      expect(slideRead.scene).toEqual(storedSlide);
+      expect(slideRead.sceneText).toBe(renderSceneText(storedSlide, { quizAnalysis: false }));
+      expect(slideRead.sceneText).toContain('نشرح المعادلة قبل الحل.');
     } finally {
       await pool.end();
     }

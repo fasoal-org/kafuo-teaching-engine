@@ -10,7 +10,7 @@
  * - Over budget: generate as planned, flag LESSON_OVER_BUDGET -> awaiting_admin_correction.
  *   No content cut, no compression call (owner D-2), no subject-specific cap.
  */
-import type { OutlineDiagnostic, SceneOutline } from '@openmaic/generation';
+import { parseIntentTags, type OutlineDiagnostic, type SceneOutline } from '@openmaic/generation';
 import {
   DEFAULT_LESSON_BUDGET_LIMITS,
   LESSON_BUDGET_MAX_EXPLANATION_MINUTES,
@@ -21,9 +21,14 @@ import {
   type LessonBudgetLimits,
   type MeterSceneInput,
 } from '@/lib/server/speech/narration-style-meter';
+import { isTeachingScene } from '@/lib/server/teaching-package/teaching-scene';
 import { planAttemptQuizCount } from '@/lib/server/teaching-package/attempt-quizzes';
-import type { CoverageBookStructure } from '@/lib/server/teaching-package/book-coverage';
+import {
+  isDevelopmentTeachingModel,
+  type CoverageBookStructure,
+} from '@/lib/server/teaching-package/book-coverage';
 import { mapWithConcurrency } from '@/lib/utils/concurrency';
+import { droppedIntentIds, spokenTextOf } from '@/lib/server/teaching-package/intent-preservation';
 import type { BookUnitFacts } from '@/lib/server/teaching-package/hidden-step-types';
 import {
   FactHaystack,
@@ -59,6 +64,7 @@ export const LESSON_BUDGET_MAX_SLIDE_WORDS = 220;
 export interface LessonBudgetSnapshotMetrics {
   sceneCount: number;
   slideCount: number;
+  whiteboardEpisodeCount?: number;
   quizCount: number;
   explanationWords: number;
   solutionWords: number;
@@ -141,9 +147,8 @@ export function evaluatePlanBudget(
   maxScenes: number = LESSON_BUDGET_MAX_SCENES,
 ): PlanBudgetEvaluation {
   const sceneCount = outlines.length;
-  // Rough pre-narration estimate: ~120 words/slide (1 min/slide) for non-quiz scenes.
-  const slideCount = outlines.filter((o) => o.type === 'slide').length;
-  const estimatedExplanationMinutes = slideCount;
+  // Apply the existing one-minute planning estimate to each teaching scene.
+  const estimatedExplanationMinutes = outlines.filter(isTeachingScene).length;
   if (sceneCount <= maxScenes) {
     return {
       sceneCount,
@@ -182,6 +187,9 @@ export function evaluateLessonNarrationBudget(
   const metrics: LessonBudgetSnapshotMetrics = {
     sceneCount: report.sceneCount.total,
     slideCount: report.sceneCount.slides,
+    ...(report.sceneCount.whiteboardEpisodes
+      ? { whiteboardEpisodeCount: report.sceneCount.whiteboardEpisodes }
+      : {}),
     quizCount: report.sceneCount.quizzes,
     explanationWords: report.explanation.words,
     solutionWords: report.solution.words,
@@ -278,6 +286,12 @@ export interface NarrationTrimPassResult {
   ran: boolean;
   trimmedSceneIds: string[];
   rejectedSceneIds: string[];
+  /**
+   * GT-07 (g5.v16 only): the rejected trims that dropped the slide's tagged question or
+   * thread (`droppedIntentIds`), by scene id with the dropped ids. Absent on every other
+   * version and when none dropped one.
+   */
+  intentDropped?: Array<{ sceneId: string; ids: string[] }>;
 }
 
 export interface NarrationTrimActionLike {
@@ -321,6 +335,12 @@ export async function runLessonBudgetNarrationTrimPass<
    * at a time, as before.
    */
   concurrency?: number;
+  /**
+   * GTP DG2 C8f: the run's Teaching Model. On the development version (g5.v16) the note
+   * also keeps every line that opens, carries or resolves a tagged question or thread.
+   * Absent, or any pinned version → today's note.
+   */
+  teachingModel?: { key?: string | null; version?: string | null } | null;
   regenerateNarration: (
     scene: T,
     outline: SceneOutline,
@@ -329,6 +349,7 @@ export async function runLessonBudgetNarrationTrimPass<
 }): Promise<NarrationTrimPassResult> {
   const { scenes, outlines, factUnits, unitRolesByUnitId, regenerateNarration } = input;
   const maxSlideWords = input.maxSlideWords ?? LESSON_BUDGET_MAX_SLIDE_WORDS;
+  const developmentModel = isDevelopmentTeachingModel(input.teachingModel);
   const outlineById = new Map(outlines.map((o) => [o.id, o]));
 
   const meterInput: MeterSceneInput[] = scenes.map((scene, idx) => {
@@ -361,6 +382,7 @@ export async function runLessonBudgetNarrationTrimPass<
 
   const trimmedSceneIds: string[] = [];
   const rejectedSceneIds: string[] = [];
+  const intentDropped: Array<{ sceneId: string; ids: string[] }> = [];
   const sceneById = new Map(scenes.map((s) => [s.id, s]));
 
   // Experiment C5.6 (owner, 1 Dec 2026, N1 narration): the trim narrations may run side by
@@ -373,12 +395,26 @@ export async function runLessonBudgetNarrationTrimPass<
     const outline = scene.outlineId ? outlineById.get(scene.outlineId) : undefined;
     if (!outline) return [];
 
-    const mustKeep = [...(outline.keyPoints ?? []), ...(outline.narrationPoints ?? [])]
+    // GTP DG2-WP3 A6 (g5.v16 only): the slide's tagged questions and threads are kept too.
+    const intentLabels = developmentModel
+      ? (() => {
+          const tags = parseIntentTags(outline.description);
+          return [...tags.opens, ...tags.threads].map((tag) => `${tag.id}: ${tag.label}`);
+        })()
+      : [];
+    const mustKeep = [
+      ...(outline.keyPoints ?? []),
+      ...(outline.narrationPoints ?? []),
+      ...intentLabels,
+    ]
       .filter((p) => typeof p === 'string' && p.trim().length > 0)
       .join(' | ');
     const fixNote =
       `Shorten this slide's narration to under ${maxSlideWords} words (currently ${candidate.words} words). ` +
-      `Keep every required fact from keyPoints and narrationPoints intact (${mustKeep}); trim only filler, repetition, and wordiness.`;
+      `Keep every required fact from keyPoints and narrationPoints intact (${mustKeep}); trim only filler, repetition, and wordiness.` +
+      (developmentModel
+        ? ' Keep every line that opens, carries or resolves a tagged question or thread.'
+        : '');
     return [{ scene, outline, fixNote }];
   });
   const regenerated = await mapWithConcurrency(
@@ -400,6 +436,21 @@ export async function runLessonBudgetNarrationTrimPass<
       .join(' ');
     const visibleCanvasText = (outline.keyPoints ?? []).join('\n');
 
+    // GT-07 (g5.v16 only): the trim keeps the slide's tagged question or thread, checked
+    // (not only asked for): a trim that drops one is not kept, as a dropped fact is not.
+    const droppedIntents = developmentModel
+      ? droppedIntentIds(
+          outlines,
+          outline.id,
+          spokenTextOf(scene.actions as never),
+          spokenTextOf(nextActions as never),
+        )
+      : [];
+    if (droppedIntents.length > 0) {
+      rejectedSceneIds.push(scene.id);
+      intentDropped.push({ sceneId: scene.id, ids: droppedIntents });
+      continue;
+    }
     if (trimPreservesPlannedFacts(outline, visibleCanvasText, trimmedSpeechText, factUnits)) {
       scene.actions = nextActions;
       trimmedSceneIds.push(scene.id);
@@ -408,7 +459,12 @@ export async function runLessonBudgetNarrationTrimPass<
     }
   }
 
-  return { ran: true, trimmedSceneIds, rejectedSceneIds };
+  return {
+    ran: true,
+    trimmedSceneIds,
+    rejectedSceneIds,
+    ...(intentDropped.length > 0 ? { intentDropped } : {}),
+  };
 }
 
 /**

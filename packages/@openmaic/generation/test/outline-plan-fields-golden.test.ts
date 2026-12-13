@@ -19,6 +19,13 @@ import {
   SUBJECT_SKILL_TEXT,
 } from './fixtures/g5-v13-planner-flow.js';
 
+import {
+  mathFigures,
+  mathPlannerOptions,
+  mathRequirements,
+  mathSource,
+} from './fixtures/whiteboard-math-plan.js';
+
 const GOLDEN_DIR = join(dirname(fileURLToPath(import.meta.url)), 'outline-prompt-golden');
 const golden = (name: string) => readFileSync(join(GOLDEN_DIR, `${name}.txt`), 'utf-8');
 
@@ -264,5 +271,29 @@ describe('g5.v13: the fields the code fills are not asked for', () => {
       expect(text).not.toMatch(/"id": "scene_/);
     }
     expect(prompts.user).not.toContain('Example outline field: `"teachingStage"');
+  });
+});
+
+describe('native whiteboard Planner prompt', () => {
+  it('pins the Mathematics mode without any slide-only fields', async () => {
+    const { system, user } = buildOutlinePrompt(mathRequirements, {
+      ...mathPlannerOptions,
+      pdfText: mathSource,
+      pdfImages: mathFigures,
+    });
+    expect(system).toContain('type: whiteboard-episode | teachingRole: one of orientation');
+    expect(system).toContain('type: quiz | outlines: exactly one');
+    expect(system).toContain('each «تحقق من فهمك» check has one teaching episode');
+    expect(user).toContain('[[CONTENT_UNIT id=slope order=2 role=INSTRUCTIONAL]]');
+    expect(user).toContain('approved-slope-diagram');
+    expect(system).toContain('mathematics-academic-teaching@v6');
+    for (const prompt of [system, user]) {
+      expect(prompt).not.toMatch(
+        /slideType|contentRole|contentKind|visualPlan|imagePlans|suggestedImageIds|assistancePlan|mediaGenerations|{{/,
+      );
+    }
+
+    await expect(system).toMatchFileSnapshot('./outline-prompt-golden/whiteboard-math-system.txt');
+    await expect(user).toMatchFileSnapshot('./outline-prompt-golden/whiteboard-math-user.txt');
   });
 });

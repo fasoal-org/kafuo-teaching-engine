@@ -56,6 +56,12 @@ type _SceneActionKeys = Assert<
     | 'languageDirective'
     | 'learnerFirst'
     | 'bookPartOpener'
+    | 'boardTeaching'
+    // GTP DG4-L2: the checked board's guard profile and its strip codes.
+    | 'boardV16'
+    | 'onBoardFindings'
+    // GTP final review fix 3: the caller's development version keeps its verbs and fields.
+    | 'developmentActions'
     | 'flowContext'
     | 'resolvedSkills'
     | 'onFallback'

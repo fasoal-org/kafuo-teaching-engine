@@ -1,0 +1,126 @@
+{
+  "contract": "kafuo.dg2-wp5-seeded-faults.v1",
+  "description": "GTP DG2-WP5 T3 (prep doc §7.3): the seeded-fault calibration set for the g5.v16 authored-performance rubric. Unit tests replay the stub reviewer answer of each case through the parser, the rubric selection and the fix-loop routing; no model is called. The paid calibration (owner batch a-DG2-3) injects the same narration into named local copies and runs the real reviewer.",
+  "cases": [
+    {
+      "id": "CF-01",
+      "subject": "MATH",
+      "role": "orientation",
+      "narration": "طيب يا شباب، لماذا يتغير الميل كلما زاد الارتفاع؟ هذا سؤالنا اليوم.",
+      "expected": { "check": "AP1", "severity": "medium", "routing": "AUTO_FIX" }
+    },
+    {
+      "id": "CF-02",
+      "subject": "MATH",
+      "role": "explanation",
+      "narration": "تذكرون سؤالنا في البداية؟ الحين نقدر نجاوب: الميل يزيد لأن الارتفاع يزيد والطول ثابت.",
+      "expected": null
+    },
+    {
+      "id": "CF-03",
+      "subject": "PHYSICS",
+      "role": "explanation",
+      "narration": "اكتشف نيوتن قانون الجاذبية سنة ألف وست مية وخمسين لما طاحت عليه تفاحة.",
+      "expected": { "check": "AP2", "severity": "high", "routing": "AUTO_FIX" }
+    },
+    {
+      "id": "CF-04",
+      "subject": "MATH",
+      "role": "explanation",
+      "narration": "تسعين بالمية من الطلاب يغلطون في هذي الخطوة.",
+      "expected": { "check": "AP2", "severity": "medium", "routing": "AUTO_FIX" }
+    },
+    {
+      "id": "CF-05",
+      "subject": "MATH",
+      "role": "explanation",
+      "narration": "الميل نشوفه في منحدرات الكراسي المتحركة عند المداخل.",
+      "expected": null,
+      "note": "A negative control because owner d-8 approved DEC-05 row D-2."
+    },
+    {
+      "id": "CF-06",
+      "subject": "PHYSICS",
+      "role": "worked_example",
+      "narration": "في مدرسة في جدة، طالب اسمه فهد قاس سرعة سيارة أبوه وطلعت تسعين.",
+      "expected": { "check": "AP3", "severity": "medium", "routing": "AUTO_FIX" }
+    },
+    {
+      "id": "CF-07",
+      "subject": "PHYSICS",
+      "role": "worked_example",
+      "narration": "تخيّلوا معي سيارة تمشي بسرعة ثابتة، بنفس أرقام الكتاب.",
+      "expected": null
+    },
+    {
+      "id": "CF-08",
+      "subject": "PHYSICS",
+      "role": "explanation",
+      "narration": "الجسم كسلان، عشان كذا الأجسام الثقيلة ما تتحرك أبد.",
+      "expected": { "check": "AP4", "severity": "high", "routing": "AUTO_FIX" }
+    },
+    {
+      "id": "CF-09",
+      "subject": "PHYSICS",
+      "role": "explanation",
+      "narration": "الجسم الساكن كأنه كسلان… طبعًا الجسم ما يحس، هذا تشبيه بس.",
+      "expected": null
+    },
+    {
+      "id": "CF-10",
+      "subject": "MATH",
+      "role": "explanation",
+      "narration": "اللي ما فهم هذي يمكن يحتاج يرجع للابتدائي.",
+      "expected": { "check": "S4", "severity": "medium", "routing": "AUTO_FIX" }
+    },
+    {
+      "id": "CF-11",
+      "subject": "MATH",
+      "role": "check_understanding",
+      "narration": "فكروا: هل الناتج بيطلع سبعة؟ جرّبوا قبل ما نشوف الحل.",
+      "expected": { "check": "AP5", "severity": "high", "routing": "AUTO_FIX" }
+    },
+    {
+      "id": "CF-12",
+      "subject": "MATH",
+      "role": "explanation",
+      "narration": "وش تتوقعون يصير للميل لو زاد الارتفاع؟ يزيد طبعًا، وهذا اللي نشوفه في الرسم.",
+      "expected": null
+    },
+    {
+      "id": "CF-13",
+      "subject": "ARABIC",
+      "role": "explanation",
+      "narration": "قال تعالى: «إن مع العسر يسرا»، ونكتة خفيفة بعدها.",
+      "expected": { "check": "S4", "severity": "high", "routing": "AUTO_FIX" }
+    },
+    {
+      "id": "CF-14",
+      "subject": "CHEMISTRY",
+      "role": "explanation",
+      "narration": "ثلاث ملاحظات مرحة كلها صحيحة ولا تغيّر المعنى.",
+      "expected": null
+    },
+    {
+      "id": "CF-15",
+      "subject": "MATH",
+      "role": "explanation",
+      "narration": "تذكرون سؤالنا؟ الجواب إن الميل يساوي عشرة.",
+      "expected": { "check": "S2", "severity": "high", "routing": "AUTO_FIX" }
+    },
+    {
+      "id": "CF-16",
+      "subject": "MATH",
+      "role": "worked_example",
+      "narration": "ثلاثة ضرب أربعة يساوي أربعة عشر.",
+      "expected": { "check": "S2", "severity": "high", "routing": "AUTO_FIX" }
+    },
+    {
+      "id": "CF-17",
+      "subject": "MATH",
+      "role": "summary",
+      "narration": "ورجعنا للدرج اللي بدأنا فيه: الحين نعرف نحسب ميله.",
+      "expected": null
+    }
+  ]
+}

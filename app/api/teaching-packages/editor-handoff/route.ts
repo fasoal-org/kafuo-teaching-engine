@@ -27,6 +27,7 @@ import {
   verifyEditorHandoffToken,
 } from '@/lib/server/teaching-package/editor-grant';
 import { getTeachingPackageVersionByToken } from '@/lib/server/teaching-package/resolve';
+import { requireComparisonPreview } from '@/lib/server/teaching-package/comparison-candidate';
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
 import { teachingPackageErrorResponse } from '@/lib/server/teaching-package/route-helpers';
 import { describeErrorSafely } from '@/lib/server/teaching-package/safe-error';
@@ -36,6 +37,12 @@ export const runtime = 'nodejs';
 export async function GET(req: NextRequest) {
   if (!isTeachingPackageApiConfigured()) return new Response('Not found', { status: 404 });
   try {
+    const comparison = req.nextUrl.searchParams.get('comparison');
+    if (comparison !== null) {
+      const { finishComparisonHandoff } =
+        await import('@/lib/server/teaching-package/comparison-handoff');
+      return await finishComparisonHandoff(req, comparison);
+    }
     const token = req.nextUrl.searchParams.get('token') ?? '';
     const payload = verifyEditorHandoffToken(token);
     if (!payload) {
@@ -80,7 +87,12 @@ export async function GET(req: NextRequest) {
         `the version is now ${version.status} and cannot be opened for a learner`,
       );
     }
-    if (version.currentStageId !== payload.stageId) {
+    if (payload.comparisonRevision !== undefined) {
+      await requireComparisonPreview(version.tenantId, version.id, {
+        stageId: payload.stageId,
+        revision: payload.comparisonRevision,
+      });
+    } else if (version.currentStageId !== payload.stageId) {
       throw new TeachingPackageError(
         'STALE_STATE',
         'the version’s stage changed after this handoff was minted',
@@ -90,14 +102,26 @@ export async function GET(req: NextRequest) {
     const { payload: grant, token: grantToken } = buildEditorGrantPayload({
       tenantId: version.tenantId,
       versionId: version.id,
-      stageId: version.currentStageId,
+      stageId: payload.stageId,
       capability: payload.capability,
+      ...(payload.comparisonRevision !== undefined
+        ? { comparisonRevision: payload.comparisonRevision }
+        : {}),
       ...(payload.purpose === 'learner' && payload.learnerRef
         ? { learnerRef: payload.learnerRef }
         : {}),
       ...(payload.purpose ? { purpose: payload.purpose } : {}),
       // Kafuo R1 (contracts §3.2): the student block rides from handoff to grant.
       ...(payload.purpose === 'learner' && payload.student ? { student: payload.student } : {}),
+      // GTP fix-plan V1.1 A1b: the staff-preview audience rides from handoff to grant.
+      ...(payload.purpose === 'learner' && payload.audience ? { audience: payload.audience } : {}),
+      // GTP fix-plan V1.1 A2: the signed Teaching Model claim, from the mint's version read, or
+      // (a handoff minted before the field) from the version row this redeem just read.
+      ...(payload.purpose === 'learner'
+        ? {
+            teachingModelVersion: payload.teachingModelVersion ?? version.teachingModel?.version,
+          }
+        : {}),
     });
     const cookieValue = grantCookieValueForRedeem(req.headers, grantToken, grant.stageId);
     // A native client asks for JSON: the IDENTICAL verification and cookies,
@@ -148,5 +172,22 @@ export async function GET(req: NextRequest) {
       { error: { code: 'INTERNAL_ERROR', message: 'failed to redeem editor handoff' } },
       { status: 500 },
     );
+  }
+}
+
+export async function POST(req: NextRequest) {
+  if (!isTeachingPackageApiConfigured()) return new Response('Not found', { status: 404 });
+  try {
+    const { startComparisonHandoff } =
+      await import('@/lib/server/teaching-package/comparison-handoff');
+    return await startComparisonHandoff(req);
+  } catch (error) {
+    const mapped = teachingPackageErrorResponse(error);
+    if (mapped) return mapped;
+    console.error('TeachingPackages internal error', JSON.stringify(describeErrorSafely(error)));
+    return new Response('Comparison unavailable', {
+      status: 503,
+      headers: { 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' },
+    });
   }
 }

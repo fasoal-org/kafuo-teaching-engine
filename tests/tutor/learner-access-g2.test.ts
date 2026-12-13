@@ -29,6 +29,7 @@ import {
   evaluateLearnerGrantAccess,
   learnerDeliveryError,
   learnerHelpError,
+  readLearnerSceneCheckpoint,
   resetLearnerAccessCacheForTests,
   type LearnerAccessScope,
 } from '@/lib/server/tutor/learner-access';
@@ -211,6 +212,66 @@ describe('checkLearnerAccessScope', () => {
   });
 });
 
+describe('readLearnerSceneCheckpoint', () => {
+  const grant = {
+    tenantId: TENANT,
+    versionId: 'tpv-7',
+    stageId: 'stage-7',
+    capability: 'read',
+    learnerKey: 'tp:a-runtime-key',
+    exp: T0_MS + 60_000,
+    purpose: 'learner',
+    audience: 'staff_preview',
+    learnerRef: 'opaque-session-ref-7',
+    student: STUDENT,
+  } as const;
+  const scope = { ...SCOPE, versionId: grant.versionId };
+  const checkpoint = {
+    kind: 'scene-v1',
+    stageId: grant.stageId,
+    versionId: grant.versionId,
+    currentSceneId: 'sc-2',
+    previousSceneIds: ['sc-1'],
+  } as const;
+
+  it('re-checks the exact session on every use, even after an allowed lookup', async () => {
+    const fake = fakeClient({ allowed: true, checkpoint });
+    const deps = { ...configured, client: fake.client };
+    expect(await readLearnerSceneCheckpoint(grant, scope, deps)).toEqual(checkpoint);
+    expect(fake.checkLearnerAccess).toHaveBeenCalledWith({
+      ...scope,
+      checkpoint: { kind: 'scene-v1', stageId: grant.stageId, learnerRef: grant.learnerRef },
+    });
+    fake.state.answer = { allowed: false, reason: 'academic_unavailable' };
+    expect(await readLearnerSceneCheckpoint(grant, scope, deps)).toBeNull();
+    fake.state.answer = new KafuoUnreachableError('offline');
+    expect(await readLearnerSceneCheckpoint(grant, scope, deps)).toBeNull();
+    expect(fake.checkLearnerAccess).toHaveBeenCalledTimes(3);
+  });
+
+  it('withholds proof with an old grant, mismatched scope, or unconfigured integration', async () => {
+    const fake = fakeClient({ allowed: true, checkpoint });
+    const deps = { ...configured, client: fake.client };
+    expect(
+      await readLearnerSceneCheckpoint({ ...grant, learnerRef: undefined }, scope, deps),
+    ).toBeNull();
+    expect(
+      await readLearnerSceneCheckpoint({ ...grant, audience: undefined }, scope, deps),
+    ).toBeNull();
+    expect(await readLearnerSceneCheckpoint(grant, { ...scope, tenantId: '2' }, deps)).toBeNull();
+    expect(
+      await readLearnerSceneCheckpoint(grant, { ...scope, studentRef: 'other-student' }, deps),
+    ).toBeNull();
+    expect(
+      await readLearnerSceneCheckpoint(grant, { ...scope, versionId: 'other-pin' }, deps),
+    ).toBeNull();
+    expect(
+      await readLearnerSceneCheckpoint(grant, scope, { ...deps, configured: false }),
+    ).toBeNull();
+    expect(fake.checkLearnerAccess).not.toHaveBeenCalled();
+  });
+});
+
 describe('evaluateLearnerGrantAccess', () => {
   let pool: RecordingPool;
 
@@ -251,6 +312,7 @@ describe('evaluateLearnerGrantAccess', () => {
         studentRef: STUDENT_REF,
         learningItemId: 'li-901',
         learningItemType: 'section',
+        versionId: 'tpv-1',
       },
     });
     expect(fake.checkLearnerAccess).toHaveBeenCalledTimes(1);
@@ -407,6 +469,7 @@ describe('GET /api/tutor/help/sessions re-validates the learner grant', () => {
       studentRef: STUDENT_REF,
       learningItemId: 'li-help',
       learningItemType: 'lesson',
+      versionId: 'tpv-help',
     });
   });
 

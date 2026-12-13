@@ -69,11 +69,17 @@ export interface CompileDeps {
   config?: CompileConfig;
 }
 
+/** WB-C04: why a whiteboard episode is a placeholder in the export (reported, never dropped). */
+export const WHITEBOARD_EPISODE_EXPORT_NOT_YET_SUPPORTED =
+  'Whiteboard episodes are not yet supported by the video export; represented by markers.';
+
 /** Human-readable reason a scene family is not rendered by this compiler slice. */
 function unsupportedReason(type: SceneType): string {
   switch (type) {
     case 'interactive':
       return 'Interactive HTML was not prepared for static rendering; represented by markers.';
+    case 'whiteboard-episode':
+      return WHITEBOARD_EPISODE_EXPORT_NOT_YET_SUPPORTED;
     default:
       return 'This scene family is preserved as markers but is not rendered by this compiler slice.';
   }

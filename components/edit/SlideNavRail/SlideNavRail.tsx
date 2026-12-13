@@ -1,5 +1,6 @@
 'use client';
 
+import { BoardRail } from '../surfaces/whiteboard/BoardRail';
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { AnimatePresence, Reorder, motion, useReducedMotion } from 'motion/react';
@@ -794,116 +795,62 @@ export function SlideNavRail() {
                   }}
                 />
               ) : null}
-              <Reorder.Group
-                axis="y"
-                values={scenes.map((s) => s.id)}
-                onReorder={onReorderIds}
-                as="ol"
-                className="m-0 list-none p-0"
-              >
-                {/* Leading zone — hover the top padding to insert
+              {stage?.teachingMode === 'whiteboard' ? (
+                <BoardRail
+                  key={stage.id}
+                  scenes={scenes}
+                  active={currentSceneId}
+                  open={handleActivate}
+                  locked={insertionBusy}
+                />
+              ) : (
+                <Reorder.Group
+                  axis="y"
+                  values={scenes.map((s) => s.id)}
+                  onReorder={onReorderIds}
+                  as="ol"
+                  className="m-0 list-none p-0"
+                >
+                  {/* Leading zone — hover the top padding to insert
                     before the first thumb. Hits the `+ at top` use
                     case the user called out. */}
-                {SCENE_CREATION_ENABLED && scenes[0] ? (
-                  <InsertionZone
-                    label={t('edit.nav.addPage')}
-                    slideLabel={t('edit.sceneType.slide')}
-                    quizLabel={t('edit.sceneType.quiz')}
-                    onInsert={(type) => handleInsertAt(0, type)}
-                    disabled={insertionBusy}
-                    generateLabel={t('edit.slideInsertion.aiChoice')}
-                    generateDisabled={localGenerationRunning || insertionBusy}
-                    generateDisabledHint={t('edit.slideInsertion.busyHint')}
-                    onGenerate={
-                      canGenerateWithAi
-                        ? () =>
-                            openInsertion({
-                              position: { afterSceneId: null, beforeSceneId: scenes[0]!.id },
-                            })
-                        : undefined
-                    }
-                  />
-                ) : null}
-                {scenes.map((scene, index) => (
-                  <Fragment key={scene.id}>
-                    <ThumbItem
-                      scene={scene}
-                      index={index}
-                      onDragStart={handleDragStart}
-                      onDragEnd={handleDragEnd}
-                      active={scene.id === currentSceneId}
-                      canDelete={scene.type === 'slide' ? canDeleteSlide : canDeleteAny}
-                      onActivate={() => handleActivate(scene.id)}
-                      onDuplicate={() => handleDuplicate(scene.id)}
-                      onDelete={() => handleDelete(scene.id)}
-                      // ED-7: a blank page cannot be filled by Regenerate (an empty result
-                      // is refused): its menu offers «Generate with AI» at this place
-                      // instead — the "+" zone right after it — when the lesson allows one.
-                      onGenerateWithAi={
-                        isBlankSlideScene(scene) && canGenerateWithAi
+                  {SCENE_CREATION_ENABLED && scenes[0] ? (
+                    <InsertionZone
+                      label={t('edit.nav.addPage')}
+                      slideLabel={t('edit.sceneType.slide')}
+                      quizLabel={t('edit.sceneType.quiz')}
+                      onInsert={(type) => handleInsertAt(0, type)}
+                      disabled={insertionBusy}
+                      generateLabel={t('edit.slideInsertion.aiChoice')}
+                      generateDisabled={localGenerationRunning || insertionBusy}
+                      generateDisabledHint={t('edit.slideInsertion.busyHint')}
+                      onGenerate={
+                        canGenerateWithAi
                           ? () =>
                               openInsertion({
-                                position: {
-                                  afterSceneId: scene.id,
-                                  beforeSceneId: scenes[index + 1]?.id ?? null,
-                                },
+                                position: { afterSceneId: null, beforeSceneId: scenes[0]!.id },
                               })
                           : undefined
                       }
-                      onRegenerate={
-                        canRegenerateScene(regenerationGate, scene) && !isBlankSlideScene(scene)
-                          ? () => {
-                              if (refuseWhileInserting()) return;
-                              setRegenerating({
-                                id: scene.id,
-                                title: scene.title,
-                                type: scene.type === 'quiz' ? 'quiz' : 'slide',
-                              });
-                            }
-                          : undefined
-                      }
-                      onRegenerateNarration={
-                        canRegenerateScene(regenerationGate, scene) && scene.type === 'slide'
-                          ? () => {
-                              if (refuseWhileInserting()) return;
-                              setRegenerating({
-                                id: scene.id,
-                                title: scene.title,
-                                type: 'slide',
-                                mode: 'narration',
-                              });
-                            }
-                          : undefined
-                      }
-                      onDismissNarrationWarning={() => {
-                        // The reviewer keeps the narration as it is (D-5 A).
-                        if (refuseWhileInserting()) return;
-                        const remaining = (scene.generationIssues ?? []).filter(
-                          (issue) => issue.code !== NARRATION_DELETED_IMAGE_ISSUE_CODE,
-                        );
-                        useStageStore.getState().updateScene(scene.id, {
-                          generationIssues: remaining.length > 0 ? remaining : undefined,
-                        });
-                      }}
-                      onRegenerateAudio={
-                        canRegenerateScene(regenerationGate, scene)
-                          ? () => void regenerateAudio(scene.id)
-                          : undefined
-                      }
-                      regeneratingAudio={regeneratingAudio.has(scene.id)}
                     />
-                    {SCENE_CREATION_ENABLED && (
-                      <InsertionZone
-                        label={t('edit.nav.addPage')}
-                        slideLabel={t('edit.sceneType.slide')}
-                        quizLabel={t('edit.sceneType.quiz')}
-                        onInsert={(type) => handleInsertAt(index + 1, type)}
-                        disabled={insertionBusy}
-                        generateLabel={t('edit.slideInsertion.aiChoice')}
-                        generateDisabled={localGenerationRunning || insertionBusy}
-                        generateDisabledHint={t('edit.slideInsertion.busyHint')}
-                        onGenerate={
-                          canGenerateWithAi
+                  ) : null}
+                  {scenes.map((scene, index) => (
+                    <Fragment key={scene.id}>
+                      <ThumbItem
+                        scene={scene}
+                        index={index}
+                        onDragStart={handleDragStart}
+                        onDragEnd={handleDragEnd}
+                        active={scene.id === currentSceneId}
+                        canDelete={scene.type === 'slide' ? canDeleteSlide : canDeleteAny}
+                        onActivate={() => handleActivate(scene.id)}
+                        onDuplicate={() => handleDuplicate(scene.id)}
+                        onDelete={() => handleDelete(scene.id)}
+                        // ED-7: a blank page cannot be filled by Regenerate (an empty result
+                        // is refused): its menu offers «Generate with AI» at this place
+                        // instead — the "+" zone right after it — when the lesson allows one.
+                        onGenerateWithAi={
+                          isBlankSlideScene(scene) && canGenerateWithAi
                             ? () =>
                                 openInsertion({
                                   position: {
@@ -913,11 +860,75 @@ export function SlideNavRail() {
                                 })
                             : undefined
                         }
+                        onRegenerate={
+                          canRegenerateScene(regenerationGate, scene) && !isBlankSlideScene(scene)
+                            ? () => {
+                                if (refuseWhileInserting()) return;
+                                setRegenerating({
+                                  id: scene.id,
+                                  title: scene.title,
+                                  type: scene.type === 'quiz' ? 'quiz' : 'slide',
+                                });
+                              }
+                            : undefined
+                        }
+                        onRegenerateNarration={
+                          canRegenerateScene(regenerationGate, scene) && scene.type === 'slide'
+                            ? () => {
+                                if (refuseWhileInserting()) return;
+                                setRegenerating({
+                                  id: scene.id,
+                                  title: scene.title,
+                                  type: 'slide',
+                                  mode: 'narration',
+                                });
+                              }
+                            : undefined
+                        }
+                        onDismissNarrationWarning={() => {
+                          // The reviewer keeps the narration as it is (D-5 A).
+                          if (refuseWhileInserting()) return;
+                          const remaining = (scene.generationIssues ?? []).filter(
+                            (issue) => issue.code !== NARRATION_DELETED_IMAGE_ISSUE_CODE,
+                          );
+                          useStageStore.getState().updateScene(scene.id, {
+                            generationIssues: remaining.length > 0 ? remaining : undefined,
+                          });
+                        }}
+                        onRegenerateAudio={
+                          canRegenerateScene(regenerationGate, scene)
+                            ? () => void regenerateAudio(scene.id)
+                            : undefined
+                        }
+                        regeneratingAudio={regeneratingAudio.has(scene.id)}
                       />
-                    )}
-                  </Fragment>
-                ))}
-              </Reorder.Group>
+                      {SCENE_CREATION_ENABLED && (
+                        <InsertionZone
+                          label={t('edit.nav.addPage')}
+                          slideLabel={t('edit.sceneType.slide')}
+                          quizLabel={t('edit.sceneType.quiz')}
+                          onInsert={(type) => handleInsertAt(index + 1, type)}
+                          disabled={insertionBusy}
+                          generateLabel={t('edit.slideInsertion.aiChoice')}
+                          generateDisabled={localGenerationRunning || insertionBusy}
+                          generateDisabledHint={t('edit.slideInsertion.busyHint')}
+                          onGenerate={
+                            canGenerateWithAi
+                              ? () =>
+                                  openInsertion({
+                                    position: {
+                                      afterSceneId: scene.id,
+                                      beforeSceneId: scenes[index + 1]?.id ?? null,
+                                    },
+                                  })
+                              : undefined
+                          }
+                        />
+                      )}
+                    </Fragment>
+                  ))}
+                </Reorder.Group>
+              )}
             </motion.div>
           </AnimatePresence>
         </div>

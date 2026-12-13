@@ -25,10 +25,25 @@ import {
 } from '@/lib/persistence/teaching-package';
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
 import {
+  intentFindingGate,
   readStageScenesOn,
   refuseStaleReview,
   reviewIsStale,
 } from '@/lib/server/teaching-package/package-review-freshness';
+import {
+  refuseUnacceptedGateWarnings,
+  teachingIntentWarningSource,
+  WARNING_SOURCES,
+} from '@/lib/server/teaching-package/gate-warning-sources';
+import { resolveGateWarnings } from '@/lib/server/teaching-package/gate-warnings';
+import { sceneMaterialFingerprint } from '@/lib/server/teaching-package/alignment';
+import {
+  TEACHING_INTENT_DROPPED,
+  TEACHING_INTENT_FINDING_OPEN,
+  TEACHING_INTENT_NOT_VOICED,
+  TEACHING_INTENT_ORDER,
+  teachingIntentWarnings,
+} from '@/lib/server/teaching-package/teaching-intent-warnings';
 import {
   reviewBaselineOf,
   reviewInputDigest,
@@ -36,7 +51,10 @@ import {
   sceneEditDigest,
 } from '@/lib/server/teaching-package/package-review-input';
 import { runPackageReview } from '@/lib/server/teaching-package/package-review';
-import { queueFlaggedSlideRefix } from '@/lib/server/teaching-package/package-review-refix';
+import {
+  queueFlaggedSlideRefix,
+  seedRefixFindings,
+} from '@/lib/server/teaching-package/package-review-refix';
 import {
   listScientificIssueReportsForVersion,
   persistScientificIssueReports,
@@ -50,6 +68,8 @@ import {
   readPackageReview,
   saveReviewProgress,
   type PackageReview,
+  type StoredFinding,
+  type StoredFix,
 } from '@/lib/server/teaching-package/package-review-store';
 import { teachingPackageStageGuardFence } from '@/lib/server/teaching-package/stage-guard';
 import type { AppScene } from '@/lib/types/stage';
@@ -141,6 +161,7 @@ describe('A-34b: a verdict is stale only when what the reviewer reads changed', 
     status: 'passed' | 'needs_teacher' | 'unavailable',
     about: 'now' | 'none' | { rev: number | null; digest: string | null } = 'now',
     id = 'tpr-a34',
+    findings: StoredFinding[] = [],
   ): Promise<PackageReview> {
     await insertQueuedReview(qp(), {
       id,
@@ -162,13 +183,7 @@ describe('A-34b: a verdict is stale only when what the reviewer reads changed', 
         : about === 'none'
           ? { reviewedStageRev: null, reviewedStageDigest: null }
           : { reviewedStageRev: about.rev, reviewedStageDigest: about.digest };
-    const done = await finishReview(
-      qp(),
-      id,
-      'w',
-      { status, findings: [], fixes: [], ...verdict },
-      4,
-    );
+    const done = await finishReview(qp(), id, 'w', { status, findings, fixes: [], ...verdict }, 4);
     return done!;
   }
 
@@ -349,6 +364,520 @@ describe('A-34b: a verdict is stale only when what the reviewer reads changed', 
     await expect(
       refuseStaleReview(qp(), { ...version, status: 'rejected' }, await currentRev()),
     ).rejects.toMatchObject({ details: { remedy: 'regenerate_flagged' } });
+  });
+
+  it('GTP V1.1 D2: an open AP1 or AP4 on a fresh verdict refuses Submit and Approve; fixed, other checks or a stale verdict do not', async () => {
+    const apFinding = (
+      id: string,
+      check: StoredFinding['check'],
+      status: StoredFinding['status'],
+    ): StoredFinding => ({
+      id,
+      targetId: 'scene-1',
+      targetTitle: 't',
+      targetOrder: 1,
+      check,
+      severity: 'high',
+      bookEvidence: { quote: '', unitId: null },
+      whatIsWrong: 'w',
+      fixNote: 'n',
+      status,
+      teacherReason: check === 'AP1' ? 'TEACHING_NOTE' : null,
+    });
+    await finished('needs_teacher', 'now', 'tpr-ap', [
+      apFinding('f1', 'AP1', 'open'),
+      apFinding('f2', 'AP4', 'fixed'),
+      apFinding('f3', 'AP2', 'open'),
+      apFinding('f4', 'AP4', 'open'),
+    ]);
+    await expect(refuse()).rejects.toMatchObject({
+      code: 'PACKAGE_REVIEW_INTENT_OPEN',
+      status: 409,
+      details: { findingIds: ['f1', 'f4'], sceneIds: ['scene-1'], remedy: 'regenerate_flagged' },
+    });
+    await expect(
+      refuseStaleReview(qp(), { ...version, status: 'in_review' }, await currentRev()),
+    ).rejects.toMatchObject({
+      code: 'PACKAGE_REVIEW_INTENT_OPEN',
+      details: { remedy: 'start_edit_then_regenerate_flagged' },
+    });
+    // A stale verdict is refused as stale first (its findings are of another Stage).
+    await editText();
+    await expect(refuse()).rejects.toMatchObject({ code: 'PACKAGE_REVIEW_STALE' });
+  });
+
+  it('GTP V1.1 D2: only open AP1/AP4 refuse; an unavailable review is not this gate’s', async () => {
+    const open = (check: StoredFinding['check']): StoredFinding => ({
+      id: `f-${check}`,
+      targetId: 'scene-2',
+      targetTitle: 't',
+      targetOrder: 2,
+      check,
+      severity: 'medium',
+      bookEvidence: { quote: '', unitId: null },
+      whatIsWrong: 'w',
+      fixNote: 'n',
+      status: 'open',
+      teacherReason: null,
+    });
+    await finished('needs_teacher', 'now', 'tpr-other', [open('AP2'), open('AP3'), open('AP5')]);
+    await expect(refuse()).resolves.toBeUndefined();
+    await finished('unavailable', 'now', 'tpr-unavailable', [open('AP1')]);
+    await expect(refuse()).resolves.toBeUndefined();
+  });
+
+  const intentFinding = (
+    id: string,
+    check: StoredFinding['check'],
+    teacherReason: StoredFinding['teacherReason'],
+    heldFor?: StoredFinding['heldFor'],
+  ): StoredFinding => ({
+    id,
+    targetId: 'scene-1',
+    targetTitle: 'Opening',
+    targetOrder: 1,
+    check,
+    severity: 'high',
+    bookEvidence: { quote: '', unitId: null },
+    whatIsWrong: 'w',
+    fixNote: 'n',
+    status: 'open',
+    teacherReason,
+    ...(heldFor ? { heldFor } : {}),
+  });
+  const intentContext = (teachingModelVersion = 'g5.v16', gate: 'submit' | 'approve' = 'submit') =>
+    ({
+      gate,
+      version: {
+        ...version,
+        teachingModel: { key: 'g5', version: teachingModelVersion },
+      },
+      queryable: qp(),
+      scenes: () => readStageScenesOn(qp(), STAGE),
+    }) as never;
+
+  it('GTP V1.1 D2-review B1: a refused AP1/AP4 is one the real press regenerates or re-checks; an audio failure is neither refused nor warned', async () => {
+    const slides = reviewSlidesOf(await readStageScenesOn(qp(), STAGE));
+    const reasons: StoredFinding['teacherReason'][] = [
+      null,
+      'NOT_ATTEMPTED',
+      'STILL_WRONG',
+      'VERSION_CHANGED',
+      'TEACHING_NOTE',
+      'NARRATION_AUDIO_FAILED',
+      'REGENERATION_REFUSED',
+      'BANK_QUIZ_NOT_REGENERABLE',
+      'S5_TEACHER_ONLY',
+      'REREVIEW_UNAVAILABLE',
+    ];
+    const helds: Array<StoredFinding['heldFor'] | undefined> = [
+      undefined,
+      'recheck',
+      'audio',
+      'person',
+    ];
+    const fixSets = (id: string): StoredFix[][] =>
+      [
+        [],
+        [
+          {
+            sceneId: 'scene-1',
+            findingIds: [id],
+            outcome: 'still_wrong',
+            code: 'REREVIEW_UNAVAILABLE',
+          },
+        ],
+        [
+          {
+            sceneId: 'scene-1',
+            findingIds: [id],
+            outcome: 'stopped',
+            code: 'REREVIEW_FIGURES_HELD',
+          },
+        ],
+        [
+          {
+            sceneId: 'scene-1',
+            findingIds: [id],
+            outcome: 'stopped',
+            code: 'REREVIEW_FIGURES_HELD',
+            retryForFigures: [id],
+          },
+        ],
+      ] as unknown as StoredFix[][];
+    let refused = 0;
+    for (const check of ['AP1', 'AP4'] as const) {
+      for (const reason of reasons) {
+        for (const held of helds) {
+          for (const failed of [false, true]) {
+            for (const fixes of fixSets('f')) {
+              const finding = {
+                ...intentFinding('f', check, reason, held),
+                ...(failed ? { recheckFailed: true as const } : {}),
+              };
+              const gate = intentFindingGate(finding, fixes, slides);
+              if (reason === 'NARRATION_AUDIO_FAILED') expect(gate).toBe('none');
+              if (gate === 'refuse') {
+                refused += 1;
+                expect(seedRefixFindings([finding], slides, new Map(), fixes).sceneIds).toEqual([
+                  'scene-1',
+                ]);
+              }
+            }
+          }
+        }
+      }
+    }
+    expect(refused).toBeGreaterThan(0);
+    // Tried once already: never refused again (the warning path is the exit).
+    expect(intentFindingGate(intentFinding('f', 'AP4', 'STILL_WRONG'), [], slides)).toBe('warn');
+    // M2: a re-check-only press that failed once moves the finding to the warning path.
+    const recheck = intentFinding('f', 'AP4', 'REREVIEW_UNAVAILABLE', 'recheck');
+    expect(intentFindingGate(recheck, [], slides)).toBe('refuse');
+    expect(intentFindingGate({ ...recheck, recheckFailed: true }, [], slides)).toBe('warn');
+    // VERSION_CHANGED: the press retries it, so the gate refuses (they agree now).
+    expect(intentFindingGate(intentFinding('f', 'AP4', 'VERSION_CHANGED'), [], slides)).toBe(
+      'refuse',
+    );
+  });
+
+  it('GTP V1.1 D2-review B1: an AP4 whose content was fixed but whose audio failed neither refuses nor warns', async () => {
+    await finished('needs_teacher', 'now', 'tpr-audio', [
+      intentFinding('f1', 'AP4', 'NARRATION_AUDIO_FAILED'),
+    ]);
+    await expect(refuse()).resolves.toBeUndefined();
+    expect(await teachingIntentWarnings(intentContext())).toEqual([]);
+  });
+
+  it('GTP V1.1 D2-review B1: the warning path clears: Submit’s warning gate passes once each warning is accepted', async () => {
+    await finished('needs_teacher', 'now', 'tpr-accept', [
+      intentFinding('f1', 'AP1', 'STILL_WRONG'),
+    ]);
+    const v16 = { ...version, teachingModel: { key: 'g5', version: 'g5.v16' } } as never;
+    await expect(refuseUnacceptedGateWarnings(qp(), 'submit', v16)).rejects.toMatchObject({
+      code: 'WARNING_ACCEPTANCE_REQUIRED',
+    });
+    const warnings = await teachingIntentWarnings(intentContext());
+    const acceptances = warnings.map((warning, index) => ({
+      acceptanceId: `acc-${index}`,
+      code: warning.code,
+      accepterRole: warning.accepterRole,
+      scope: warning.scope,
+    }));
+    await expect(
+      refuseUnacceptedGateWarnings(qp(), 'submit', v16, acceptances),
+    ).resolves.toBeUndefined();
+    await expect(refuse()).resolves.toBeUndefined();
+  });
+
+  it('GTP V1.1 D2 follow-up: after its one regeneration an AP1/AP4 is an acceptable warning, not a refusal', async () => {
+    await finished('needs_teacher', 'now', 'tpr-still', [
+      intentFinding('f1', 'AP1', 'STILL_WRONG'),
+      intentFinding('f2', 'AP4', 'REREVIEW_UNAVAILABLE', 'person'),
+    ]);
+    await expect(refuse()).resolves.toBeUndefined();
+    const warnings = await teachingIntentWarnings(intentContext());
+    expect(warnings.map((warning) => [warning.code, warning.scope.key])).toEqual([
+      [TEACHING_INTENT_FINDING_OPEN, 'tpr-still:f1'],
+      [TEACHING_INTENT_FINDING_OPEN, 'tpr-still:f2'],
+    ]);
+    expect(warnings[0]).toMatchObject({
+      messageKey: 'teachingPackage.warnings.teachingIntentFindingOpen',
+      message: expect.stringContaining('slide 1 ("Opening")'),
+      accepterRole: 'teacher',
+      reasonRequired: true,
+      scope: { kind: 'slides', sceneIds: ['scene-1'] },
+    });
+    expect((await teachingIntentWarnings(intentContext('g5.v16', 'approve')))[0]).toMatchObject({
+      accepterRole: 'reviewer',
+    });
+    // An acceptance with a reason covers it until the slide changes.
+    const acceptances = warnings.map((warning, index) => ({
+      acceptanceId: `acc-${index}`,
+      code: warning.code,
+      accepterRole: warning.accepterRole,
+      scope: warning.scope,
+    }));
+    expect(resolveGateWarnings(warnings, acceptances).every((warning) => warning.accepted)).toBe(
+      true,
+    );
+    expect(await teachingIntentWarnings(intentContext('g5.v15'))).toEqual([]);
+    expect(WARNING_SOURCES.submit).toContain(teachingIntentWarningSource);
+    expect(WARNING_SOURCES.approve).toContain(teachingIntentWarningSource);
+    // A stale verdict raises no warning: it is refused as stale.
+    await editText();
+    expect(await teachingIntentWarnings(intentContext())).toEqual([]);
+  });
+
+  it('GTP V1.1 D2-review M1/m1/m2: with no finished review, only an EDITED slide’s unvoiced intent and an order an edit broke are warnings; each clears', async () => {
+    await pool.query(
+      `INSERT INTO document_outlines (stage_id, data) VALUES ($1, $2::jsonb)
+         ON CONFLICT (stage_id) DO UPDATE SET data = EXCLUDED.data`,
+      [
+        STAGE,
+        JSON.stringify({
+          outlines: [
+            {
+              id: 'p1',
+              // Q9 is never resolved by the plan itself: a plan-inherent diagnostic.
+              description:
+                'Open. [open Q9: where does heat go?] [open Q1: why does the ball slow down?]',
+            },
+            { id: 'p2', description: 'Answer. [resolve Q1]' },
+          ],
+        }),
+      ],
+    );
+    const narrate = (sceneId: string, outlineId: string, text: string) =>
+      pool.query(
+        `UPDATE document_scenes
+            SET data = jsonb_set(jsonb_set(data, '{outlineId}', to_jsonb($2::text)),
+                                 '{actions}', jsonb_build_array(jsonb_build_object(
+                                   'id', 'a-' || $3::text, 'type', 'speech', 'text', $3::text)))
+          WHERE stage_id = $1 AND id = $4`,
+        [STAGE, outlineId, text, sceneId],
+      );
+    /** The generation baseline a governed run stamps (its material fingerprint, as is). */
+    const stampGenerated = async () => {
+      for (const scene of await readStageScenesOn(qp(), STAGE)) {
+        await pool.query(
+          `UPDATE document_scenes SET data = jsonb_set(data, '{alignmentBaseline}', $3::jsonb)
+            WHERE stage_id = $1 AND id = $2`,
+          [
+            STAGE,
+            scene.id,
+            JSON.stringify({
+              classification: 'instructional',
+              fingerprint: sceneMaterialFingerprint(scene),
+              establishedAt: 1,
+              origin: 'generation',
+            }),
+          ],
+        );
+      }
+    };
+    const v16 = { ...version, teachingModel: { key: 'g5', version: 'g5.v16' } } as never;
+    const codes = async () => (await teachingIntentWarnings(intentContext())).map((w) => w.code);
+    const acceptAll = async () =>
+      (await teachingIntentWarnings(intentContext())).map((warning, index) => ({
+        acceptanceId: `acc-${index}`,
+        code: warning.code,
+        accepterRole: warning.accepterRole,
+        scope: warning.scope,
+      }));
+    const passesOnceAccepted = async () => {
+      await expect(refuseUnacceptedGateWarnings(qp(), 'submit', v16)).rejects.toMatchObject({
+        code: 'WARNING_ACCEPTANCE_REQUIRED',
+      });
+      await expect(
+        refuseUnacceptedGateWarnings(qp(), 'submit', v16, await acceptAll()),
+      ).resolves.toBeUndefined();
+    };
+    await narrate('scene-1', 'p1', 'Today we study friction.');
+    await narrate('scene-2', 'p2', 'Now we know why the ball slows down.');
+    await stampGenerated();
+    // As generated (its run checked it), and the plan's own unresolved Q9: nothing raised.
+    expect(await codes()).toEqual([]);
+    // A person edits scene-1: it no longer says Q9 or Q1 -- one warning, ids sorted (m1).
+    await narrate('scene-1', 'p1', 'We study friction now.');
+    const [notVoiced] = await teachingIntentWarnings(intentContext());
+    expect(notVoiced).toMatchObject({
+      code: TEACHING_INTENT_NOT_VOICED,
+      scope: { sceneIds: ['scene-1'], key: 'scene-1:not-voiced:Q1,Q9' },
+      params: { intentIds: 'Q1,Q9' },
+    });
+    expect(await codes()).toEqual([TEACHING_INTENT_NOT_VOICED]);
+    await passesOnceAccepted();
+    // Voiced again by the edit: nothing raised.
+    await narrate('scene-1', 'p1', 'Why does the ball slow down, and where does heat go?');
+    expect(await codes()).toEqual([]);
+    // An edit takes the resolve slide out of the plan's place: Q1 is now unresolved.
+    await narrate('scene-2', 'p-extra', 'Now we know why the ball slows down.');
+    const order = await teachingIntentWarnings(intentContext());
+    expect(order.map((w) => [w.code, w.params?.intentId, w.params?.diagnostic])).toEqual([
+      [TEACHING_INTENT_ORDER, 'Q1', 'INTENT_UNRESOLVED'],
+    ]);
+    expect(order[0]!.message).toContain('The planned question Q1');
+    await passesOnceAccepted();
+    // EXPECTATION CHANGED by the D2-rereview M-B ruling (it reverses this part of M1): a
+    // review queued (or running) does not hold Submit or Approve, so the edited slide's
+    // NOT_VOICED and the edit-made ORDER stay raised, with the after-fix note (B2).
+    await narrate('scene-1', 'p1', 'We study friction now.');
+    await pool.query(
+      `UPDATE document_scenes SET data = jsonb_set(data, '{generationIssues}', $2::jsonb)
+        WHERE stage_id = $1 AND id = 'scene-2'`,
+      [STAGE, JSON.stringify([{ code: 'INTENT_DROPPED_AFTER_FIX', message: 'x' }])],
+    );
+    await insertQueuedReview(qp(), {
+      id: 'tpr-q1',
+      aggregate: { tenantId: TENANT, learningItem: ITEM },
+      versionId: VERSION,
+      attemptId: 'tpa-tpr-q1',
+      stageId: STAGE,
+      subjectCode: null,
+      now: 2,
+    });
+    expect(await codes()).toEqual([
+      TEACHING_INTENT_DROPPED,
+      TEACHING_INTENT_NOT_VOICED,
+      TEACHING_INTENT_ORDER,
+    ]);
+    // Submit and Approve both ask for these to be accepted; accepted, both pass, and nothing
+    // waits for the review (a stuck queue is never a dead end).
+    await expect(refuse()).resolves.toBeUndefined();
+    for (const gate of ['submit', 'approve'] as const) {
+      await expect(refuseUnacceptedGateWarnings(qp(), gate, v16)).rejects.toMatchObject({
+        code: 'WARNING_ACCEPTANCE_REQUIRED',
+      });
+      const accepted = (await teachingIntentWarnings(intentContext('g5.v16', gate))).map(
+        (warning, index) => ({
+          acceptanceId: `acc-${gate}-${index}`,
+          code: warning.code,
+          accepterRole: warning.accepterRole,
+          scope: warning.scope,
+        }),
+      );
+      await expect(
+        refuseUnacceptedGateWarnings(qp(), gate, v16, accepted),
+      ).resolves.toBeUndefined();
+    }
+    // A slide already marked INTENT_DROPPED is refused by its own mark, never warned twice;
+    // an unavailable review's open AP1 (kept from its first answer) is a warning.
+    await pool.query(
+      `UPDATE document_scenes SET data = data - 'generationIssues' WHERE stage_id = $1`,
+      [STAGE],
+    );
+    await pool.query(
+      `UPDATE document_scenes SET data = jsonb_set(data, '{generationIssues}', $2::jsonb)
+        WHERE stage_id = $1 AND id = 'scene-1'`,
+      [STAGE, JSON.stringify([{ code: 'INTENT_DROPPED', message: 'Q1' }])],
+    );
+    await finished('unavailable', 'now', 'tpr-unav', [intentFinding('f9', 'AP1', null)]);
+    expect(await codes()).toEqual([TEACHING_INTENT_FINDING_OPEN, TEACHING_INTENT_ORDER]);
+  });
+
+  it('GTP V1.1 D2-review m2: a thread an edit leaves unresolved is named a thread, not a question', async () => {
+    await pool.query(
+      `INSERT INTO document_outlines (stage_id, data) VALUES ($1, $2::jsonb)
+         ON CONFLICT (stage_id) DO UPDATE SET data = EXCLUDED.data`,
+      [
+        STAGE,
+        JSON.stringify({
+          outlines: [
+            { id: 'p1', description: 'Open. [thread T1: the rolling ball]' },
+            { id: 'p2', description: 'Close. [resolve T1]' },
+          ],
+        }),
+      ],
+    );
+    await pool.query(
+      `UPDATE document_scenes SET data = jsonb_set(data, '{outlineId}', to_jsonb($2::text))
+        WHERE stage_id = $1 AND id = 'scene-1'`,
+      [STAGE, 'p1'],
+    );
+    const order = (await teachingIntentWarnings(intentContext())).find(
+      (warning) => warning.code === TEACHING_INTENT_ORDER,
+    );
+    expect(order).toMatchObject({ params: { intentId: 'T1' } });
+    expect(order!.message).toContain('The planned thread T1');
+    expect(order!.message).toContain('never resolved');
+    expect(order!.message).not.toContain('question');
+  });
+
+  it('GTP V1.1 D2-review B2: the note a regeneration leaves is a warning keyed to the slide and its intent ids, in every review state, and clears when accepted', async () => {
+    await pool.query(
+      `INSERT INTO document_outlines (stage_id, data) VALUES ($1, $2::jsonb)
+         ON CONFLICT (stage_id) DO UPDATE SET data = EXCLUDED.data`,
+      [
+        STAGE,
+        JSON.stringify({
+          outlines: [
+            {
+              id: 'p1',
+              description:
+                'Open. [open Q2: why does the ball slow down?] [open Q1: where does heat go?]',
+            },
+            { id: 'p2', description: 'Answer. [resolve Q1] [resolve Q2]' },
+          ],
+        }),
+      ],
+    );
+    const narrate = (sceneId: string, outlineId: string, text: string) =>
+      pool.query(
+        `UPDATE document_scenes
+            SET data = jsonb_set(jsonb_set(data, '{outlineId}', to_jsonb($2::text)),
+                                 '{actions}', jsonb_build_array(jsonb_build_object(
+                                   'id', 'a-' || $3::text, 'type', 'speech', 'text', $3::text)))
+          WHERE stage_id = $1 AND id = $4`,
+        [STAGE, outlineId, text, sceneId],
+      );
+    await narrate('scene-1', 'p1', 'Today we study friction.');
+    await narrate('scene-2', 'p2', 'The ball slows down, and the heat goes into the floor.');
+    await pool.query(
+      `UPDATE document_scenes SET data = jsonb_set(data, '{generationIssues}', $2::jsonb)
+        WHERE stage_id = $1 AND id = 'scene-1'`,
+      [STAGE, JSON.stringify([{ code: 'INTENT_DROPPED_AFTER_FIX', message: 'Q2, Q1' }])],
+    );
+    const v16 = { ...version, teachingModel: { key: 'g5', version: 'g5.v16' } } as never;
+    const dropWarnings = async () =>
+      (await teachingIntentWarnings(intentContext())).filter(
+        (warning) => warning.code === TEACHING_INTENT_DROPPED,
+      );
+    const acceptAll = async () =>
+      (await teachingIntentWarnings(intentContext())).map((warning, index) => ({
+        acceptanceId: `acc-${index}`,
+        code: warning.code,
+        accepterRole: warning.accepterRole,
+        scope: warning.scope,
+      }));
+
+    // D2-rereview minor 1: a note that names its ids is raised for those ids only.
+    await pool.query(
+      `UPDATE document_scenes SET data = jsonb_set(data, '{generationIssues}', $2::jsonb)
+        WHERE stage_id = $1 AND id = 'scene-1'`,
+      [
+        STAGE,
+        JSON.stringify([{ code: 'INTENT_DROPPED_AFTER_FIX', message: 'Q2', intentIds: ['Q2'] }]),
+      ],
+    );
+    expect((await dropWarnings()).map((warning) => warning.scope.key)).toEqual([
+      'scene-1:intent-dropped:Q2',
+    ]);
+    // A note that names none (an older one): every tag still missing counts (fail closed).
+    await pool.query(
+      `UPDATE document_scenes SET data = jsonb_set(data, '{generationIssues}', $2::jsonb)
+        WHERE stage_id = $1 AND id = 'scene-1'`,
+      [STAGE, JSON.stringify([{ code: 'INTENT_DROPPED_AFTER_FIX', message: 'Q2, Q1' }])],
+    );
+
+    // No review at all.
+    const [none] = await dropWarnings();
+    expect(none).toMatchObject({
+      scope: { kind: 'slides', sceneIds: ['scene-1'], key: 'scene-1:intent-dropped:Q1,Q2' },
+      params: { intentIds: 'Q1,Q2' },
+      accepterRole: 'teacher',
+      reasonRequired: true,
+      message: expect.stringContaining('Slide 1'),
+    });
+    await expect(refuseUnacceptedGateWarnings(qp(), 'submit', v16)).rejects.toMatchObject({
+      code: 'WARNING_ACCEPTANCE_REQUIRED',
+    });
+    await expect(
+      refuseUnacceptedGateWarnings(qp(), 'submit', v16, await acceptAll()),
+    ).resolves.toBeUndefined();
+
+    // A fresh finished verdict: the note is still a warning, never a refusal.
+    await finished('passed', 'now', 'tpr-b2');
+    await expect(refuse()).resolves.toBeUndefined();
+    expect((await dropWarnings()).map((warning) => warning.scope.key)).toEqual([
+      'scene-1:intent-dropped:Q1,Q2',
+    ]);
+    await expect(refuseUnacceptedGateWarnings(qp(), 'submit', v16)).rejects.toMatchObject({
+      code: 'WARNING_ACCEPTANCE_REQUIRED',
+    });
+    await expect(
+      refuseUnacceptedGateWarnings(qp(), 'submit', v16, await acceptAll()),
+    ).resolves.toBeUndefined();
   });
 
   it('LOW: renumbering the slides without moving one stays fresh', async () => {

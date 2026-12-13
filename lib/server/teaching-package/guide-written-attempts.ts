@@ -32,6 +32,7 @@ import {
   type GuideOutlinePlan,
   type ModelAnswerGuideItem,
 } from '@/lib/server/teaching-package/guide-answers';
+import { isTeachingScene, teachingRoleOf } from '@/lib/server/teaching-package/teaching-scene';
 import type { SceneOutline } from '@/lib/types/generation';
 import type { QuizQuestion } from '@/lib/types/stage';
 import type { KafuoTeacherGuide } from '@/lib/types/teaching-package';
@@ -134,7 +135,7 @@ function attemptBefore(
   }
   for (let at = 0; at < solutionAt; at += 1) {
     const outline = outlines[at]!;
-    if (outline.type !== 'slide' || outline.contentRole !== 'check_understanding') continue;
+    if (!isTeachingScene(outline) || teachingRoleOf(outline) !== 'check_understanding') continue;
     if (!cites(outline, item.contentUnitId)) continue;
     const id = `${outline.id}${ATTEMPT_OUTLINE_SUFFIX}`;
     if (quizBefore(id)) return id;
@@ -156,7 +157,7 @@ export function guideWrittenAttempts(
   const seen = new Set<string>();
   outlines.forEach((outline, at) => {
     const plan = plans.get(outline.id);
-    if (outline.type !== 'slide' || plan?.role !== 'solution') return;
+    if (!isTeachingScene(outline) || plan?.role !== 'solution') return;
     for (const item of plan.modelAnswers ?? []) {
       const kind = writtenKind(item);
       const key = guideItemKey(item);

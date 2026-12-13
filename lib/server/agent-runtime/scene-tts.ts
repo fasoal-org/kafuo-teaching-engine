@@ -18,8 +18,10 @@ import {
   type NarrationEntry,
   type NarrationPersistTarget,
 } from '@/lib/server/speech/narration-synthesis';
+import { measureStoredNarrationDurationSeconds } from '@/lib/server/speech/narration-audio-store';
 import { prepareNarration } from '@/lib/server/speech/prepare';
 import { governedSubjectFromStore } from '@/lib/server/speech/speech-context';
+import { withMeasuredDuration } from '@/lib/server/teaching-package/development-visual-actions';
 import {
   routedProviderStatus,
   routedProviderUnavailableMessage,
@@ -56,6 +58,12 @@ export interface SceneTtsInput {
   /** Total attempts for transient provider errors (429/5xx/timeout). Absent → 1. */
   transientAttempts?: number;
   entry?: NarrationEntry;
+  /**
+   * GT-10: store each new clip's measured duration as `audioProvenance.measuredDurationMs`,
+   * exactly as the package build's batch does (`withMeasuredDuration`). Callers set it from
+   * `recordsMeasuredSpeechDuration(teachingModel)` (g5.v16 only); absent = today's provenance.
+   */
+  recordMeasuredDuration?: boolean;
 }
 
 function enabledProviderIds(): TTSProviderId[] {
@@ -130,6 +138,7 @@ export async function synthesizeSceneNarration(input: SceneTtsInput): Promise<Sc
   }
   let generated = 0;
   let skipped = 0;
+  let backfilled = 0;
   const failed: string[] = [];
   const speechConfig = readSpeechConfig();
   for (const action of input.scene.actions ?? []) {
@@ -166,6 +175,26 @@ export async function synthesizeSceneNarration(input: SceneTtsInput): Promise<Sc
         const assessment = assessNarrationAudio(speech, plan, profile, speechConfig.mode);
         if (assessment.status === 'current' || assessment.status === 'legacy') {
           recordReuse('agent', speech, plan, assessment.status);
+          if (
+            assessment.status === 'current' &&
+            input.recordMeasuredDuration &&
+            speech.audioProvenance &&
+            speech.audioProvenance.measuredDurationMs === undefined
+          ) {
+            const seconds = await measureStoredNarrationDurationSeconds({
+              stageId: input.scene.stageId,
+              audioUrl: (speech as LegacySpeechAction).audioUrl,
+              audioId: speech.audioId,
+              format: speech.audioProvenance.responseFormat,
+              ...(input.persist?.kind === 'audio-dir' && input.persist.rootDir
+                ? { rootDir: input.persist.rootDir }
+                : {}),
+            });
+            if (seconds !== null) {
+              speech.audioProvenance = withMeasuredDuration(speech.audioProvenance, seconds);
+              backfilled += 1;
+            }
+          }
           skipped += 1;
           continue;
         }
@@ -202,7 +231,9 @@ export async function synthesizeSceneNarration(input: SceneTtsInput): Promise<Sc
       // element / fetch fallback plays. Stamp the same relative path on both.
       speech.audioId = outcome.audioRef;
       (speech as LegacySpeechAction).audioUrl = outcome.audioRef;
-      speech.audioProvenance = outcome.provenance;
+      speech.audioProvenance = input.recordMeasuredDuration
+        ? withMeasuredDuration(outcome.provenance, outcome.audio?.durationSeconds)
+        : outcome.provenance;
       generated += 1;
     } catch (error) {
       if (input.signal?.aborted) throw error;
@@ -215,7 +246,7 @@ export async function synthesizeSceneNarration(input: SceneTtsInput): Promise<Sc
   }
   return {
     available: true,
-    changed: generated > 0,
+    changed: generated > 0 || backfilled > 0,
     generated,
     skipped,
     failed,

@@ -19,7 +19,7 @@
  */
 import { createHash, randomBytes } from 'node:crypto';
 
-import { migrate } from '@openmaic/dsl';
+import { migrate, type StageTeachingMode } from '@openmaic/dsl';
 import {
   assertGeneratedSlideScene,
   narrowDiagnosticsToPositionPolicy,
@@ -35,6 +35,7 @@ import type {
   AppDocumentOutline,
   AppStage,
 } from '@/lib/document-store/persistence-types';
+import type { OwnerScopedDocumentStore } from '@/lib/server/agent-runtime/owner-scoped-documents';
 import { validateAppScene, validateAppStage } from '@/lib/document-store/validators';
 import {
   createOwnerBoundDocumentStore,
@@ -47,12 +48,22 @@ import {
   readVersionById,
   type ContentUnitRow,
 } from '@/lib/persistence/teaching-package';
+import { recordNarrationRejectionCodes } from '@/lib/persistence/teaching-model-attempts';
 import {
+  recordBoardDiagnosticsSafely,
+  type BoardDiagnosticInput,
+} from '@/lib/persistence/board-diagnostics';
+import {
+  isBoardV16Model,
   isBookPartPlacementModel,
+  isDevelopmentTeachingModel,
   isGuideAnswerModel,
+  isLearnerFirstModel,
+  isOneSlideCheckLesson,
   isTeacherParityModel,
   resolveSacredExerciseUnitIds,
 } from '@/lib/server/teaching-package/book-coverage';
+import { sourceUnitPromptText } from '@/lib/server/teaching-package/learner-first-source';
 import {
   bookPartBlocksFor,
   type BookPartBlocks,
@@ -79,6 +90,7 @@ import {
   type PartBlockOwner,
   type UnitCoverage,
 } from '@/lib/server/teaching-package/content-unit-coverage';
+import { markWhiteboardPredecessorChanged } from '@/lib/server/teaching-package/scene-regeneration-store';
 import { sceneRegenerationSessionRef } from '@/lib/server/teaching-package/editor-grant';
 import {
   isTeachingPackageStageLockedError,
@@ -96,6 +108,11 @@ import {
   resolveGovernedRegenerationContext,
   type GovernedRegenerationContext,
 } from '@/lib/server/teaching-package/governed-regeneration';
+import {
+  episodeOrder,
+  outlinesWithEpisode,
+  validateEpisodeEdit,
+} from '@/lib/server/teaching-package/whiteboard-episode/edit';
 import { insertOneScene } from '@/lib/server/teaching-package/insert-one-scene';
 import {
   VOICE_LEASE_MARGIN_MS,
@@ -575,6 +592,7 @@ export function checkPositionAndUnits(
   gaps?: CoverageGapEvidence,
   /** g5.v12 (V12-3): which objective block owns each part. */
   blocks?: PartBlockOwner | null,
+  teachingMode?: StageTeachingMode,
 ): { at: number; after: AppScene | null; before: AppScene | null } {
   const coverage = computeContentUnitCoverage(units, scenes, outline, gaps);
   const byId = new Map(coverage.map((unit) => [unit.id, unit]));
@@ -610,7 +628,7 @@ export function checkPositionAndUnits(
       { reason: position.reason },
     );
   }
-  const atPosition = allowedStagesAt(scenes, flow, position);
+  const atPosition = allowedStagesAt(scenes, flow, position, teachingMode);
   // g5.v12 (V12-3): of those, only the stage of the objective block that owns the parts
   // the new slide covers, so a slide generated at a block boundary never takes the
   // neighbour block's label and takes a part out of its place in the book.
@@ -799,13 +817,15 @@ function policyViolations(
   at: number,
   flow: readonly TeachingFlowEntry[],
   images: readonly PdfImage[],
+  teachingMode?: StageTeachingMode,
 ) {
   const shifted = shiftScenesForInsertion(scenes, at);
   const projection = policyOutlineProjection(shifted, outline);
   const withNew = [...projection, { ...planned, order: at }].sort((a, b) => a.order - b.order);
-  const before = teachingFlowDiagnostics(projection, flow, [...images]);
+  const options = teachingMode === 'whiteboard' ? { teachingMode } : undefined;
+  const before = teachingFlowDiagnostics(projection, flow, [...images], options);
   const after = narrowDiagnosticsToPositionPolicy(
-    teachingFlowDiagnostics(withNew, flow, [...images]),
+    teachingFlowDiagnostics(withNew, flow, [...images], options),
     withNew,
     flow,
   );
@@ -889,15 +909,51 @@ export async function insertGeneratedSlide(
     );
   }
   const flow = context.flow;
-  const stageDocument = (await documentStore(pool).loadDocument(
-    grant.stageId,
-  )) as AppDocument | null;
+  const store = documentStore(pool) as OwnerScopedDocumentStore;
+  let document = (await store.loadDocument(grant.stageId)) as AppDocument | null;
+  let nativeStageRev: number | undefined;
+  if (document?.stage.teachingMode === 'whiteboard') {
+    const before = await store.readFreshnessManifest(grant.stageId);
+    document = await store.loadDocument(grant.stageId);
+    const after = await store.readFreshnessManifest(grant.stageId);
+    if (
+      !before ||
+      !after ||
+      before.rev !== after.rev ||
+      document?.stage.teachingMode !== 'whiteboard'
+    ) {
+      return refuseAudited(
+        refusal(
+          'INSERTION_POSITION_CHANGED',
+          'The whiteboard stage changed while preparing the insertion',
+        ),
+      );
+    }
+    nativeStageRev = after.rev;
+  }
+  const stageDocument = document;
   if (!stageDocument) throw refusal('STAGE_NOT_LIVE', 'the package stage is not live');
   const outlineRecord = (stageDocument.outline ?? null) as AppDocumentOutline | null;
+  const native = stageDocument.stage.teachingMode === 'whiteboard';
+  if (
+    native &&
+    (!outlineRecord ||
+      !context.governed ||
+      !isDevelopmentTeachingModel(context.version.teachingModel) ||
+      request.factGroup)
+  ) {
+    return refuseAudited(
+      refusal(
+        'INSERTION_NOT_SUPPORTED',
+        'Native insertion requires the saved native plan and governed Flow',
+      ),
+    );
+  }
   const newSceneId = newInsertedSceneId();
   const newOutlineId = newInsertedOutlineId();
   let position: { at: number; after: AppScene | null; before: AppScene | null };
   try {
+    if (native) episodeOrder(stageDocument.scenes, outlineRecord!.outlines);
     position = checkPositionAndUnits(
       request,
       stageDocument.scenes,
@@ -907,14 +963,20 @@ export async function insertGeneratedSlide(
       false,
       context.gaps,
       context.blocks,
+      native ? 'whiteboard' : undefined,
     );
     exactFlowOrRefuse(
-      placeholderProjection(stageDocument.scenes, position.at, {
-        id: newSceneId,
-        outlineId: newOutlineId,
-        teachingStage: request.teachingStage,
-        stageId: grant.stageId,
-      }),
+      placeholderProjection(
+        stageDocument.scenes,
+        position.at,
+        {
+          id: newSceneId,
+          outlineId: newOutlineId,
+          teachingStage: request.teachingStage,
+          stageId: grant.stageId,
+        },
+        native ? 'whiteboard' : undefined,
+      ),
       flow,
       outlineRecord,
       stageDocument.scenes,
@@ -945,6 +1007,8 @@ export async function insertGeneratedSlide(
   const registerPolicy = resolveSpeechRegisterPolicy({
     language: stage.language,
     subjectCode: subjectCode ?? null,
+    // GTP DG2-WP2: register 4 on the development version only.
+    teachingModelVersion: context.version.teachingModel.version,
   });
   const insertionId = newSceneInsertionId();
   const route = await (deps.createRoute ?? createInsertionRoute)({
@@ -981,6 +1045,7 @@ export async function insertGeneratedSlide(
         true,
         context.gaps,
         context.blocks,
+        native ? 'whiteboard' : undefined,
       );
       return null;
     } catch (error) {
@@ -1016,6 +1081,7 @@ export async function insertGeneratedSlide(
       recorded: snapshot?.speechRegister ?? stage.speechRegister ?? null,
     },
     recheck,
+    ...(nativeStageRev !== undefined ? { nativeStageRev } : {}),
     admitBy,
     // Read under the Stage lock (admission check and lease start).
     clock,
@@ -1074,6 +1140,20 @@ export async function insertGeneratedSlide(
     const ordered = orderedScenes(stageDocument.scenes);
     const chosenUnits = context.units.filter((unit) => request.unitIds.includes(unit.unitId));
     const planned = await (deps.plan ?? planInsertedSlide)({
+      ...(native
+        ? {
+            native: {
+              eligibleImages,
+              predecessorIds: ordered
+                .filter((scene) => scene.type === 'whiteboard-episode' && scene.order < position.at)
+                .map((scene) => scene.outlineId!),
+              oneEpisodeMathChecks: isOneSlideCheckLesson(
+                context.version.teachingModel,
+                stage.subjectCode,
+              ),
+            },
+          }
+        : {}),
       units: chosenUnits.map((unit) => ({
         id: unit.unitId,
         order: unit.orderIndex,
@@ -1098,6 +1178,10 @@ export async function insertGeneratedSlide(
       })),
       visionImages: await plannerVisionImages(eligible, deps),
       instruction: request.instruction,
+      // Owner, 7 Dec 2026: on the checked board the planner decides the whiteboard.
+      ...(isBoardV16Model(context.version.teachingModel, stage.subjectCode)
+        ? { boardPlan: true }
+        : {}),
       outlineId: newOutlineId,
       order: position.at,
       // S-9: full Quran and hadith block for a lesson with pinned or detected
@@ -1116,12 +1200,24 @@ export async function insertGeneratedSlide(
           at: position.at,
           governed: context.governed,
           eligibleImages,
+          teachingMode: native ? 'whiteboard' : undefined,
         }),
       aiCall: route.aiCallFor(INSERTION_PLANNER_STAGE),
     });
     route.assertAvailable();
     if (!planned.ok) {
       throw new TeachingPackageError(planned.code, planned.message, planned.details);
+    }
+    if (
+      native &&
+      (planned.outline.type !== 'whiteboard-episode' ||
+        planned.outline.id !== newOutlineId ||
+        planned.outline.order !== position.at)
+    ) {
+      throw refusal(
+        'INSERTION_PLAN_INVALID',
+        'The native Planner did not return the selected episode',
+      );
     }
     plannedOutline = planned.outline;
     await recordSceneInsertionProgress(pool, row.id, {
@@ -1156,8 +1252,40 @@ export async function insertGeneratedSlide(
             language: stage.language,
           })
         : null;
+    // Owner, 7 Dec 2026: the checked board's evidence for this insertion, written below
+    // on its own statements whether the insertion succeeds or not.
+    const boardDiagnostics: BoardDiagnosticInput[] = [];
     const generated = await (deps.insert ?? insertOneScene)({
+      onBoardReport: (report) =>
+        boardDiagnostics.push({
+          tenantId: grant.tenantId,
+          operation: 'scene_insertion',
+          attemptId: retained?.attemptId ?? version.currentAttemptId ?? null,
+          operationId: row.id,
+          learningItemType: version.learningItem.type,
+          learningItemId: version.learningItem.id,
+          stageId: grant.stageId,
+          outlineId: planned.outline.id,
+          sceneId: row.newSceneId,
+          sceneOrder: planned.outline.order,
+          sceneTitle: planned.outline.title ?? null,
+          outcome: report.outcome,
+          codes: report.codes,
+          evidence: report.evidence,
+        }),
       outline: planned.outline,
+      ...(native
+        ? {
+            native: {
+              outlineRecord: outlineRecord!,
+              approvedVisuals: eligible.map(({ entry }) => entry),
+              instruction: request.instruction,
+            },
+          }
+        : {}),
+      // L3 correction B3 (C-R / O-4): as a regeneration — no authority-repair model call
+      // for a request that carries the editor grant alone.
+      authorityRepair: deps.actor !== undefined,
       ...(guideAnswers ? { guideAnswers } : {}),
       newSceneId,
       scenes: stageDocument.scenes,
@@ -1165,9 +1293,50 @@ export async function insertGeneratedSlide(
       eligibleImages,
       aiCallFor: route.aiCallFor,
       assertRouteAvailable: route.assertAvailable,
+      // GTP fix-plan V1.1 F4-review m3: the narration's activity-gate codes land on its
+      // scene-actions ledger row, exactly as a regeneration records them.
+      onNarrationIssues: async (codes, diagnostic) => {
+        const attemptId = route.lastAttemptIdFor?.('scene-actions');
+        if (!attemptId || codes.length === 0) return;
+        try {
+          await recordNarrationRejectionCodes(pool, attemptId, codes, diagnostic);
+        } catch (err) {
+          log.warn(
+            `Failed to record narration rejection codes on insertion attempt ${attemptId}: ${
+              err instanceof Error ? err.message : String(err)
+            }`,
+          );
+        }
+      },
       registerPolicy,
       ...(governedContext ? { governed: governedContext } : {}),
       teachingModel: context.version.teachingModel,
+      // GTP DG2-WP4 W4: the stored plan (read only on g5.v16, for its live intents).
+      ...(outlineRecord?.outlines
+        ? { planOutlines: outlineRecord.outlines as readonly SceneOutline[] }
+        : {}),
+      // GTP DG4-L1: the chosen units' text for the checked board's validators.
+      ...(isBoardV16Model(context.version.teachingModel, stage.subjectCode)
+        ? { boardSourceTexts: chosenUnits.map((unit) => unit.normalizedText) }
+        : {}),
+      // GT-07 (g5.v16 only): the chosen units as the inserted slide's source boundary,
+      // their text built by the runner's own rule (challenge 2: verse and hadith items out
+      // of an exercise unit, figure descriptions out on a learner-first version).
+      ...(isDevelopmentTeachingModel(context.version.teachingModel)
+        ? {
+            sourceUnits: chosenUnits.map((unit) => ({
+              id: unit.unitId,
+              title: unit.title,
+              contentRevisionId: unit.contentRevisionId,
+              text: sourceUnitPromptText(unit, {
+                sacredExerciseUnitIds: new Set(exerciseUnitIds ?? []),
+                learnerFirst: isLearnerFirstModel(context.version.teachingModel),
+                // The same language this path's planner reads (`stage.language ?? 'ar-SA'`).
+                language: stage.language ?? 'ar-SA',
+              }),
+            })),
+          }
+        : {}),
       // Quran and hadith (plan Q-14): a package generated under the rule pins
       // its book quotes; the chosen units' text supplies their exact wording.
       ...(readSacredQuotePins(outlineRecord?.sacredQuotes)
@@ -1181,16 +1350,21 @@ export async function insertGeneratedSlide(
         : {}),
       now: clock,
     });
+    await recordBoardDiagnosticsSafely(() => pool, boardDiagnostics);
     if (!generated.ok) {
       throw new TeachingPackageError(generated.code, generated.message, generated.details);
     }
     // Owner, 25 Nov 2026: the inserted slide is voiced before T2, as a regenerated one
     // is; a failed or late voice (two minutes before the lease) keeps it marked
     // exactly as before.
-    candidate = await (deps.voice ?? voiceRegeneratedScene)(generated.scene, stage, {
-      deadlineMs: row.leaseExpiresAt - VOICE_LEASE_MARGIN_MS,
-      now: clock,
-    });
+    candidate = native
+      ? generated.scene
+      : await (deps.voice ?? voiceRegeneratedScene)(generated.scene, stage, {
+          deadlineMs: row.leaseExpiresAt - VOICE_LEASE_MARGIN_MS,
+          now: clock,
+          // GT-10: the package's model decides the measured durations, as in full generation.
+          teachingModel: context.version.teachingModel,
+        });
   } catch (error) {
     if (error instanceof TeachingPackageError) return failAndThrow(error);
     // The live answer and a later replay of the stored row share one code.
@@ -1216,6 +1390,7 @@ export async function insertGeneratedSlide(
         versionId: grant.versionId,
         stageId: grant.stageId,
         newSceneId,
+        ...(nativeStageRev !== undefined ? { nativeStageRev } : {}),
         actorRef,
         reason: request.reason,
         now: clock,
@@ -1233,6 +1408,7 @@ export async function insertGeneratedSlide(
           newSceneId,
           newOutlineId,
           eligible,
+          native,
           now: clock(),
         }),
     );
@@ -1319,6 +1495,7 @@ function checkPlan(
     at: number;
     governed: boolean;
     eligibleImages: readonly PdfImage[];
+    teachingMode?: StageTeachingMode;
   },
 ): PlanCheck {
   if (input.governed) {
@@ -1351,9 +1528,10 @@ function checkPlan(
       };
     }
   }
-  const normalized = normalizeSourceGroundedVisuals([outline], input.flow, [
-    ...input.eligibleImages,
-  ]);
+  const normalized =
+    input.teachingMode === 'whiteboard'
+      ? { outlines: [outline], repairs: [] }
+      : normalizeSourceGroundedVisuals([outline], input.flow, [...input.eligibleImages]);
   const plan = normalized.outlines[0]!;
   const violations = policyViolations(
     input.scenes,
@@ -1362,6 +1540,7 @@ function checkPlan(
     input.at,
     input.flow,
     input.eligibleImages,
+    input.teachingMode,
   );
   if (violations.length > 0) {
     return {
@@ -1384,7 +1563,7 @@ function checkPlan(
  * the outline EXACTLY as loaded (D-6), migrate, stamp the governed baseline on
  * the migrated candidate, and validate (§10.7, §9.5). No model call.
  */
-function buildFinalDocument(
+async function buildFinalDocument(
   doc: AppDocument,
   candidate: AppScene,
   input: {
@@ -1402,10 +1581,18 @@ function buildFinalDocument(
     newSceneId: string;
     newOutlineId: string;
     eligible: readonly EligibleVisual[];
+    native: boolean;
     now: number;
   },
-): AppDocument {
+): Promise<AppDocument> {
   const outlineRecord = (doc.outline ?? null) as AppDocumentOutline | null;
+  const { native } = input;
+  if (native !== (doc.stage.teachingMode === 'whiteboard')) {
+    throw refusal(
+      'INSERTION_POSITION_CHANGED',
+      'The saved teaching mode changed while writing the episode',
+    );
+  }
   if (doc.scenes.some((scene) => scene.id === input.newSceneId)) {
     throw refusal('INSERTION_POSITION_CHANGED', 'the new slide id is already live');
   }
@@ -1418,6 +1605,7 @@ function buildFinalDocument(
     true,
     input.gaps,
     input.blocks,
+    native ? 'whiteboard' : undefined,
   );
   const placed: AppScene = {
     ...candidate,
@@ -1444,14 +1632,37 @@ function buildFinalDocument(
     migratedScenes = migratedScenes.map((scene) => (scene.id === fresh.id ? fresh : scene));
   }
 
-  // §10.7 — the candidate on the exact snapshot.
-  if (fresh.type !== 'slide' || fresh.content.type !== 'slide') {
-    throw refusal('SCENE_CONTENT_GENERATION_FAILED', 'only a slide can be inserted');
-  }
-  try {
-    assertGeneratedSlideScene(fresh);
-  } catch (error) {
-    throw refusal('SCENE_CONTENT_GENERATION_FAILED', (error as Error).message);
+  // The authored graph uses the minted outline ID as its C1 episode ID.
+  let savedOutline = doc.outline;
+  if (native) {
+    if (
+      !outlineRecord ||
+      fresh.type !== 'whiteboard-episode' ||
+      fresh.content.type !== 'whiteboard-episode' ||
+      fresh.content.program.episodeId !== input.newOutlineId
+    ) {
+      throw refusal(
+        'SCENE_CONTENT_GENERATION_FAILED',
+        'Only the planned native episode can be inserted',
+      );
+    }
+    const outlines = outlinesWithEpisode(outlineRecord.outlines, doc.scenes, input.planned);
+    const affected = new Set(
+      await validateEpisodeEdit(migratedScenes, outlines, input.newOutlineId, doc.scenes),
+    );
+    migratedScenes = migratedScenes.map((scene) =>
+      affected.has(scene.id) ? markWhiteboardPredecessorChanged(scene) : scene,
+    );
+    savedOutline = { ...outlineRecord, outlines, updatedAt: input.now };
+  } else {
+    if (fresh.type !== 'slide' || fresh.content.type !== 'slide') {
+      throw refusal('SCENE_CONTENT_GENERATION_FAILED', 'only a slide can be inserted');
+    }
+    try {
+      assertGeneratedSlideScene(fresh);
+    } catch (error) {
+      throw refusal('SCENE_CONTENT_GENERATION_FAILED', (error as Error).message);
+    }
   }
   const findings = validateSceneActionStructure(migratedScenes, { stage: doc.stage }).filter(
     (finding) => finding.sceneId === fresh.id,
@@ -1492,7 +1703,7 @@ function buildFinalDocument(
   exactFlowOrRefuse(
     migratedScenes,
     input.flow,
-    outlineRecord,
+    native ? (savedOutline as AppDocumentOutline) : outlineRecord,
     migratedScenes.filter((scene) => scene.id !== fresh.id),
     input.droppedCheckQuizIds,
   );
@@ -1503,6 +1714,7 @@ function buildFinalDocument(
     position.at,
     input.flow,
     input.eligible.map((visual) => visual.image),
+    native ? 'whiteboard' : undefined,
   );
   if (violations.length > 0) {
     throw refusal(
@@ -1520,8 +1732,8 @@ function buildFinalDocument(
   return {
     ...migratedCore,
     scenes: migratedScenes,
-    // Written back EXACTLY as the sandwich loaded it (D-6).
-    ...(doc.outline !== undefined ? { outline: doc.outline } : {}),
+    // Legacy insertions retain D-6. Native insertions save the new graph node.
+    ...(savedOutline !== undefined ? { outline: savedOutline } : {}),
   } as AppDocument;
 }
 
@@ -1641,7 +1853,7 @@ export async function readContentUnitsForGrant(
           ? suggestInsertionPosition(unit.id, coverage, document.scenes)
           : null,
     })),
-    positions: insertionPositionOptions(document.scenes, flow),
+    positions: insertionPositionOptions(document.scenes, flow, document.stage.teachingMode),
     stages: flow.map((entry, flowIndex) => ({
       key: entry.stage,
       flowIndex,

@@ -29,6 +29,7 @@ import {
 } from '@/lib/persistence/teaching-package';
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
 import {
+  boardRenderScopeDigest,
   MAX_ACCEPTED_WARNINGS,
   parseAcceptedWarnings,
   resolveGateWarnings,
@@ -45,6 +46,7 @@ import { reviewInputDigest } from '@/lib/server/teaching-package/package-review-
 import {
   WARNING_SOURCES,
   resolveVersionWarnings,
+  teachingIntentWarningSource,
   type WarningSource,
 } from '@/lib/server/teaching-package/gate-warning-sources';
 import { stampGenerationAlignmentBaselines } from '@/lib/server/teaching-package/alignment';
@@ -52,9 +54,9 @@ import { approve, submitBlockers, submitForReview } from '@/lib/server/teaching-
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
 import { teachingPackageStageGuardFence } from '@/lib/server/teaching-package/stage-guard';
 import type { AppScene } from '@/lib/types/stage';
-import type { AppStage } from '@/lib/document-store/persistence-types';
+import type { AppDocumentOutline, AppStage } from '@/lib/document-store/persistence-types';
 import type { TeachingFlowEntry } from '@/lib/types/teaching-package';
-import { makeDocument, makeSlideScene } from '../agent-runtime/_stage-fixtures';
+import { makeDocument, makeOutline, makeSlideScene } from '../agent-runtime/_stage-fixtures';
 
 const FEYNMAN = { skillId: 'feynman-learning', version: 'v1' };
 const LECTURE = { skillId: 'lecture-style', version: 'v1' };
@@ -380,6 +382,80 @@ describe('the rule (gate-warnings.ts)', () => {
       expect(unitScopeDigest(['u1', 'u2'])).toBe(unitScopeDigest(['u2', 'u1']));
       expect(unitScopeDigest(['u1'])).not.toBe(unitScopeDigest(['u1', 'u2']));
     });
+
+    it('a board render scope is the checked board input with the findings it names', () => {
+      const findings = [
+        { code: 'WB_LATEX_RENDER_FAILED', elementIds: ['wb_2', 'wb_1'] },
+        { code: 'WB_PREFLIGHT_TARGET_MISSING', elementIds: ['wb_9'] },
+      ];
+      const digest = boardRenderScopeDigest('input-A', findings);
+      // The form of every scope digest: 22 characters of base64url, inside the 64 the wire takes.
+      expect(digest).toMatch(/^[A-Za-z0-9_-]{22}$/);
+      // The ids of a finding and the list itself are read sorted.
+      expect(
+        boardRenderScopeDigest('input-A', [
+          { code: 'WB_PREFLIGHT_TARGET_MISSING', elementIds: ['wb_9'] },
+          { code: 'WB_LATEX_RENDER_FAILED', elementIds: ['wb_1', 'wb_2'] },
+        ]),
+      ).toBe(digest);
+      // Another board input, another finding, another id: another scope.
+      expect(boardRenderScopeDigest('input-B', findings)).not.toBe(digest);
+      expect(boardRenderScopeDigest('input-A', findings.slice(0, 1))).not.toBe(digest);
+      expect(
+        boardRenderScopeDigest('input-A', [
+          { code: 'WB_LATEX_RENDER_FAILED', elementIds: ['wb_1'] },
+          findings[1]!,
+        ]),
+      ).not.toBe(digest);
+      // A finding with no id is a finding of its own.
+      expect(
+        boardRenderScopeDigest('input-A', [{ code: 'WB_PREFLIGHT_REPLAY_FAILED', elementIds: [] }]),
+      ).not.toBe(boardRenderScopeDigest('input-A', []));
+    });
+
+    it('the board render warning is told apart from the board warning by its code and its key', () => {
+      const scope = (key: string, digest: string) => ({
+        kind: 'slides' as const,
+        sceneIds: ['s2'],
+        unitIds: [],
+        digest,
+        key,
+      });
+      const render: GateWarning = {
+        ...SUBMIT_WARNING,
+        code: 'LECTURE_BOARD_RENDER_DEFECT',
+        scope: scope('s2:board-render', 'digest-R'),
+      };
+      const accepted = (code: string, key: string, digest: string): WarningAcceptanceRef => ({
+        acceptanceId: 'acc-board',
+        code,
+        accepterRole: render.accepterRole,
+        scope: scope(key, digest),
+      });
+      // An accepted board warning never covers it: not with its own code, and not even if
+      // someone gave it the render warning's code or its digest.
+      for (const acceptance of [
+        accepted('LECTURE_BOARD_UNVERIFIED', 's2:board', 'digest-R'),
+        accepted('LECTURE_BOARD_STRIPPED', 's2:board', 'digest-R'),
+        accepted('LECTURE_BOARD_RENDER_DEFECT', 's2:board', 'digest-R'),
+        accepted('LECTURE_BOARD_UNVERIFIED', 's2:board-render', 'digest-R'),
+      ]) {
+        expect(resolveGateWarnings([render], [acceptance])[0]!.accepted).toBe(false);
+      }
+      // Its own acceptance covers it, until the digest moves.
+      expect(
+        resolveGateWarnings(
+          [render],
+          [accepted('LECTURE_BOARD_RENDER_DEFECT', 's2:board-render', 'digest-R')],
+        )[0]!.accepted,
+      ).toBe(true);
+      expect(
+        resolveGateWarnings(
+          [render],
+          [accepted('LECTURE_BOARD_RENDER_DEFECT', 's2:board-render', 'digest-Q')],
+        )[0]!.accepted,
+      ).toBe(false);
+    });
   });
 
   describe('acceptedWarnings on the wire', () => {
@@ -652,6 +728,66 @@ describe('the gates with fake warnings', () => {
 
       const submitted = await submitForReview(txPool(), command(versionId, [accepted]));
 
+      expect(submitted.status).toBe('in_review');
+    });
+
+    it('GTP V1.1 D2-rereview minor 6: g5.v16 -- the intent note a regeneration left is a Submit warning; accepted, the package goes through', async () => {
+      const outline = {
+        ...makeOutline('Warnings'),
+        outlines: [
+          {
+            id: 'p1',
+            type: 'slide',
+            title: 'Scene 1',
+            description: 'Open.',
+            keyPoints: [],
+            teachingStage: { key: 'lesson_introduction', flowIndex: 0 },
+          },
+          {
+            id: 'p2',
+            type: 'slide',
+            title: 'Scene 2',
+            description: 'Explain. [thread T1: the rolling ball]',
+            keyPoints: [],
+            teachingStage: { key: 'outcome_teaching_cards', flowIndex: 1 },
+          },
+        ],
+      } as unknown as AppDocumentOutline;
+      const noted = (stageId: string) =>
+        stampGenerationAlignmentBaselines(
+          rawGovernedScenes(stageId).map((scene) =>
+            scene.id === 's2'
+              ? ({
+                  ...scene,
+                  outlineId: 'p2',
+                  actions: [{ id: 'a2', type: 'speech', text: 'Friction is a force.' }],
+                  generationIssues: [
+                    { code: 'INTENT_DROPPED_AFTER_FIX', message: 'T1', intentIds: ['T1'] },
+                  ],
+                } as AppScene)
+              : scene,
+          ),
+          1,
+        );
+      // The harness empties WARNING_SOURCES before each test; register the real
+      // production intent source (no fake) so this exercises the shipped B2 path.
+      WARNING_SOURCES.submit.push(teachingIntentWarningSource);
+      const { versionId, stageId } = await seed('g5.v16', noted);
+      await makeStore().saveDocument(makeDocument(stageId, 'Warnings', noted(stageId), outline));
+
+      const error = await refusalOf(submitForReview(txPool(), command(versionId)));
+
+      expect(error.code).toBe('WARNING_ACCEPTANCE_REQUIRED');
+      const { warnings } = detailsOf(error);
+      expect(warnings.find((warning) => warning.code === 'TEACHING_INTENT_DROPPED')).toMatchObject({
+        scope: { kind: 'slides', sceneIds: ['s2'], key: 's2:intent-dropped:T1' },
+        accepterRole: 'teacher',
+        reasonRequired: true,
+      });
+      const submitted = await submitForReview(
+        txPool(),
+        command(versionId, warnings.map(acceptanceOf)),
+      );
       expect(submitted.status).toBe('in_review');
     });
 

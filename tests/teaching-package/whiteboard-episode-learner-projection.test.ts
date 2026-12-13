@@ -1,0 +1,638 @@
+import type { WhiteboardEpisodeContent, WhiteboardOp } from '@openmaic/dsl';
+import { describe, expect, it } from 'vitest';
+
+import {
+  WHITEBOARD_EPISODE_CAPABILITY,
+  whiteboardRuntimeCapability,
+} from '@/lib/delivery/whiteboard-episode-capability';
+import {
+  sanitizeLearnerDelivery,
+  WHITEBOARD_EPISODE_LEARNER_REFUSAL,
+} from '@/lib/server/teaching-package/learner-quiz-delivery';
+import {
+  authorizedWhiteboardSceneProjections,
+  projectWhiteboardEpisodeForLearner,
+} from '@/lib/server/teaching-package/whiteboard-episode/learner-projection';
+
+import { learnerCheckpointOf } from '@/lib/server/tutor/kafuo-integration-client';
+
+const runtimeDigest = 'a'.repeat(64);
+const allowed = '/api/classroom-media/lesson/media/student.png';
+const withheld = '/api/classroom-media/lesson/media/teacher-guide.png';
+const capabilities = new Set([
+  WHITEBOARD_EPISODE_CAPABILITY,
+  whiteboardRuntimeCapability(runtimeDigest),
+]);
+const position = {
+  episodeId: 'episode',
+  lastVisibleStepId: 'after',
+  firstHeldStepId: null as string | null,
+};
+const options = {
+  position,
+  capabilities,
+  acceptedRuntimeDigests: [runtimeDigest],
+  allowedImageRefs: new Set([allowed]),
+};
+
+function episode(ops: WhiteboardOp[] = []): WhiteboardEpisodeContent {
+  return {
+    type: 'whiteboard-episode',
+    formatVersion: 1,
+    program: {
+      episodeId: 'episode',
+      title: 'Board practice',
+      lang: 'en',
+      steps: [
+        {
+          id: 'prompt',
+          title: 'Try this',
+          say: 'Draw one line.',
+          sentences: [{ id: 'start', text: 'Draw one line.' }],
+          ops,
+        },
+        {
+          id: 'answer',
+          title: 'PROTECTED_TITLE',
+          say: 'PROTECTED_ANSWER',
+          sentences: [{ id: 'hidden-sentence', text: 'PROTECTED_ANSWER' }],
+          ops: [{ op: 'write', id: 'secret-drawing', x: 10, y: 50, text: 'PROTECTED_DRAWING' }],
+        },
+        {
+          id: 'after',
+          title: 'Future step',
+          say: 'FUTURE_NARRATION',
+          sentences: [{ id: 'future-sentence', text: 'FUTURE_NARRATION' }],
+          ops: [],
+        },
+      ],
+    },
+  };
+}
+
+describe('native learner projection', () => {
+  it('removes a pointing effect when its target was withheld or already erased', () => {
+    const cue = { sentenceId: 'start', text: 'Draw' };
+    const input = episode([
+      { op: 'rect', id: 'present', x: 20, y: 20, w: 20, h: 20 },
+      { op: 'image', id: 'withheld-target', x: 50, y: 20, w: 20, h: 20, src: withheld },
+      { op: 'spotlight', target: 'present', cue },
+      { op: 'laser', target: 'withheld-target', cue },
+      { op: 'erase', ids: ['present'] },
+      { op: 'laser', target: 'present', cue },
+    ]);
+    const projected = projectWhiteboardEpisodeForLearner(input, {
+      ...options,
+      position: { ...position, lastVisibleStepId: 'prompt' },
+    });
+    expect(projected).toMatchObject({
+      sourceStepOpIndices: [0, 2, 4],
+      episode: {
+        program: {
+          steps: [
+            {
+              ops: [
+                { op: 'rect', id: 'present' },
+                { op: 'spotlight', target: 'present' },
+                { op: 'erase', ids: ['present'] },
+              ],
+            },
+          ],
+        },
+      },
+    });
+    expect(JSON.stringify(projected)).not.toContain('withheld-target');
+  });
+
+  it('intersects a verified step with the first active hold and omits the entire protected suffix', () => {
+    const result = projectWhiteboardEpisodeForLearner(episode(), {
+      ...options,
+      position: { ...position, firstHeldStepId: 'answer' },
+    });
+    expect(result).toMatchObject({
+      runtimeDigest,
+      episode: { program: { steps: [{ id: 'prompt' }] } },
+    });
+    expect(JSON.stringify(result)).not.toMatch(/PROTECTED_|FUTURE_|secret-drawing|hidden-sentence/);
+    expect(
+      projectWhiteboardEpisodeForLearner(episode(), {
+        ...options,
+        position: { ...position, lastVisibleStepId: 'answer' },
+      }),
+    ).toMatchObject({ episode: { program: { steps: [{ id: 'prompt' }, { id: 'answer' }] } } });
+  });
+
+  it('uses the established unavailable response when the verified position or runtime cannot be used', () => {
+    for (const overrides of [
+      { position: null },
+      { position: { ...position, episodeId: 'another-episode' } },
+      { position: { ...position, lastVisibleStepId: 'missing-step' } },
+      { position: { ...position, firstHeldStepId: 'missing-hold' } },
+      { position: { ...position, firstHeldStepId: 'prompt' } },
+      { capabilities: new Set([WHITEBOARD_EPISODE_CAPABILITY]) },
+      { acceptedRuntimeDigests: ['b'.repeat(64)] },
+    ]) {
+      expect(projectWhiteboardEpisodeForLearner(episode(), { ...options, ...overrides })).toEqual(
+        WHITEBOARD_EPISODE_LEARNER_REFUSAL,
+      );
+    }
+  });
+
+  it('keeps allowed visuals and omits withheld source bytes and references', () => {
+    const input = episode([
+      { op: 'image', id: 'allowed-image', x: 10, y: 10, w: 40, h: 40, src: allowed },
+      {
+        op: 'image',
+        id: 'withheld-image',
+        x: 70,
+        y: 10,
+        w: 40,
+        h: 40,
+        src: withheld,
+        alt: 'PRIVATE_ALT',
+      },
+      {
+        op: 'connector',
+        id: 'withheld-link',
+        from: 'allowed-image',
+        to: 'withheld-image',
+        label: 'PRIVATE_LABEL',
+      },
+      {
+        op: 'refer',
+        ids: [
+          'previous-allowed',
+          'allowed-image',
+          'withheld-image',
+          'withheld-link',
+          'future-object',
+        ],
+      },
+      { op: 'transform', target: 'withheld-image', kind: 'geometric', dx: 10 },
+      { op: 'erase', ids: ['withheld-image', 'allowed-image'] },
+    ]);
+    const original = structuredClone(input);
+    const result = projectWhiteboardEpisodeForLearner(input, {
+      ...options,
+      position: { ...position, lastVisibleStepId: 'prompt' },
+      predecessorObjectIds: new Set(['previous-allowed', 'withheld-image']),
+    });
+    expect(result).toMatchObject({
+      episode: {
+        program: {
+          steps: [
+            {
+              ops: [
+                { op: 'image', src: allowed },
+                { op: 'refer', ids: ['previous-allowed', 'allowed-image'] },
+                { op: 'erase', ids: ['allowed-image'] },
+              ],
+            },
+          ],
+        },
+      },
+    });
+    expect(JSON.stringify(result)).not.toMatch(/teacher-guide|withheld-|PRIVATE_|future-object/);
+    expect(input).toEqual(original);
+  });
+
+  it('copies the checked board fields and keeps widget result keys and private metadata server-side', () => {
+    const input = episode([
+      {
+        op: 'widget',
+        id: 'approved-widget',
+        kind: 'supply-demand',
+        params: { demandShift: 1 },
+        expect: { private: 'WIDGET_ANSWER' },
+      },
+      {
+        op: 'widget',
+        id: 'private-widget',
+        kind: 'supply-demand',
+        params: { private: 'WIDGET_SECRET' },
+      },
+      { op: 'refer', ids: ['private-widget'] },
+    ]);
+    const step = input.program.steps[0]!;
+    Object.assign(step, { privateImage: withheld });
+    Object.assign(step.sentences[0]!, {
+      delivery: { style: 'INTERNAL_VOICE' },
+      privateText: 'PRIVATE_SENTENCE',
+    });
+    Object.assign(step.ops[0]!, { privateMeta: 'PRIVATE_OP' });
+    const result = projectWhiteboardEpisodeForLearner(input, {
+      ...options,
+      position: { ...position, lastVisibleStepId: 'prompt' },
+    });
+    expect(result).toMatchObject({
+      episode: {
+        program: {
+          steps: [{ ops: [{ op: 'widget', id: 'approved-widget', params: { demandShift: 1 } }] }],
+        },
+      },
+    });
+    expect(JSON.stringify(result)).not.toMatch(
+      /WIDGET_|INTERNAL_|PRIVATE_|teacher-guide|private-widget/,
+    );
+  });
+});
+
+describe('completed native scenes at a Staff Preview checkpoint', () => {
+  const stageId = 'approved-stage';
+  const versionId = 'approved-version';
+
+  function setup() {
+    function scene(id: string, order: number, narration: string) {
+      const content = episode([
+        {
+          op: 'write',
+          id: 'known-drawing',
+          x: 1,
+          y: 2,
+          text: narration,
+          cue: { sentenceId: 'start', text: narration.split(' ')[0]! },
+        },
+        { op: 'image', id: 'asset-drawing', x: 1, y: 2, w: 8, h: 8, src: 'PRIVATE_IMAGE' },
+        { op: 'connector', id: 'asset-link', from: 'known-drawing', to: 'asset-drawing' },
+      ]);
+      content.program.episodeId = id;
+      content.program.steps = [
+        {
+          ...content.program.steps[0]!,
+          say: narration,
+          sentences: [{ id: 'start', text: narration }],
+        },
+      ];
+      return {
+        id,
+        stageId,
+        type: 'whiteboard-episode',
+        title: id,
+        order,
+        content,
+        actions: [{ type: 'speech', id: 'speech', text: narration, audioId: 'PRIVATE_AUDIO' }],
+        visualValidation: 'PRIVATE_REVIEW',
+      };
+    }
+    const first = scene('previous', 1, 'Completed teaching.');
+    const second = scene('other-previous', 2, 'Earlier teaching completed.');
+    const current = scene('current', 3, 'CURRENT_PRIVATE_NARRATION');
+    const future = scene('future', 4, 'FUTURE_PRIVATE_NARRATION');
+    const scenes = [first, second, current, future];
+    const checkpoint = {
+      kind: 'scene-v1' as const,
+      stageId,
+      versionId,
+      currentSceneId: current.id,
+      previousSceneIds: [first.id, second.id],
+    };
+    return {
+      first,
+      second,
+      current,
+      future,
+      body: { scenes },
+      options: {
+        stageId,
+        versionId,
+        checkpoint,
+        scenes,
+        capabilities,
+        heldSceneIds: [],
+        runtimeDigestFor: () => runtimeDigest,
+      },
+    };
+  }
+
+  it('projects the exact acknowledged earlier scenes at both response shapes and withholds excess fields', () => {
+    const { body, options, first, current } = setup();
+    const projections = authorizedWhiteboardSceneProjections(body, options);
+    expect([...projections.keys()]).toEqual(['previous', 'other-previous']);
+    const full = sanitizeLearnerDelivery(body, projections);
+    expect(full).toMatchObject({
+      scenes: [
+        {
+          content: {
+            type: 'whiteboard-episode',
+            formatVersion: 1,
+            program: {
+              steps: [{ ops: [{ op: 'write', id: 'known-drawing', text: 'Completed teaching.' }] }],
+            },
+          },
+        },
+        { content: { program: { episodeId: 'other-previous' } } },
+        { content: WHITEBOARD_EPISODE_LEARNER_REFUSAL },
+        { content: WHITEBOARD_EPISODE_LEARNER_REFUSAL },
+      ],
+    });
+    expect(JSON.stringify(full)).not.toMatch(/PRIVATE_|asset-link|\"cue\"|\"actions\"/);
+    expect(
+      sanitizeLearnerDelivery(first, authorizedWhiteboardSceneProjections(first, options)),
+    ).toMatchObject({ content: { program: { episodeId: first.id } } });
+    expect(
+      sanitizeLearnerDelivery(current, authorizedWhiteboardSceneProjections(current, options)),
+    ).toMatchObject({ content: WHITEBOARD_EPISODE_LEARNER_REFUSAL });
+  });
+
+  it('keeps only current signed cues to delivered sentences and withholds the held suffix', () => {
+    const { body, options, first, second, current, future } = setup();
+    const step = current.content.program.steps[0]!;
+    const delivered = { id: 'visible-sentence', text: 'This drawing is visible.' };
+    const held = { id: 'held-sentence', text: 'HELD_SENTENCE_TEXT' };
+    const cue = { sentenceId: delivered.id, text: 'drawing' };
+    const heldCue = { sentenceId: held.id, text: held.text };
+    step.say = `${delivered.text} ${held.text}`;
+    step.sentences = [delivered, held];
+    step.ops = [
+      { op: 'rect', id: 'taught-rect', x: 10, y: 20, w: 30, h: 40, cue },
+      { op: 'rect', id: 'authorized-uncued', x: 50, y: 20, w: 30, h: 40, cue: heldCue },
+      { op: 'write', id: 'held-drawing', x: 90, y: 20, text: 'HELD_INK', cue: heldCue },
+    ];
+    current.content.program.steps.push({
+      id: 'held-step',
+      title: 'HELD_STEP',
+      say: 'HELD_STEP_NARRATION',
+      sentences: [{ id: 'held-step-sentence', text: 'HELD_STEP_NARRATION' }],
+      ops: [{ op: 'rect', id: 'held-step-rect', x: 10, y: 20, w: 30, h: 40 }],
+    });
+    const result = authorizedWhiteboardSceneProjections(body, {
+      ...options,
+      includePredecessors: true,
+      includeCurrentCues: true,
+      currentPosition: {
+        episodeId: current.id,
+        lastVisibleStepId: step.id,
+        firstHeldStepId: 'held-step',
+        sentenceBoundary: {
+          lastVisibleSentenceId: delivered.id,
+          allowedOpIndices: new Set([0, 1]),
+        },
+      },
+    });
+    expect([...result.keys()]).toEqual([first.id, second.id, current.id]);
+    expect(result.has(future.id)).toBe(false);
+    expect(JSON.stringify([result.get(first.id), result.get(second.id)])).not.toContain('"cue"');
+    expect(result.get(current.id)?.steps).toEqual([
+      expect.objectContaining({
+        sentences: [delivered],
+        ops: [
+          expect.objectContaining({ op: 'rect', id: 'taught-rect', cue }),
+          { op: 'rect', id: 'authorized-uncued', x: 50, y: 20, w: 30, h: 40 },
+        ],
+      }),
+    ]);
+    expect(JSON.stringify(sanitizeLearnerDelivery(body, result))).not.toMatch(
+      /HELD_|held-sentence|held-drawing|held-step|FUTURE_PRIVATE_NARRATION/,
+    );
+  });
+
+  it('refuses duplicate, out-of-order, unknown or foreign checkpoint positions', () => {
+    const { body, options } = setup();
+    const { checkpoint } = options;
+    for (const invalid of [
+      { ...checkpoint, stageId: 'foreign' },
+      { ...checkpoint, versionId: 'foreign' },
+      { ...checkpoint, currentSceneId: 'unknown' },
+      { ...checkpoint, previousSceneIds: ['future'] },
+      { ...checkpoint, previousSceneIds: ['missing'] },
+      { ...checkpoint, previousSceneIds: ['previous', 'previous'] },
+      { ...checkpoint, previousSceneIds: ['other-previous', 'previous'] },
+    ]) {
+      expect(
+        authorizedWhiteboardSceneProjections(body, { ...options, checkpoint: invalid }).size,
+      ).toBe(0);
+    }
+  });
+
+  it('carries the measured board into the next signed episode and preserves an earlier erase', () => {
+    const { first, second, current, options } = setup();
+    first.content.program.steps[0]!.ops = [
+      { op: 'rect', id: 'previous-target', x: 1, y: 2, w: 30, h: 30 },
+      { op: 'rect', id: 'erased-target', x: 45, y: 2, w: 30, h: 30 },
+      { op: 'erase', ids: ['erased-target'] },
+    ];
+    second.content.program.steps[0]!.ops = [];
+    const step = current.content.program.steps[0]!;
+    const cue = { sentenceId: step.sentences[0]!.id, text: step.sentences[0]!.text };
+    step.ops = [
+      { op: 'rect', id: 'new-target', x: 90, y: 2, w: 30, h: 30 },
+      { op: 'refer', ids: ['previous-target', 'erased-target'] },
+      { op: 'spotlight', target: 'previous-target', cue },
+      { op: 'laser', target: 'previous-target', cue },
+      { op: 'connector', id: 'cross-episode', from: 'previous-target', to: 'new-target' },
+      { op: 'transform', target: 'previous-target', kind: 'geometric', dx: 3 },
+    ];
+    const result = authorizedWhiteboardSceneProjections(current, {
+      ...options,
+      includePredecessors: true,
+      currentPosition: {
+        episodeId: current.id,
+        lastVisibleStepId: step.id,
+        firstHeldStepId: null,
+      },
+    });
+    expect([...result.keys()]).toEqual([first.id, second.id, current.id]);
+    expect(result.get(first.id)?.steps[0]!.ops.at(-1)).toEqual({
+      op: 'erase',
+      ids: ['erased-target'],
+    });
+    expect(result.get(current.id)?.steps[0]!.ops).toEqual([
+      { op: 'rect', id: 'new-target', x: 90, y: 2, w: 30, h: 30 },
+      { op: 'refer', ids: ['previous-target'] },
+      { op: 'spotlight', target: 'previous-target' },
+      { op: 'laser', target: 'previous-target' },
+      { op: 'connector', id: 'cross-episode', from: 'previous-target', to: 'new-target' },
+      { op: 'transform', target: 'previous-target', kind: 'geometric', dx: 3 },
+    ]);
+  });
+
+  it('adds no drawings from a held predecessor or future scene to the signed board', () => {
+    const { first, second, current, future, options } = setup();
+    first.content.program.steps[0]!.ops = [
+      { op: 'rect', id: 'previous-target', x: 1, y: 2, w: 30, h: 30 },
+    ];
+    second.content.program.steps[0]!.ops = [
+      { op: 'rect', id: 'held-target', x: 30, y: 2, w: 30, h: 30 },
+    ];
+    future.content.program.steps[0]!.ops = [
+      { op: 'rect', id: 'later-target', x: 60, y: 2, w: 30, h: 30 },
+    ];
+    const heldSecond = { ...second, attemptBoundary: {} };
+    const step = current.content.program.steps[0]!;
+    step.ops = [{ op: 'refer', ids: ['previous-target', 'held-target', 'later-target'] }];
+    const result = authorizedWhiteboardSceneProjections(current, {
+      ...options,
+      scenes: [first, heldSecond, current, future],
+      includePredecessors: true,
+      currentPosition: {
+        episodeId: current.id,
+        lastVisibleStepId: step.id,
+        firstHeldStepId: null,
+      },
+    });
+    expect([...result.keys()]).toEqual([first.id, current.id]);
+    expect(result.get(current.id)?.steps[0]!.ops).toEqual([
+      { op: 'refer', ids: ['previous-target'] },
+    ]);
+  });
+
+  it('stops before any unverified participation or preceding quiz even if the cursor advanced', () => {
+    const base = setup();
+    expect([
+      ...authorizedWhiteboardSceneProjections(base.body, {
+        ...base.options,
+        heldSceneIds: ['other-previous'],
+      }).keys(),
+    ]).toEqual(['previous']);
+
+    for (const boundary of [
+      { ...base.first, actions: [...base.first.actions, { id: 'hold', type: 'pause' }] },
+      { ...base.first, actions: undefined },
+      { ...base.first, type: 'quiz', content: { type: 'quiz' } },
+      { ...base.first, attemptBoundary: { state: 'unknown' } },
+      { ...base.first, actions: [{ id: 'speech', type: 'speech', text: 'قبل ما نشوف الحل' }] },
+    ]) {
+      const scenes = [boundary, ...base.options.scenes.slice(1)];
+      expect(
+        authorizedWhiteboardSceneProjections({ scenes }, { ...base.options, scenes }).size,
+      ).toBe(0);
+    }
+  });
+
+  it('carries boards and images across an attempted quiz only with exact learner proof', () => {
+    const { first, second, current, future, options } = setup();
+    const quiz = {
+      id: 'quiz',
+      stageId,
+      order: 2,
+      type: 'quiz',
+      content: { type: 'quiz' },
+      attemptBoundary: { state: 'recorded' },
+    };
+    second.order = 3;
+    current.order = 4;
+    future.order = 5;
+    second.content.program.steps[0]!.ops = [
+      { op: 'write', id: 'after-quiz', x: 30, y: 30, text: 'Earlier taught reasoning' },
+      { op: 'image', id: 'after-quiz-image', src: allowed, x: 50, y: 100, w: 100, h: 100 },
+    ];
+    const step = current.content.program.steps[0]!;
+    step.ops = [{ op: 'refer', ids: ['after-quiz', 'after-quiz-image'] }];
+    const learnerRef = 'learner-session-proof';
+    const prefix = {
+      ...options.checkpoint,
+      previousSceneIds: [first.id, quiz.id, second.id],
+    };
+    const verify = (proof: unknown) =>
+      learnerCheckpointOf(
+        { ...prefix, quizAttemptProof: proof },
+        stageId,
+        versionId,
+        'scene-v1',
+        learnerRef,
+      );
+    const proof = { learnerRef, sceneIds: [quiz.id] };
+    const scoped = {
+      ...options,
+      scenes: [first, quiz, second, current, future],
+      includePredecessors: true,
+      currentPosition: {
+        episodeId: current.id,
+        lastVisibleStepId: step.id,
+        firstHeldStepId: null,
+      },
+      imageRefsFor: (id: string) => (id === second.id ? new Map([[allowed, 'src-1']]) : undefined),
+    };
+    const checkpoint = verify(proof);
+    if (checkpoint?.kind !== 'scene-v1') throw Error('fixture checkpoint invalid');
+    const result = authorizedWhiteboardSceneProjections(current, { ...scoped, checkpoint });
+    expect([...result.keys()]).toEqual([first.id, second.id, current.id]);
+    expect(result.get(second.id)?.steps[0]?.ops).toContainEqual(
+      expect.objectContaining({ op: 'image', id: 'after-quiz-image', src: 'src-1' }),
+    );
+    expect(result.get(current.id)?.steps[0]?.ops).toEqual(step.ops);
+
+    for (const unverified of [
+      verify(undefined),
+      verify({ ...proof, learnerRef: 'different-learner-session' }),
+      verify({ ...proof, sceneIds: ['different-quiz'] }),
+      verify({ ...proof, sceneIds: [second.id] }),
+    ]) {
+      if (unverified?.kind !== 'scene-v1') throw Error('legacy checkpoint invalid');
+      const delivered = authorizedWhiteboardSceneProjections(current, {
+        ...scoped,
+        checkpoint: unverified,
+      });
+      expect([...delivered.keys()]).toEqual([first.id, current.id]);
+      expect(delivered.get(current.id)?.steps[0]?.ops).toEqual([]);
+    }
+    expect(
+      learnerCheckpointOf(
+        { ...prefix, stageId: 'different-stage', quizAttemptProof: proof },
+        stageId,
+        versionId,
+        'scene-v1',
+        learnerRef,
+      ),
+    ).toBeNull();
+    expect(
+      learnerCheckpointOf(
+        { ...prefix, versionId: 'different-version', quizAttemptProof: proof },
+        stageId,
+        versionId,
+        'scene-v1',
+        learnerRef,
+      ),
+    ).toBeNull();
+
+    const held = authorizedWhiteboardSceneProjections(current, {
+      ...scoped,
+      checkpoint,
+      heldSceneIds: [second.id],
+    });
+    expect(held.has(second.id)).toBe(false);
+    expect(held.has(current.id)).toBe(false);
+    for (const unresolved of [
+      { ...second, attemptBoundary: { state: 'held' } },
+      { ...second, actions: [...second.actions, { type: 'pause', id: 'unreleased' }] },
+      { ...second, actions: [{ type: 'speech', id: 'cue', text: 'قبل ما نشوف الحل' }] },
+    ]) {
+      const delivered = authorizedWhiteboardSceneProjections(current, {
+        ...scoped,
+        checkpoint,
+        scenes: [first, quiz, unresolved, current, future],
+      });
+      expect([...delivered.keys()]).toEqual([first.id, current.id]);
+      expect(delivered.get(current.id)?.steps[0]?.ops).toEqual([]);
+    }
+  });
+
+  it('withholds stale response scenes and requires a compatible current reviewed artifact', () => {
+    const { body, options, first } = setup();
+    const changed = {
+      ...first,
+      content: { ...first.content, program: { ...first.content.program, title: 'Changed' } },
+    };
+    expect(authorizedWhiteboardSceneProjections(changed, options).size).toBe(0);
+    expect(
+      authorizedWhiteboardSceneProjections(body, { ...options, runtimeDigestFor: () => null }).size,
+    ).toBe(0);
+    expect(
+      authorizedWhiteboardSceneProjections(body, {
+        ...options,
+        runtimeDigestFor: () => 'd'.repeat(64),
+      }).size,
+    ).toBe(0);
+  });
+
+  it('keeps WB-C04 on nested lookalikes and reads without approved programs', () => {
+    const { body, options, first } = setup();
+    const programs = authorizedWhiteboardSceneProjections(body, options);
+    expect(sanitizeLearnerDelivery({ alias: first }, programs)).toMatchObject({
+      alias: { content: WHITEBOARD_EPISODE_LEARNER_REFUSAL },
+    });
+    expect(sanitizeLearnerDelivery(first)).toMatchObject({
+      content: WHITEBOARD_EPISODE_LEARNER_REFUSAL,
+    });
+  });
+});

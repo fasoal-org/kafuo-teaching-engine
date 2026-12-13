@@ -94,6 +94,13 @@ export interface StoredFinding {
    */
   heldFor?: 'recheck' | 'audio' | 'person';
   /**
+   * GTP Fix Plan V1.1 D2 review M2: a re-check-only press ran and its re-check failed
+   * again. The press rule is unchanged (a later press may re-check again); an open AP1/AP4
+   * marked so is a teaching-intent gate warning instead of a refusal. Cleared when the
+   * slide is regenerated. TE row only: `packageReviewWire` never sends it.
+   */
+  recheckFailed?: true;
+  /**
    * g5.v12 (fact coverage): an S8 the server stated from the written slides -- the
    * printed fact, its unit and its paragraph group, and the book's sentence of it. The
    * fix loop decides it from the live slide (`FixLoopContext.factGapsOf`), never by the
@@ -150,6 +157,8 @@ export interface ReviewBaseline {
   sequence: string[];
   /** Each slide's `slideInputDigest`, by id. */
   slides: Record<string, string>;
+  /** Complete native still packs actually supplied with a successful review answer. */
+  renditionDigests?: string[];
 }
 
 function baselineOf(value: unknown): ReviewBaseline | null {
@@ -169,6 +178,11 @@ function baselineOf(value: unknown): ReviewBaseline | null {
     digest: raw.digest,
     sequence: raw.sequence.map(String),
     slides: raw.slides as Record<string, string>,
+    ...(Array.isArray(raw.renditionDigests) && {
+      renditionDigests: raw.renditionDigests.filter(
+        (digest): digest is string => typeof digest === 'string' && /^[a-f0-9]{64}$/.test(digest),
+      ),
+    }),
   };
 }
 
@@ -732,12 +746,13 @@ export function packageReviewWire(review: PackageReview) {
     provider: review.provider,
     model: review.model,
     summary: review.summary,
-    // `recheckOnly`, `heldFor`, `factOf` and `quizOf` are TE's own (dead end (b), fact
-    // coverage): the wire keeps its fields.
+    // `recheckOnly`, `heldFor`, `recheckFailed`, `factOf` and `quizOf` are TE's own (dead
+    // end (b), fact coverage, GTP V1.1 D2 review M2): the wire keeps its fields.
     findings: review.findings.map(
       ({
         recheckOnly: _recheckOnly,
         heldFor: _heldFor,
+        recheckFailed: _recheckFailed,
         factOf: _factOf,
         quizOf: _quizOf,
         ...finding

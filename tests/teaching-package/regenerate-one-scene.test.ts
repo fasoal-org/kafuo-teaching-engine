@@ -2,14 +2,27 @@ import { createHash } from 'node:crypto';
 
 import { describe, expect, it, vi } from 'vitest';
 
+import { isStrongAttemptCue } from '@/lib/server/teaching-package/attempt-boundary';
+import { asksForTry } from '@/lib/server/teaching-package/try-prompt';
+
+import { checkLectureBoardPhase } from '@openmaic/generation';
+
 import type { AppDocumentOutline, AppStage } from '@/lib/document-store/persistence-types';
 import { resolveSpeechRegisterPolicy } from '@/lib/server/speech/register-policy';
+import {
+  buildSceneAlignmentBaseline,
+  deriveSceneAlignment,
+} from '@/lib/server/teaching-package/alignment';
 import { guideAnswerContextOf } from '@/lib/server/teaching-package/guide-answer-context';
 import { guideWrittenQuestionId } from '@/lib/server/teaching-package/guide-written-attempts';
+import { slidesNeedingRegeneration } from '@/lib/server/teaching-package/lifecycle';
 import type { CheckQuizReference } from '@/lib/server/teaching-package/check-quiz-keys';
+import type { LectureBoardScreenReport } from '@/lib/server/teaching-package/lecture-board-validation-screen';
 import { regenerateOneScene } from '@/lib/server/teaching-package/regenerate-one-scene';
 import { liftSlideImages } from '@/lib/server/teaching-package/scene-regeneration-images';
 import type { AppScene } from '@/lib/types/stage';
+
+import { assertJsonValue } from '../../packages/@openmaic/storage/src/runtime/json-value';
 
 vi.mock('@/lib/logger', () => ({
   createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
@@ -178,6 +191,7 @@ async function run(
     sacredExerciseUnitIds?: string[];
     others?: AppScene[];
     checkQuizReferences?: CheckQuizReference[];
+    oneSlideCheckUnitIds?: string[];
   } = {},
 ) {
   const pre = options.pre ?? preImage();
@@ -189,6 +203,7 @@ async function run(
     outlineSnapshot: options.outline ?? snapshot(),
     instruction: INSTRUCTION,
     ...(options.checkQuizReferences ? { checkQuizReferences: options.checkQuizReferences } : {}),
+    ...(options.oneSlideCheckUnitIds ? { oneSlideCheckUnitIds: options.oneSlideCheckUnitIds } : {}),
     ...(options.teachingModel ? { teachingModel: options.teachingModel } : {}),
     ...(options.sacredExerciseUnitIds
       ? { sacredExerciseUnitIds: options.sacredExerciseUnitIds }
@@ -583,6 +598,43 @@ describe('regenerateOneScene — quiz', () => {
       details: { failure: 'CHECK_QUIZ_KEY_UNVERIFIED' },
     });
     expect(wrong.prompts.filter((prompt) => prompt.stage === 'scene-content:quiz')).toHaveLength(2);
+  });
+
+  // GTP DG5 T2 (D-2): a typed check question's key is checked against the approved answer
+  // on g5.v16 only; every other version keeps today's rule (it cannot be checked).
+  it('DG5 T2: a typed numeric key equal to the approved answer is kept on g5.v16, never on g5.v15', async () => {
+    const typed = JSON.stringify([
+      {
+        id: 'n1',
+        type: 'numeric',
+        question: 'ما الحد التالي؟ 2، 4، 6، ...',
+        answer: ['8'],
+        numeric: {},
+        points: 1,
+        reference: 'ITEM_1',
+      },
+    ]);
+    const v16 = await run(typed, {
+      pre: quizPre(),
+      outline: quizOutline(),
+      checkQuizReferences: [REFERENCE],
+      teachingModel: { key: 'g5', version: 'g5.v16' },
+    });
+    expect(v16.result.ok).toBe(true);
+    if (v16.result.ok && v16.result.scene.content.type === 'quiz') {
+      expect(v16.result.scene.content.questions[0]).toMatchObject({ type: 'numeric' });
+      expect(v16.result.scene.content.questions[0]).not.toHaveProperty('reference');
+    }
+    const v15 = await run(typed, {
+      pre: quizPre(),
+      outline: quizOutline(),
+      checkQuizReferences: [REFERENCE],
+      teachingModel: { key: 'g5', version: 'g5.v15' },
+    });
+    expect(v15.result).toMatchObject({
+      ok: false,
+      details: { failure: 'CHECK_QUIZ_KEY_UNVERIFIED' },
+    });
   });
 
   // g5.v12 (fact coverage F-W4): a printed fact as a reference; its key is the fact as printed.
@@ -1647,6 +1699,53 @@ describe('regenerateOneScene — g5.v11 attempt', () => {
     expect(slides[1]!.user).toContain("BEFORE the learner's try of item 1A");
   });
 
+  // GTP fix-plan V1.1 F4-review m2 (g5.v16): the guide-leak re-narration settles its activity
+  // gate WITHOUT a second re-ask: the leaking activity leaves at once, the speech stays.
+  // Before: a third narration call.
+  it('F4-review m2: the guide-leak re-narration is gated without a re-ask', async () => {
+    const leakingActivity = {
+      id: 'act',
+      type: 'activity',
+      pattern: 'understanding_check',
+      prompt: 'الجواب 5 ، اكتبه',
+      inputType: 'numeric',
+      evaluation: 'deterministic',
+      key: { kind: 'numeric', value: '5' },
+    };
+    let calls = 0;
+    const generateActions = vi.fn(async () =>
+      ++calls === 1
+        ? [{ id: 'sp', type: 'speech', text: 'الحد التالي هو 12' }]
+        : [{ id: 'sp', type: 'speech', text: SAUDI }, structuredClone(leakingActivity)],
+    );
+    const aiCallFor = () => async () => content([textLine('ما الحد التالي؟')]);
+    const pre = tryPre(['6234']);
+    const result = await regenerateOneScene({
+      scene: pre,
+      scenes: [pre],
+      stage,
+      outlineSnapshot: snapshot({
+        contentRole: 'check_understanding',
+        sourceContentUnitIds: ['6234'],
+        suggestedImageIds: undefined,
+        visualPlan: undefined,
+      }),
+      instruction: INSTRUCTION,
+      teachingModel: { key: 'g5', version: 'g5.v16' },
+      guideAnswers,
+      aiCallFor,
+      registerPolicy: policy,
+      refuseFallbackActions: true,
+      generateActions: generateActions as never,
+      now: () => 42,
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    // The first narration, then the guide-leak re-ask; never a gate re-ask on top.
+    expect(generateActions).toHaveBeenCalledTimes(2);
+    expect((result.scene.actions ?? []).some((action) => action.type === 'activity')).toBe(false);
+  });
+
   it('is unchanged without the pinned guide (g5.v10): one content call', async () => {
     const prompts: string[] = [];
     const aiCallFor = (stageLabel: string) => async (system: string) => {
@@ -1740,6 +1839,380 @@ describe('regenerateOneScene — g5.v11 exercise solution slide', () => {
   });
 });
 
+// GTP DG1-WP3 T4 (D-08 tested with the D-09 fix): a g5.v13 MATH one-slide check («تحقق من
+// فهمك» taught on ONE worked_example slide) states its items, asks for a try, then solves.
+// Its try line is the design, so a regenerated check is never refused for it; an exercise
+// solution slide still is (lesson 2-5), now also for the canonical cue's wording.
+describe('regenerateOneScene — g5.v13 MATH one-slide check (D-08 / D-09)', () => {
+  const V13 = { key: 'g5', version: 'g5.v13' };
+  const CANONICAL_CUE = 'وقف الفيديو الحين وجرّب تحل بنفسك قبل ما نشوف الحل.';
+  const workedPre = (title: string, unitId: string): AppScene => {
+    const pre = preImage();
+    return {
+      ...pre,
+      title,
+      sourceContentUnitIds: [unitId],
+      content: { ...pre.content, contentRole: 'worked_example' },
+    } as unknown as AppScene;
+  };
+  const workedOutline = (title: string, unitId: string) =>
+    snapshot({ title, contentRole: 'worked_example', sourceContentUnitIds: [unitId] });
+  const solved = content([
+    image(SRC_3),
+    {
+      type: 'text',
+      content: '<p>اكتب معادلة المستقيم الذي ميله ٢ ومقطعه ٣.</p>',
+      left: 60,
+      top: 140,
+      width: 400,
+      height: 40,
+    },
+    { type: 'text', content: '<p>y = 2x + 3</p>', left: 60, top: 200, width: 400, height: 40 },
+  ]);
+
+  it('keeps a regenerated one-slide check whose narration asks for the try (canonical cue)', async () => {
+    const { result } = await run(solved, {
+      pre: workedPre('تحقق: الميل والمقطع', 'cu-check'),
+      outline: workedOutline('تحقق: الميل والمقطع', 'cu-check'),
+      teachingModel: V13,
+      speech: `${SAUDI} ${CANONICAL_CUE}`,
+      oneSlideCheckUnitIds: ['cu-check'],
+    });
+    expect(result.ok).toBe(true);
+  });
+
+  it('still refuses an exercise solution slide that asks for a try with the cue wording', async () => {
+    const { result } = await run(solved, {
+      pre: workedPre('حل التمرين ٤', 'cu-exercise'),
+      outline: workedOutline('حل التمرين ٤', 'cu-exercise'),
+      teachingModel: V13,
+      speech: `${SAUDI} ${CANONICAL_CUE}`,
+      oneSlideCheckUnitIds: ['cu-check'],
+    });
+    expect(result.ok).toBe(false);
+    expect(result).toMatchObject({ details: { failure: 'TRY_ON_SOLUTION_SLIDE' } });
+  });
+
+  // Review m6: no retained run context (neither input): the stored check's own try line
+  // proves it is a one-slide check, so its exemption is not lost.
+  it('keeps a regenerated check without retained context when its stored narration asks for the try', async () => {
+    const pre = workedPre('تحقق: الميل والمقطع', 'cu-check');
+    (pre as unknown as { actions: unknown[] }).actions = [
+      { id: 'a1', type: 'speech', text: `${SAUDI} ${CANONICAL_CUE}` },
+    ];
+    const { result } = await run(solved, {
+      pre,
+      outline: workedOutline('تحقق: الميل والمقطع', 'cu-check'),
+      teachingModel: V13,
+      speech: `${SAUDI} ${CANONICAL_CUE}`,
+    });
+    expect(result.ok).toBe(true);
+  });
+
+  it('without retained context, a worked example whose stored narration poses no try is still refused', async () => {
+    const { result } = await run(solved, {
+      pre: workedPre('حل التمرين ٤', 'cu-exercise'),
+      outline: workedOutline('حل التمرين ٤', 'cu-exercise'),
+      teachingModel: V13,
+      speech: `${SAUDI} ${CANONICAL_CUE}`,
+    });
+    expect(result).toMatchObject({ details: { failure: 'TRY_ON_SOLUTION_SLIDE' } });
+  });
+});
+
+// GTP DG2 C7 (g5.v16 only): a regenerated exercise solution slide is refused for a try
+// the DG1-WP3 classifier's strong cue set recognises, not only for the fixed `TRY_PROMPT`
+// wording; every pinned version keeps the fixed detector.
+describe('regenerateOneScene — g5.v16 try on a solution slide (C7)', () => {
+  const STOP_CUE = 'وقفوا الفيديو شوي.';
+  const solutionPre = (): AppScene => {
+    const pre = preImage();
+    return {
+      ...pre,
+      title: 'حل التمرين ٤',
+      sourceContentUnitIds: ['cu-exercise'],
+      content: { ...pre.content, contentRole: 'worked_example' },
+    } as unknown as AppScene;
+  };
+  const solved = content([
+    image(SRC_3),
+    { type: 'text', content: '<p>y = 2x + 3</p>', left: 60, top: 200, width: 400, height: 40 },
+  ]);
+  const regenerate = (version: string) =>
+    run(solved, {
+      pre: solutionPre(),
+      outline: snapshot({
+        title: 'حل التمرين ٤',
+        contentRole: 'worked_example',
+        sourceContentUnitIds: ['cu-exercise'],
+      }),
+      teachingModel: { key: 'g5', version },
+      speech: `${SAUDI} ${STOP_CUE}`,
+      oneSlideCheckUnitIds: ['cu-check'],
+    });
+
+  it('the stop cue is a strong classifier cue that the fixed TRY_PROMPT does not match', () => {
+    expect(isStrongAttemptCue(STOP_CUE)).toBe(true);
+    expect(asksForTry(STOP_CUE)).toBe(false);
+  });
+
+  it('refuses it on g5.v16 and keeps today’s result on g5.v15', async () => {
+    const v16 = await regenerate('g5.v16');
+    expect(v16.result).toMatchObject({ details: { failure: 'TRY_ON_SOLUTION_SLIDE' } });
+    const v15 = await regenerate('g5.v15');
+    expect(v15.result.ok).toBe(true);
+  });
+});
+
+// GTP DG5 T1 (H-1): a regenerated narration passes the activity gate on g5.v16 only.
+describe('regenerateOneScene — DG5 T1 activity gate', () => {
+  const leaking = {
+    id: 'act',
+    type: 'activity',
+    pattern: 'understanding_check',
+    prompt: 'الجواب 5 ، اكتبه',
+    inputType: 'numeric',
+    evaluation: 'deterministic',
+    key: { kind: 'numeric', value: '5' },
+  };
+  const physics = { ...stage, subjectCode: 'PHYSICS' } as unknown as AppStage;
+  const regenerate = async (
+    version: string,
+    activity: Record<string, unknown> | null = leaking,
+    preIssues?: Array<{ code: string; message: string }>,
+  ) => {
+    const generateActions = vi.fn(async () => [
+      { id: 'sp', type: 'speech', text: SAUDI },
+      ...(activity ? [activity] : []),
+    ]);
+    const pre = preIssues ? { ...preImage(), generationIssues: preIssues } : preImage();
+    const result = await regenerateOneScene({
+      scene: pre,
+      scenes: [pre],
+      stage: physics,
+      outlineSnapshot: snapshot(),
+      instruction: INSTRUCTION,
+      teachingModel: { key: 'g5', version },
+      narrationOnly: true,
+      aiCallFor: model(content([image(SRC_3)])).aiCallFor,
+      registerPolicy: resolveSpeechRegisterPolicy({ language: 'ar', subjectCode: 'PHYSICS' }),
+      refuseFallbackActions: true,
+      generateActions: generateActions as never,
+      now: () => 42,
+    });
+    const options = generateActions.mock.calls.map(
+      (call) => (call as unknown as [unknown, unknown, unknown, Record<string, unknown>])[3],
+    );
+    return { result, options };
+  };
+
+  it('g5.v16: one re-ask with a codes-only note, then the activity leaves and the speech stays', async () => {
+    const { result, options } = await regenerate('g5.v16');
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(options).toHaveLength(2);
+    expect(String(options[1]!.correctiveContext)).toContain('ACTIVITY_ANSWER_LEAK');
+    expect(String(options[1]!.correctiveContext)).not.toContain('الجواب 5');
+    expect((result.scene.actions ?? []).map((action) => action.type)).toEqual(['speech']);
+  });
+
+  // GTP fix-plan V1.1 C1-refusal (lead ruling 4): a required activity kept unscored on a
+  // regenerated narration carries the blocking ACTIVITY_AUTHORITY_MISSING issue.
+  it('g5.v16: a required activity still unscored after the re-ask marks the slide', async () => {
+    const { result, options } = await regenerate('g5.v16', {
+      id: 'req',
+      type: 'activity',
+      pattern: 'independent_application',
+      prompt: 'طبّق ما تعلمته على مثال جديد.',
+      inputType: 'free_text',
+      evaluation: 'ack',
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(options).toHaveLength(2);
+    expect((result.scene.generationIssues ?? []).map((issue) => issue.code)).toContain(
+      'ACTIVITY_AUTHORITY_MISSING',
+    );
+  });
+
+  // GTP fix-plan V1.1 P4 Blocker 1 (supersedes C-review M3): an existing scene carrying
+  // ACTIVITY_AUTHORITY_MISSING with no surviving activity stays blocked if regeneration still
+  // omits a verified required task, and clears the block once a verified independent_application
+  // activity is restored (unrelated issues like KEEP_ME are preserved either way).
+  it('g5.v16: a pre-existing ACTIVITY_AUTHORITY_MISSING stays blocked without a verified required task and clears once restored', async () => {
+    const stale = [
+      { code: 'ACTIVITY_AUTHORITY_MISSING', message: 'old narration' },
+      { code: 'KEEP_ME', message: 'unrelated' },
+    ];
+    const stillMissing = await regenerate('g5.v16', null, stale);
+    expect(stillMissing.result.ok).toBe(true);
+    if (!stillMissing.result.ok) return;
+    const missingCodes = (stillMissing.result.scene.generationIssues ?? []).map(
+      (issue) => issue.code,
+    );
+    expect(missingCodes).toContain('ACTIVITY_AUTHORITY_MISSING');
+    expect(missingCodes).toContain('KEEP_ME');
+
+    const restored = await regenerate(
+      'g5.v16',
+      {
+        id: 'req-ok',
+        type: 'activity',
+        pattern: 'independent_application',
+        prompt: 'كم يساوي 15 ÷ 3؟',
+        inputType: 'numeric',
+        evaluation: 'deterministic',
+        key: { kind: 'numeric', value: '5' },
+        authority: { source: 'calculation' },
+      },
+      stale,
+    );
+    expect(restored.result.ok).toBe(true);
+    if (!restored.result.ok) return;
+    const restoredCodes = (restored.result.scene.generationIssues ?? []).map((issue) => issue.code);
+    expect(restoredCodes).not.toContain('ACTIVITY_AUTHORITY_MISSING');
+    expect(restoredCodes).toContain('KEEP_ME');
+  });
+
+  // GTP fix-plan V1.1 F4-review M1: a removal that is ONLY a recheck that could never play
+  // leaves the advisory ACTIVITY_RECHECK_DROPPED (never a block, no re-ask); the pre-image's
+  // note belongs to its old narration and leaves with it.
+  const recheck = {
+    id: 'rk',
+    type: 'activity',
+    pattern: 'understanding_check',
+    prompt: 'كم يساوي 8 × 7؟',
+    inputType: 'numeric',
+    evaluation: 'deterministic',
+    key: { kind: 'numeric', value: '56' },
+    conditional: { when: 'incorrect' },
+  };
+  it('F4-review M1: a recheck-only removal is the advisory note, with no re-ask and no block', async () => {
+    const stale = [{ code: 'ACTIVITY_RECHECK_DROPPED', message: 'old narration' }];
+    const { result, options } = await regenerate('g5.v16', recheck, stale);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(options).toHaveLength(1);
+    expect((result.scene.actions ?? []).map((action) => action.type)).toEqual(['speech']);
+    const notes = (result.scene.generationIssues ?? []).filter(
+      (issue) => issue.code === 'ACTIVITY_RECHECK_DROPPED',
+    );
+    expect(notes).toHaveLength(1);
+    expect(notes[0]!.message).not.toBe('old narration');
+    expect(slidesNeedingRegeneration([result.scene])).toEqual([]);
+  });
+
+  it('F4-review M1: a regenerated narration with no dropped recheck clears the old note', async () => {
+    const stale = [{ code: 'ACTIVITY_RECHECK_DROPPED', message: 'old narration' }];
+    const { result } = await regenerate('g5.v16', null, stale);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect((result.scene.generationIssues ?? []).map((issue) => issue.code)).not.toContain(
+      'ACTIVITY_RECHECK_DROPPED',
+    );
+  });
+
+  // GTP fix-plan V1.1 F4-review m1: the gate's in-place drops and labels are recorded (the
+  // mutating `check` probe used to hide them): a misplaced tag, an authored-ack practice
+  // label, a leaking wrong-option rationale. The tag and the rationale are still dropped.
+  const recording = async (activity: Record<string, unknown>, firstOnly = false) => {
+    const recorded: string[] = [];
+    let calls = 0;
+    const generateActions = vi.fn(async () => [
+      { id: 'sp', type: 'speech', text: SAUDI },
+      // `firstOnly`: the re-asked narration has no activity (only the first had the drop).
+      ...(firstOnly && calls++ > 0 ? [] : [structuredClone(activity)]),
+    ]);
+    const pre = preImage();
+    const result = await regenerateOneScene({
+      scene: pre,
+      scenes: [pre],
+      stage: physics,
+      outlineSnapshot: snapshot(),
+      instruction: INSTRUCTION,
+      teachingModel: { key: 'g5', version: 'g5.v16' },
+      narrationOnly: true,
+      aiCallFor: model(content([image(SRC_3)])).aiCallFor,
+      registerPolicy: resolveSpeechRegisterPolicy({ language: 'ar', subjectCode: 'PHYSICS' }),
+      refuseFallbackActions: true,
+      generateActions: generateActions as never,
+      onNarrationIssues: (codes) => void recorded.push(...codes),
+      now: () => 42,
+    });
+    return { result, recorded, calls: generateActions.mock.calls.length };
+  };
+  it('F4-review m1: a dropped misplaced tag on a clean narration is recorded, no re-ask, and the tag is gone', async () => {
+    const { result, recorded, calls } = await recording({
+      id: 'tg',
+      type: 'activity',
+      pattern: 'prediction',
+      prompt: 'ماذا تتوقع أن يحدث للماء عند تسخينه؟',
+      inputType: 'choice',
+      evaluation: 'ack',
+      options: [
+        { label: 'يغلي', value: 'o1', tag: 'guess' },
+        { label: 'يتجمد', value: 'o2' },
+      ],
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(calls).toBe(1);
+    expect(recorded).toEqual(['ACTIVITY_OPTION_TAG_DROPPED']);
+    expect(JSON.stringify(result.scene.actions)).not.toContain('guess');
+  });
+
+  it('F4-review m1: an optional assessment authored ack records ACTIVITY_UNGRADED_PRACTICE', async () => {
+    const { result, recorded, calls } = await recording({
+      id: 'ak',
+      type: 'activity',
+      pattern: 'understanding_check',
+      prompt: 'ما الذي يحدث للماء عند تسخينه؟',
+      inputType: 'free_text',
+      evaluation: 'ack',
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(calls).toBe(1);
+    expect(recorded).toEqual(['ACTIVITY_UNGRADED_PRACTICE']);
+    const kept = (result.scene.actions ?? []).find((action) => action.type === 'activity');
+    expect((kept as { practice?: string } | undefined)?.practice).toBe('ungraded');
+  });
+
+  it('F4-review m1: a wrong option rationale giving the answer away is recorded and dropped', async () => {
+    const leaky = {
+      id: 'lc',
+      type: 'activity',
+      pattern: 'understanding_check',
+      prompt: 'أي قوة تبطئ حركة الجسم على الأرض؟',
+      inputType: 'choice',
+      evaluation: 'deterministic',
+      options: [
+        { label: 'الاحتكاك', value: 'A' },
+        { label: 'الجاذبية', value: 'B', rationale: 'هذا خطأ، الصحيح هو (A).' },
+      ],
+      key: { kind: 'choice', values: ['A'] },
+    };
+    // The first narration's drop is recorded even when the re-asked one has no activity.
+    const first = await recording(leaky, true);
+    expect(first.result.ok).toBe(true);
+    expect(first.calls).toBe(2);
+    expect(first.recorded).toContain('ACTIVITY_OPTION_RATIONALE_DROPPED');
+    // Safety unchanged: a kept activity never carries the leaking rationale.
+    const { result, recorded } = await recording(leaky);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(recorded).toContain('ACTIVITY_OPTION_RATIONALE_DROPPED');
+    expect(JSON.stringify(result.scene.actions)).not.toContain('الصحيح هو (A)');
+  });
+
+  it('g5.v15: no gate, one narration call', async () => {
+    const { result, options } = await regenerate('g5.v15');
+    expect(result.ok).toBe(true);
+    expect(options).toHaveLength(1);
+    expect(String(options[0]!.correctiveContext ?? '')).not.toContain('ACTIVITY_');
+  });
+});
+
 // g5.v12 (W2.5, review LOW-1): a regenerated slide's canvas and narration get the v12
 // opener guidance (`bookPartOpener`) exactly as the run does; g5.v11 never does.
 describe('regenerateOneScene — g5.v12 bookPartOpener', () => {
@@ -1803,5 +2276,375 @@ describe('regenerateOneScene — g5.v12 bookPartOpener', () => {
     const v11 = await regenerate(V11, true);
     expect(v11.actions.length).toBeGreaterThan(0);
     for (const options of v11.actions) expect(options).not.toHaveProperty('bookPartOpener');
+  });
+});
+
+// Lecture whiteboard plan rev 4 W3: full-slide and narration-only regeneration of a
+// board explanation slide teach on the board, as the run does. Owner, 5 Dec 2026 (GTP
+// run 2, O-3): the board version is `g5.v16` only.
+describe('regenerateOneScene — lecture board (W3)', () => {
+  const BOARD_V = { key: 'g5', version: 'g5.v16' };
+  const BOARD = '## Lecture Whiteboard';
+  // Owner, 7 Dec 2026: on the checked board the PLANNER decides (`[board: …]` in the plan).
+  const PLANNED_BOARD = {
+    contentRole: 'explanation',
+    description: 'Explain patterns from the figure. [board: the worked steps]',
+  };
+  const boardAnswer = JSON.stringify([
+    { type: 'text', content: SAUDI },
+    { type: 'action', name: 'wb_draw_latex', params: { latex: 'y = 3x + 8', x: 60, y: 120 } },
+    { type: 'text', content: SAUDI },
+  ]);
+  const explained = (): AppScene => {
+    const base = preImage();
+    const scene = {
+      ...base,
+      content: { ...base.content, contentRole: 'explanation' },
+      teachingSkills: { classification: 'non-instructional' },
+    } as unknown as AppScene;
+    return {
+      ...scene,
+      alignmentBaseline: buildSceneAlignmentBaseline(scene, { origin: 'generation', now: 1 })!,
+    };
+  };
+  async function regenerate(
+    teachingModel: { key: string; version: string },
+    options: { narrationOnly?: boolean; role?: string; planned?: boolean } = {},
+  ) {
+    const pre = explained();
+    const systems: string[] = [];
+    const result = await regenerateOneScene({
+      scene: pre,
+      scenes: [pre],
+      stage,
+      outlineSnapshot: snapshot({
+        ...(options.planned === false ? {} : PLANNED_BOARD),
+        contentRole: options.role ?? 'explanation',
+      }),
+      instruction: INSTRUCTION,
+      teachingModel,
+      ...(options.narrationOnly ? { narrationOnly: true } : {}),
+      aiCallFor: () => async (system: string) => {
+        if (!ACTIONS_PROMPT.test(system)) return content([image('src-3', 'x')]);
+        systems.push(system);
+        return boardAnswer;
+      },
+      registerPolicy: policy,
+      refuseFallbackActions: true,
+      now: () => 42,
+    });
+    return { result, systems };
+  }
+  const types = (scene: AppScene) => (scene.actions ?? []).map((action) => action.type);
+  const PHASE = ['speech', 'wb_open', 'wb_draw_latex', 'speech', 'wb_clear', 'wb_close'];
+
+  it('a narration-only regeneration yields a phase and goes stale/material-change as today', async () => {
+    const { result, systems } = await regenerate(BOARD_V, { narrationOnly: true });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(systems[0]).toContain(BOARD);
+    expect(types(result.scene)).toEqual(PHASE);
+    expect(checkLectureBoardPhase(result.scene.actions ?? [])).toEqual([]);
+    expect(deriveSceneAlignment(result.scene)).toMatchObject({
+      state: 'stale',
+      reason: 'material-change',
+    });
+  });
+
+  it('DG4-L1: a narration-only regeneration never carries the old board verdict over', async () => {
+    const pre = {
+      ...explained(),
+      visualValidation: {
+        board: { outcome: 'stripped', codes: ['WB_STEP_NOT_EQUIVALENT'], validator: 'dg4-wp1@1' },
+      },
+    } as AppScene;
+    const result = await regenerateOneScene({
+      scene: pre,
+      scenes: [pre],
+      stage,
+      outlineSnapshot: snapshot(PLANNED_BOARD),
+      instruction: INSTRUCTION,
+      teachingModel: BOARD_V,
+      narrationOnly: true,
+      aiCallFor: () => async () => boardAnswer,
+      registerPolicy: policy,
+      refuseFallbackActions: true,
+      now: () => 42,
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.scene).not.toHaveProperty('visualValidation');
+  });
+
+  it('a full-slide regeneration yields a phase too', async () => {
+    const { result, systems } = await regenerate(BOARD_V);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(systems[0]).toContain(BOARD);
+    expect(types(result.scene)).toEqual(PHASE);
+  });
+
+  it('the planner decides: the plan chose the board, so the writer is commanded to use it', async () => {
+    const { systems } = await regenerate(BOARD_V, { narrationOnly: true });
+    expect(systems[0]).toContain(
+      'The lesson plan chose the whiteboard for this slide: the worked steps. You MUST work it step by step on a whiteboard while you speak.',
+    );
+    expect(systems[0]).not.toContain('you may work the example');
+  });
+
+  it('the planner decides: an explanation slide whose plan chose no board is taught without it', async () => {
+    const plain = await regenerate(BOARD_V, { narrationOnly: true, planned: false });
+    expect(plain.systems[0]).not.toContain(BOARD);
+    // A board step the writer adds anyway is removed; its words stay (the g5.v16 profile).
+    expect(plain.result.ok && types(plain.result.scene)).toEqual(['speech', 'speech']);
+  });
+
+  it('g5.v10–g5.v13 keep the board-free prompt; a v14 example slide loses any board step', async () => {
+    for (const version of ['g5.v10', 'g5.v11', 'g5.v12', 'g5.v13']) {
+      const older = await regenerate({ key: 'g5', version }, { narrationOnly: true });
+      expect(older.systems[0]).not.toContain(BOARD);
+    }
+    const example = await regenerate(BOARD_V, { narrationOnly: true, role: 'example' });
+    expect(example.systems[0]).not.toContain(BOARD);
+    // The guard drops an ineligible slide's board step. On g5.v16 (the checked board, owner
+    // d-14, GTP DG4-L2) its g5.v16 profile never deletes speech: the step's words stay.
+    expect(example.result.ok && types(example.result.scene)).toEqual(['speech', 'speech']);
+  });
+
+  // Owner, 7 Dec 2026 (math 214, correction before removal), end to end with a stubbed
+  // writer: a board with a named connector, an erase, a transform and ONE invalid drawing.
+  // The invalid drawing alone leaves; the result is a plain JSON value (what the package
+  // save requires) and the evidence is on the scene and handed to the caller.
+  it('one invalid drawing among a transform, a connector and a delete: the rest stays, with evidence', async () => {
+    const action = (name: string, params: Record<string, unknown>) => ({
+      type: 'action',
+      name,
+      params,
+    });
+    const answer = JSON.stringify([
+      { type: 'text', content: SAUDI },
+      action('wb_draw_latex', { elementId: 'e1', latex: '2x + 6 = 20', x: 60, y: 40 }),
+      action('wb_draw_text', { elementId: 'note', content: 'نطرح 6 من الطرفين', x: 520, y: 40 }),
+      { type: 'text', content: SAUDI },
+      action('wb_draw_latex', { elementId: 'e2', latex: '2x = 14', x: 60, y: 140 }),
+      action('wb_draw_line', { from: 'e1', to: 'e2', points: ['', 'arrow'] }),
+      action('wb_draw_latex', { latex: '\\text{slope} = 3', x: 60, y: 240 }),
+      { type: 'text', content: SAUDI },
+      action('wb_delete', { elementId: 'note' }),
+      action('wb_transform', { elementId: 'e2', kind: 'equivalence', latex: 'x = 7' }),
+      { type: 'text', content: SAUDI },
+      action('wb_draw_latex', { elementId: 'e3', latex: 'x = 7', x: 60, y: 340 }),
+      { type: 'text', content: SAUDI },
+    ]);
+    const pre = explained();
+    const reports: LectureBoardScreenReport[] = [];
+    const result = await regenerateOneScene({
+      scene: pre,
+      scenes: [pre],
+      stage,
+      outlineSnapshot: snapshot(PLANNED_BOARD),
+      instruction: INSTRUCTION,
+      teachingModel: BOARD_V,
+      // The slide's own unit holds the worked equation, so the board's notation is the book's.
+      sourceUnits: [
+        { id: 'cu-1', text: 'حل المعادلة 2x + 6 = 20. نطرح 6 من الطرفين: 2x = 14، إذن x = 7' },
+      ],
+      // A governed regeneration, as every package regeneration is: the board is screened.
+      governed: {
+        flowContext: {
+          teachingModelKey: 'g5',
+          teachingModelVersion: 'g5.v16',
+          stageKey: 'lesson_introduction',
+          flowIndex: 0,
+          instructions: 'Explain the idea.',
+        },
+        resolvedSkills: [],
+        teachingModel: BOARD_V,
+      } as never,
+      narrationOnly: true,
+      aiCallFor: () => async (system: string) =>
+        ACTIONS_PROMPT.test(system) ? answer : content([image('src-3', 'x')]),
+      registerPolicy: policy,
+      refuseFallbackActions: true,
+      onBoardReport: (report) => reports.push(report),
+      now: () => 42,
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const actions = result.scene.actions ?? [];
+    // Nothing the storage refuses (a non-finite number, `undefined`, a lone surrogate).
+    expect(() => assertJsonValue(result.scene, 'scene')).not.toThrow();
+    expect(JSON.parse(JSON.stringify(result.scene))).toEqual(result.scene);
+    // The valid board stays, in order, as one valid g5.v16 phase; every speech stays.
+    expect(types(result.scene)).toEqual([
+      'speech',
+      'wb_open',
+      'wb_draw_latex',
+      'wb_draw_text',
+      'speech',
+      'wb_draw_latex',
+      'wb_draw_line',
+      'speech',
+      'wb_delete',
+      'wb_transform',
+      'speech',
+      'wb_draw_latex',
+      'speech',
+      'wb_clear',
+      'wb_close',
+    ]);
+    expect(checkLectureBoardPhase(actions, { profile: 'g5.v16' })).toEqual([]);
+    expect(JSON.stringify(actions)).not.toContain('slope');
+    const line = actions.find((item) => item.type === 'wb_draw_line') as unknown as {
+      from: string;
+      to: string;
+    };
+    expect([line.from, line.to]).toEqual(['wb_1', 'wb_3']);
+    // The evidence: the dropped drawing, its rule and its original text, on the scene …
+    const board = result.scene.visualValidation?.board;
+    expect(board).toMatchObject({ outcome: 'partial', codes: ['WB_GUARD_PROJECTION'] });
+    expect(board?.evidence).toEqual([
+      expect.objectContaining({
+        source: 'guard',
+        code: 'WB_GUARD_PROJECTION',
+        rule: 'latex.grammar',
+        actionType: 'wb_draw_latex',
+        outcome: 'removed',
+        original: expect.objectContaining({ latex: '\\text{slope} = 3' }),
+      }),
+    ]);
+    // … and handed to the caller for the diagnostics record, the same entries.
+    expect(reports).toHaveLength(1);
+    expect(reports[0]).toMatchObject({ outcome: 'partial', codes: ['WB_GUARD_PROJECTION'] });
+    expect(reports[0]!.evidence).toEqual(board?.evidence);
+  });
+
+  it('removes a board that shows a verse before the stamp and checks, keeping the speech (W4)', async () => {
+    const pre = explained();
+    const result = await regenerateOneScene({
+      scene: pre,
+      scenes: [pre],
+      stage,
+      outlineSnapshot: snapshot(PLANNED_BOARD),
+      instruction: INSTRUCTION,
+      teachingModel: BOARD_V,
+      narrationOnly: true,
+      aiCallFor: () => async (system: string) =>
+        ACTIONS_PROMPT.test(system)
+          ? JSON.stringify([
+              { type: 'text', content: SAUDI },
+              {
+                type: 'action',
+                name: 'wb_draw_text',
+                params: { content: 'قال تعالى: وأنزلنا الحديد فيه بأس شديد', x: 60, y: 40 },
+              },
+              { type: 'text', content: SAUDI },
+            ])
+          : content([image('src-3', 'x')]),
+      registerPolicy: policy,
+      refuseFallbackActions: true,
+      now: () => 42,
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(types(result.scene)).toEqual(['speech', 'speech']);
+  });
+
+  it('screens a full-slide regeneration with a verse pinned on another slide (W4 review)', async () => {
+    const VERSE = '﴿هُوَ الَّذِي أَنزَلَ عَلَيْكَ الْكِتَابَ مِنْهُ آيَاتٌ مُّحْكَمَاتٌ﴾';
+    const pre = explained();
+    const other = {
+      ...preImage([{ ...image(SRC_3), id: 'v' }]),
+      id: 'scene-other',
+      content: {
+        type: 'slide',
+        canvas: {
+          ...(preImage().content as { canvas: object }).canvas,
+          elements: [{ id: 'v1', type: 'text', content: `<p>${VERSE}</p>`, left: 60, top: 200 }],
+        },
+      },
+    } as unknown as AppScene;
+    const pins = {
+      ...snapshot(PLANNED_BOARD),
+      sacredQuotes: [
+        {
+          kind: 'quran',
+          sha256: createHash('sha256').update(VERSE, 'utf8').digest('hex'),
+          sourceBlockId: '41',
+          contentUnitId: 'cu-1',
+          reference: 'سورة آل عمران الآية: 7',
+          used: true,
+        },
+      ],
+    } as unknown as AppDocumentOutline;
+    const copied = 'هو الذي أنزل عليك الكتاب منه آيات محكمات';
+    const result = await regenerateOneScene({
+      scene: pre,
+      scenes: [pre, other],
+      stage,
+      outlineSnapshot: pins,
+      instruction: INSTRUCTION,
+      teachingModel: BOARD_V,
+      aiCallFor: () => async (system: string) =>
+        ACTIONS_PROMPT.test(system)
+          ? JSON.stringify([
+              { type: 'text', content: SAUDI },
+              {
+                type: 'action',
+                name: 'wb_draw_text',
+                params: { content: copied, x: 60, y: 40 },
+              },
+              { type: 'text', content: SAUDI },
+            ])
+          : content([image('src-3', 'x')]),
+      registerPolicy: policy,
+      refuseFallbackActions: true,
+      now: () => 42,
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(types(result.scene)).toEqual(['speech', 'speech']);
+  });
+});
+
+// GTP fix-plan V1.1 E1 (lead ruling, 6 Dec): a model-written `until` on a g5.v16 mark is
+// removed silently in the generation screen, before validation. It never refuses the
+// regeneration (before E1 the field was ignored); the mark itself is kept.
+describe('regenerateOneScene — a model-written until on g5.v16 (E1 strip)', () => {
+  const regenerate = async () => {
+    const generation = await import('@openmaic/generation');
+    const withModelUntil = (async (...args: Parameters<typeof generation.generateSceneActions>) => {
+      const actions = await generation.generateSceneActions(...args);
+      const slide = args[1] as { elements?: Array<{ id: string }> };
+      const elementId = slide.elements?.[0]?.id ?? 'missing';
+      return [
+        { id: 'an-model', type: 'annotate', elementId, mark: 'box', until: 'not-an-action' },
+        ...actions,
+      ];
+    }) as typeof generation.generateSceneActions;
+    const pre = preImage();
+    const stub = model(content([image(SRC_3)]));
+    return regenerateOneScene({
+      scene: pre,
+      scenes: [pre],
+      stage,
+      outlineSnapshot: snapshot(),
+      instruction: INSTRUCTION,
+      teachingModel: { key: 'g5', version: 'g5.v16' },
+      aiCallFor: stub.aiCallFor,
+      registerPolicy: policy,
+      refuseFallbackActions: true,
+      generateActions: withModelUntil,
+      now: () => 42,
+    });
+  };
+
+  it('keeps the mark without its until; the regeneration is not refused', async () => {
+    const result = await regenerate();
+    expect(result).toMatchObject({ ok: true });
+    if (!result.ok) return;
+    const mark = (result.scene.actions ?? []).find((action) => action.id === 'an-model');
+    expect(mark).toMatchObject({ type: 'annotate', mark: 'box' });
+    expect(mark && 'until' in mark).toBe(false);
   });
 });

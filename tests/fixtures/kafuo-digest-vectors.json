@@ -1007,6 +1007,529 @@
         "actorRef": "42"
       },
       "digest": "63c7c6dc15084a3ab2c8fb0bddea6fa5c5bd705fba7a89c5baf8b3da637e008f"
+    },
+    {
+      "request": {
+        "requestId": "kafuo-req-g5-v9-math-skill",
+        "tenantContext": {
+          "tenantId": "tenant-1"
+        },
+        "learningItem": {
+          "type": "lesson",
+          "id": "214",
+          "title": "معدل التغير",
+          "unit": {
+            "id": "12",
+            "title": "Unit 1"
+          },
+          "curriculum": {
+            "id": "5",
+            "name": "Math 10"
+          },
+          "curriculumVersion": {
+            "id": "8",
+            "versionLabel": "2026-A"
+          },
+          "subjectOffering": {
+            "id": "12",
+            "name": "Math",
+            "code": "MATH",
+            "nameAr": "الرياضيات",
+            "nameEn": "Math",
+            "academicLanguage": "ar"
+          },
+          "language": "ar"
+        },
+        "learningObjectives": [
+          {
+            "objectiveRef": "7001",
+            "snapshot": {
+              "statement": "Find the average rate of change."
+            }
+          }
+        ],
+        "teachingModel": {
+          "key": "g5",
+          "version": "g5.v9",
+          "flow": [
+            {
+              "stage": "lesson_opener",
+              "instructions": "Open the lesson.",
+              "skillPolicy": {
+                "required": [],
+                "preferred": [
+                  {
+                    "skillId": "understanding-by-design",
+                    "version": "v1"
+                  }
+                ],
+                "allowed": [
+                  {
+                    "skillId": "understanding-by-design",
+                    "version": "v1"
+                  }
+                ],
+                "combinationRestrictions": []
+              }
+            },
+            {
+              "stage": "outcome_visual_explanations",
+              "instructions": "Teach O1 with a textbook visual.",
+              "skillPolicy": {
+                "required": [
+                  {
+                    "skill": {
+                      "skillId": "mathematics-academic-teaching",
+                      "version": "v4"
+                    },
+                    "scope": "every_instructional_scene",
+                    "role": "primary"
+                  }
+                ],
+                "preferred": [
+                  {
+                    "skillId": "feynman-learning",
+                    "version": "v1"
+                  }
+                ],
+                "allowed": [
+                  {
+                    "skillId": "feynman-learning",
+                    "version": "v1"
+                  },
+                  {
+                    "skillId": "mathematics-academic-teaching",
+                    "version": "v4"
+                  }
+                ],
+                "combinationRestrictions": []
+              }
+            },
+            {
+              "stage": "outcome_check_understanding",
+              "instructions": "Check O1.",
+              "skillPolicy": {
+                "required": [],
+                "preferred": [],
+                "allowed": [
+                  {
+                    "skillId": "spiral-curriculum",
+                    "version": "v1"
+                  }
+                ],
+                "combinationRestrictions": []
+              }
+            }
+          ]
+        },
+        "contentResource": {
+          "id": "cs-77",
+          "mimeType": "application/pdf",
+          "url": "https://r2.example.test/lesson.pdf?X-Amz-Signature=abc"
+        },
+        "generation": {
+          "enableTTS": true
+        },
+        "actorRef": "42",
+        "teachingSkills": "kafuo.teaching-skills.v1"
+      },
+      "digest": "c904756a2c23ed520a4efe5153ba3b0e3d20134a357c0b36e3e75896d65ead0e"
+    },
+    {
+      "request": {
+        "requestId": "kafuo-req-g5-v14-math-skill",
+        "tenantContext": {
+          "tenantId": "tenant-1"
+        },
+        "learningItem": {
+          "type": "lesson",
+          "id": "214",
+          "title": "معدل التغير",
+          "unit": {
+            "id": "12",
+            "title": "Unit 1"
+          },
+          "curriculum": {
+            "id": "5",
+            "name": "Math 10"
+          },
+          "curriculumVersion": {
+            "id": "8",
+            "versionLabel": "2026-A"
+          },
+          "subjectOffering": {
+            "id": "12",
+            "name": "Math",
+            "code": "MATH",
+            "nameAr": "الرياضيات",
+            "nameEn": "Math",
+            "academicLanguage": "ar"
+          },
+          "language": "ar"
+        },
+        "learningObjectives": [
+          {
+            "objectiveRef": "7001",
+            "snapshot": {
+              "statement": "Find the average rate of change."
+            }
+          }
+        ],
+        "teachingModel": {
+          "key": "g5",
+          "version": "g5.v14",
+          "flow": [
+            {
+              "stage": "lesson_opener",
+              "instructions": "Open the lesson.",
+              "skillPolicy": {
+                "required": [],
+                "preferred": [
+                  {
+                    "skillId": "understanding-by-design",
+                    "version": "v1"
+                  }
+                ],
+                "allowed": [
+                  {
+                    "skillId": "understanding-by-design",
+                    "version": "v1"
+                  }
+                ],
+                "combinationRestrictions": []
+              }
+            },
+            {
+              "stage": "outcome_visual_explanations",
+              "instructions": "Teach O1 with a textbook visual.",
+              "skillPolicy": {
+                "required": [
+                  {
+                    "skill": {
+                      "skillId": "mathematics-academic-teaching",
+                      "version": "v4"
+                    },
+                    "scope": "every_instructional_scene",
+                    "role": "primary"
+                  }
+                ],
+                "preferred": [
+                  {
+                    "skillId": "feynman-learning",
+                    "version": "v1"
+                  }
+                ],
+                "allowed": [
+                  {
+                    "skillId": "feynman-learning",
+                    "version": "v1"
+                  },
+                  {
+                    "skillId": "mathematics-academic-teaching",
+                    "version": "v4"
+                  }
+                ],
+                "combinationRestrictions": []
+              }
+            },
+            {
+              "stage": "outcome_check_understanding",
+              "instructions": "Check O1.",
+              "skillPolicy": {
+                "required": [],
+                "preferred": [],
+                "allowed": [
+                  {
+                    "skillId": "spiral-curriculum",
+                    "version": "v1"
+                  }
+                ],
+                "combinationRestrictions": []
+              }
+            }
+          ]
+        },
+        "contentResource": {
+          "id": "cs-77",
+          "mimeType": "application/pdf",
+          "url": "https://r2.example.test/lesson.pdf?X-Amz-Signature=abc"
+        },
+        "generation": {
+          "enableTTS": true
+        },
+        "actorRef": "42",
+        "teachingSkills": "kafuo.teaching-skills.v1"
+      },
+      "digest": "63b08e370543958210bbb48166eba240fe54265e85287f834d6d62d652bdf716"
+    },
+    {
+      "request": {
+        "requestId": "kafuo-req-g5-v15-math-skill",
+        "tenantContext": {
+          "tenantId": "tenant-1"
+        },
+        "learningItem": {
+          "type": "lesson",
+          "id": "214",
+          "title": "معدل التغير",
+          "unit": {
+            "id": "12",
+            "title": "Unit 1"
+          },
+          "curriculum": {
+            "id": "5",
+            "name": "Math 10"
+          },
+          "curriculumVersion": {
+            "id": "8",
+            "versionLabel": "2026-A"
+          },
+          "subjectOffering": {
+            "id": "12",
+            "name": "Math",
+            "code": "MATH",
+            "nameAr": "الرياضيات",
+            "nameEn": "Math",
+            "academicLanguage": "ar"
+          },
+          "language": "ar"
+        },
+        "learningObjectives": [
+          {
+            "objectiveRef": "7001",
+            "snapshot": {
+              "statement": "Find the average rate of change."
+            }
+          }
+        ],
+        "teachingModel": {
+          "key": "g5",
+          "version": "g5.v15",
+          "flow": [
+            {
+              "stage": "lesson_opener",
+              "instructions": "Open the lesson.",
+              "skillPolicy": {
+                "required": [],
+                "preferred": [
+                  {
+                    "skillId": "understanding-by-design",
+                    "version": "v1"
+                  }
+                ],
+                "allowed": [
+                  {
+                    "skillId": "understanding-by-design",
+                    "version": "v1"
+                  }
+                ],
+                "combinationRestrictions": []
+              }
+            },
+            {
+              "stage": "outcome_visual_explanations",
+              "instructions": "Teach O1 with a textbook visual.",
+              "skillPolicy": {
+                "required": [
+                  {
+                    "skill": {
+                      "skillId": "mathematics-academic-teaching",
+                      "version": "v5"
+                    },
+                    "scope": "every_instructional_scene",
+                    "role": "primary"
+                  }
+                ],
+                "preferred": [
+                  {
+                    "skillId": "feynman-learning",
+                    "version": "v1"
+                  }
+                ],
+                "allowed": [
+                  {
+                    "skillId": "feynman-learning",
+                    "version": "v1"
+                  },
+                  {
+                    "skillId": "mathematics-academic-teaching",
+                    "version": "v5"
+                  }
+                ],
+                "combinationRestrictions": []
+              }
+            },
+            {
+              "stage": "outcome_check_understanding",
+              "instructions": "Check O1.",
+              "skillPolicy": {
+                "required": [],
+                "preferred": [],
+                "allowed": [
+                  {
+                    "skillId": "spiral-curriculum",
+                    "version": "v1"
+                  }
+                ],
+                "combinationRestrictions": []
+              }
+            }
+          ]
+        },
+        "contentResource": {
+          "id": "cs-77",
+          "mimeType": "application/pdf",
+          "url": "https://r2.example.test/lesson.pdf?X-Amz-Signature=abc"
+        },
+        "generation": {
+          "enableTTS": true
+        },
+        "actorRef": "42",
+        "teachingSkills": "kafuo.teaching-skills.v1"
+      },
+      "digest": "ffd3b8b329ca6108be3679140b2c717ac35de5eaf5b28dfbf578e89904cc0cdf"
+    },
+    {
+      "request": {
+        "requestId": "kafuo-req-15",
+        "tenantContext": {
+          "tenantId": "tenant-1"
+        },
+        "learningItem": {
+          "type": "lesson",
+          "id": "901",
+          "title": "Photosynthesis",
+          "unit": {
+            "id": "12",
+            "title": "Unit 3"
+          },
+          "curriculum": {
+            "id": "5",
+            "name": "Science 5"
+          },
+          "curriculumVersion": {
+            "id": "8",
+            "versionLabel": "2026-A"
+          },
+          "subjectOffering": {
+            "id": "10",
+            "name": "Science",
+            "code": "BIOLOGY",
+            "nameAr": "العلوم",
+            "nameEn": "Science",
+            "academicLanguage": "ar"
+          },
+          "language": "ar"
+        },
+        "learningObjectives": [
+          {
+            "objectiveRef": "7001",
+            "snapshot": {
+              "statement": "Explain photosynthesis."
+            }
+          }
+        ],
+        "teachingModel": {
+          "key": "g5",
+          "version": "g5.v1",
+          "flow": [
+            {
+              "stage": "lesson_introduction",
+              "instructions": "Introduce the item once."
+            },
+            {
+              "stage": "outcome_teaching_cards",
+              "instructions": "Cards for O1."
+            },
+            {
+              "stage": "outcome_worked_examples",
+              "instructions": "Examples for O1."
+            }
+          ]
+        },
+        "contentResource": {
+          "id": "cs-77",
+          "mimeType": "application/pdf",
+          "url": "https://r2.example.test/lesson.pdf?X-Amz-Signature=abc"
+        },
+        "generation": {
+          "enableTTS": true
+        },
+        "teachingMode": "whiteboard",
+        "actorRef": "42"
+      },
+      "digest": "04429acd44557903c0f3c5d788df446cebedcf18d61f9a7142f8813fb23d19dd"
+    },
+    {
+      "request": {
+        "requestId": "kafuo-req-16",
+        "tenantContext": {
+          "tenantId": "tenant-1"
+        },
+        "learningItem": {
+          "type": "lesson",
+          "id": "901",
+          "title": "Photosynthesis",
+          "unit": {
+            "id": "12",
+            "title": "Unit 3"
+          },
+          "curriculum": {
+            "id": "5",
+            "name": "Science 5"
+          },
+          "curriculumVersion": {
+            "id": "8",
+            "versionLabel": "2026-A"
+          },
+          "subjectOffering": {
+            "id": "10",
+            "name": "Science",
+            "code": "BIOLOGY",
+            "nameAr": "العلوم",
+            "nameEn": "Science",
+            "academicLanguage": "ar"
+          },
+          "language": "ar"
+        },
+        "learningObjectives": [
+          {
+            "objectiveRef": "7001",
+            "snapshot": {
+              "statement": "Explain photosynthesis."
+            }
+          }
+        ],
+        "teachingModel": {
+          "key": "g5",
+          "version": "g5.v1",
+          "flow": [
+            {
+              "stage": "lesson_introduction",
+              "instructions": "Introduce the item once."
+            },
+            {
+              "stage": "outcome_teaching_cards",
+              "instructions": "Cards for O1."
+            },
+            {
+              "stage": "outcome_worked_examples",
+              "instructions": "Examples for O1."
+            }
+          ]
+        },
+        "contentResource": {
+          "id": "cs-77",
+          "mimeType": "application/pdf",
+          "url": "https://r2.example.test/lesson.pdf?X-Amz-Signature=abc"
+        },
+        "generation": {
+          "enableTTS": true
+        },
+        "teachingMode": "automatic",
+        "actorRef": "42"
+      },
+      "digest": "85abfc6c60e601e14e79148a87d31ee74f57fc3896693668d5a146f90e7eb874"
     }
   ]
 }

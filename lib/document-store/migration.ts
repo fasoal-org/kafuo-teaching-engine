@@ -285,7 +285,36 @@ function canonicalize(snapshot: LegacyDocumentSnapshot): AppDocument {
   return document;
 }
 
-function assertValidDestination(stageId: string, document: AppDocument): void {
+function isSignedWhiteboardPlaceholder(scene: AppScene): boolean {
+  if (
+    !scene ||
+    scene.type !== 'whiteboard-episode' ||
+    typeof scene.id !== 'string' ||
+    !scene.id ||
+    typeof scene.title !== 'string' ||
+    !scene.title ||
+    !Number.isFinite(scene.order) ||
+    Object.keys(scene).length !== 6
+  )
+    return false;
+
+  const content: unknown = scene.content;
+  return (
+    typeof content === 'object' &&
+    content !== null &&
+    Object.keys(content).length === 2 &&
+    'type' in content &&
+    content.type === 'whiteboard-episode' &&
+    'unavailable' in content &&
+    content.unavailable === 'not_yet_supported'
+  );
+}
+
+function assertValidDestination(
+  stageId: string,
+  document: AppDocument,
+  signedDocumentRead = false,
+): boolean {
   if (document.dslVersion !== DSL_VERSION) {
     throw new Error(
       `Document ${JSON.stringify(stageId)} has unsupported DSL version ${JSON.stringify(document.dslVersion)}`,
@@ -297,15 +326,22 @@ function assertValidDestination(stageId: string, document: AppDocument): void {
   if (!stageValidation.valid)
     throw new Error(`Document ${JSON.stringify(stageId)} has an invalid stage`);
   const ids = new Set<string>();
+  let hasPlaceholder = false;
   for (const scene of document.scenes) {
-    const validation = validateAppScene(scene);
-    if (!validation.valid || scene.stageId !== stageId || ids.has(scene.id)) {
+    const placeholder = signedDocumentRead && isSignedWhiteboardPlaceholder(scene);
+    if (
+      (!placeholder && !validateAppScene(scene).valid) ||
+      scene.stageId !== stageId ||
+      ids.has(scene.id)
+    ) {
       throw new Error(
         `Document ${JSON.stringify(stageId)} has an invalid scene ${JSON.stringify(scene.id)}`,
       );
     }
+    hasPlaceholder ||= placeholder;
     ids.add(scene.id);
   }
+  return hasPlaceholder;
 }
 
 /**
@@ -401,6 +437,7 @@ async function finishMigrationMetadata(
 async function migrateLocked(
   stageId: string,
   deps: DocumentMigrationDeps,
+  signedDocumentRead = false,
 ): Promise<DocumentAccessResult> {
   // Lock order: the per-stage document lock is acquired by the caller before
   // the global shared epoch. This matches the established per-stage -> global
@@ -416,7 +453,9 @@ async function migrateLocked(
     let snapshot: LegacyDocumentSnapshot | null = null;
     try {
       existing = await store.loadDocument(stageId);
-      if (existing) assertValidDestination(stageId, existing);
+      if (existing && assertValidDestination(stageId, existing, signedDocumentRead)) {
+        return { kind: 'signed-projection', document: existing } as const;
+      }
       snapshot = await getLegacyDocumentStore(deps).read(stageId);
     } catch (error) {
       // A clear that landed mid-read closes the database out from under it.
@@ -447,6 +486,7 @@ async function migrateLocked(
       }
     }
     return {
+      kind: 'destination-probe' as const,
       existing,
       snapshot,
       metadataPending,
@@ -454,6 +494,9 @@ async function migrateLocked(
     };
   });
 
+  if (probe?.kind === 'signed-projection') {
+    return { document: probe.document, readOnlyLegacy: false };
+  }
   if (probe !== null && probe.existing === null && probe.snapshot === null) {
     return { document: null, readOnlyLegacy: false };
   }
@@ -489,7 +532,10 @@ async function migrateLocked(
       // exists for.
       const current = await store.loadDocument(stageId);
       if (current) {
-        assertValidDestination(stageId, current);
+        if (assertValidDestination(stageId, current, signedDocumentRead)) {
+          await cleanup(current);
+          return { document: current, readOnlyLegacy: false };
+        }
         const fresh = await convertLoadedDocument(current, deps, passLedger);
         const settled = await saveConvertedDocument(
           store,
@@ -624,9 +670,14 @@ function generationGuardedStore(
 export async function accessDocument(
   stageId: string,
   deps: DocumentMigrationDeps = {},
+  options: { signedDocumentRead?: boolean } = {},
 ): Promise<DocumentAccessResult> {
   try {
-    return await withDocumentLock(stageId, async () => migrateLocked(stageId, deps), deps);
+    return await withDocumentLock(
+      stageId,
+      async () => migrateLocked(stageId, deps, options.signedDocumentRead),
+      deps,
+    );
   } catch (error) {
     if (!(error instanceof DocumentLockUnavailableError)) throw error;
     // Reference conversion is deliberately skipped on the lock-free fallback:
@@ -635,7 +686,7 @@ export async function accessDocument(
     // resolve through the read fallbacks, and a later locked open converts.
     const destination = await resolveStore(deps).loadDocument(stageId);
     if (destination) {
-      assertValidDestination(stageId, destination);
+      assertValidDestination(stageId, destination, options.signedDocumentRead);
       return { document: destination, readOnlyLegacy: false };
     }
     const snapshot = await getLegacyDocumentStore(deps).read(stageId);

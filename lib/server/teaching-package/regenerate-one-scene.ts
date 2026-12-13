@@ -1,3 +1,4 @@
+import type { WriterIssues } from '@/lib/server/teaching-package/whiteboard-episode/writer-repair';
 /**
  * Generate the replacement for ONE slide Scene (single-slide-regeneration-plan
  * §7). No authorization, no persistence: the caller (the regeneration service)
@@ -15,6 +16,7 @@
  * `instruction` is the ONLY reviewer text this module receives. The audit
  * `reason` is deliberately not a parameter, so it can never reach a prompt.
  */
+import type { Action } from '@openmaic/dsl';
 import {
   assertGeneratedSlideScene,
   buildCompleteScene,
@@ -51,6 +53,32 @@ import {
   type SpeechRegisterPolicy,
 } from '@/lib/server/speech/register-policy';
 import { validateSceneActionStructure } from '@/lib/server/teaching-package/action-validation';
+import {
+  ACTIVITY_AUTHORITY_MISSING_CODE,
+  ACTIVITY_RECHECK_DROPPED,
+  activityAuthorityMissingIssue,
+  activityGateCodes,
+  activityGateFor,
+  activityRecheckDroppedIssue,
+  isRecheckOnlyRemoval,
+  persistedRequiredObligationsOf,
+  probeActivityGate,
+  requiredAssessmentObligationsOf,
+  settleActivityGate,
+  stripActivityGate,
+  type RequiredAssessmentObligation,
+} from '@/lib/server/teaching-package/activity-generation-gate';
+import {
+  anchoredRequiredObligations,
+  regeneratedAuthorityMark,
+  type AuthorityScene,
+  type SceneAuthorityInputs,
+} from '@/lib/server/teaching-package/assessment-authority';
+import {
+  screenBoardContractOf,
+  screenDevelopmentVisualActions,
+  type DevelopmentScreenOptions,
+} from '@/lib/server/teaching-package/development-visual-actions';
 import { buildSceneAlignmentBaseline } from '@/lib/server/teaching-package/alignment';
 import { citedContentUnitIds } from '@/lib/server/teaching-package/content-unit-coverage';
 import { namedFigures } from '@/lib/server/teaching-package/package-review-input';
@@ -80,6 +108,21 @@ import {
   guardedDefinitionSentences,
 } from '@/lib/server/teaching-package/definition-verbatim-guard';
 import {
+  INTENT_DROPPED,
+  INTENT_DROPPED_AFTER_FIX,
+  droppedDerivedObligations,
+  droppedIntentIds,
+  editedSinceGeneration,
+  formatIntentObligationsDirective,
+  hasIntentDropMark,
+  intentDroppedAfterFixIssue,
+  intentDroppedIssue,
+  intentLabelText,
+  isIntentDropIssue,
+  resolveSlideDerivedObligations,
+  spokenTextOf,
+} from '@/lib/server/teaching-package/intent-preservation';
+import {
   guardKeyConceptHeading,
   keyConceptHeadingOf,
 } from '@/lib/server/teaching-package/key-concept-titles';
@@ -95,12 +138,17 @@ import {
   withGuideWrittenQuestions,
 } from '@/lib/server/teaching-package/guide-written-attempts';
 import {
+  isBoardTeachingModel,
+  isBoardV16Model,
   isBookPartPlacementModel,
+  isDevelopmentTeachingModel,
   isGuideAnswerModel,
   isLearnerFirstModel,
+  isOneSlideCheckLesson,
   isTeacherParityModel,
 } from '@/lib/server/teaching-package/book-coverage';
 import { asksForTry } from '@/lib/server/teaching-package/try-prompt';
+import { isAttemptCue, isStrongAttemptCue } from '@/lib/server/teaching-package/attempt-boundary';
 import { retitledExerciseSolution } from '@/lib/server/teaching-package/exercise-slide-title';
 import {
   normalizeQuizPoints,
@@ -134,6 +182,14 @@ import {
   verifyCheckQuizKeys,
   type CheckQuizReference,
 } from '@/lib/server/teaching-package/check-quiz-keys';
+import { screenLectureBoardSacredText } from '@/lib/server/teaching-package/lecture-board-sacred-screen';
+import {
+  screenLectureBoardValidation,
+  type BoardGuardFindingsInput,
+  type LectureBoardScreenReport,
+} from '@/lib/server/teaching-package/lecture-board-validation-screen';
+import { writeEditedWhiteboardEpisode } from '@/lib/server/teaching-package/whiteboard-episode/edit';
+import type { SourceVisualManifestEntry } from '@/lib/types/teaching-package';
 import type { SceneOutline } from '@/lib/types/generation';
 import type { TeachingModelLineage } from '@/lib/types/teaching-package';
 import type { AppScene, QuizQuestion, Scene } from '@/lib/types/stage';
@@ -149,12 +205,23 @@ export interface ReviewEvidenceItem {
 }
 
 export interface RegenerateOneSceneInput {
+  /**
+   * L3 correction B3 (C-R / O-4): whether a narration whose in-slide assessment fails the
+   * academic-authority gate may be asked ONCE more with a correction (the bounded repair,
+   * one more model call). `false` for a request made under editor permissions alone: no
+   * repair call; what fails is kept as the gate keeps it (a required assessment stays
+   * unvalidated and the slide carries `ACTIVITY_AUTHORITY_MISSING`), for the teacher to
+   * correct by hand. Absent: the repair runs, as before.
+   */
+  authorityRepair?: boolean;
   /** The pre-image (a slide Scene). */
   scene: AppScene;
   /** Every Scene of the Stage, the pre-image included (page context + Action references). */
   scenes: readonly AppScene[];
   stage: AppStage;
   outlineSnapshot?: AppDocumentOutline;
+  /** Approved figures from the saved outline's linked pinned source. */
+  approvedWhiteboardVisuals?: readonly SourceVisualManifestEntry[];
   /** The reviewer's requirements for the AI — the edit directive. */
   instruction: string;
   /**
@@ -169,6 +236,12 @@ export interface RegenerateOneSceneInput {
    * revisions or unrelated units. Absent or empty → prompts stay unchanged.
    */
   sourceUnits?: readonly SourceUnitText[];
+  /**
+   * Owner, 7 Dec 2026 (checked board only): what the board guard and validators corrected,
+   * removed or flagged on the candidate, for the caller's diagnostics store. Called at
+   * most once per screened candidate; never changes the result.
+   */
+  onBoardReport?: (report: LectureBoardScreenReport) => void;
   /**
    * Variant C: when true (automatic scientific correction), `summary` slides also receive
    * their relevant original Content Units under the standard source heading, matching the
@@ -228,11 +301,24 @@ export interface RegenerateOneSceneInput {
    * the code cannot write marks the slide `DEFINITION_NOT_VERBATIM`. Absent → unchanged.
    */
   definitionKeyConcepts?: ReadonlyMap<string, string>;
-  aiCallFor: (stage: string) => AICallFn;
+  /**
+   * GTP DG1-WP3 T4 (D-08), g5.v13/g5.v14 MATH only: the book's `try_it` unit ids. A
+   * `worked_example` slide citing one is a one-slide check, whose try line is its design,
+   * so it is never refused as a try beside an answer. Absent → read from `guideAnswers`.
+   */
+  oneSlideCheckUnitIds?: readonly string[];
+  /**
+   * GTP Fix Plan V1.1 D2-review B2 (g5.v16): this is the AI reviewer's fix-loop
+   * regeneration (origin `auto_fix`), the slide's one G1 regeneration -- a narration that
+   * still drops a tagged intent leaves the advisory `INTENT_DROPPED_AFTER_FIX` note, never
+   * the blocking mark. Absent → unchanged.
+   */
+  intentAfterFix?: boolean;
+  aiCallFor: (stage: string, whiteboardWriter?: boolean) => AICallFn;
   /** Re-raise a route failure the generators swallowed (routed runs). */
   assertRouteAvailable?: () => void;
   /** Natural narration W1: persist sanitized validator codes on the scene-actions ledger row. */
-  onNarrationIssues?: (codes: readonly string[]) => void | Promise<void>;
+  onNarrationIssues?: WriterIssues;
   registerPolicy: SpeechRegisterPolicy | null;
   governed?: GovernedRegenerationContext;
   /** Refuse model-free fallback Actions (every package regeneration does). */
@@ -244,7 +330,12 @@ export interface RegenerateOneSceneInput {
 }
 
 export type RegenerateOneSceneResult =
-  | { ok: true; scene: AppScene; scientificIssueReports?: ScientificIssueReportInput[] }
+  | {
+      ok: true;
+      scene: AppScene;
+      unchanged?: boolean;
+      scientificIssueReports?: ScientificIssueReportInput[];
+    }
   | { ok: false; code: TeachingPackageErrorCode; message: string; details?: unknown };
 
 function failure(
@@ -275,6 +366,57 @@ function sacredPromptOf(input: RegenerateOneSceneInput) {
   // package pins any book quote or the Stage is ARABIC, else the short line.
   const mode = sacredPolicyModeFor({ subjectCode: input.stage.subjectCode, pins: sacred.pins });
   return { sacredText: { quotes: sacredQuotesForPrompt(sacred.quotes), mode } };
+}
+
+/**
+ * Lecture whiteboard plan W4 (§5.9): before the alignment stamp and the checks, a board
+ * that shows a verse or hadith is removed (its speech stays). A copy when it changed.
+ */
+function sacredScreenedBoard(
+  input: RegenerateOneSceneInput,
+  candidate: AppScene,
+  /** GTP DG4-L2: the g5.v16 guard's findings for this candidate (codes and evidence). */
+  guardFindings?: BoardGuardFindingsInput | null,
+): AppScene {
+  // The run's source quotes: every pinned quote the package shows on any slide, not only
+  // this one's, plus the candidate's own (W4 review).
+  const pins = readSacredQuotePins(input.outlineSnapshot?.sacredQuotes);
+  const quotes = pins
+    ? withCandidateQuotes(candidate, pins, pinnedQuotesIn(shownSceneTexts(input.scenes), pins))
+    : [];
+  const copy = { ...candidate };
+  let changed = screenLectureBoardSacredText(copy, quotes);
+  // GTP DG4-L1 (d-14, R-310 Q2): the board validators, after the sacred screen — enforced
+  // on the checked board, warn-only on every other governed board scene.
+  if (input.governed) {
+    const before = copy.actions;
+    const checkedBoard = isBoardV16Model(input.teachingModel, input.stage.subjectCode);
+    screenLectureBoardValidation(copy, {
+      mode: checkedBoard ? 'enforce' : 'warn-only',
+      sourceTexts: (input.sourceUnits ?? []).map((unit) => unit.text),
+      ...(checkedBoard && input.onBoardReport ? { onReport: input.onBoardReport } : {}),
+      subjectCode: input.stage.subjectCode ?? null,
+      guardFindings: guardFindings ?? null,
+    });
+    changed = changed || copy.actions !== before || copy.visualValidation !== undefined;
+  }
+  return changed ? copy : candidate;
+}
+
+/**
+ * GTP fix-plan V1.1 E-review B1: the run's source quotes for the g5.v16 screen's cut
+ * refusal, exactly as `sacredScreenedBoard` reads them (`[]` for a package without pins).
+ */
+function developmentScreenOptionsOf(
+  input: RegenerateOneSceneInput,
+  candidate: AppScene,
+): DevelopmentScreenOptions {
+  const pins = readSacredQuotePins(input.outlineSnapshot?.sacredQuotes);
+  return {
+    sacredQuotes: pins
+      ? withCandidateQuotes(candidate, pins, pinnedQuotesIn(shownSceneTexts(input.scenes), pins))
+      : [],
+  };
 }
 
 /** Narration stripped of quotes, then the one-scene checks; a finding writes nothing. */
@@ -493,6 +635,43 @@ const GUIDE_LEAK_KEPT_AS_IT_WAS =
 const TRY_ON_SOLUTION_KEPT_AS_IT_WAS =
   'the regenerated solution slide asks the learner to try on the screen that shows the answer; the slide was kept as it was';
 
+/**
+ * GTP DG1-WP3 T4 (D-08): a g5.v13/g5.v14 MATH one-slide check is ONE `worked_example` slide
+ * that states its «تحقق من فهمك» items, asks for a try, then solves (C1/C2), so its try line
+ * is the design, not a try beside an answer. Such a slide cites a `try_it` unit of a
+ * one-slide-check lesson: from `oneSlideCheckUnitIds` (the run's book map) or, without it,
+ * from the pinned guide context's book map when that context marks one-slide checks.
+ */
+function isOneSlideCheckSlide(input: RegenerateOneSceneInput): boolean {
+  const checkUnitIds =
+    input.oneSlideCheckUnitIds ??
+    (input.guideAnswers?.oneSlideChecks === true
+      ? input.guideAnswers.book.units
+          .filter((unit) => unit.element === 'try_it')
+          .map((unit) => String(unit.contentUnitId))
+      : []);
+  if (checkUnitIds.length > 0) {
+    const checks = new Set(checkUnitIds);
+    return (input.scene.sourceContentUnitIds ?? []).some((id) => checks.has(String(id)));
+  }
+  // Review m6: no retained run context (no book map, no pinned guide). On a one-slide-check
+  // lesson (v13/v14 MATH by the Stage's subject), a worked example with no attempt quiz
+  // before it whose STORED narration already asks for the try is that check: its try line
+  // is its design. An exercise solution (after its attempt quiz) keeps the refusal.
+  if (!isOneSlideCheckLesson(input.teachingModel, input.stage.subjectCode)) return false;
+  const pre = input.scene;
+  if (pre.content.type !== 'slide' || pre.content.contentRole !== 'worked_example') return false;
+  const index = input.scenes.findIndex((scene) => scene.id === pre.id);
+  for (let at = index - 1; at >= 0; at -= 1) {
+    const previous = input.scenes[at]!;
+    if (previous.type === 'quiz') return false;
+    if (previous.type === 'slide') break;
+  }
+  return (pre.actions ?? []).some(
+    (action) => action.type === 'speech' && isAttemptCue((action as { text?: unknown }).text),
+  );
+}
+
 /** g5.v11: whether a regenerated solution slide poses a try (see the note above). */
 function posesTryOnSolution(
   input: RegenerateOneSceneInput,
@@ -502,8 +681,15 @@ function posesTryOnSolution(
   const pre = input.scene;
   if (!isGuideAnswerModel(input.teachingModel)) return false;
   if (pre.content.type !== 'slide' || pre.content.contentRole !== 'worked_example') return false;
-  if (elements.some((element) => asksForTry(element.content))) return true;
-  return (actions ?? []).some((action) => action.type === 'speech' && asksForTry(action.text));
+  if (isOneSlideCheckSlide(input)) return false;
+  // GTP DG2 C7 (g5.v16 only): the DG1-WP3 boundary classifier's strong cue set (which
+  // includes `TRY_PROMPT`) decides, so the check never depends on one spoken phrase. Every
+  // pinned version keeps the fixed `TRY_PROMPT` detector unchanged.
+  const posesTry = isDevelopmentTeachingModel(input.teachingModel)
+    ? isStrongAttemptCue
+    : asksForTry;
+  if (elements.some((element) => posesTry(element.content))) return true;
+  return (actions ?? []).some((action) => action.type === 'speech' && posesTry(action.text));
 }
 
 /**
@@ -582,6 +768,40 @@ export async function regenerateOneScene(
   input: RegenerateOneSceneInput,
 ): Promise<RegenerateOneSceneResult> {
   const pre = input.scene;
+  if (input.stage.teachingMode === 'whiteboard' && pre.type !== 'quiz') {
+    if (
+      pre.type !== 'whiteboard-episode' ||
+      input.narrationOnly ||
+      input.replannedOutline ||
+      input.sourceContentUnitIds
+    ) {
+      return failure(
+        'SCENE_TYPE_NOT_REGENERABLE',
+        'Only a whole native episode can be regenerated in Whiteboard-Only mode',
+      );
+    }
+    const outline = input.outlineSnapshot?.outlines.find(({ id }) => id === pre.outlineId);
+    if (outline?.type !== 'whiteboard-episode' || !input.outlineSnapshot) {
+      return failure('SCENE_RUNTIME_UNAVAILABLE', 'The episode has no saved native plan');
+    }
+    const pinned = citedContentUnitIds(pre, input.outlineSnapshot);
+    try {
+      const result = await writeEditedWhiteboardEpisode({
+        ...input,
+        outline: { ...outline, order: pre.order, sourceContentUnitIds: pinned },
+        outlines: input.outlineSnapshot.outlines,
+        outlineRecord: input.outlineSnapshot,
+        sceneId: pre.id,
+        previous: pre,
+        approvedVisuals: input.approvedWhiteboardVisuals,
+      });
+      return { ok: true, ...result };
+    } catch (error) {
+      if (error instanceof TeachingPackageError)
+        return failure(error.code, error.message, error.details);
+      throw error;
+    }
+  }
   if (
     input.sourceContentUnitIds &&
     (input.narrationOnly || pre.type !== 'slide' || pre.content.type !== 'slide')
@@ -871,7 +1091,8 @@ export async function regenerateOneScene(
   }
   if (!legacyInPlace) {
     try {
-      assertGeneratedSlideScene(built);
+      // WB-C04: the slide guard above narrows `built.content`; the assertion reads only these.
+      assertGeneratedSlideScene({ title: built.title, content: built.content });
     } catch (error) {
       return failure('SCENE_CONTENT_GENERATION_FAILED', (error as Error).message);
     }
@@ -915,6 +1136,18 @@ export async function regenerateOneScene(
       } as AppScene;
     }
   }
+  candidate = withAuthorityMissing(
+    sacredScreenedBoard(input, candidate, generatedActions.boardGuardFindings),
+    generatedActions.authorityMissing,
+    generatedActions.recheckDropped,
+  );
+  // GTP DG4: screened before the baseline stamp, so the stamp covers the kept actions
+  // (`validatedSlideCandidate` screens again: then a no-op returning the same scene).
+  candidate = screenDevelopmentVisualActions(
+    candidate,
+    input.teachingModel,
+    developmentScreenOptionsOf(input, candidate),
+  );
   if (input.governed) {
     // A governed regeneration is a fresh generation-origin baseline (W4.4).
     const stamped = buildSceneAlignmentBaseline(candidate, { origin: 'generation', now: now() });
@@ -937,7 +1170,12 @@ export async function regenerateOneScene(
   }
 
   // 6. Validation (repeated inside the store write).
-  return validatedSlideCandidate(input, candidate, generatedActions.scientificIssueReports);
+  return validatedSlideCandidate(
+    input,
+    candidate,
+    settledOutline.id,
+    generatedActions.scientificIssueReports,
+  );
 }
 
 /**
@@ -969,13 +1207,76 @@ function logicNotationNormalized(input: RegenerateOneSceneInput, candidate: AppS
   return normalizeSceneLogicNotation(copy as never, notation) > 0 ? copy : candidate;
 }
 
+/**
+ * GTP Fix Plan V1.1 D2 (g5.v16 only, audit GT-07): the regenerated narration (slide,
+ * narration-only or quiz) keeps the Scene's tagged question or thread (a quiz: the
+ * question it resolves), or the Scene carries a blocking `INTENT_DROPPED`
+ * (the trim's and the native fallback's lexical check, on the same outlines the
+ * narration writer's live intents came from). A slide already marked compares against
+ * its tag labels, so a narration that still omits them stays marked; one that voices
+ * them clears the mark. Idempotent (validation repeats inside the store write). Every
+ * other version: unchanged.
+ *
+ * D2-review B2 (lead ruling): after the slide's one regeneration -- a slide already marked
+ * (either mark), or the fix loop's own regeneration (`intentAfterFix`) -- a narration that
+ * still drops an intent leaves the advisory `INTENT_DROPPED_AFTER_FIX` note (an
+ * accepted-warnings gate warning) instead of the blocking mark.
+ */
+function withIntentCheck(
+  input: RegenerateOneSceneInput,
+  candidate: AppScene,
+  outlineId: string,
+): AppScene {
+  if (!isDevelopmentTeachingModel(input.teachingModel)) return candidate;
+  const pre = input.scene;
+  const outlines = (input.outlineSnapshot?.outlines ?? []) as SceneOutline[];
+  const alreadyMarked = hasIntentDropMark(pre);
+  // D2-rereview M-C: a slide a person edited since it was generated compares against its tag
+  // labels too -- the edited narration is no evidence of what was said, and the fresh
+  // generation baseline this regeneration stamps would hide the edit's loss afterwards.
+  const planIsBefore = alreadyMarked || editedSinceGeneration(pre);
+  const before = [
+    spokenTextOf(pre.actions as never),
+    planIsBefore ? intentLabelText(outlines, outlineId) : '',
+  ].join('\n');
+  const spoken = spokenTextOf(candidate.actions as never);
+  const droppedExplicit = droppedIntentIds(outlines, outlineId, before, spoken, { planIsBefore });
+  // GT-07a: preserve and re-check derived insertion/payoff obligations across both
+  // narration-only and full regeneration (persisted on pre.generationIssues or derived
+  // from an untagged inserted outline in outlines).
+  const derivedObligations = resolveSlideDerivedObligations(outlines, outlineId, pre as never);
+  const droppedDerived = droppedDerivedObligations(derivedObligations, spoken);
+  const dropped = [...new Set([...droppedExplicit, ...droppedDerived.map((entry) => entry.id)])];
+  const others = (candidate.generationIssues ?? []).filter((issue) => !isIntentDropIssue(issue));
+  const afterFix = alreadyMarked || input.intentAfterFix === true;
+  if (dropped.length > 0) {
+    log.warn(
+      `Regenerated slide ${pre.id}: marked ${afterFix ? INTENT_DROPPED_AFTER_FIX : INTENT_DROPPED} (${dropped.join(', ')})`,
+    );
+  }
+  const persistedDerived = droppedDerived.length > 0 ? droppedDerived : undefined;
+  const mark = afterFix
+    ? intentDroppedAfterFixIssue(dropped, persistedDerived)
+    : intentDroppedIssue(dropped, persistedDerived);
+  const issues = dropped.length > 0 ? [...others, mark] : others;
+  const { generationIssues: _kept, ...rest } = candidate;
+  return (issues.length > 0 ? { ...rest, generationIssues: issues } : rest) as AppScene;
+}
+
 /** Step 6 of a slide regeneration: invariants, Actions, the write boundary. */
 function validatedSlideCandidate(
   input: RegenerateOneSceneInput,
   candidate: AppScene,
+  outlineId: string,
   scientificIssueReports?: ScientificIssueReportInput[],
 ): RegenerateOneSceneResult {
   const pre = input.scene;
+  // GTP DG4: DG4 visual additions are kept only on a development version (none yet).
+  candidate = screenDevelopmentVisualActions(
+    candidate,
+    input.teachingModel,
+    developmentScreenOptionsOf(input, candidate),
+  );
   const sacredRefusal = sacredTextRefusal(input, candidate);
   if (sacredRefusal) return sacredRefusal;
   const violations = regenerationInvariantViolations(pre, candidate, input.sourceContentUnitIds);
@@ -993,6 +1294,7 @@ function validatedSlideCandidate(
     const first = findings[0]!;
     return failure(first.code, first.message, { findings: findings.length });
   }
+  candidate = withIntentCheck(input, candidate, outlineId);
   const storable = omitUndefinedObjectMembers(withNarrationAudioMark(candidate, input.scenes));
   const validation = validateAppScene(storable);
   if (!validation.valid) {
@@ -1018,8 +1320,37 @@ type SlideActionsResult =
       ok: true;
       actions: ReturnType<typeof filterKnownActions>;
       scientificIssueReports?: ScientificIssueReportInput[];
+      /** GTP DG4-L2: the g5.v16 guard's findings (the last narration call wins). */
+      boardGuardFindings?: BoardGuardFindingsInput;
+      /** GTP fix-plan V1.1 C1-refusal: a required activity kept unscored (blocking). */
+      authorityMissing?: { code: string; message: string };
+      /** F4-review M1: the kept narration's recheck-only removal (an advisory note). */
+      recheckDropped?: { code: string; message: string };
     }
   | RegenerationFailure;
+
+/**
+ * C1-refusal: the scene carries the kept narration's ACTIVITY_AUTHORITY_MISSING issue.
+ * F4-review M1: and its ACTIVITY_RECHECK_DROPPED note (the same replace-by-code rule).
+ */
+function withAuthorityMissing(
+  scene: AppScene,
+  issue: { code: string; message: string } | undefined,
+  recheckDropped?: { code: string; message: string },
+): AppScene {
+  const issues = [issue, recheckDropped].filter(
+    (entry): entry is { code: string; message: string } => entry !== undefined,
+  );
+  if (issues.length === 0) return scene;
+  const codes = new Set(issues.map((entry) => entry.code));
+  return {
+    ...scene,
+    generationIssues: [
+      ...(scene.generationIssues ?? []).filter((entry) => !codes.has(entry.code)),
+      ...issues,
+    ],
+  } as AppScene;
+}
 
 /**
  * Step 4 of a slide regeneration: the Actions under the register policy, with
@@ -1046,12 +1377,29 @@ async function slideActions(
   const pre = input.scene;
   const assertRoute = input.assertRouteAvailable ?? (() => {});
   const generateActions = input.generateActions ?? generateSceneActions;
+  // GTP DG4-L2: the g5.v16 guard's findings (the last narration call wins).
+  let boardGuardFindings: BoardGuardFindingsInput | null = null;
+  // GTP fix-plan V1.1 C1-refusal: the kept narration's blocking issue (reset per gating).
+  let authorityMissing: { code: string; message: string } | undefined;
+  // F4-review M1: the kept narration's recheck-only removal note (reset per gating).
+  let recheckDropped: { code: string; message: string } | undefined;
   const agents = input.stage.generatedAgentConfigs;
   const languageDirective = input.registerPolicy?.directive ?? input.stage.languageDirective ?? '';
   const fallbackCode: TeachingPackageErrorCode = input.governed
     ? 'GOVERNED_ACTION_GENERATION_FAILED'
     : 'SCENE_ACTION_GENERATION_FAILED';
   const { imageNotes, directive, guard } = options;
+  const derivedIntentNote = isDevelopmentTeachingModel(input.teachingModel)
+    ? formatIntentObligationsDirective(
+        resolveSlideDerivedObligations(
+          (input.outlineSnapshot?.outlines ?? []) as SceneOutline[],
+          outline.id,
+          pre as never,
+        ),
+      )
+    : undefined;
+  const effectiveDirective =
+    [directive, derivedIntentNote].filter(Boolean).join('\n\n') || undefined;
   const evidenceBlock = formatReviewEvidenceBlock(input.reviewEvidence);
   const sourceOutline = sourceOutlineOf(input, outline);
   const { relevantUnits, outlineForSource } = resolveRegenerationSourceUnits(
@@ -1065,7 +1413,9 @@ async function slideActions(
 
   let latestReports: ScientificIssueReportInput[] = [];
   const narrationOf = (narrationDirective: string | undefined) => {
-    const sceneCtx = actionContext(input.scenes as Scene[], pre as Scene);
+    // GTP DG2-WP4 W4 (g5.v16 only): the plan's live intents, and on MATH the same
+    // independence as full generation. Every other version: today's context.
+    const sceneCtx = regenerationActionContext(input, pre, outline.id);
     const spokenScript = resolveSpokenScriptOptions(input.stage.language, input.registerPolicy);
     return generateRegisterCompliantActions(
       async (registerCorrection) => {
@@ -1095,6 +1445,21 @@ async function slideActions(
             ...(imageNotes ? { imageNotes } : {}),
             ...(options.learnerFirst ? { learnerFirst: true } : {}),
             ...(isBookPartPlacementModel(input.teachingModel) ? { bookPartOpener: true } : {}),
+            // Lecture whiteboard plan rev 4 §5.2 (W3): full-slide and narration-only
+            // regeneration of a board slide (`isBoardTeachingModel`), as in the run (never the
+            // quiz path).
+            ...(isBoardTeachingModel(input.teachingModel, input.stage.subjectCode)
+              ? { boardTeaching: true }
+              : {}),
+            // GTP DG4-L2 (d-14): the checked board's guard profile and its strip codes.
+            ...(isBoardV16Model(input.teachingModel, input.stage.subjectCode)
+              ? {
+                  boardV16: true,
+                  onBoardFindings: (findings: BoardGuardFindingsInput) => {
+                    boardGuardFindings = findings;
+                  },
+                }
+              : {}),
             ...sacredPromptOf(input),
             scientificIssueReporting: true,
             onScientificIssueReports: (reports) => {
@@ -1124,15 +1489,94 @@ async function slideActions(
       input.onNarrationIssues,
     );
   };
+  // GTP DG5 T1 (H-1, g5.v16 only): every narration kept passes the activity gate first
+  // (one re-ask with a codes-only note, then the failing pause/activity leaves and the
+  // speech stays), so the guide-answer check below judges gated actions. A null gate
+  // (every other version), or nothing to judge: `null`, the narration kept as it came.
+  const activityGate = activityGateFor(
+    input.teachingModel,
+    input.stage.subjectCode,
+    guard ?? null,
+    outline,
+  );
+  type Narration = Awaited<ReturnType<typeof narrationOf>>;
+  // V11-02 / C-R: carry pre-image AND persisted unresolved required assessment obligations
+  // (`independent_application` + objective/source identity) across repeated regenerations,
+  // authority repair, and guide-leak re-narration so dropping, omitting, or replacing with an
+  // unrelated task always remains blocking (`ACTIVITY_AUTHORITY_MISSING`).
+  // Fix pass round 4 (third review, finding 1; g5.v16 only — the gate exists): the pre-image's
+  // obligations are read by WHAT EACH COVERS, as the editor path reads them, never "the
+  // persisted list, then the stored activities beyond its length" (an editor save that left
+  // 1A open beside 1B's assessment used to hand regeneration `[1A]` alone).
+  const authorityInputs: SceneAuthorityInputs | null =
+    activityGate && input.teachingModel
+      ? {
+          teachingModel: input.teachingModel,
+          subjectCode: input.stage.subjectCode ?? null,
+          bindable: () => activityGate.bindableItems ?? [],
+          outline,
+        }
+      : null;
+  let requiredObligations: RequiredAssessmentObligation[] = authorityInputs
+    ? anchoredRequiredObligations(pre as unknown as AuthorityScene, authorityInputs)
+    : persistedRequiredObligationsOf(pre as never, outline, activityGate?.bindableItems);
+  const gateActivities = (
+    produced: Narration,
+    narrationDirective: string | undefined,
+    // F4-review m2: `false` on the guide-leak re-narration (no second gate re-ask).
+    // L3 correction B3: and on every narration of a request with no repair authorization.
+    reask = input.authorityRepair !== false,
+  ): Promise<Narration> | null => {
+    authorityMissing = undefined;
+    recheckDropped = undefined;
+    const producedRequired = requiredAssessmentObligationsOf(
+      produced as Action[],
+      outline,
+      activityGate?.bindableItems,
+    );
+    if (requiredObligations.length === 0 && producedRequired.length > 0) {
+      requiredObligations = producedRequired;
+    }
+    // F4-review m1: the probe's round travels to the settle, so what `check` drops or
+    // labels in place (tag, rationale, authored practice) is recorded.
+    const first = probeActivityGate(activityGate, produced as Action[], { requiredObligations });
+    return !first
+      ? null
+      : (settleActivityGate(
+          activityGate,
+          produced as Action[],
+          async (correction) =>
+            (await narrationOf(
+              [narrationDirective, correction].filter(Boolean).join('\n\n'),
+            )) as Action[],
+          {
+            onCodes: (codes) => input.onNarrationIssues?.(codes),
+            // F4-review M1: a recheck-only removal is the run's advisory note here too (a
+            // mixed removal of a required activity is reported through `onAuthorityMissing`).
+            onStripped: (findings) => {
+              if (isRecheckOnlyRemoval(findings)) recheckDropped = activityRecheckDroppedIssue();
+            },
+            onAuthorityMissing: (findings, unresolved) => {
+              authorityMissing = activityAuthorityMissingIssue(findings, unresolved);
+            },
+          },
+          { first, reask, requiredObligations },
+        ) as Promise<Narration>);
+  };
   let actions;
   try {
-    actions = await narrationOf(directive);
+    actions = await narrationOf(effectiveDirective);
+    const gated = gateActivities(actions, effectiveDirective);
+    if (gated) actions = await gated;
     const leaks = guard ? guard.checkNarration(outline, actions) : [];
     if (guard && leaks.length > 0) {
       await input.onNarrationIssues?.(['GUIDE_ANSWER_LEAK']);
-      actions = await narrationOf(
-        [directive, guard.correction(outline, leaks)].filter(Boolean).join('\n\n'),
-      );
+      const guideDirective = [effectiveDirective, guard.correction(outline, leaks)]
+        .filter(Boolean)
+        .join('\n\n');
+      actions = await narrationOf(guideDirective);
+      const regated = gateActivities(actions, guideDirective, false);
+      if (regated) actions = await regated;
       const left = guard.checkNarration(outline, actions);
       if (left.length > 0) {
         await input.onNarrationIssues?.(['GUIDE_ANSWER_LEAK']);
@@ -1152,10 +1596,24 @@ async function slideActions(
     throw error;
   }
   assertRoute();
+  // Round 4: the mark of the narration that is kept names the obligations still open by
+  // identity (the gate's first-fit could name the item that is still there, a mark Submit
+  // then reads as answered). The gate's own mark is never weakened here.
+  if (authorityInputs) {
+    authorityMissing = regeneratedAuthorityMark(
+      pre as unknown as AuthorityScene,
+      actions as Action[],
+      authorityInputs,
+      authorityMissing,
+    );
+  }
   return {
     ok: true,
     actions,
     ...(latestReports.length > 0 ? { scientificIssueReports: latestReports } : {}),
+    ...(boardGuardFindings ? { boardGuardFindings } : {}),
+    ...(authorityMissing ? { authorityMissing } : {}),
+    ...(recheckDropped ? { recheckDropped } : {}),
   };
 }
 
@@ -1217,9 +1675,17 @@ async function regenerateSlideNarration(
   );
   if (!generated.ok) return generated;
 
-  const { generationIssues: preIssues, ...rest } = pre;
+  // GTP DG4-L1: the pre-image's board verdict never carries over; the screen judges the
+  // new narration's board afresh (a passing board then raises no stale warning).
+  const { generationIssues: preIssues, visualValidation: _preVerdict, ...rest } = pre;
+  // GTP fix-plan V1.1 C-review M3: the old narration's ACTIVITY_AUTHORITY_MISSING leaves with
+  // it; only the new narration's own issue (`generated.authorityMissing`) is added below.
+  // F4-review M1: so does its ACTIVITY_RECHECK_DROPPED note.
   const remaining = (preIssues ?? []).filter(
-    (issue) => issue.code !== NARRATION_DELETED_IMAGE_ISSUE_CODE,
+    (issue) =>
+      issue.code !== NARRATION_DELETED_IMAGE_ISSUE_CODE &&
+      issue.code !== ACTIVITY_AUTHORITY_MISSING_CODE &&
+      issue.code !== ACTIVITY_RECHECK_DROPPED,
   );
   const candidate = {
     ...rest,
@@ -1227,7 +1693,40 @@ async function regenerateSlideNarration(
     updatedAt: now(),
     ...(remaining.length > 0 ? { generationIssues: remaining } : {}),
   } as AppScene;
-  return validatedSlideCandidate(input, candidate, generated.scientificIssueReports);
+  return validatedSlideCandidate(
+    input,
+    withAuthorityMissing(
+      sacredScreenedBoard(input, candidate, generated.boardGuardFindings),
+      generated.authorityMissing,
+      generated.recheckDropped,
+    ),
+    outline.id,
+    generated.scientificIssueReports,
+  );
+}
+
+/**
+ * The narration page context of a regenerated Scene: on the development Teaching Model
+ * (g5.v16, DG2-WP4 W4 and GT-07) the plan's live intents and, on a MATH lesson, the same
+ * narration independence as full generation; every other version today's context
+ * exactly. One builder for the slide and the quiz regeneration.
+ */
+function regenerationActionContext(
+  input: RegenerateOneSceneInput,
+  pre: AppScene,
+  outlineId: string,
+) {
+  return actionContext(
+    input.scenes as Scene[],
+    pre as Scene,
+    isDevelopmentTeachingModel(input.teachingModel)
+      ? {
+          outlines: (input.outlineSnapshot?.outlines ?? []) as SceneOutline[],
+          currentOutlineId: outlineId,
+          mathIndependent: isOneSlideCheckLesson(input.teachingModel, input.stage.subjectCode),
+        }
+      : undefined,
+  );
 }
 
 /**
@@ -1294,12 +1793,36 @@ async function regenerateQuizScene(
   // g5.v11 (review finding 2): an attempt's regenerated key is checked like the run's.
   const guard = guided?.guard ?? null;
   let settledOutline = outline;
+  // GT-07 (g5.v16 only): the quiz writer gets the governed context full generation gives
+  // it: the Flow position (which selects the typed-answer block and strips intent tags)
+  // and the cited units' book text. Every other version: today's inputs exactly.
+  const developmentQuiz = isDevelopmentTeachingModel(input.teachingModel);
+  const quizSource = developmentQuiz
+    ? resolveRegenerationSourceUnits(
+        sourceOutlineOf(input, outline),
+        input.sourceUnits,
+        input.reviewEvidence,
+      )
+    : null;
   const generateQuiz = (fromOutline: SceneOutline, correction?: string) =>
     generateContent(fromOutline, input.aiCallFor(sceneContentStage('quiz')), {
       agents,
       languageDirective,
       editDirective: correction ? `${editDirective}\n\n${correction}` : editDirective,
       ...(input.governed ? { resolvedSkills: input.governed.resolvedSkills } : {}),
+      ...(developmentQuiz && input.governed ? { flowContext: input.governed.flowContext } : {}),
+      ...(quizSource && quizSource.relevantUnits.length > 0
+        ? {
+            sourceUnits: quizSource.relevantUnits,
+            // Challenge 2 (GT-07 a): the writer renders a quiz's cited units only under
+            // `bookGroundedQuestions`, as full generation passes it (`classroom-generation`
+            // `generateContent`); the printed-facts line for a keyed check quiz only. A quiz
+            // cites no try-it slide units, so `checkUnitIds` is not read.
+            bookGroundedQuestions: keyReferences?.length
+              ? { checkUnitIds: [], printedFacts: true as const }
+              : { checkUnitIds: [] },
+          }
+        : {}),
       ...sacredPromptOf(input),
       onFailure: (event) => {
         contentFailure = event;
@@ -1326,12 +1849,15 @@ async function regenerateQuizScene(
     // g5.v12 (QZ-2): every key checked; one regeneration naming the approved answers;
     // what is still unverified is dropped, and a quiz left with none is not written.
     if (keyReferences && content && 'questions' in content) {
-      let checked = verifyCheckQuizKeys(content.questions, keyReferences);
+      // GTP DG5 T2 (D-2): g5.v16 checks a typed question's key against the approved answer;
+      // every other version keeps today's rule (it cannot be checked).
+      const keyVerification = { typedAnswers: isDevelopmentTeachingModel(input.teachingModel) };
+      let checked = verifyCheckQuizKeys(content.questions, keyReferences, keyVerification);
       if (checked.failed.length > 0) {
         const again = await generateQuiz(outline, keyCorrection(checked.failed, keyReferences));
         assertRoute();
         if (again && 'questions' in again) {
-          const second = verifyCheckQuizKeys(again.questions, keyReferences);
+          const second = verifyCheckQuizKeys(again.questions, keyReferences, keyVerification);
           if (second.verified.length >= checked.verified.length) {
             checked = second;
             content = again;
@@ -1375,7 +1901,9 @@ async function regenerateQuizScene(
   const quizContent = content;
   let actions;
   try {
-    const sceneCtx = actionContext(input.scenes as Scene[], pre as Scene);
+    // GT-07 (g5.v16 only): the same page context as the slide regeneration and the run
+    // (the plan's live intents; on MATH no earlier narration). Others: today's context.
+    const sceneCtx = regenerationActionContext(input, pre, outline.id);
     const spokenScript = resolveSpokenScriptOptions(input.stage.language, input.registerPolicy);
     const narrate = (guideNote?: string) =>
       generateRegisterCompliantActions(
@@ -1436,6 +1964,16 @@ async function regenerateQuizScene(
         actions = bankQuizActions(input.stage.language, input.stage.subjectCode);
       }
     }
+    // GTP DG5 T1 (D-10, g5.v16 only): a quiz narration keeps no pause or activity (removed,
+    // never re-asked). A null gate (every other version): the SAME actions.
+    const quizGated = stripActivityGate(
+      activityGateFor(input.teachingModel, input.stage.subjectCode, guard ?? null, settledOutline),
+      actions as Action[],
+    );
+    if (quizGated.findings.length > 0) {
+      await input.onNarrationIssues?.(activityGateCodes(quizGated.findings));
+      actions = quizGated.actions as typeof actions;
+    }
   } catch (error) {
     assertRoute();
     if (error instanceof TeachingPackageError)
@@ -1462,6 +2000,10 @@ async function regenerateQuizScene(
       : {}),
   } as AppScene;
   candidate = learnerFirstNormalized(input, candidate);
+  // A quiz takes no other step of the development screen. What the write boundary would
+  // refuse of a model's own writing is removed before the Action gate below, and before
+  // the baseline stamp, so the stamp covers the kept actions.
+  candidate = screenBoardContractOf(candidate);
   if (input.governed) {
     const stamped = buildSceneAlignmentBaseline(candidate, { origin: 'generation', now: now() });
     if (stamped) candidate = { ...candidate, alignmentBaseline: stamped };
@@ -1484,6 +2026,8 @@ async function regenerateQuizScene(
     const first = findings[0]!;
     return failure(first.code, first.message, { findings: findings.length });
   }
+  // GTP Fix Plan V1.1 D2: the question the quiz resolves, as on the slide paths.
+  candidate = withIntentCheck(input, candidate, outline.id);
   const storable = omitUndefinedObjectMembers(withNarrationAudioMark(candidate, input.scenes));
   const validation = validateAppScene(storable);
   if (!validation.valid) {

@@ -53,7 +53,10 @@ import {
   readAllContentUnitsForVersion,
   readRetainedVersionContext,
 } from '@/lib/persistence/teaching-package';
-import { isBookPartPlacementModel } from '@/lib/server/teaching-package/book-coverage';
+import {
+  isBookPartPlacementModel,
+  isDevelopmentTeachingModel,
+} from '@/lib/server/teaching-package/book-coverage';
 import { getOwnerScopedDocumentStore } from '@/lib/server/agent-runtime/owner-scoped-documents';
 import { isBankQuizScene } from '@/lib/server/teaching-package/bank-quiz-scene';
 import {
@@ -84,6 +87,7 @@ import {
   checkSlideImageAddition,
   SLIDE_IMAGE_NOTE_MAX,
 } from '@/lib/server/teaching-package/add-slide-image';
+import { episodeOrder } from '@/lib/server/teaching-package/whiteboard-episode/edit';
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
 import { resolveGovernedRegenerationContext } from '@/lib/server/teaching-package/governed-regeneration';
 import {
@@ -109,7 +113,10 @@ import {
   readSceneInsertionByKey,
   type SceneInsertion,
 } from '@/lib/server/teaching-package/scene-insertion-store';
-import { regenerateSceneNarrationAudio } from '@/lib/server/teaching-package/scene-narration-audio';
+import {
+  assertNarrationAudioTarget,
+  regenerateSceneNarrationAudio,
+} from '@/lib/server/teaching-package/scene-narration-audio';
 import {
   bookPartBlocksFor,
   parseSceneRegenerationRequest,
@@ -405,7 +412,14 @@ async function regenerationDryRun(
   const live = await readLiveScene(context.pool as never, grant.stageId, input.sceneId);
   if (!live)
     throw new TeachingPackageError('SCENE_NOT_FOUND', 'the slide is not part of this stage');
-  if (live.scene.type !== 'slide' && live.scene.type !== 'quiz') {
+  const native =
+    live.scene.type === 'whiteboard-episode' &&
+    (await loadStageDocument(context)).stage.teachingMode === 'whiteboard';
+  if (
+    (!native && live.scene.type !== 'slide' && live.scene.type !== 'quiz') ||
+    (native &&
+      (input.request.mode || input.request.contentUnitChange || input.request.imageAddition))
+  ) {
     throw new TeachingPackageError(
       'SCENE_TYPE_NOT_REGENERABLE',
       `only slides and quizzes can be regenerated; this scene is a ${live.scene.type}`,
@@ -705,6 +719,7 @@ export function insertionRequestFor(
   now: number,
   /** g5.v12 (V12-3): which objective block owns each part. */
   blocks: PartBlockOwner | null = null,
+  teachingMode?: AppDocument['stage']['teachingMode'],
 ): SceneInsertionRequest {
   const afterSceneId =
     body.afterSceneId === undefined || body.afterSceneId === null
@@ -728,7 +743,7 @@ export function insertionRequestFor(
     const unitIds = Array.isArray(body.unitIds) ? body.unitIds.map(String) : [];
     const allowed =
       position.ok && flow
-        ? stagesOwnedByPart(allowedStagesAt(scenes, flow, position), unitIds, blocks)
+        ? stagesOwnedByPart(allowedStagesAt(scenes, flow, position, teachingMode), unitIds, blocks)
         : [];
     if (allowed.length !== 1) {
       throw new TeachingPackageError(
@@ -778,6 +793,20 @@ async function insertionDryRun(
     );
   }
   const outline = (document.outline ?? null) as AppDocumentOutline | null;
+  const mode = document.stage.teachingMode;
+  if (mode === 'whiteboard') {
+    if (
+      !outline ||
+      !insertion.governed ||
+      !isDevelopmentTeachingModel(context.version.teachingModel)
+    ) {
+      throw new TeachingPackageError(
+        'INSERTION_NOT_SUPPORTED',
+        'Native insertion requires the saved native plan and governed Flow',
+      );
+    }
+    episodeOrder(document.scenes, outline.outlines);
+  }
   // The service's own new-run checks, in its order, without its audit.
   const position = checkPositionAndUnits(
     request,
@@ -788,14 +817,20 @@ async function insertionDryRun(
     false,
     insertion.gaps,
     insertion.blocks,
+    mode,
   );
   exactFlowOrRefuse(
-    placeholderProjection(document.scenes, position.at, {
-      id: 'scene_ins_dry_run',
-      outlineId: 'ins_dry_run',
-      teachingStage: request.teachingStage,
-      stageId: grant.stageId,
-    }),
+    placeholderProjection(
+      document.scenes,
+      position.at,
+      {
+        id: 'scene_ins_dry_run',
+        outlineId: 'ins_dry_run',
+        teachingStage: request.teachingStage,
+        stageId: grant.stageId,
+      },
+      mode,
+    ),
     insertion.flow,
     outline,
     document.scenes,
@@ -884,7 +919,14 @@ async function generateOp(
   const insertion = await readInsertionContext(context.pool, grant);
   const document = await loadStageDocument(context);
   const now = (context.now ?? Date.now)();
-  const request = insertionRequestFor(body, document.scenes, insertion.flow, now, insertion.blocks);
+  const request = insertionRequestFor(
+    body,
+    document.scenes,
+    insertion.flow,
+    now,
+    insertion.blocks,
+    document.stage.teachingMode,
+  );
   if (context.dryRun) return insertionDryRun(context, request, document, insertion);
 
   const opId = insertionOpId(request.idempotencyKey);
@@ -942,6 +984,11 @@ async function narrationOp(
   }
   await assertStageRevision(context, expectedRevision);
   const grant = grantOf(context);
+  const readNarrationTarget = async () => {
+    const live = await readLiveScene(context.pool as never, grant.stageId, sceneId);
+    if (live) assertNarrationAudioTarget(live.scene);
+    return live;
+  };
   if (context.dryRun) {
     assertEditable(context.version);
     const now = (context.now ?? Date.now)();
@@ -952,7 +999,7 @@ async function narrationOp(
         'this slide is being regenerated; try the audio again when it finishes',
       );
     }
-    const live = await readLiveScene(context.pool as never, grant.stageId, sceneId);
+    const live = await readNarrationTarget();
     if (!live) throw new TeachingPackageError('SCENE_NOT_FOUND', 'the slide was not found');
     const gap = narrationAudioGap(live.scene);
     return {
@@ -968,6 +1015,8 @@ async function narrationOp(
   }
   const clock = context.now ?? Date.now;
   if (recordKey) {
+    // Refuse the native target before claiming an operation that cannot repair it.
+    await readNarrationTarget();
     const claimed = await claimNarration(context.pool as never, {
       tenantId: context.tenantId,
       versionId: context.version.id,

@@ -2,7 +2,12 @@ import { createHash } from 'node:crypto';
 
 import { describe, expect, it, vi } from 'vitest';
 
-import type { PdfImage, SceneOutline } from '@openmaic/generation';
+import {
+  checkLectureBoardPhase,
+  generateSceneActions,
+  type PdfImage,
+  type SceneOutline,
+} from '@openmaic/generation';
 
 import type { AppStage } from '@/lib/document-store/persistence-types';
 import { guideAnswerContextOf } from '@/lib/server/teaching-package/guide-answer-context';
@@ -10,6 +15,7 @@ import {
   insertOneScene,
   type InsertOneSceneInput,
 } from '@/lib/server/teaching-package/insert-one-scene';
+import { slidesNeedingRegeneration } from '@/lib/server/teaching-package/lifecycle';
 import type { AppScene } from '@/lib/types/stage';
 import { makeSlideScene } from '../agent-runtime/_stage-fixtures';
 
@@ -367,6 +373,40 @@ describe('insertOneScene — g5.v11 try-it slide still stating the answer', () =
     ]);
   });
 
+  // GTP fix-plan V1.1 F4-review m2 (g5.v16): the guide-leak re-narration settles its activity
+  // gate WITHOUT a second re-ask: what fails resolves at once (here: the leaking activity
+  // leaves, the speech stays). Before: a third narration call.
+  it('F4-review m2: the guide-leak re-narration is gated without a re-ask', async () => {
+    const leakingActivity = {
+      id: 'act',
+      type: 'activity',
+      pattern: 'understanding_check',
+      prompt: 'الجواب 5 ، اكتبه',
+      inputType: 'numeric',
+      evaluation: 'deterministic',
+      key: { kind: 'numeric', value: '5' },
+    };
+    let calls = 0;
+    const generateActions = vi.fn(async () =>
+      ++calls === 1
+        ? [{ id: 'a1', type: 'speech', text: 'الحد التالي هو 12' }]
+        : [{ id: 'a1', type: 'speech', text: 'جرّب بنفسك.' }, structuredClone(leakingActivity)],
+    );
+    const { input } = run({
+      outline: tryOutline,
+      guideAnswers,
+      teachingModel: { key: 'g5', version: 'g5.v16' },
+      generateContent: vi.fn(async () => line('ما الحد التالي؟')) as never,
+      generateActions: generateActions as never,
+    });
+    const inserted = await insertOneScene(input);
+    expect(inserted.ok).toBe(true);
+    if (!inserted.ok) return;
+    // The first narration, then the guide-leak re-ask; never a gate re-ask on top.
+    expect(generateActions).toHaveBeenCalledTimes(2);
+    expect((inserted.scene.actions ?? []).map((action) => action.type)).toEqual(['speech']);
+  });
+
   it('a try-it slide that states no answer, and an insert without the guide, are unmarked', async () => {
     const clean = await insertTry('ما الحد التالي؟', 'جرّب بنفسك.').result;
     expect(clean.ok && clean.scene.generationIssues).toBeFalsy();
@@ -375,5 +415,383 @@ describe('insertOneScene — g5.v11 try-it slide still stating the answer', () =
     const inserted = await plain.result;
     expect(plain.generateContent).toHaveBeenCalledTimes(1);
     expect(inserted.ok && inserted.scene.generationIssues).toBeFalsy();
+  });
+});
+
+// Lecture whiteboard plan rev 4 W3: an inserted board slide teaches on the board. Owner,
+// 5 Dec 2026 (GTP run 2, O-3): the board version is `g5.v16` only.
+describe('insertOneScene — lecture board (W3)', () => {
+  const BOARD_V = { key: 'g5', version: 'g5.v16' };
+  const math = { ...stage, subjectCode: 'MATH' } as AppStage;
+  // Owner, 7 Dec 2026: on the checked board the PLANNER decides (`[board: …]` in the plan).
+  const PLANNED_BOARD: SceneOutline = {
+    ...outline,
+    description: `${outline.description} [board: the worked steps]`,
+  };
+  const boardOptionOf = async (teachingModel: { key: string; version: string }, on = math) => {
+    const { input, generateActions } = run({ teachingModel, stage: on });
+    await insertOneScene(input);
+    return (generateActions.mock.calls[0] as unknown as [0, 0, 0, Record<string, unknown>])[3]
+      .boardTeaching;
+  };
+
+  it('DG4-L2: the checked board also passes the g5.v16 guard profile; g5.v15 does not', async () => {
+    const optionsOf = async (teachingModel: { key: string; version: string }) => {
+      const { input, generateActions } = run({ teachingModel, stage: math });
+      await insertOneScene(input);
+      return (generateActions.mock.calls[0] as unknown as [0, 0, 0, Record<string, unknown>])[3];
+    };
+    const v16 = await optionsOf(BOARD_V);
+    expect(v16.boardV16).toBe(true);
+    expect(typeof v16.onBoardFindings).toBe('function');
+    expect(await optionsOf({ key: 'g5', version: 'g5.v15' })).not.toHaveProperty('boardV16');
+  });
+
+  it('passes boardTeaching for g5.v16 MATH, PHYSICS, CHEMISTRY and BIOLOGY only (d-13)', async () => {
+    expect(await boardOptionOf(BOARD_V)).toBe(true);
+    for (const subjectCode of ['PHYSICS', 'CHEMISTRY', 'BIOLOGY']) {
+      expect(await boardOptionOf(BOARD_V, { ...stage, subjectCode } as AppStage)).toBe(true);
+    }
+    for (const version of ['g5.v10', 'g5.v11', 'g5.v12', 'g5.v13', 'g5.v14', 'g5.v15']) {
+      expect(await boardOptionOf({ key: 'g5', version })).toBeUndefined();
+    }
+    expect(await boardOptionOf(BOARD_V, stage)).toBeUndefined();
+    expect(
+      await boardOptionOf({ key: 'g5', version: 'g5.v15' }, {
+        ...stage,
+        subjectCode: 'BIOLOGY',
+      } as AppStage),
+    ).toBeUndefined();
+    expect(
+      await boardOptionOf(BOARD_V, { ...stage, subjectCode: 'ARABIC' } as AppStage),
+    ).toBeUndefined();
+  });
+
+  it('removes an inserted board that shows a verse, keeping its speech (W4)', async () => {
+    const answer = JSON.stringify([
+      { type: 'text', content: 'Iron is a strong metal.' },
+      {
+        type: 'action',
+        name: 'wb_draw_text',
+        params: { content: 'قال تعالى: وأنزلنا الحديد فيه بأس شديد', x: 60, y: 40 },
+      },
+      { type: 'text', content: 'Iron is used to build bridges.' },
+    ]);
+    const { input } = run({
+      outline: PLANNED_BOARD,
+      teachingModel: BOARD_V,
+      stage: { ...stage, subjectCode: 'CHEMISTRY' } as AppStage,
+      generateActions: generateSceneActions,
+      aiCallFor: () => async () => answer,
+    });
+    const result = await insertOneScene(input);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect((result.scene.actions ?? []).map((action) => action.type)).toEqual(['speech', 'speech']);
+  });
+
+  it('yields one phase through the real generator and marks it for the audio repair', async () => {
+    const prompts: string[] = [];
+    const answer = JSON.stringify([
+      { type: 'text', content: 'Friction slows things.' },
+      { type: 'action', name: 'wb_draw_latex', params: { latex: 'F = ma', x: 60, y: 120 } },
+      { type: 'text', content: 'Force equals mass times acceleration.' },
+    ]);
+    const voiced = {
+      ...makeSlideScene('s1', STAGE, 1),
+      actions: [{ id: 'sp', type: 'speech', text: 'hello', audioId: 'aud-1' }],
+    } as unknown as AppScene;
+    const { input } = run({
+      outline: PLANNED_BOARD,
+      teachingModel: BOARD_V,
+      stage: math,
+      scenes: [voiced],
+      generateActions: generateSceneActions,
+      aiCallFor: () => async (system: string) => {
+        prompts.push(system);
+        return answer;
+      },
+    });
+    const result = await insertOneScene(input);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(prompts.some((system) => system.includes('## Lecture Whiteboard'))).toBe(true);
+    // The plan chose the board, so the writer is commanded to use it, never offered.
+    expect(
+      prompts.some((system) =>
+        system.includes(
+          'The lesson plan chose the whiteboard for this slide: the worked steps. You MUST work it step by step on a whiteboard while you speak.',
+        ),
+      ),
+    ).toBe(true);
+    const actions = result.scene.actions ?? [];
+    expect(checkLectureBoardPhase(actions)).toEqual([]);
+    expect(actions.map((action) => action.type)).toEqual([
+      'speech',
+      'wb_open',
+      'wb_draw_latex',
+      'speech',
+      'wb_clear',
+      'wb_close',
+    ]);
+    expect(result.scene.generationIssues?.[0]?.code).toBe('NARRATION_AUDIO_FAILED');
+  });
+
+  it('the planner decides: an inserted slide whose plan chose no board is taught without it', async () => {
+    const prompts: string[] = [];
+    const answer = JSON.stringify([
+      { type: 'text', content: 'Friction slows things.' },
+      { type: 'action', name: 'wb_draw_latex', params: { latex: 'F = ma', x: 60, y: 120 } },
+      { type: 'text', content: 'Force equals mass times acceleration.' },
+    ]);
+    const { input } = run({
+      teachingModel: BOARD_V,
+      stage: math,
+      generateActions: generateSceneActions,
+      aiCallFor: () => async (system: string) => {
+        prompts.push(system);
+        return answer;
+      },
+    });
+    const result = await insertOneScene(input);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(prompts.some((system) => system.includes('## Lecture Whiteboard'))).toBe(false);
+    expect((result.scene.actions ?? []).map((action) => action.type)).toEqual(['speech', 'speech']);
+  });
+});
+
+// GTP DG5 T1 (H-1): the inserted slide's narration passes the activity gate on g5.v16 only.
+describe('insertOneScene — DG5 T1 activity gate', () => {
+  const leaking = {
+    id: 'act',
+    type: 'activity',
+    pattern: 'understanding_check',
+    prompt: 'الجواب 5 ، اكتبه',
+    inputType: 'numeric',
+    evaluation: 'deterministic',
+    key: { kind: 'numeric', value: '5' },
+  };
+  const actionsWith = () =>
+    vi.fn(async () => [{ id: 'a1', type: 'speech', text: 'Friction slows things.' }, leaking]);
+
+  it('g5.v16: re-asks once with a codes-only note, then strips the activity and keeps the speech', async () => {
+    const generateActions = actionsWith();
+    const { input } = run({
+      teachingModel: { key: 'g5', version: 'g5.v16' },
+      generateActions: generateActions as never,
+    });
+    const result = await insertOneScene(input);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(generateActions).toHaveBeenCalledTimes(2);
+    const second = (
+      generateActions.mock.calls[1] as unknown as [
+        unknown,
+        unknown,
+        unknown,
+        Record<string, unknown>,
+      ]
+    )[3];
+    expect(String(second.correctiveContext)).toContain('ACTIVITY_ANSWER_LEAK');
+    expect(String(second.correctiveContext)).not.toContain('الجواب');
+    expect((result.scene.actions ?? []).map((action) => action.type)).toEqual(['speech']);
+  });
+
+  // GTP fix-plan V1.1 C1-refusal (lead ruling 4): a required activity kept unscored on an
+  // inserted slide carries the blocking ACTIVITY_AUTHORITY_MISSING issue.
+  it('g5.v16: a required activity still unscored after the re-ask marks the inserted slide', async () => {
+    const required = {
+      id: 'req',
+      type: 'activity',
+      pattern: 'independent_application',
+      prompt: 'طبّق ما تعلمته على مثال جديد.',
+      inputType: 'free_text',
+      evaluation: 'ack',
+    };
+    const generateActions = vi.fn(async () => [
+      { id: 'a1', type: 'speech', text: 'Friction slows things.' },
+      required,
+    ]);
+    const { input } = run({
+      teachingModel: { key: 'g5', version: 'g5.v16' },
+      generateActions: generateActions as never,
+    });
+    const result = await insertOneScene(input);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(generateActions).toHaveBeenCalledTimes(2);
+    expect((result.scene.generationIssues ?? []).map((issue) => issue.code)).toContain(
+      'ACTIVITY_AUTHORITY_MISSING',
+    );
+  });
+
+  // GTP fix-plan V1.1 F4-review M1: an inserted slide whose only removal is a recheck that
+  // could never play carries the advisory ACTIVITY_RECHECK_DROPPED (no re-ask, no block).
+  it('F4-review M1: a recheck-only removal marks the inserted slide with the advisory note only', async () => {
+    const recheck = {
+      id: 'rk',
+      type: 'activity',
+      pattern: 'understanding_check',
+      prompt: 'كم يساوي 8 × 7؟',
+      inputType: 'numeric',
+      evaluation: 'deterministic',
+      key: { kind: 'numeric', value: '56' },
+      conditional: { when: 'incorrect' },
+    };
+    const generateActions = vi.fn(async () => [
+      { id: 'a1', type: 'speech', text: 'Friction slows things.' },
+      recheck,
+    ]);
+    const { input } = run({
+      teachingModel: { key: 'g5', version: 'g5.v16' },
+      generateActions: generateActions as never,
+    });
+    const result = await insertOneScene(input);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(generateActions).toHaveBeenCalledTimes(1);
+    expect((result.scene.actions ?? []).map((action) => action.type)).toEqual(['speech']);
+    expect((result.scene.generationIssues ?? []).map((issue) => issue.code)).toEqual([
+      'ACTIVITY_RECHECK_DROPPED',
+    ]);
+    expect(slidesNeedingRegeneration([result.scene])).toEqual([]);
+  });
+
+  // GTP fix-plan V1.1 F4-review m3: the insertion path records its gate codes, as the run
+  // and a regeneration do (before: only the blocking authority issue left the gate).
+  it('F4-review m3: the gate codes of both narrations reach onNarrationIssues', async () => {
+    const recorded: string[][] = [];
+    const generateActions = actionsWith();
+    const { input } = run({
+      teachingModel: { key: 'g5', version: 'g5.v16' },
+      generateActions: generateActions as never,
+      onNarrationIssues: (codes) => void recorded.push([...codes]),
+    });
+    const result = await insertOneScene(input);
+    expect(result.ok).toBe(true);
+    expect(generateActions).toHaveBeenCalledTimes(2);
+    expect(recorded.filter((codes) => codes.includes('ACTIVITY_ANSWER_LEAK'))).toHaveLength(2);
+  });
+
+  // GTP fix-plan V1.1 F4-review m1: what the gate drops or labels in place on a clean
+  // narration (no finding, so no settle used to run) is recorded; the tag stays dropped.
+  it('F4-review m1: a dropped tag and an authored-ack practice label are recorded (no re-ask)', async () => {
+    const recorded: string[] = [];
+    const generateActions = vi.fn(async () => [
+      { id: 'a1', type: 'speech', text: 'Friction slows things.' },
+      {
+        id: 'tg',
+        type: 'activity',
+        pattern: 'prediction',
+        prompt: 'ماذا تتوقع أن يحدث للماء عند تسخينه؟',
+        inputType: 'choice',
+        evaluation: 'ack',
+        options: [
+          { label: 'يغلي', value: 'o1', tag: 'guess' },
+          { label: 'يتجمد', value: 'o2' },
+        ],
+      },
+      {
+        id: 'ak',
+        type: 'activity',
+        pattern: 'understanding_check',
+        prompt: 'ما الذي يحدث للماء عند تسخينه؟',
+        inputType: 'free_text',
+        evaluation: 'ack',
+      },
+    ]);
+    const { input } = run({
+      teachingModel: { key: 'g5', version: 'g5.v16' },
+      generateActions: generateActions as never,
+      onNarrationIssues: (codes) => void recorded.push(...codes),
+    });
+    const result = await insertOneScene(input);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(generateActions).toHaveBeenCalledTimes(1);
+    expect(recorded).toEqual(['ACTIVITY_OPTION_TAG_DROPPED', 'ACTIVITY_UNGRADED_PRACTICE']);
+    expect(JSON.stringify(result.scene.actions)).not.toContain('guess');
+  });
+
+  it('g5.v15: no gate, one narration call (the version screen drops the activity as before)', async () => {
+    const generateActions = actionsWith();
+    const { input } = run({
+      teachingModel: { key: 'g5', version: 'g5.v15' },
+      generateActions: generateActions as never,
+    });
+    const result = await insertOneScene(input);
+    expect(result.ok).toBe(true);
+    expect(generateActions).toHaveBeenCalledTimes(1);
+    const first = (
+      generateActions.mock.calls[0] as unknown as [
+        unknown,
+        unknown,
+        unknown,
+        Record<string, unknown>,
+      ]
+    )[3];
+    expect(first).not.toHaveProperty('correctiveContext');
+  });
+});
+
+// GTP fix-plan V1.1 E3 (WB12, g5.v16 only): a model-authored mid-sentence cue is placed by
+// splitting the narration before TTS; each part is its own clip, so the mark starts at a real
+// clip boundary. Pinned versions keep today's strip.
+describe('insertOneScene — E3 authored cues through the real generator', () => {
+  const answer = JSON.stringify([
+    { type: 'text', content: 'Look at the slide.' },
+    {
+      type: 'action',
+      name: 'annotate',
+      params: { elementId: 'text-1', mark: 'underline', anchor: { text: 'slows things' } },
+    },
+    { type: 'text', content: 'Friction slows things down.' },
+  ]);
+  const insertWith = async (version: string) => {
+    const teachingModel = { key: 'g5', version };
+    const { input } = run({
+      teachingModel,
+      // A governed g5.v16 insertion carries its Flow position (the generator keeps the
+      // development verbs for that version).
+      governed: {
+        flowContext: {
+          teachingModelKey: 'g5',
+          teachingModelVersion: version,
+          stageKey: 'explain',
+          flowIndex: 1,
+          instructions: 'Explain.',
+        },
+        resolvedSkills: [],
+        teachingModel,
+      },
+      generateActions: generateSceneActions,
+      aiCallFor: () => async () => answer,
+    });
+    return insertOneScene(input);
+  };
+
+  it('g5.v16: the following sentence is split at the quoted words; the saved scene has no anchor', async () => {
+    const result = await insertWith('g5.v16');
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const actions = result.scene.actions ?? [];
+    expect(actions.map((action) => action.type)).toEqual([
+      'speech',
+      'speech',
+      'annotate',
+      'speech',
+    ]);
+    expect(
+      actions.filter((action) => action.type === 'speech').map((action) => action.text),
+    ).toEqual(['Look at the slide.', 'Friction ', 'slows things down.']);
+    expect(actions.some((action) => 'anchor' in action)).toBe(false);
+  });
+
+  it('g5.v15: no split, the mark is not kept (pinned behaviour)', async () => {
+    const result = await insertWith('g5.v15');
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect((result.scene.actions ?? []).map((action) => action.type)).toEqual(['speech', 'speech']);
   });
 });

@@ -110,5 +110,122 @@ describe('generateSceneActions onFallback — the eight default-return sites', (
       expect(actions).toEqual(defaultShape);
       expect(aiCall).toHaveBeenCalledOnce();
     });
+
+    // GTP final review fix 3: a pinned (or ungoverned) version's reply made only of a
+    // development verb falls back exactly as on DSL 0.11.6, where the parser dropped it.
+    it.each([
+      ['pinned g5.v14', 'g5.v14'],
+      ['ungoverned', null],
+    ])(
+      'fix 3: %s — a reply of only stray development verbs falls back as before',
+      async (_label, version) => {
+        vi.mocked(buildPrompt).mockReturnValue({ system: 's', user: 'u' });
+        const fallbacks: SceneActionsFallback[] = [];
+        const aiCall: AICallFn = vi.fn(async () => STRAY_ONLY);
+
+        const actions = await generateSceneActions(outline(), content as never, aiCall, {
+          onFallback: (info) => fallbacks.push(info),
+          ...(version ? { flowContext: flow(version) } : {}),
+        });
+
+        expect(fallbacks).toEqual([{ code: 'invalid-model-output' }]);
+        expect(actions).toEqual(defaultShape);
+      },
+    );
+  });
+});
+
+/** A reply of nothing but development verbs (a stray `wb_transform` first). */
+const STRAY_ONLY = JSON.stringify([
+  { type: 'action', name: 'wb_transform', params: { elementId: 'wb_1', kind: 'move', dx: 1 } },
+  { type: 'action', name: 'annotate', params: { elementId: 'el', label: 'الجواب 12' } },
+  { type: 'action', name: 'pause', params: { durationMs: 1000 } },
+]);
+
+const flow = (teachingModelVersion: string) => ({
+  teachingModelKey: 'g5',
+  teachingModelVersion,
+  stageKey: 'explain',
+  flowIndex: 0,
+  instructions: 'Explain.',
+});
+
+describe('fix 3: pinned generation never carries a development verb or field', () => {
+  const slideContent = {
+    elements: [
+      {
+        id: 'el-1',
+        type: 'text',
+        content: '<p>نص</p>',
+        left: 0,
+        top: 0,
+        width: 10,
+        height: 10,
+      },
+    ],
+    background: { type: 'solid' as const, color: '#fff' },
+  };
+  const MIXED = JSON.stringify([
+    { type: 'text', content: 'نبدأ بالمثال.' },
+    { type: 'action', name: 'wb_transform', params: { elementId: 'wb_1', kind: 'move', dx: 1 } },
+    {
+      type: 'action',
+      name: 'spotlight',
+      params: { elementId: 'el-1', target: { kind: 'text' }, anchor: { at: 'x' } },
+    },
+    { type: 'action', name: 'annotate', params: { elementId: 'el-1', label: 'الجواب 12' } },
+    { type: 'text', content: 'لاحظ النص.' },
+  ]);
+
+  it('g5.v14: the stray verbs and fields are gone before any reader; g5.v16 keeps them', async () => {
+    vi.mocked(buildPrompt).mockReturnValue({ system: 's', user: 'u' });
+    const pinned = await generateSceneActions(
+      slideOutline(),
+      slideContent as never,
+      vi.fn(async () => MIXED),
+      { flowContext: flow('g5.v14') },
+    );
+    expect(pinned.map((action) => action.type)).toEqual(['speech', 'spotlight', 'speech']);
+    expect(JSON.stringify(pinned)).not.toContain('الجواب 12');
+    expect(pinned[1]).not.toHaveProperty('target');
+    expect(pinned[1]).not.toHaveProperty('anchor');
+
+    const development = await generateSceneActions(
+      slideOutline(),
+      slideContent as never,
+      vi.fn(async () => MIXED),
+      { flowContext: flow('g5.v16') },
+    );
+    expect(development.map((action) => action.type)).toEqual([
+      'speech',
+      'wb_transform',
+      'spotlight',
+      'annotate',
+      'speech',
+    ]);
+  });
+
+  it('a caller’s development version without a Flow (the native re-narration) keeps them', async () => {
+    vi.mocked(buildPrompt).mockReturnValue({ system: 's', user: 'u' });
+    const kept = await generateSceneActions(
+      slideOutline(),
+      slideContent as never,
+      vi.fn(async () => MIXED),
+      { developmentActions: true },
+    );
+    expect(kept.map((action) => action.type)).toEqual([
+      'speech',
+      'wb_transform',
+      'spotlight',
+      'annotate',
+      'speech',
+    ]);
+    // The same reply with no Flow and no flag (ungoverned): screened.
+    const ungoverned = await generateSceneActions(
+      slideOutline(),
+      slideContent as never,
+      vi.fn(async () => MIXED),
+    );
+    expect(ungoverned.map((action) => action.type)).toEqual(['speech', 'spotlight', 'speech']);
   });
 });

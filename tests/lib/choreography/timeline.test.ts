@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   resolveActionTimeline,
   IMPLICIT_WB_OPEN,
-  EFFECT_AUTO_CLEAR_MS,
+  LASER_MAX_MS,
   DISCUSSION_TRIGGER_DELAY_MS,
   DISCUSSION_AUTO_SKIP_MS,
   WB_OPEN_MS,
@@ -105,22 +105,23 @@ describe('resolveActionTimeline — fire-and-forget effects do not advance the c
     expect(resolveActionTimeline(scenes)[0].durationMs).toBe(2000);
   });
 
-  it('lives its full EFFECT_AUTO_CLEAR_MS when the scene runs long enough', () => {
-    // speech dwell 6000 > 5000, so the auto-clear timer fires before the boundary.
+  // DG1-WP2 (documented export-timing change): the four cases below encoded the old
+  // shared 5 s timer. Under `planEffectLifetime` a spotlight lives for its following
+  // speech, a laser for min(LASER_MAX_MS, its following speech), each kind on its own.
+
+  it('lives through its following speech, past the old 5 s auto-clear', () => {
+    // speech dwell 6000 > 5000: the spotlight now stays for the whole speech.
     const scenes = [
       sc('S0', [
         act({ id: 'sp', type: 'spotlight', elementId: 'e1' }),
         speech('s', '中'.repeat(40)),
       ]),
     ];
-    expect(resolveActionTimeline(scenes)[0].durationMs).toBe(EFFECT_AUTO_CLEAR_MS);
+    expect(resolveActionTimeline(scenes)[0].durationMs).toBe(6000);
   });
 
-  it('a later effect resets the shared clear timer, extending earlier effects', () => {
-    // spotlight@0, then speech(3000), then laser@3000 (resets the shared timer),
-    // then speech(6000) → completion 9000. The shared timer last fires at
-    // 3000+5000=8000, so BOTH effects clear together at 8000: spotlight lives
-    // 8000ms (extended past its own 5000), laser lives 5000ms.
+  it('keeps independent spotlight and laser lifetimes (no shared timer)', () => {
+    // spotlight@0 holds for speech a (3000); laser@3000 lives min(2500, speech b 6000).
     const scenes = [
       sc('S0', [
         act({ id: 'sp', type: 'spotlight', elementId: 'e1' }),
@@ -130,18 +131,16 @@ describe('resolveActionTimeline — fire-and-forget effects do not advance the c
       ]),
     ];
     const tl = resolveActionTimeline(scenes);
-    expect(tl[0]).toMatchObject({ startMs: 0, durationMs: 8000, blocking: false }); // spotlight
+    expect(tl[0]).toMatchObject({ startMs: 0, durationMs: 3000, blocking: false }); // spotlight
     expect(tl[2]).toMatchObject({
       startMs: 3000,
-      durationMs: EFFECT_AUTO_CLEAR_MS,
+      durationMs: LASER_MAX_MS,
       blocking: false,
     }); // laser
   });
 
-  it('breaks the chain when the gap between effects exceeds EFFECT_AUTO_CLEAR_MS', () => {
-    // spotlight@0; speech(6000) > 5000, so the shared timer for the spotlight
-    // already fired at 5000 before the laser@6000 arrives. The laser starts a
-    // fresh 5000 window. Long trailing speech keeps both within their own scene.
+  it('gives each effect its own following speech even after a long gap', () => {
+    // spotlight@0 lives for speech a (6000); the laser@6000 lives LASER_MAX_MS.
     const scenes = [
       sc('S0', [
         act({ id: 'sp', type: 'spotlight', elementId: 'e1' }),
@@ -151,14 +150,12 @@ describe('resolveActionTimeline — fire-and-forget effects do not advance the c
       ]),
     ];
     const tl = resolveActionTimeline(scenes);
-    expect(tl[0]).toMatchObject({ startMs: 0, durationMs: EFFECT_AUTO_CLEAR_MS }); // spotlight: own 5000
-    expect(tl[2]).toMatchObject({ startMs: 6000, durationMs: EFFECT_AUTO_CLEAR_MS }); // laser: own 5000
+    expect(tl[0]).toMatchObject({ startMs: 0, durationMs: 6000 }); // spotlight: speech a
+    expect(tl[2]).toMatchObject({ startMs: 6000, durationMs: LASER_MAX_MS }); // laser: its cap
   });
 
-  it('breaks the chain at an EXACT 5s boundary (earlier clear timer fires first)', () => {
-    // spotlight@0; speech of exactly 5000ms; laser@5000. The spotlight's clear
-    // timer was queued first (same 5000ms delay), so it fires before the laser
-    // resets it — the spotlight lives exactly 5000, not 10000.
+  it('ends a spotlight exactly at its speech end when a laser follows', () => {
+    // spotlight@0 holds for speech a (exactly 5000); the laser@5000 lives LASER_MAX_MS.
     const scenes = [
       sc('S0', [
         act({ id: 'sp', type: 'spotlight', elementId: 'e1' }),
@@ -168,8 +165,8 @@ describe('resolveActionTimeline — fire-and-forget effects do not advance the c
       ]),
     ];
     const tl = resolveActionTimeline(scenes, { getAudioDurationMs: () => 5000 });
-    expect(tl[0]).toMatchObject({ startMs: 0, durationMs: EFFECT_AUTO_CLEAR_MS }); // spotlight: exactly 5000
-    expect(tl[2]).toMatchObject({ startMs: 5000, durationMs: EFFECT_AUTO_CLEAR_MS }); // laser: own 5000
+    expect(tl[0]).toMatchObject({ startMs: 0, durationMs: 5000 }); // spotlight: speech a
+    expect(tl[2]).toMatchObject({ startMs: 5000, durationMs: LASER_MAX_MS }); // laser: its cap
   });
 
   it('a later scene never extends an earlier scene effect (boundary clears first)', () => {

@@ -11,6 +11,7 @@ import {
   joinAudio,
   joinMp3,
   joinWav,
+  slicePcmWav,
 } from '@/lib/server/speech/audio-concat';
 
 /** One MPEG-2 Layer III frame, 24 kHz mono 128 kbps (the API's measured shape, M6): 384 bytes. */
@@ -95,5 +96,34 @@ describe('WAV fallback join (implemented, unused in V1)', () => {
     expect(view.getUint32(40, true)).toBe(6);
     expect(Array.from(new Int16Array(joined.bytes.slice(44).buffer))).toEqual([1, 2, 3]);
     expect(joined.durationSeconds).toBeCloseTo(3 / 24000, 8);
+  });
+
+  it('cuts an exact fractional-millisecond PCM window with no samples outside it', () => {
+    const input = wav([100, 101, 200, 201, 202, 900, 901], false);
+    const cut = slicePcmWav(input, { sourceDurationMs: 7 / 24, startMs: 2 / 24, endMs: 5 / 24 });
+    expect(cut).toEqual(wav([200, 201, 202], false));
+    expect(input).toEqual(wav([100, 101, 200, 201, 202, 900, 901], false));
+  });
+
+  it('refuses half-sample endpoints and a source duration that does not describe the WAV', () => {
+    const input = wav([1, 2, 3, 4], false);
+    expect(
+      slicePcmWav(input, { sourceDurationMs: 4 / 24, startMs: 0.5 / 24, endMs: 3 / 24 }),
+    ).toBeNull();
+    expect(
+      slicePcmWav(input, { sourceDurationMs: 4 / 24, startMs: 1 / 24, endMs: 3.5 / 24 }),
+    ).toBeNull();
+    expect(
+      slicePcmWav(input, { sourceDurationMs: 3 / 24, startMs: 1 / 24, endMs: 2 / 24 }),
+    ).toBeNull();
+  });
+
+  it('refuses truncated, placeholder and unsupported formats on the exact-cut path', () => {
+    const input = wav([1, 2, 3, 4], false);
+    const options = { sourceDurationMs: 4 / 24, startMs: 1 / 24, endMs: 3 / 24 };
+    expect(slicePcmWav(input.subarray(0, -2), options)).toBeNull();
+    expect(slicePcmWav(wav([1, 2, 3, 4]), options)).toBeNull();
+    new DataView(input.buffer).setUint16(20, 3, true);
+    expect(slicePcmWav(input, options)).toBeNull();
   });
 });

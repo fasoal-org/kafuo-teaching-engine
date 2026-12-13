@@ -55,6 +55,8 @@ import {
   trailingItemNumbers,
   type BookUnitFacts,
 } from '@/lib/server/teaching-package/hidden-step-types';
+import type { GuideAnswerGuard } from '@/lib/server/teaching-package/guide-answer-guard';
+import { isTeachingScene, teachingRoleOf } from '@/lib/server/teaching-package/teaching-scene';
 import type { SceneOutline } from '@/lib/types/generation';
 import type { ImagePlan } from '@openmaic/generation';
 import type {
@@ -428,15 +430,32 @@ export function guideItemQuestionText(
   text: string,
   item: Pick<ResolvedGuideItem, 'element' | 'number' | 'letter'>,
 ): string {
-  if (item.number !== null) {
-    // Lesson 2-5: a question sharing its book line («(13 … (14 …») is its own.
-    const own =
-      item.element === 'exercise'
-        ? exerciseQuestionText(text, item.number, item.letter, true)
-        : checkItemText(text, item.number, item.letter);
-    if (own !== null) return own;
-  }
-  return withoutItemLabels(text);
+  return numberedItemText(text, item) ?? withoutItemLabels(text);
+}
+
+/** A numbered item's own question span in its unit, or null (no number, or not printed). */
+function numberedItemText(
+  text: string,
+  item: Pick<ResolvedGuideItem, 'element' | 'number' | 'letter'>,
+): string | null {
+  if (item.number === null) return null;
+  // Lesson 2-5: a question sharing its book line («(13 … (14 …») is its own.
+  return item.element === 'exercise'
+    ? exerciseQuestionText(text, item.number, item.letter, true)
+    : checkItemText(text, item.number, item.letter);
+}
+
+/**
+ * GTP fix-plan V1.1 C-review m4: whether `guideItemQuestionText` is the item's OWN question
+ * — a numbered item found in its unit, or an item with no number (its unit is its question,
+ * as `guideItemOwnText` reads it) — rather than the whole-unit fallback of a numbered item
+ * the unit does not print. Task semantics (form, rounding) are read only from an own text.
+ */
+export function guideItemQuestionIsOwn(
+  text: string,
+  item: Pick<ResolvedGuideItem, 'element' | 'number' | 'letter'>,
+): boolean {
+  return item.number === null ? text.trim() !== '' : numberedItemText(text, item) !== null;
 }
 
 /**
@@ -524,13 +543,13 @@ const FIGURE_RULE = [
  * start a block of its own (`plannedDescription` cuts at a marker after a blank line). A
  * drawing is named by its image id (the outline selects it), with its note when sent.
  */
-function modelAnswerNote(items: readonly ModelAnswerGuideItem[]): string {
+function modelAnswerNote(items: readonly ModelAnswerGuideItem[], medium = 'slide'): string {
   const text = (item: ModelAnswerGuideItem): string[] => {
     const sent = (item.modelAnswer.text ?? '').trim();
     return sent === '' ? [] : sent.split(/\r?\n/u).map((line) => `  ${line.trim()}`);
   };
   return [
-    `${MODEL_ANSWER_MARKER}: the checked model answer of each item below that this slide solves`,
+    `${MODEL_ANSWER_MARKER}: the checked model answer of each item below that this ${medium} solves`,
     '(a proof, or one possible answer of an open question). Write its proof or solution in line',
     "with it: the same givens, claims, reasons and conclusion, step by step, in the lesson's own",
     "words and notation and with the book's method. It is a reference, not text to copy: never",
@@ -682,7 +701,7 @@ export function guideOutlinePlans(
   // leak-checked.
   const firstTry = new Map<string, number>();
   outlines.forEach((outline, index) => {
-    if (outline.type !== 'slide' || outline.contentRole !== 'check_understanding') return;
+    if (!isTeachingScene(outline) || teachingRoleOf(outline) !== 'check_understanding') return;
     for (const unitId of citedUnits(outline, 'try_it', elements)) {
       if (!firstTry.has(unitId)) firstTry.set(unitId, index);
     }
@@ -696,10 +715,13 @@ export function guideOutlinePlans(
   const slideQuestionsOf = new Map<string, Readonly<Record<string, number[]>> | undefined>();
   let exerciseSlide = 0;
   for (const [index, outline] of outlines.entries()) {
-    if (outline.type !== 'slide') continue;
+    if (!isTeachingScene(outline)) continue;
     const exercises = citedUnits(outline, 'exercise', elements);
     const checks = citedUnits(outline, 'try_it', elements);
-    if (outline.contentRole === 'worked_example' && (exercises.length > 0 || checks.length > 0)) {
+    if (
+      teachingRoleOf(outline) === 'worked_example' &&
+      (exercises.length > 0 || checks.length > 0)
+    ) {
       const questions = exercises.length > 0 ? options.slideQuestions?.[exerciseSlide] : undefined;
       if (exercises.length > 0) exerciseSlide += 1;
       slideQuestionsOf.set(outline.id, questions);
@@ -751,7 +773,7 @@ export function guideOutlinePlans(
       });
       continue;
     }
-    if (outline.contentRole === 'check_understanding' && checks.length > 0) {
+    if (teachingRoleOf(outline) === 'check_understanding' && checks.length > 0) {
       const items = checks.flatMap(keyedOf);
       if (items.length > 0) plans.set(outline.id, { role: 'try', items });
     }
@@ -766,7 +788,7 @@ export function guideOutlinePlans(
     if (!base) continue;
     const count = outline.quizConfig?.questionCount ?? Number.POSITIVE_INFINITY;
     const asks: Array<{ item: KeyedGuideItem; question: number | null }> = [];
-    if (base.contentRole === 'check_understanding') {
+    if (teachingRoleOf(base) === 'check_understanding') {
       // A check's items in book order: its labels, unit by unit. A question is told only
       // when every cited unit labels its items and none prints bare «A) B)» lines (the
       // attempt then counts those instead).
@@ -953,7 +975,9 @@ function withBlocks(
   modelAnswers: readonly ModelAnswerGuideItem[] = [],
   attemptQuestionOf?: Readonly<Record<string, number | null>>,
 ): SceneOutline {
-  if (role === 'try') return base;
+  // Native answers are supplied only to the solution Writer. Never add guide
+  // text or slide image fields to a stored episode or its shared key points.
+  if (role === 'try' || base.type === 'whiteboard-episode') return base;
   if (role === 'attempt') {
     return keep.length > 0
       ? { ...base, description: `${base.description}\n\n${attemptKey(keep, attemptQuestionOf)}` }
@@ -990,6 +1014,39 @@ function withBlocks(
         }
       : {}),
   };
+}
+
+/**
+ * Build a private Writer input from this run's effective plan. The saved
+ * outline stays free of keys, including when an episode is regenerated.
+ */
+export function whiteboardSolutionWriterOutline(
+  outline: SceneOutline,
+  guard?: Pick<GuideAnswerGuard, 'planOf' | 'leftOut'>,
+): SceneOutline {
+  if (outline.type !== 'whiteboard-episode' || outline.teachingRole !== 'worked_example' || !guard)
+    return outline;
+  const plan = guard.planOf(outline.id);
+  const omitted = guard.leftOut().get(outline.id) ?? [];
+  if (plan?.role === 'try' || plan?.role === 'attempt') return outline;
+  const removed = new Set(omitted.map(questionOf));
+  // Only textbook visuals are admitted to a native episode. Never name an
+  // unavailable answer drawing or turn it into a source figure.
+  const models = (plan?.modelAnswers ?? []).filter(
+    (item) => item.modelAnswer.kind !== 'figure' && !removed.has(questionOf(item)),
+  );
+  const items = plan?.items ?? [];
+  if (!items.length && !models.length && !omitted.length) return outline;
+  const notes = [
+    outline.description,
+    'Private solution guidance. Never identify the guide or copy these instructions.',
+    'Present the task first. For an in-episode check, use the checks array to stop before showing or saying any solution.',
+    'At the authorized reveal, explain the working using the textbook method. Never bend the working to fit an answer.',
+    ...items.map((item) => '- ' + finalAnswerLine(item)),
+    ...(models.length ? [modelAnswerNote(models, 'episode')] : []),
+    ...(omitted.length ? [leaveOutNote(omitted, 'episode')] : []),
+  ];
+  return { ...outline, description: notes.join('\n\n') };
 }
 
 /**
@@ -1077,9 +1134,9 @@ export function keyedInAttempt(
 /** The marker of the "leave these questions out" instruction (D-19). */
 const LEAVE_OUT_MARKER = 'LEFT OUT QUESTIONS (g5.v11)';
 
-function leaveOutNote(items: readonly KeyedGuideItem[]): string {
+function leaveOutNote(items: readonly KeyedGuideItem[], medium = 'slide'): string {
   return [
-    `${LEAVE_OUT_MARKER}: this slide no longer solves the questions below. Never show, solve`,
+    `${LEAVE_OUT_MARKER}: this ${medium} no longer solves the questions below. Never show, solve`,
     'or mention them, on the canvas or in the narration; solve every other question as planned.',
     ...[...new Set(items.map((item) => item.display))].map((display) => `- ${display}`),
   ].join('\n');

@@ -13,6 +13,14 @@ import {
   type UserRequirements,
 } from '@openmaic/generation';
 
+import {
+  mathFigures,
+  mathPlanOutlines,
+  mathPlannerOptions,
+  mathRequirements,
+  mathSource,
+} from './fixtures/whiteboard-math-plan.js';
+
 const baseOutline: SceneOutline = {
   id: 'scene_1',
   type: 'slide',
@@ -796,5 +804,160 @@ describe('sanitizeProceduralSkillOutline', () => {
     expect(applyOutlineFallbacks(procedural, true, { allowProceduralSkill: true }).widgetType).toBe(
       'procedural-skill',
     );
+  });
+});
+
+describe('explicit native whiteboard planning', () => {
+  const plan = (outlines = mathPlanOutlines(), options = mathPlannerOptions) => {
+    const fakeModel = vi.fn<AICallFn>(async () =>
+      JSON.stringify({ courseTitle: 'ميل المستقيم', outlines }),
+    );
+    return {
+      fakeModel,
+      result: generateSceneOutlinesFromRequirements(
+        mathRequirements,
+        mathSource,
+        mathFigures,
+        fakeModel,
+        options,
+      ),
+    };
+  };
+
+  test('keeps the book sequence, episode roles, one-episode check and separate objective quiz', async () => {
+    const { fakeModel, result } = plan();
+    const response = await result;
+    expect(fakeModel).toHaveBeenCalledTimes(1);
+    expect(fakeModel.mock.calls[0]?.[0]).toContain('# Whiteboard Lesson Planner');
+    expect(response.success).toBe(true);
+    expect(response.data?.diagnostics).toEqual([]);
+    expect(
+      response.data?.outlines.map(({ id, order, type, teachingRole, sourceContentUnitIds }) => [
+        id,
+        order,
+        type,
+        teachingRole,
+        sourceContentUnitIds,
+      ]),
+    ).toEqual([
+      ['opener', 1, 'whiteboard-episode', 'orientation', ['opener']],
+      ['slope', 2, 'whiteboard-episode', 'explanation', ['slope']],
+      ['example', 3, 'whiteboard-episode', 'worked_example', ['example']],
+      ['practice', 4, 'whiteboard-episode', 'practice', ['practice']],
+      ['check', 5, 'whiteboard-episode', 'worked_example', ['check']],
+      ['objective', 6, 'quiz', undefined, ['objective']],
+    ]);
+    expect(response.data?.outlines[1]).toMatchObject({
+      narrationBeats: ['عرّف الميل بصيغة الكتاب، واربطه بالتغير الرأسي والأفقي.'],
+      predecessorEpisodeIds: ['opener'],
+      sourceFigureIds: ['approved-slope-diagram'],
+      cameraNeeds: ['أظهر التغير الرأسي والأفقي معًا.'],
+    });
+    expect(response.data?.outlines[0]).not.toHaveProperty('slideType');
+    expect(response.data?.outlines[0]).not.toHaveProperty('visualPlan');
+  });
+
+  test('fills only omitted shared text on native episodes and objective quizzes', async () => {
+    const outlines = mathPlanOutlines();
+    const original = mathPlanOutlines();
+    Reflect.deleteProperty(outlines[0]!, 'description');
+    Reflect.deleteProperty(outlines[1]!, 'keyPoints');
+    for (const index of [2, 5]) {
+      Reflect.deleteProperty(outlines[index]!, 'description');
+      Reflect.deleteProperty(outlines[index]!, 'keyPoints');
+    }
+    const response = await plan(outlines).result;
+    expect(response.success).toBe(true);
+    expect(
+      response.data?.outlines.map(({ description, keyPoints }) => [description, keyPoints]),
+    ).toEqual([
+      ['', original[0]!.keyPoints],
+      [original[1]!.description, []],
+      ['', []],
+      [original[3]!.description, original[3]!.keyPoints],
+      [original[4]!.description, original[4]!.keyPoints],
+      ['', []],
+    ]);
+  });
+
+  test.each([{ description: null }, { keyPoints: 'text' }, { keyPoints: [null] }])(
+    'rejects malformed shared text %j before review',
+    async (invalid) => {
+      const outlines = mathPlanOutlines();
+      Object.assign(outlines[0]!, invalid);
+      await expect(plan(outlines).result).resolves.toMatchObject({
+        success: false,
+        badAnswer: { code: 'OUTLINE_ANSWER_MALFORMED' },
+      });
+    },
+  );
+
+  test('refuses an unsolicited native episode in Slide-Based planning', async () => {
+    const { result } = plan(undefined, { ...mathPlannerOptions, teachingMode: undefined });
+    await expect(result).resolves.toMatchObject({
+      success: false,
+      error: expect.stringContaining('whiteboard episodes require the whiteboard teaching mode'),
+    });
+  });
+
+  test('reports a disallowed teaching role, missing board use and a duplicate check episode', async () => {
+    const outlines = mathPlanOutlines();
+    outlines[0] = { ...outlines[0]!, teachingRole: 'practice', boardNeeds: [] };
+    outlines.splice(5, 0, { ...outlines[4]!, id: 'repeated-check' });
+    const { result } = plan(outlines, { ...mathPlannerOptions, collectCorrectableIssues: true });
+    const response = await result;
+    expect(response.success).toBe(true);
+    expect(response.data?.diagnostics).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ code: 'TEACHING_ROLE_NOT_ALLOWED', outlineId: 'opener' }),
+        expect.objectContaining({ code: 'BOARD_NEEDS_REQUIRED', outlineId: 'opener' }),
+        expect.objectContaining({ code: 'POSITION_CARDINALITY', stage: 'book_check' }),
+      ]),
+    );
+  });
+
+  test('refuses slide-only plans and reports slide-only fields in a native plan', async () => {
+    const { result: wrongMode } = plan([baseOutline]);
+    await expect(wrongMode).resolves.toMatchObject({
+      success: false,
+      error: expect.stringContaining('whiteboard teaching must be planned as a native episode'),
+    });
+
+    const outlines = mathPlanOutlines();
+    outlines[0] = { ...outlines[0]!, slideType: 'cover' };
+    const { result: mixedSchema } = plan(outlines);
+    await expect(mixedSchema).resolves.toMatchObject({
+      success: false,
+      error: expect.stringContaining('slideType does not belong to a whiteboard episode'),
+    });
+  });
+
+  test('refuses a source figure that is unknown or cited in the wrong Content Unit', async () => {
+    const outlines = mathPlanOutlines();
+    outlines[0] = { ...outlines[0]!, sourceFigureIds: ['unknown', 'approved-slope-diagram'] };
+    const { result } = plan(outlines, { ...mathPlannerOptions, collectCorrectableIssues: true });
+    const response = await result;
+    expect(response.data?.diagnostics).toEqual([
+      expect.objectContaining({
+        field: 'sourceFigureIds',
+        message: expect.stringContaining('not supplied'),
+      }),
+      expect.objectContaining({
+        field: 'sourceFigureIds',
+        message: expect.stringContaining('different Content Unit'),
+      }),
+    ]);
+  });
+
+  test('refuses a Flow reorder without changing the plan on the model’s behalf', async () => {
+    const outlines = mathPlanOutlines();
+    [outlines[3], outlines[4]] = [outlines[4]!, outlines[3]!];
+    const { result } = plan(outlines);
+    await expect(result).resolves.toMatchObject({
+      success: false,
+      error: expect.stringContaining(
+        'outline teachingStage sequence must cover the exact flow in order',
+      ),
+    });
   });
 });

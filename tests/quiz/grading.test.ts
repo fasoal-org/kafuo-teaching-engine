@@ -36,9 +36,9 @@ describe('gradeChoiceQuestions', () => {
     expect(results[0].correct).toBe(true);
   });
 
-  it('scores missing answer as incorrect', () => {
+  it('scores a missing answer as unanswered with no points (DG1-WP1 F09)', () => {
     const results = gradeChoiceQuestions([q({})], {});
-    expect(results[0]).toMatchObject({ correct: false, earned: 0 });
+    expect(results[0]).toMatchObject({ correct: false, status: 'unanswered', earned: 0 });
   });
 
   it('skips short-answer questions', () => {

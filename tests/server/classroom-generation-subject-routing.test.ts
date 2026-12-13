@@ -1087,5 +1087,12 @@ describe('generateClassroom on the subject route (Kafuo R1 P4)', () => {
       await generate({ subjectCode: 'MATH', language: 'en' });
       expect(persistedStage()).not.toHaveProperty('ttsRoute');
     });
+
+    it('stamps Slide-Based mode; without a mode the Stage has none (WB-C01)', async () => {
+      await generate({ subjectCode: 'MATH', language: 'en', teachingMode: 'slide' });
+      expect(persistedStage()).toMatchObject({ subjectCode: 'MATH', teachingMode: 'slide' });
+      await generate({ subjectCode: 'MATH', language: 'en' });
+      expect(persistedStage()).not.toHaveProperty('teachingMode');
+    });
   });
 });

@@ -16,6 +16,7 @@
  */
 
 import type { AssetRef } from './storage.js';
+import type { WhiteboardSegmentMap } from './whiteboard-timeline.js';
 
 // ==================== Base ====================
 
@@ -25,6 +26,33 @@ export interface ActionBase {
   description?: string;
 }
 
+// ==================== Visual targeting (additive, GTP DG4) ====================
+
+/**
+ * A subpart of one slide element (GTP DG4-WP3). Optional everywhere it appears;
+ * a consumer that cannot resolve it treats the action as whole-element (today's
+ * behaviour), never as a different element.
+ *
+ * - `text`: the `occurrence`-th (1-based, default 1) appearance of `text` in the
+ *   element's visible text (tags removed, entities decoded, whitespace collapsed).
+ * - `region`: a box inside the element, as fractions (0–1) of the element's own
+ *   width and height, origin at its top-left corner.
+ */
+export type ActionTarget =
+  | { kind: 'text'; text: string; occurrence?: number }
+  | { kind: 'region'; x: number; y: number; width: number; height: number };
+
+/**
+ * Where inside a speech segment a visual cue belongs (GTP DG4-WP6): a character
+ * offset into the `text` of the speech action `speechActionId` of the same scene.
+ * A hint only: a consumer that ignores it fires the cue at its place in the action
+ * list (segment level, today's behaviour).
+ */
+export interface ActionAnchor {
+  speechActionId: string;
+  textOffset: number;
+}
+
 // ==================== Fire-and-forget actions ====================
 
 /** Spotlight — focus on a single element, dim everything else */
@@ -32,6 +60,10 @@ export interface SpotlightAction extends ActionBase {
   type: 'spotlight';
   elementId: string;
   dimOpacity?: number; // default 0.5
+  /** A subpart of the element (GTP DG4-WP3). Absent: the whole element. */
+  target?: ActionTarget;
+  /** Phrase-level cue position (GTP DG4-WP6). Absent: segment level. */
+  anchor?: ActionAnchor;
 }
 
 /** Laser — point at an element with a laser effect */
@@ -39,6 +71,268 @@ export interface LaserAction extends ActionBase {
   type: 'laser';
   elementId: string;
   color?: string; // default '#ff0000'
+  /** A subpart of the element (GTP DG4-WP3). Absent: the element's centre. */
+  target?: ActionTarget;
+  /** Phrase-level cue position (GTP DG4-WP6). Absent: segment level. */
+  anchor?: ActionAnchor;
+}
+
+/**
+ * Annotate — a teaching mark bound to an existing slide element (GTP DG4-WP3,
+ * FR-WB05). Drawn in a lecture-owned overlay: the slide element is never changed,
+ * so removing the mark leaves the content intact. Lives until the scene ends, or until
+ * its `until` action starts.
+ */
+export interface AnnotateAction extends ActionBase {
+  type: 'annotate';
+  elementId: string;
+  mark: 'underline' | 'circle' | 'box' | 'label';
+  /** A subpart of the element. Absent: the whole element. */
+  target?: ActionTarget;
+  /** The label text; required when `mark` is `'label'`. */
+  label?: string;
+  color?: string; // default '#e8590c'
+  anchor?: ActionAnchor;
+  /**
+   * The id of a later action of the same scene: the mark is removed when that action
+   * starts (GTP V1.1 E1, FR-WB05/WB11). Absent: the mark lives until the scene ends.
+   */
+  until?: string;
+}
+
+/**
+ * Reveal — show slide elements that stay hidden until this action plays (GTP
+ * DG4-WP4, FR-WB06). Every element named by any `reveal` of a scene starts hidden
+ * at playback. Answer-bearing elements behind an attempt boundary are withheld at
+ * delivery as well (DG1-WP3), so a reveal can never show what was not delivered.
+ */
+export interface RevealAction extends ActionBase {
+  type: 'reveal';
+  elementIds: string[];
+  anchor?: ActionAnchor;
+  /**
+   * The id of a later action of the same scene: the elements are hidden again when that
+   * action starts, unless another active reveal still shows them (GTP V1.1 E1, re-hide).
+   * Absent: they stay shown until the scene ends.
+   */
+  until?: string;
+}
+
+// ==================== Interactive teaching (additive, GTP DG5) ====================
+
+/** Why an authored pause exists (GTP DG5-WP1, FR-E4-01). */
+export const PAUSE_PURPOSES = [
+  'thinking',
+  'processing',
+  'observation',
+  'emphasis',
+  'suspense',
+  'transition',
+  'reflection',
+] as const;
+export type PausePurpose = (typeof PAUSE_PURPOSES)[number];
+
+/** How an authored pause ends. */
+export const PAUSE_RESUME_MODES = ['auto', 'learner'] as const;
+export type PauseResumeMode = (typeof PAUSE_RESUME_MODES)[number];
+
+/**
+ * Pause — a real, purposeful interval in the lecture (GTP DG5-WP1, FR-E4-01/02).
+ * The canvas and every effect still alive stay on screen; nothing is spoken.
+ *
+ * - `resume: 'auto'`: playback continues after `durationMs` (required, wall-clock
+ *   milliseconds: a thinking interval is the learner's, so it is not shortened by the
+ *   playback speed). Counted as authored teaching time (DEC-02 a).
+ * - `resume: 'learner'`: playback waits until the learner continues (`durationMs`, if
+ *   present, is only a suggested length). Student-controlled time: never counted.
+ *
+ * A consumer that does not know the action skips it (today's engines do), so an old
+ * client loses only the silence.
+ */
+export interface PauseAction extends ActionBase {
+  type: 'pause';
+  purpose: PausePurpose;
+  durationMs?: number;
+  resume: PauseResumeMode;
+}
+
+/** The in-slide participation patterns (GTP DG5-WP4, FR-E8-01). */
+export const ACTIVITY_PATTERNS = [
+  'prediction',
+  'guided_discovery',
+  'knowledge_recall',
+  'understanding_check',
+  'self_explanation',
+  'error_detection',
+  'decision_making',
+  'step_completion',
+  'reasoning_challenge',
+  'independent_application',
+  'reflection',
+] as const;
+export type ActivityPattern = (typeof ACTIVITY_PATTERNS)[number];
+
+/** What the learner enters (GTP DG5-WP3/WP4, FR-E8-02). */
+export const ACTIVITY_INPUT_TYPES = [
+  'choice',
+  'true_false',
+  'numeric',
+  'math_expression',
+  'free_text',
+] as const;
+export type ActivityInputType = (typeof ACTIVITY_INPUT_TYPES)[number];
+
+/**
+ * How a response is treated: `ack` is acknowledged, never judged; `deterministic` is
+ * checked against `key` by the shared evaluator; `graded` needs an approved grader
+ * (none is wired: such a response is kept for review and never scored).
+ */
+export const ACTIVITY_EVALUATIONS = ['ack', 'deterministic', 'graded'] as const;
+export type ActivityEvaluation = (typeof ACTIVITY_EVALUATIONS)[number];
+
+/**
+ * GTP fix-plan V1.1 D3 (M09): what a `choice` option itself states, when it IS the method
+ * (`strategy`) or the link between ideas (`connection`) the learner picks. Recognition claims
+ * a demonstrated strategy / connection only from a chosen, recorded, correct option carrying
+ * it. A grading secret like the key: the learner delivery never carries it.
+ */
+export const ACTIVITY_OPTION_TAGS = ['strategy', 'connection'] as const;
+export type ActivityOptionTag = (typeof ACTIVITY_OPTION_TAGS)[number];
+
+export interface ActivityOption {
+  label: string;
+  value: string;
+  /** GTP fix-plan V1.1 D3: optional; see {@link ACTIVITY_OPTION_TAGS}. */
+  tag?: ActivityOptionTag;
+  /**
+   * GTP fix-plan V1.1 D1 (0.11.8, g5.v16 only): why choosing this option is wrong (or
+   * right), in the learner's language. A grading secret like the key: the learner delivery
+   * never carries it; the grader returns the CHOSEN option's rationale with a recorded
+   * incorrect verdict, and the panel remediates with it.
+   */
+  rationale?: string;
+}
+
+/**
+ * GTP fix-plan V1.1 D1: when an authored recheck plays. `incorrect`: after a recorded
+ * incorrect verdict of the activity it names. Nothing else triggers one.
+ */
+export const ACTIVITY_CONDITIONAL_WHEN = ['incorrect'] as const;
+export type ActivityConditionalWhen = (typeof ACTIVITY_CONDITIONAL_WHEN)[number];
+
+/**
+ * GTP fix-plan V1.1 D1 (0.11.8, g5.v16 only): an authored recheck. Skipped in the normal
+ * flow; it plays once, right after the activity it names (`after`, the action directly
+ * before it), when that activity's recorded verdict is `when`. It never triggers another.
+ */
+export interface ActivityConditional {
+  after: string;
+  when: ActivityConditionalWhen;
+}
+
+/**
+ * The answer key of a `deterministic` activity. A grading secret: it never reaches a
+ * learner (the delivery allowlist drops it), only the server grader and editors.
+ */
+export type ActivityKey =
+  | { kind: 'choice'; values: string[] }
+  | { kind: 'true_false'; value: boolean }
+  | {
+      kind: 'numeric';
+      value: string;
+      tolerance?: { absolute?: number; relative?: number };
+      decimals?: number;
+      unit?: string;
+      unitRequired?: boolean;
+      /**
+       * GTP fix-plan V1.1 C4: the written form the book item asks for; absent = `any`.
+       * Kept only when the bound item's own text states it.
+       */
+      form?: 'any' | 'fraction' | 'decimal' | 'scientific';
+      /** C4, with `decimals`: the rounding the book item asks for (absent: today's rule). */
+      rounding?: 'required' | 'at_least';
+    }
+  | {
+      kind: 'math_expression';
+      expression: string;
+      syntax?: 'plain' | 'board_tex';
+      /** C4: the written form the book item asks for (any term/factor order); absent = `any`. */
+      form?: 'any' | 'expanded' | 'factored' | 'simplified';
+    }
+  | { kind: 'text'; accepted: string[] };
+
+/**
+ * An activity-scoped timer (GTP DG5-WP2, FR-E4-03). Expiry ends the attempt with no
+ * answer (never a wrong one) and releases nothing by itself.
+ */
+export interface ActivityTimer {
+  durationMs: number;
+  /** "More time": each extension adds this many ms. Absent: no extension offered. */
+  extensionMs?: number;
+  /** How many extensions are allowed (default 1 when `extensionMs` is set). */
+  maxExtensions?: number;
+}
+
+/** Escalating help for an activity (same tiers as `SlideAssistance`). */
+export interface ActivityHelp {
+  /** A nudge that does not reveal the method. */
+  hint?: string;
+  /** The approach or a partial structure. */
+  help?: string;
+  /** The full worked explanation: withheld from a learner until the attempt ends. */
+  explanation?: string;
+}
+
+/**
+ * GTP fix-plan V1.1 C2: what a checked or graded activity is checked against (g5.v16
+ * only; pinned versions never carry an activity). Written by the generation gate after it
+ * verified the binding; the grader reads it directly. A grading secret's neighbour: the
+ * learner delivery allowlist never carries it.
+ * - `guide_item`: one teacher-guide item of the book (its content unit, its question number
+ *   and part letter);
+ * - `bank`: one approved question-bank item at one revision;
+ * - `calculation`: the one closed calculation the prompt states.
+ */
+export type ActivityAuthority =
+  | { source: 'guide_item'; unitId: string; number: number; letter?: string; part?: string }
+  | { source: 'bank'; questionId: number; rowVersion: number }
+  | { source: 'calculation' };
+
+/**
+ * Activity — a response-expected formative task inside a slide (GTP DG5-WP4). The
+ * lecture waits on it; its evidence is formative only (never mastery). Formal
+ * assessment stays in quiz scenes.
+ */
+export interface ActivityAction extends ActionBase {
+  type: 'activity';
+  pattern: ActivityPattern;
+  prompt: string;
+  inputType: ActivityInputType;
+  /** The choices, for `choice` (and optionally labels for `true_false`). */
+  options?: ActivityOption[];
+  evaluation: ActivityEvaluation;
+  key?: ActivityKey;
+  /** GTP fix-plan V1.1 C2 (0.11.8): the verified binding a checked activity is graded by. */
+  authority?: ActivityAuthority;
+  /** Native Whiteboard only. The authored widget that supplies this numeric answer draft. */
+  whiteboardWidgetInput?: { stepId: string; widgetId: string };
+  /**
+   * GTP fix-plan V1.1 C1-refusal (0.11.8, g5.v16 only): set by the generation gate on an
+   * optional activity it kept as ungraded practice (no trusted authority); the learner sees
+   * it labelled as practice that is not counted.
+   */
+  practice?: 'ungraded';
+  /**
+   * GTP fix-plan V1.1 C-review M2 (g5.v16 only): set by the generation gate on a REQUIRED
+   * activity (`independent_application`) still without a trusted authority after the one
+   * re-ask. It keeps its evaluation and key (never converted to `ack`), is never graded
+   * (`not_gradable`), and blocks validation (ACTIVITY_AUTHORITY_MISSING). Not delivered.
+   */
+  unvalidated?: true;
+  /** GTP fix-plan V1.1 D1 (0.11.8): an authored recheck; see {@link ActivityConditional}. */
+  conditional?: ActivityConditional;
+  timer?: ActivityTimer;
+  help?: ActivityHelp;
 }
 
 // ==================== Synchronous actions ====================
@@ -85,6 +379,14 @@ export interface SpeechAudioProvenance {
   /** ISO timestamp; informational, NOT part of the fingerprint. */
   generatedAt: string;
   reason: 'initial' | 'stale' | 'manual' | 'policy' | 'repair';
+  /**
+   * Measured duration of this audio asset in ms (GTP DG4-WP6). Informational, NOT
+   * part of the fingerprint; it lives here so it disappears wherever `audioId` and
+   * its provenance are removed. Absent on audio measured before it existed.
+   */
+  measuredDurationMs?: number;
+  /** Native whiteboard only. Contiguous provider segments of this hold-bounded audio asset. */
+  episodeSegmentMap?: WhiteboardSegmentMap;
 }
 
 /** Speech — teacher narration (wait for TTS to finish) */
@@ -112,6 +414,31 @@ export interface WbOpenAction extends ActionBase {
   type: 'wb_open';
 }
 
+/**
+ * GTP DG4-WP2 (g5.v16 lecture board): the unit forms part by part; the parts joined
+ * (whitespace ignored) equal the whole line. The board guard checks it and sets `partMs`;
+ * a version other than the development one never keeps it.
+ */
+export interface BoardFormation {
+  parts: string[];
+  partMs?: number;
+}
+
+/**
+ * The stored id of a lecture board drawing, minted by the board guard. The pattern names
+ * the ASCII digits, so a schema validator of any language reads the same set.
+ *
+ * @pattern ^wb_[0-9]+$
+ */
+export type BoardElementId = string;
+
+/**
+ * The stored id of a lecture board group, minted by the board guard.
+ *
+ * @pattern ^wbg_[0-9]+$
+ */
+export type BoardGroupId = string;
+
 /** Draw text on whiteboard (wait for render) */
 export interface WbDrawTextAction extends ActionBase {
   type: 'wb_draw_text';
@@ -123,6 +450,15 @@ export interface WbDrawTextAction extends ActionBase {
   height?: number; // default 100
   fontSize?: number; // default 18
   color?: string; // default '#333333'
+  /** GTP DG4-WP2: progressive writing (g5.v16 lecture board only). */
+  formation?: BoardFormation;
+  /** GTP DG4-WP5 T4: the board region it is placed in (g5.v16 lecture board only). */
+  region?: BoardRegion;
+  /**
+   * Educational group of this drawing on its own slide's board. Membership only: no
+   * position, no camera. Stored as a minted id (`wbg_N`).
+   */
+  groupId?: BoardGroupId;
 }
 
 /** Draw shape on whiteboard (wait for render) */
@@ -135,6 +471,13 @@ export interface WbDrawShapeAction extends ActionBase {
   width: number;
   height: number;
   fillColor?: string; // default '#5b9bd5'
+  /** GTP DG4-WP5 T4: the board region it is placed in (g5.v16 lecture board only). */
+  region?: BoardRegion;
+  /**
+   * Educational group of this drawing on its own slide's board. Membership only: no
+   * position, no camera. Stored as a minted id (`wbg_N`).
+   */
+  groupId?: BoardGroupId;
 }
 
 /** Draw chart on whiteboard (wait for render) */
@@ -164,6 +507,15 @@ export interface WbDrawLatexAction extends ActionBase {
   width?: number; // default 400
   height?: number; // auto-calculated based on formula aspect ratio
   color?: string; // default '#000000'
+  /** GTP DG4-WP2: progressive writing (g5.v16 lecture board only). */
+  formation?: BoardFormation;
+  /** GTP DG4-WP5 T4: the board region it is placed in (g5.v16 lecture board only). */
+  region?: BoardRegion;
+  /**
+   * Educational group of this drawing on its own slide's board. Membership only: no
+   * position, no camera. Stored as a minted id (`wbg_N`).
+   */
+  groupId?: BoardGroupId;
 }
 
 /** Draw table on whiteboard (wait for render) */
@@ -177,6 +529,13 @@ export interface WbDrawTableAction extends ActionBase {
   data: string[][]; // Simplified 2D string array, first row is header
   outline?: { width: number; style: string; color: string };
   theme?: { color: string };
+  /** GTP DG4-WP5 T4: the board region it is placed in (g5.v16 lecture board only). */
+  region?: BoardRegion;
+  /**
+   * Educational group of this drawing on its own slide's board. Membership only: no
+   * position, no camera. Stored as a minted id (`wbg_N`).
+   */
+  groupId?: BoardGroupId;
 }
 
 /** Draw line/arrow on whiteboard (wait for render) */
@@ -191,7 +550,35 @@ export interface WbDrawLineAction extends ActionBase {
   width?: number; // Line width, default 2
   style?: 'solid' | 'dashed'; // Default 'solid'
   points?: ['', 'arrow'] | ['arrow', ''] | ['arrow', 'arrow'] | ['', '']; // Endpoint markers, default ['', '']
+  /**
+   * GTP DG4-WP5 T1 (g5.v16 lecture board): an element-bound connector. `from` and `to`
+   * name earlier drawings of the phase (the guard writes their minted `wb_N` ids and the
+   * endpoints, `boardConnectorEndpoints`); the engine recomputes the endpoints from the
+   * drawn elements.
+   */
+  from?: string;
+  to?: string;
+  relation?: BoardConnectorRelation;
+  /** A short learner-visible label written beside the connector's midpoint. */
+  label?: string;
+  /** GTP DG4-WP5 T4: the board region it is placed in (g5.v16 lecture board only). */
+  region?: BoardRegion;
+  /**
+   * Educational group of this drawing on its own slide's board. Membership only: no
+   * position, no camera. Stored as a minted id (`wbg_N`).
+   */
+  groupId?: BoardGroupId;
 }
+
+/** GTP DG4-WP5 T1: what a board connector says about its two drawings. */
+export type BoardConnectorRelation = 'causal' | 'logical' | 'spatial' | 'procedural';
+
+/**
+ * GTP DG4-WP5 T4 (prep §3.5): a board region. `reference` is a top band kept for the
+ * rule; a comparison puts its first item in `compare_right` (Arabic reading order) and
+ * its second in `compare_left`.
+ */
+export type BoardRegion = 'reference' | 'work' | 'graph' | 'compare_right' | 'compare_left';
 
 /** Clear all whiteboard elements */
 export interface WbClearAction extends ActionBase {
@@ -202,6 +589,38 @@ export interface WbClearAction extends ActionBase {
 export interface WbDeleteAction extends ActionBase {
   type: 'wb_delete';
   elementId: string;
+}
+
+/**
+ * GTP DG4-WP5 T3 (g5.v16 lecture board): turn one drawing into its next form in place.
+ * `elementId` is a phase-local name the guard rewrites to the target's minted `wb_N`.
+ */
+export interface WbTransformAction extends ActionBase {
+  type: 'wb_transform';
+  elementId: string;
+  kind: 'equivalence' | 'approximation' | 'representation' | 'geometric';
+  /** The result for a formula target. */
+  latex?: string;
+  /** The result for a text target. */
+  content?: string;
+  /** `geometric`: a translation only (first cut). */
+  dx?: number;
+  dy?: number;
+}
+
+/**
+ * A teaching-target reference: the explanation turns to drawings already on this slide's
+ * board. It names them and nothing else (no coordinate, zoom, duration or direction); it
+ * draws nothing and changes no element.
+ */
+export interface WbReferAction extends ActionBase {
+  type: 'wb_refer';
+  /**
+   * Minted ids (`wb_N`) of earlier drawings on this slide's own board. Never empty.
+   *
+   * @minItems 1
+   */
+  elementIds: BoardElementId[];
 }
 
 /** Close whiteboard (wait for animation) */
@@ -299,17 +718,28 @@ export type Action =
   | WidgetHighlightAction
   | WidgetSetStateAction
   | WidgetAnnotationAction
-  | WidgetRevealAction;
+  | WidgetRevealAction
+  | AnnotateAction
+  | RevealAction
+  | PauseAction
+  | ActivityAction
+  | WbTransformAction
+  | WbReferAction;
 
 export type ActionType = Action['type'];
 
 /** Action types that fire immediately without blocking */
-export const FIRE_AND_FORGET_ACTIONS: ActionType[] = ['spotlight', 'laser'];
+export const FIRE_AND_FORGET_ACTIONS: ActionType[] = ['spotlight', 'laser', 'annotate', 'reveal'];
 
 /** Action types that only work on slide scenes (require slide canvas elements) */
-export const SLIDE_ONLY_ACTIONS: ActionType[] = ['spotlight', 'laser'];
+export const SLIDE_ONLY_ACTIONS: ActionType[] = ['spotlight', 'laser', 'annotate', 'reveal'];
 
-/** Action types that must complete before the next action runs */
+/**
+ * Action types that must complete before the next action runs.
+ *
+ * `wb_refer` is in none of the three lists: it is a board action, not a slide effect, and
+ * it never makes playback wait.
+ */
 export const SYNC_ACTIONS: ActionType[] = [
   'speech',
   'play_video',
@@ -330,6 +760,11 @@ export const SYNC_ACTIONS: ActionType[] = [
   'widget_setState',
   'widget_annotation',
   'widget_reveal',
+  // GTP DG5: an authored pause and an in-slide activity block the lecture until they end.
+  'pause',
+  'activity',
+  // GTP DG4-L6 T3: a lecture board transform lands like a drawing.
+  'wb_transform',
 ];
 
 /** Frozen set of every valid {@link ActionType}, for cheap membership checks. */
@@ -355,6 +790,12 @@ export const ACTION_TYPES = [
   'widget_setState',
   'widget_annotation',
   'widget_reveal',
+  'annotate',
+  'reveal',
+  'pause',
+  'activity',
+  'wb_transform',
+  'wb_refer',
 ] as const satisfies readonly ActionType[];
 
 // Compile-time exhaustiveness: every ActionType must appear in ACTION_TYPES.

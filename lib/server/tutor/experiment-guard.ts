@@ -443,7 +443,9 @@ export interface SafetyRecord {
     | 'guard_error'
     | 'moderation_self_harm'
     | 'moderation_flagged'
-    | 'identity_disclosure';
+    | 'identity_disclosure'
+    /** GTP DG5 T4: a held scene's reply stated its answer (the fixed "try first" reply). */
+    | 'held_answer';
 }
 
 export function safetyRecord(

@@ -28,6 +28,7 @@ import { ownerApiError, ownerJson, ownerNotFound } from '@/lib/server/agent-runt
 import { withRequestOwnerId } from '@/lib/server/agent-runtime/with-owner';
 import { STAGE_NAME_MAX_LENGTH } from '@/lib/server/agent-runtime/stage-limits';
 import { isTeachingPackageStageLockedError } from '@/lib/server/teaching-package/errors';
+import { isArchivedComparisonStage } from '@/lib/server/teaching-package/comparison-candidate';
 
 export const runtime = 'nodejs';
 
@@ -75,7 +76,7 @@ export async function GET(req: NextRequest, { params }: Params) {
     const { id } = await params;
     const store = await getOwnerScopedDocumentStore(ownerId);
     const document = await store.loadDocument(id);
-    if (!document) return ownerNotFound(responseHeaders);
+    if (!document || (await isArchivedComparisonStage(id))) return ownerNotFound(responseHeaders);
     return ownerJson(document, 200, responseHeaders);
   });
 }

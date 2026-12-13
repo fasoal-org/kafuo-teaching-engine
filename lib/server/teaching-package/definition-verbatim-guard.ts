@@ -378,6 +378,7 @@ export function guardDefinitions<E extends GuardedElement>(
 
 /** The scene issue of a definition the code could not write in (the existing issue path). */
 export const DEFINITION_NOT_VERBATIM = 'DEFINITION_NOT_VERBATIM';
+export const WHITEBOARD_PREDECESSOR_CHANGED = 'WHITEBOARD_PREDECESSOR_CHANGED';
 
 /**
  * Owner decision (2 Dec 2026): a definition the code could not write in is a NOTE for the
@@ -391,6 +392,23 @@ const ADVISORY_SCENE_ISSUE_CODES: ReadonlySet<string> = new Set([
   // Experiment C5.17 (owner, 2 Dec 2026): a narration that never names its key concept
   // (`key-concept-titles.ts`) is a note too.
   'KEY_CONCEPT_TITLE_NOT_SAID',
+  // GTP Fix Plan V1.1 D2: `INTENT_DROPPED` (a re-written g5.v16 narration that no longer
+  // voices the slide's tagged question or thread, `intent-preservation.ts`) is no longer a
+  // note: it blocks the validated state (Submit / Approve, a G1 for the fix loop). Only a
+  // g5.v16 run ever writes it. The plan's intent diagnostics stay run warnings.
+  // D2-review B2 (lead ruling): the note a regeneration leaves once the slide had its one
+  // regeneration (`INTENT_DROPPED_AFTER_FIX`) blocks nothing; it is an accepted-warnings gate
+  // warning (`teaching-intent-warnings.ts`).
+  'INTENT_DROPPED_AFTER_FIX',
+  // GTP Fix Plan V1.1 E-review minor: what the E3 step did to a g5.v16 scene's anchors
+  // (placed / dropped counts, `development-visual-actions.ts`) is a note only.
+  'AUTHORED_CUES_PLACED',
+  // GTP Fix Plan V1.1 F4-review M1: an optional recheck that could never play, removed alone
+  // (`ACTIVITY_RECHECK_DROPPED`, `activity-generation-gate.ts`), is a note only.
+  'ACTIVITY_RECHECK_DROPPED',
+  // WR05: the affected native episode passed its technical screen. The
+  // review needs the updated board context, rather than a new Writer run.
+  WHITEBOARD_PREDECESSOR_CHANGED,
 ]);
 
 /** Whether a scene issue is a note only (it never blocks or triggers a regeneration). */

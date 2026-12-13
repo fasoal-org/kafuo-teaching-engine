@@ -1,6 +1,12 @@
 import { describe, it, expect } from 'vitest';
 import Ajv from 'ajv';
-import { validateAction } from '@openmaic/dsl';
+import {
+  BOARD_ELEMENT_ID,
+  BOARD_GROUP_ID,
+  WHITEBOARD_EPISODE_FORMAT_VERSION,
+  validateAction,
+  validateScene,
+} from '@openmaic/dsl';
 // JS codegen helper (the build-only generator); vitest/esbuild resolves it at
 // runtime and tsc infers its exports via allowJs.
 import { generateSchema } from '../scripts/gen-schema.mjs';
@@ -97,6 +103,17 @@ describe('generated JSON Schema — speech metadata', () => {
     expect(v({ ...stage, speechReadingMode: 'fast' })).toBe(false);
   });
 
+  it('Stage carries the optional teachingMode property (R1-07 / R1-06)', () => {
+    expect(stageDefs.Stage.properties).toHaveProperty('teachingMode');
+    const v = validator('Stage');
+    const stage = { id: 's', name: 'n', createdAt: 1, updatedAt: 2 };
+    expect(v(stage)).toBe(true);
+    expect(v({ ...stage, teachingMode: 'slide' })).toBe(true);
+    expect(v({ ...stage, teachingMode: 'whiteboard' })).toBe(true);
+    expect(v({ ...stage, teachingMode: 'automatic' })).toBe(false);
+    expect(v({ ...stage, teachingMode: 'video' })).toBe(false);
+  });
+
   it('SpeechAction carries the optional audioProvenance property', () => {
     expect(actionDefs.SpeechAction.properties).toHaveProperty('audioProvenance');
     expect(actionDefs.SpeechAudioProvenance.properties).toHaveProperty('fingerprint');
@@ -136,6 +153,81 @@ describe('generated JSON Schema — Action', () => {
   });
   it('rejects an action missing its required discriminated fields', () => {
     expect(v({ id: 'a', type: 'spotlight' /* missing elementId */ })).toBe(false);
+  });
+});
+
+describe('generated JSON Schema — the lecture board additions', () => {
+  // The generator carries `@pattern` and `@minItems` from the annotations on the types, so
+  // the schema states the canonical form validateAction enforces (`boardContractIssues`).
+  const v = validator('Action');
+  const definitions = (schemas.Action as GeneratedSchema).definitions;
+  const text = { id: 'd', type: 'wb_draw_text', content: 'x', x: 40, y: 60 };
+
+  it('states the two id patterns and the minimum length, the same as the validator', () => {
+    // The ASCII digits are written out: `\d` is a wider set in some schema validators.
+    expect(definitions.BoardElementId).toMatchObject({ type: 'string', pattern: '^wb_[0-9]+$' });
+    expect(definitions.BoardGroupId).toMatchObject({ type: 'string', pattern: '^wbg_[0-9]+$' });
+    expect(definitions.BoardElementId).toMatchObject({ pattern: BOARD_ELEMENT_ID.source });
+    expect(definitions.BoardGroupId).toMatchObject({ pattern: BOARD_GROUP_ID.source });
+    expect(definitions.WbReferAction!.properties!.elementIds).toMatchObject({
+      type: 'array',
+      minItems: 1,
+      items: { $ref: '#/definitions/BoardElementId' },
+    });
+    for (const name of [
+      'WbDrawTextAction',
+      'WbDrawShapeAction',
+      'WbDrawLatexAction',
+      'WbDrawTableAction',
+      'WbDrawLineAction',
+    ]) {
+      expect(definitions[name]!.properties!.groupId, name).toMatchObject({
+        $ref: '#/definitions/BoardGroupId',
+      });
+    }
+    // No other action declares the field, and no action accepts an undeclared one.
+    for (const name of ['SpeechAction', 'WbTransformAction', 'WbDeleteAction', 'WbReferAction']) {
+      expect(definitions[name]!.properties!.groupId, name).toBeUndefined();
+      expect(definitions[name]!.additionalProperties, name).toBe(false);
+    }
+    expect(definitions.WbDrawChartAction!.properties!.groupId).toBeUndefined();
+  });
+
+  it.each([
+    ['wb_refer with ["wb_3"]', { id: 'r', type: 'wb_refer', elementIds: ['wb_3'] }, true],
+    ['wb_refer with two ids', { id: 'r', type: 'wb_refer', elementIds: ['wb_1', 'wb_2'] }, true],
+    ['wb_refer with no elementIds', { id: 'r', type: 'wb_refer' }, false],
+    ['wb_refer with a string', { id: 'r', type: 'wb_refer', elementIds: 'wb_1' }, false],
+    ['wb_refer with []', { id: 'r', type: 'wb_refer', elementIds: [] }, false],
+    ['wb_refer with [""]', { id: 'r', type: 'wb_refer', elementIds: [''] }, false],
+    ['wb_refer with ["graph"]', { id: 'r', type: 'wb_refer', elementIds: ['graph'] }, false],
+    ['wb_refer with a number', { id: 'r', type: 'wb_refer', elementIds: ['wb_1', 7] }, false],
+    ['wb_refer with a group id', { id: 'r', type: 'wb_refer', elementIds: ['wbg_1'] }, false],
+    ['a drawing with groupId "wbg_1"', { ...text, groupId: 'wbg_1' }, true],
+    ['a drawing with no groupId', text, true],
+    ['a drawing with groupId ""', { ...text, groupId: '' }, false],
+    ['a drawing with groupId "graph"', { ...text, groupId: 'graph' }, false],
+    ['a drawing with groupId "wbg_"', { ...text, groupId: 'wbg_' }, false],
+    ['a drawing with groupId "wbg_1a"', { ...text, groupId: 'wbg_1a' }, false],
+    ['a drawing with groupId 7', { ...text, groupId: 7 }, false],
+    ['a drawing with groupId null', { ...text, groupId: null }, false],
+    ['a speech with groupId', { id: 's', type: 'speech', text: 'x', groupId: 'wbg_1' }, false],
+    ['a wb_open with groupId', { id: 'o', type: 'wb_open', groupId: 'wbg_1' }, false],
+    [
+      'a wb_refer with groupId',
+      { id: 'r', type: 'wb_refer', elementIds: ['wb_1'], groupId: 'wbg_1' },
+      false,
+    ],
+    [
+      'wb_refer with Arabic-Indic digits',
+      { id: 'r', type: 'wb_refer', elementIds: ['wb_١٢'] },
+      false,
+    ],
+    ['a drawing with a full-width digit in its groupId', { ...text, groupId: 'wbg_１' }, false],
+    ['wb_refer with a null item', { id: 'r', type: 'wb_refer', elementIds: [null] }, false],
+  ])('the schema and validateAction agree: %s', (_name, action, valid) => {
+    expect(v(action)).toBe(valid);
+    expect(validateAction(action).valid).toBe(valid);
   });
 });
 
@@ -260,6 +352,96 @@ describe('generated JSON Schema — SerializedScene', () => {
       },
     },
   };
+  const whiteboardEpisodeScene = {
+    id: 'wb-episode-1',
+    stageId: 'st',
+    type: 'whiteboard-episode',
+    title: 'Whiteboard Episode',
+    order: 4,
+    sourceContentUnitIds: ['cu-1'],
+    content: {
+      type: 'whiteboard-episode',
+      formatVersion: WHITEBOARD_EPISODE_FORMAT_VERSION,
+      program: {
+        episodeId: 'episode-1',
+        title: 'حل المعادلة',
+        lang: 'ar',
+        steps: [
+          {
+            id: 'step-1',
+            title: 'البداية',
+            say: 'نكتب المعادلة أولا.',
+            sentences: [
+              {
+                id: 's-1',
+                text: 'نكتب المعادلة أولا.',
+                delivery: { mode: 'focused', rate: 0.95, emphasis: true },
+              },
+            ],
+            ops: [
+              {
+                op: 'write',
+                id: 'w1',
+                x: 100,
+                y: 80,
+                text: 'المعادلة',
+                color: 'blue',
+                anchor: 'start',
+                underline: true,
+                groupId: 'wbg_1',
+                cue: { sentenceId: 's-1', text: 'المعادلة' },
+              },
+              { op: 'line', id: 'l1', x1: 10, y1: 20, x2: 100, y2: 20, arrow: 'both', dash: true },
+              { op: 'rect', id: 'r1', x: 10, y: 40, w: 80, h: 40, fill: 'green' },
+              { op: 'ellipse', id: 'e1', cx: 200, cy: 100, rx: 40, ry: 20, rotate: 15 },
+              { op: 'path', id: 'p1', d: 'M 0 0 L 10 10 Z', color: 'red' },
+              { op: 'equation', id: 'eq1', x: 100, y: 200, latex: 'x^2 = 4', groupId: 'wbg_2' },
+              {
+                op: 'table',
+                id: 't1',
+                x: 100,
+                y: 300,
+                rows: [
+                  ['س', 'ص'],
+                  ['1', '2'],
+                ],
+              },
+              {
+                op: 'connector',
+                id: 'c1',
+                from: 'eq1',
+                to: 't1',
+                relation: 'logical',
+                label: 'نعوض',
+              },
+              {
+                op: 'transform',
+                target: 'eq1',
+                kind: 'equivalence',
+                latex: 'x = \\pm 2',
+              },
+              {
+                op: 'image',
+                id: 'im1',
+                x: 400,
+                y: 200,
+                w: 300,
+                h: 200,
+                src: '/api/classroom-media/st/media/img-1.png',
+                alt: 'شكل',
+              },
+              { op: 'refer', ids: ['eq1', 't1'] },
+              { op: 'widget', id: 'wg1', kind: 'supply-demand', params: { shift: 1 } },
+              { op: 'erase', ids: ['l1'] },
+              { op: 'erase', region: { x: 0, y: 0, w: 100, h: 100 } },
+              { op: 'erase', all: true },
+            ],
+          },
+        ],
+      },
+    },
+    actions: [{ id: 'a1', type: 'speech', text: 'نكتب المعادلة أولا.' }],
+  };
   it('accepts a well-formed slide scene', () => {
     expect(v(slideScene)).toBe(true);
   });
@@ -371,6 +553,52 @@ describe('generated JSON Schema — SerializedScene', () => {
   });
   it('rejects a scene whose type disagrees with its content (type<->content bound)', () => {
     expect(v({ ...slideScene, type: 'quiz' })).toBe(false);
+    expect(v({ ...slideScene, type: 'whiteboard-episode' })).toBe(false);
+    expect(v({ ...whiteboardEpisodeScene, type: 'slide' })).toBe(false);
+  });
+  it('accepts a valid whiteboard-episode scene and rejects malformed ones in lockstep with validateScene (R1-06)', () => {
+    expect(v(whiteboardEpisodeScene), JSON.stringify(v.errors)).toBe(true);
+    expect(validateScene(whiteboardEpisodeScene)).toEqual({ valid: true });
+
+    const withContent = (patch: Record<string, unknown>) => ({
+      ...whiteboardEpisodeScene,
+      content: { ...whiteboardEpisodeScene.content, ...patch },
+    });
+    const withOp = (op: unknown) => ({
+      ...whiteboardEpisodeScene,
+      content: {
+        ...whiteboardEpisodeScene.content,
+        program: {
+          ...whiteboardEpisodeScene.content.program,
+          steps: [{ ...whiteboardEpisodeScene.content.program.steps[0], ops: [op] }],
+        },
+      },
+    });
+
+    const invalidCases: [string, unknown][] = [
+      ['unsupported formatVersion', withContent({ formatVersion: 2 })],
+      [
+        'missing program',
+        { ...whiteboardEpisodeScene, content: { type: 'whiteboard-episode', formatVersion: 1 } },
+      ],
+      ['unknown op kind', withOp({ op: 'polygon', id: 'x' })],
+      [
+        'invalid groupId pattern',
+        withOp({ op: 'write', id: 'w1', x: 0, y: 0, text: 'a', groupId: 'graph' }),
+      ],
+      ['unknown color', withOp({ op: 'write', id: 'w1', x: 0, y: 0, text: 'a', color: 'purple' })],
+      ['erase without target', withOp({ op: 'erase' })],
+      ['erase with two targets', withOp({ op: 'erase', ids: ['w1'], all: true })],
+      ['unknown widget kind', withOp({ op: 'widget', id: 'wg', kind: 'pendulum' })],
+      [
+        'cross-kind slide content on whiteboard-episode scene',
+        { ...whiteboardEpisodeScene, content: slideScene.content },
+      ],
+    ];
+    for (const [label, doc] of invalidCases) {
+      expect(v(doc), `schema should reject ${label}`).toBe(false);
+      expect(validateScene(doc).valid, `validateScene should reject ${label}`).toBe(false);
+    }
   });
 });
 
@@ -404,6 +632,11 @@ describe('validateAction variant fields stay in lockstep with the Action schema'
     object: 's',
     array: {},
   };
+  // A required field whose canonical form validateAction checks beyond its kind: the
+  // kind table tests the container only, and the schema states the rest (below).
+  const CANONICAL: Record<string, Record<string, unknown>> = {
+    wb_refer: { elementIds: ['wb_1'] },
+  };
   const paths = (doc: unknown) => {
     const r = validateAction(doc);
     return r.valid ? [] : r.errors.map((e) => e.path);
@@ -418,7 +651,9 @@ describe('validateAction variant fields stay in lockstep with the Action schema'
     const kinds = Object.fromEntries(required.map((f) => [f, def.properties?.[f]?.type]));
 
     it(`validateAction accepts a fully-typed ${type} (no over-listing)`, () => {
-      const good = Object.fromEntries(required.map((f) => [f, GOOD[kinds[f] ?? 'string']]));
+      const good = Object.fromEntries(
+        required.map((f) => [f, CANONICAL[type]?.[f] ?? GOOD[kinds[f] ?? 'string']]),
+      );
       expect(validateAction({ id: 'a', type, ...good })).toEqual({ valid: true });
     });
 

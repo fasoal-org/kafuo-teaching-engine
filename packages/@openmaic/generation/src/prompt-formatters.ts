@@ -4,12 +4,17 @@
 
 import type { PdfImage } from './outline-types.js';
 import type { AgentInfo, SceneGenerationContext, TaughtPageNote } from './pipeline-types.js';
+import type { KafuoTeacherIdentity } from './teacher-identity.js';
 
 /** Build a course context string for injection into action prompts */
 export function buildCourseContext(
   ctx?: SceneGenerationContext,
   /** g5.v12 (W2.5): page 1 is the lesson's short opening, never a course introduction. */
-  options: { bookPartOpener?: boolean } = {},
+  options: {
+    bookPartOpener?: boolean;
+    /** GTP DG2 C1c (g5.v16 only): the opener's length is the Teaching Model Flow's. */
+    openerLengthFromFlow?: boolean;
+  } = {},
 ): string {
   if (!ctx) return '';
 
@@ -30,9 +35,11 @@ export function buildCourseContext(
   lines.push('');
   if (ctx.pageIndex === 1) {
     lines.push(
-      options.bookPartOpener
-        ? "Position: This is the FIRST page, the lesson's light intro: about 4–6 sentences (roughly 20–35 seconds), no course introduction."
-        : 'Position: This is the FIRST page. Open with a greeting and course introduction.',
+      options.bookPartOpener && options.openerLengthFromFlow
+        ? "Position: This is the FIRST page, the lesson's light intro, as long as the Teaching Model Flow's opener sets; no course introduction."
+        : options.bookPartOpener
+          ? "Position: This is the FIRST page, the lesson's light intro: about 4–6 sentences (roughly 20–35 seconds), no course introduction."
+          : 'Position: This is the FIRST page. Open with a greeting and course introduction.',
     );
   } else if (ctx.pageIndex === ctx.totalPages) {
     lines.push('Position: This is the LAST page. Conclude the course with a summary and closing.');
@@ -53,6 +60,13 @@ export function buildCourseContext(
     lines.push(...taught);
   }
 
+  // GTP DG2-WP4 W2 (g5.v16 only): the plan's live questions and threads at this page.
+  const intents = liveIntentLines(ctx.liveIntents);
+  if (intents.length > 0) {
+    lines.push('');
+    lines.push(...intents);
+  }
+
   // Previous page speech for transition reference
   if (ctx.previousSpeeches.length > 0) {
     lines.push('');
@@ -69,6 +83,42 @@ export function buildCourseContext(
   }
 
   return lines.join('\n');
+}
+
+/** At most this many live entries reach a prompt (W2: 6 entries × 80-character labels). */
+export const LIVE_INTENTS_MAX_ENTRIES = 6;
+const LIVE_INTENT_LABEL_MAX = 80;
+
+/**
+ * GTP DG2-WP4 W2: the live-intent block of the course context, or `[]` when there is
+ * none (every pinned version: the field is absent, so the prompt keeps its bytes).
+ */
+export function liveIntentLines(liveIntents: SceneGenerationContext['liveIntents']): string[] {
+  if (!liveIntents) return [];
+  const cap = (text: string) =>
+    text.length > LIVE_INTENT_LABEL_MAX ? text.slice(0, LIVE_INTENT_LABEL_MAX).trimEnd() : text;
+  const open = liveIntents.open.slice(0, LIVE_INTENTS_MAX_ENTRIES);
+  const threads = liveIntents.threadsHere.slice(
+    0,
+    Math.max(0, LIVE_INTENTS_MAX_ENTRIES - open.length),
+  );
+  const resolves = liveIntents.resolvesHere.slice(0, LIVE_INTENTS_MAX_ENTRIES);
+  if (open.length === 0 && threads.length === 0 && resolves.length === 0) return [];
+  const lines = ['Open questions and threads (from the lesson plan; ids and short labels only):'];
+  for (const entry of open) {
+    lines.push(`- ${entry.id} (opened on page ${entry.openedOnPage}): ${cap(entry.label)}`);
+  }
+  if (resolves.length > 0) {
+    lines.push(
+      `This page resolves: ${resolves.join(', ')}. Answer it explicitly and link back to it.`,
+    );
+  }
+  if (threads.length > 0) {
+    lines.push(
+      `This page continues: ${threads.map((thread) => `${thread.id} ${cap(thread.label)}`).join('; ')}.`,
+    );
+  }
+  return lines;
 }
 
 /** The most earlier pages {@link taughtSoFarLines} lists (the latest ones). */
@@ -153,9 +203,19 @@ export function formatAgentsForPrompt(agents?: AgentInfo[]): string {
   return lines.join('\n');
 }
 
-/** Extract the teacher agent's persona for injection into outline/content prompts */
-export function formatTeacherPersonaForPrompt(agents?: AgentInfo[]): string {
+/**
+ * Extract the teacher agent's persona for injection into outline/content prompts. GTP
+ * DG2-WP2: a version with its own Kafuo teacher identity (g5.v16) uses that identity's
+ * canvas persona instead; without one (every pinned version) the text is today's.
+ */
+export function formatTeacherPersonaForPrompt(
+  agents?: AgentInfo[],
+  identity?: KafuoTeacherIdentity | null,
+): string {
   if (!agents || agents.length === 0) return '';
+  if (identity && agents.some((a) => a.role === 'teacher')) {
+    return `Teacher Persona:\n${identity.canvasPersona}`;
+  }
 
   const teacher = agents.find((a) => a.role === 'teacher');
   if (!teacher?.persona) return '';

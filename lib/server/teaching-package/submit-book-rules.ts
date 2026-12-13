@@ -49,6 +49,7 @@ import {
   citedContentUnitIds,
   orderedScenes,
 } from '@/lib/server/teaching-package/content-unit-coverage';
+import { teachingRoleOf } from '@/lib/server/teaching-package/teaching-scene';
 import { readSectionCoverageForVersion } from '@/lib/server/teaching-package/successor-model';
 import { outlineFromScene, ownPlanSnapshot } from '@/lib/server/agent-runtime/generation-tools';
 import type { AppDocumentOutline } from '@/lib/document-store/persistence-types';
@@ -175,12 +176,12 @@ export async function checkSubmitBookRules(
   // comes before the check's first try-it.
   const earlySolutionAt = (unitId: string): number | undefined => {
     const tryAt = asPlanned.findIndex(
-      (entry) => entry.contentRole === 'check_understanding' && cites(entry, unitId),
+      (entry) => teachingRoleOf(entry) === 'check_understanding' && cites(entry, unitId),
     );
     if (tryAt < 0) return undefined;
     const at = asPlanned
       .slice(0, tryAt)
-      .findIndex((entry) => entry.contentRole === 'worked_example' && cites(entry, unitId));
+      .findIndex((entry) => teachingRoleOf(entry) === 'worked_example' && cites(entry, unitId));
     return at < 0 ? undefined : at;
   };
   const gaps = findBookCoverageGaps(asPlanned, coverageBook)

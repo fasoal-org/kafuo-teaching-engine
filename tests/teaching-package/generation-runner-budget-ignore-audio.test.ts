@@ -42,6 +42,51 @@ describe('generation-runner lesson budget (owner, 2 Dec 2026: ignore audio lengt
     expect(measuredMetrics.estimatedExplanationMinutes).toBe(27.8);
   });
 
+  it('reports native run provenance beside the unchanged estimate-based diagnostic', () => {
+    const speech = {
+      type: 'speech',
+      text: words(3753),
+      audioProvenance: {
+        fingerprint: 'recorded-audio',
+        providerId: 'test',
+        modelId: 'test',
+        voice: 'test',
+        preparedDigest: 'recorded-text',
+        measuredDurationMs: 31 * 60 * 1000,
+      },
+    };
+    const episode = { id: 'native', type: 'whiteboard-episode', actions: [speech] };
+    const outlines = [{ id: episode.id, type: episode.type, title: 'الشرح' }] as never;
+    const under = evaluateRunnerLessonBudget([episode], outlines, mathCaps);
+    expect(under.budgetDiagnostic).toBeNull();
+    expect(under.measuredMetrics).toMatchObject({
+      sceneCount: 1,
+      slideCount: 0,
+      whiteboardEpisodeCount: 1,
+      quizCount: 0,
+      measuredExplanationMinutes: 31,
+      estimatedExplanationMinutes: 27.8,
+    });
+    const over = evaluateRunnerLessonBudget(
+      [
+        {
+          ...episode,
+          actions: [
+            {
+              ...speech,
+              text: words(4212),
+              audioProvenance: { ...speech.audioProvenance, measuredDurationMs: 1500000 },
+            },
+          ],
+        },
+      ],
+      outlines,
+      mathCaps,
+    );
+    expect(over.budgetDiagnostic?.message).toContain('31.2 min (estimated)');
+    expect(over.measuredMetrics.measuredExplanationMinutes).toBe(25);
+  });
+
   it('pauses with (estimated) in the message when words are over budget, and still stores measured minutes', () => {
     // 4212 / 135 = 31.2 min estimated (>30); 25 * 60 = 1500s measured audio (<=30)
     const meterInput = [

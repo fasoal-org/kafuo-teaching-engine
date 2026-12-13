@@ -1,12 +1,18 @@
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
+import { hasIntentTags, stripIntentTags } from '@openmaic/generation';
 import type { AgentConfig } from '@/lib/orchestration/registry/types';
 import { resolveSceneOutline } from '@/lib/agent/client/resolve-scene-outline';
 import { buildPeerContextSection } from '@/lib/orchestration/summarizers/peer-context';
 import { buildStateContext } from '@/lib/orchestration/summarizers/state-context';
 import { buildVirtualWhiteboardContext } from '@/lib/orchestration/summarizers/whiteboard-ledger';
+import { liveAgentIdentity } from '@/lib/orchestration/teacher-identity';
 import { getActionDescriptions } from '@/lib/orchestration/tool-schemas';
 import type { AgentTurnSummary, WhiteboardActionRecord } from '@/lib/orchestration/types';
 import type { StatelessChatRequest } from '@/lib/types/chat';
+
+function withoutIntentTags(description: string): string {
+  return hasIntentTags(description) ? stripIntentTags(description) : description;
+}
 
 function compactOutlineText(value: string, maxLength: number): string {
   const compact = value.replace(/\s+/g, ' ').trim();
@@ -42,7 +48,9 @@ function buildDirectorCourseOutline(body: StatelessChatRequest): string {
         `sceneId="${scene.id}"`,
         `type=${outline.type}`,
         `title="${compactOutlineText(outline.title ?? '', 160)}"`,
-        `description="${compactOutlineText(outline.description ?? '', 240)}"`,
+        // GTP DG2-WP3 (§5.1): the teaching-intent tags of a g5.v16 plan stay out of the
+        // Pi course map; a plan without tags (every pinned version) is unchanged.
+        `description="${compactOutlineText(withoutIntentTags(outline.description ?? ''), 240)}"`,
         `keyPoints="${keyPoints}"`,
       ].join(', ');
     })
@@ -164,11 +172,14 @@ export function buildChildPrompt(
   const currentScene = body.storeState.currentSceneId
     ? body.storeState.scenes.find((scene) => scene.id === body.storeState.currentSceneId)
     : null;
+  // GTP DG2-WP2 T4: the package's Teaching Model version selects the teacher's identity;
+  // every pinned version (and no version) keeps the agent's own name and persona.
+  const identity = liveAgentIdentity(agent, body.storeState.teachingModelVersion);
 
   return [
-    `You are ${agent.name}.`,
+    `You are ${identity.name}.`,
     '',
-    agent.persona,
+    identity.persona,
     '',
     '# Classroom Role',
     buildRoleGuideline(agent.role),
@@ -234,10 +245,12 @@ export function buildNativeChildPrompt(
         '- Do not say the whiteboard is unavailable when the required tools appear in the inventory, and do not claim the requested drawing is complete until the required mutation tool results succeed.',
       ]
     : [];
+  // GTP DG2-WP2 T4: as `buildChildPrompt`.
+  const identity = liveAgentIdentity(agent, body.storeState.teachingModelVersion);
   return [
-    `You are ${agent.name}.`,
+    `You are ${identity.name}.`,
     '',
-    agent.persona,
+    identity.persona,
     '',
     '# Classroom Role',
     buildRoleGuideline(agent.role),

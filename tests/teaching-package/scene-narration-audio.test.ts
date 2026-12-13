@@ -20,18 +20,23 @@ import {
 } from '@/lib/server/teaching-package/scene-narration-audio';
 import type { SpeechAction } from '@/lib/types/action';
 import type { AppScene, Scene } from '@/lib/types/stage';
+import { whiteboardEpisodeScene } from '../fixtures/whiteboard-episode/episode-scene';
 
 vi.mock('@/lib/logger', () => ({
   createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
 }));
 
-const versionState = { status: 'draft' as string };
+const versionState = {
+  status: 'draft' as string,
+  teachingModel: undefined as { key: string; version: string } | undefined,
+};
 vi.mock('@/lib/persistence/teaching-package', () => ({
   readVersionById: vi.fn(async () => ({
     id: 'tpv-1',
     tenantId: 't-1',
     currentStageId: 'stage-1',
     status: versionState.status,
+    ...(versionState.teachingModel ? { teachingModel: versionState.teachingModel } : {}),
   })),
 }));
 
@@ -151,11 +156,38 @@ function deps(overrides: Partial<NarrationAudioDeps> = {}) {
 
 beforeEach(() => {
   versionState.status = 'draft';
+  versionState.teachingModel = undefined;
   storeState.running = [];
   storeState.live = null;
 });
 
 describe('regenerateSceneNarrationAudio', () => {
+  it.each([false, true])(
+    'refuses native audio repair before the Stage read, including with audio=%s',
+    async (hasAudio) => {
+      const scene = whiteboardEpisodeScene('native', GRANT.stageId, 1);
+      if (hasAudio)
+        scene.actions![0] = {
+          ...scene.actions![0]!,
+          type: 'speech',
+          text: 'نكتب المعادلة الأولى.',
+          audioId: 'already-voiced',
+        };
+      const before = structuredClone(scene);
+      storeState.live = { scene, rev: 7 };
+      const synthesize = synthesizer();
+      const loadStage = vi.fn(async () => stage);
+      const { value, writes } = deps({ synthesize, loadStage });
+      await expect(regenerateSceneNarrationAudio(GRANT, scene.id, value)).rejects.toMatchObject({
+        code: 'SCENE_TYPE_NOT_EDITABLE',
+      });
+      expect(loadStage).not.toHaveBeenCalled();
+      expect(synthesize).not.toHaveBeenCalled();
+      expect(writes).toEqual([]);
+      expect(storeState.live).toEqual({ scene: before, rev: 7 });
+    },
+  );
+
   it('voices the missing line with the package storage rule, removes the mark and keeps the scene aligned', async () => {
     const pre = quiz([{ ...line('a1'), audioInvalidated: true }]);
     storeState.live = { scene: pre, rev: 7 };
@@ -282,6 +314,20 @@ describe('regenerateSceneNarrationAudio', () => {
     storeState.live = { scene: quiz([line('a1')]), rev: 1 };
     await regenerateSceneNarrationAudio(GRANT, 'scene-q', deps({ synthesize: legacy }).value);
     expect(legacy.mock.calls[0]![0]).not.toHaveProperty('stage.ttsRoute');
+  });
+
+  it('GT-10: a re-voice of a g5.v16 package records measured durations as full generation does; pinned versions do not', async () => {
+    const asked = async (teachingModel?: { key: string; version: string }) => {
+      versionState.teachingModel = teachingModel;
+      storeState.live = { scene: quiz([line('a1')]), rev: 1 };
+      const synthesize = synthesizer();
+      await regenerateSceneNarrationAudio(GRANT, 'scene-q', deps({ synthesize }).value);
+      return (synthesize.mock.calls[0]![0] as { recordMeasuredDuration?: boolean })
+        .recordMeasuredDuration;
+    };
+    expect(await asked({ key: 'g5', version: 'g5.v16' })).toBe(true);
+    expect(await asked({ key: 'g5', version: 'g5.v15' })).toBeUndefined();
+    expect(await asked()).toBeUndefined();
   });
 
   it('LOW-1: a reviewer run signal reaches synthesis; aborted, nothing is written (absent, exactly as before)', async () => {

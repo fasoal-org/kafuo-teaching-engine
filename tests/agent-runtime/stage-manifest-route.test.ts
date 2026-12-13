@@ -6,6 +6,7 @@ import { makeDocument, makeSlideScene } from './_stage-fixtures';
 
 const mocks = vi.hoisted(() => ({
   runtimeConfigured: true,
+  archived: false,
   resolveRequestOwnerId: vi.fn(),
   fakeStore: null as ReturnType<typeof createFakeDocumentStore> | null,
 }));
@@ -18,6 +19,9 @@ vi.mock('@/lib/server/agent-runtime/owner', () => ({
 }));
 vi.mock('@/lib/server/agent-runtime/owner-scoped-documents', () => ({
   getOwnerScopedDocumentStore: async () => mocks.fakeStore!.store,
+}));
+vi.mock('@/lib/server/teaching-package/comparison-candidate', () => ({
+  isArchivedComparisonStage: async () => mocks.archived,
 }));
 
 import { GET } from '@/app/api/stages/[id]/manifest/route';
@@ -32,11 +36,18 @@ function call(id = STAGE_ID) {
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.runtimeConfigured = true;
+  mocks.archived = false;
   mocks.resolveRequestOwnerId.mockReturnValue('owner-1');
   mocks.fakeStore = createFakeDocumentStore();
 });
 
 describe('GET /api/stages/[id]/manifest', () => {
+  it('treats an archived comparison like an absent Stage on this raw alias', async () => {
+    mocks.fakeStore!.docs.set(STAGE_ID, makeDocument(STAGE_ID, 'Comparison', []));
+    mocks.archived = true;
+    expect((await call()).status).toBe(404);
+  });
+
   it('returns the per-stage and per-scene revisions', async () => {
     mocks.fakeStore!.docs.set(
       STAGE_ID,

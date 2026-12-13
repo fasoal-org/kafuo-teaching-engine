@@ -120,11 +120,18 @@ describe('RV-1: v7–v11 rubrics are byte-identical (hashes taken at 693e2d42, b
     expect(sha(PACKAGE_REVIEW_SYSTEM)).toBe(
       'e6d48f615d6472ea88de9e54909eddf972c17051c95bfa1b4037f144281d274a',
     );
+    // GTP d-1 (owner, 5 Dec 2026: accept and re-pin): C5.14 (`7fbf1b6f`) rewrote S7 in
+    // `learnerFirstInstructions()`, which V2, V11 and V12 build on; re-pinned to today's
+    // text, which is today's reviewer behaviour on staging.
     expect(sha(PACKAGE_REVIEW_SYSTEM_V2)).toBe(
-      '72f0be060550fcd15d12ed190bb5c80c12bf3cdb0f8f1331f366089f26388d65',
+      'de9dd08ebf87c15b857297b50674bdf0e927bd40b3897b1bb5e2f1d75d2a9f56',
     );
     expect(sha(PACKAGE_REVIEW_SYSTEM_V11)).toBe(
-      '20760c0d0e2c50322ea97074ea3a47f76ee4e7100aa25464db2500e094364c31',
+      '85a40eb0c80fe117a6507df77cdb082e8fd71e317af6616ce403b30d1e10b48a',
+    );
+    // GTP d-1: the V12 rubric gets its own pin (none existed), taken on today's text.
+    expect(sha(PACKAGE_REVIEW_SYSTEM_V12)).toBe(
+      'b820d7871b450b9b29b223f44de50464f5e66a37ba4d86584f13ba2b5866f682',
     );
   });
 
@@ -464,7 +471,7 @@ describe('RV-1: callPackageReviewer sends the figures on g5.v12 only', () => {
       usage: null,
       switched: null,
     });
-    await callPackageReviewer({
+    const result = await callPackageReviewer({
       review: review as never,
       units: [{ id: '6758', title: null, role: null, text: 'x' }],
       slides: [],
@@ -472,10 +479,11 @@ describe('RV-1: callPackageReviewer sends the figures on g5.v12 only', () => {
       figures: [FIG_A, FIG_B],
       ...request,
     });
-    return mocks.runReviewerCall.mock.calls.at(-1)![0] as {
+    const sent = mocks.runReviewerCall.mock.calls.at(-1)![0] as {
       system: string;
       images?: Array<{ label: string; data: string; mediaType: string }>;
     };
+    return { ...sent, reviewedRenditionDigests: result.reviewedRenditionDigests };
   }
 
   it('g5.v12: its rubric, and each figure after its label (the heading on the first)', async () => {
@@ -499,6 +507,21 @@ describe('RV-1: callPackageReviewer sends the figures on g5.v12 only', () => {
     const sent = await call('g5.v11');
     expect(sent.system).toBe(PACKAGE_REVIEW_SYSTEM_V11);
     expect(sent.images).toBeUndefined();
+  });
+
+  it('WB-CM06 attaches verified board bands to the existing native reviewer call only', async () => {
+    const pack = {
+      digest: 'a'.repeat(64),
+      images: [
+        { label: 'End of the first board step', data: 'CCCC', mediaType: 'image/png' as const },
+      ],
+    };
+    const sent = await call('g5.v16', { renditionPacks: [pack] });
+    expect(sent.images?.slice(-1)).toEqual(pack.images);
+    expect(sent.reviewedRenditionDigests).toEqual([pack.digest]);
+    const legacy = await call('g5.v12', { renditionPacks: [pack] });
+    expect(legacy.images?.some(({ label }) => label === pack.images[0]!.label)).toBe(false);
+    expect(legacy.reviewedRenditionDigests).toBeUndefined();
   });
 });
 

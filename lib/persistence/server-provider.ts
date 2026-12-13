@@ -11,6 +11,7 @@ import { Pool } from 'pg';
 import { validateAppScene, validateAppStage } from '@/lib/document-store/validators';
 import { lazyAssetByteStore } from '@/lib/persistence/asset-byte-store';
 import { resolveAssetQuotaBytes } from '@/lib/persistence/asset-quota';
+import { ensureBoardDiagnosticsSchemaSafely } from '@/lib/persistence/board-diagnostics';
 import { ensureLegacyHelpTurnsSchema } from '@/lib/persistence/legacy-help-turns';
 import { ensureMeterFinalizeOutboxSchema } from '@/lib/persistence/meter-finalize-outbox';
 import { ensureOwnerMaterialSchema } from '@/lib/persistence/owner-materials';
@@ -64,6 +65,10 @@ async function createServerPersistenceProvider(
     // Standalone tables — no FK into the package tables — so order is free.
     await ensureTeachingModelAttemptsSchema(queryable);
     await ensureGenerationUsageSchema(queryable);
+    // Lecture board diagnostics (owner, 7 Dec 2026): standalone, no FK; evidence of what
+    // the board guard and validators did, kept even when the attempt fails. Optional, so
+    // best-effort: a failure here is logged and never fails or closes shared persistence.
+    await ensureBoardDiagnosticsSchemaSafely(queryable);
     // Kafuo R1 student runtime (conversations, messages, help sessions,
     // groundings). After the package schema: help sessions reference
     // teaching_package_versions.

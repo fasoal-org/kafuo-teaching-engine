@@ -1,3 +1,4 @@
+import { activityReward, lessonReward, type ActivityReward } from '@/lib/interaction/lesson-reward';
 /**
  * OpenMAIC → Kafuo integration client (Kafuo R1 contracts §2; plan §8.6, P5).
  *
@@ -26,6 +27,9 @@
  * The `fetch` implementation is injectable so tests assert the exact bytes
  * signed and answer canned statuses without a network.
  */
+import { MAX_PAUSE_MS } from '@/lib/choreography/pause';
+import { parseMisconceptionSignal, type MisconceptionSignal } from '@/lib/interaction/adaptation';
+import type { BindableBankQuestion } from '@/lib/server/teaching-package/activity-key-authority';
 import {
   signWebhookDelivery,
   WEBHOOK_EVENT_HEADERS,
@@ -33,6 +37,14 @@ import {
 import type { FinalizePayload } from '@/lib/persistence/meter-finalize-outbox';
 
 export const DEFAULT_KAFUO_INTEGRATION_TIMEOUT_MS = 10_000;
+
+/**
+ * GTP remediation challenge fix 2 (c): the least the learner stage-quiz grade call waits. The
+ * backend's short-answer grader times out at 20 s (`composition.py`,
+ * `short_answer_grading_timeout_seconds`); this outlives it with a margin, so a 10–20 s grade
+ * reaches the learner instead of a 503 the backend later records anyway. Only that call.
+ */
+export const LEARNER_STAGE_QUIZ_GRADE_MIN_TIMEOUT_MS = 30_000;
 
 /** `KAFUO_INTEGRATION_BASE_URL`, trimmed, without a trailing slash; '' when unset. */
 export function kafuoIntegrationBaseUrl(): string {
@@ -180,10 +192,308 @@ export interface LearnerAccessCheckRequest {
   studentRef: string;
   learningItemId: string;
   learningItemType: string | null;
+  /** GTP V1.1 P1/P2 (GT-09): pinned Teaching Engine version for live staff-preview check. */
+  versionId?: string | null;
+  checkpoint?: { kind: LearnerCheckpoint['kind']; stageId: string; learnerRef: string };
 }
 
+/** Only the ordered scene prefix is owned by Kafuo. This is not a native step cursor. */
+export interface LearnerSceneCheckpoint {
+  readonly kind: 'scene-v1';
+  readonly stageId: string;
+  readonly versionId: string;
+  readonly currentSceneId: string;
+  readonly previousSceneIds: readonly string[];
+  /** Current recorded grades in this exact learner session's preceding scenes. */
+  readonly quizAttemptProof?: {
+    readonly learnerRef: string;
+    readonly sceneIds: readonly string[];
+  };
+}
+
+export interface LearnerNativeStepCheckpoint extends Omit<
+  LearnerSceneCheckpoint,
+  'kind' | 'quizAttemptProof'
+> {
+  readonly kind: 'native-step-v1';
+  readonly nativeEpisode: {
+    readonly episodeId: string;
+    readonly stageRevision: number;
+    readonly programDigest: string;
+    readonly lastVisibleStepId: string | null;
+  };
+}
+
+export interface LearnerNativeSentenceCheckpoint extends Omit<
+  LearnerNativeStepCheckpoint,
+  'kind' | 'nativeEpisode'
+> {
+  readonly kind: 'native-step-v2';
+  readonly nativeEpisode: LearnerNativeStepCheckpoint['nativeEpisode'] & {
+    readonly lastVisibleSentenceId: string | null;
+    readonly activeHoldActionId: string | null;
+    readonly cursorVersion?: number;
+    readonly activePauseResume?: 'auto' | 'learner';
+    readonly autoPauseRemainingMs?: number | null;
+  };
+}
+
+export type LearnerCheckpoint =
+  | LearnerSceneCheckpoint
+  | LearnerNativeStepCheckpoint
+  | LearnerNativeSentenceCheckpoint;
+
 /** `reason` is Kafuo's lesson-gate code (the meter refusal vocabulary). */
-export type LearnerAccessCheckResult = { allowed: true } | { allowed: false; reason: string };
+export type LearnerAccessCheckResult =
+  | { allowed: true; checkpoint?: LearnerCheckpoint }
+  | { allowed: false; reason: string };
+
+/** GTP DG1-WP3 T6: one held activity the TE asks the backend about. */
+export interface ActivityReleaseQuery {
+  sceneId: string;
+  activityId: string;
+  activityClass: 'one_slide_check' | 'exercise_solution' | 'slide_try' | 'independent_attempt';
+  attemptQuizSceneId?: string;
+  /**
+   * GTP fix-plan V1.1 B-review Major 1 (contract K5): the in-slide activity whose verified
+   * attempt proves this one (`one_slide_check`, `slide_try`, `independent_attempt` only).
+   */
+  proofActivityId?: string;
+}
+
+/** `POST /activity-releases`: `studentRef` is mandatory (no preview path). */
+export interface ActivityReleasesRequest {
+  tenantId: string;
+  learningItemId: string;
+  versionId: string;
+  studentRef: string;
+  activities: ActivityReleaseQuery[];
+}
+
+export interface ActivityReleaseEntry {
+  sceneId: string;
+  activityId: string;
+  reason: 'verified_attempt' | 'show_solution';
+}
+
+/**
+ * GTP DG5 T5 (d-6): the scope of one signed learner-stage call. `studentRef` is mandatory
+ * (missing → 400 `invalid_body`, unknown → 404 `student_ref_unknown`).
+ */
+export interface LearnerStageScope {
+  tenantId: string;
+  learningItemId: string;
+  versionId: string;
+  studentRef: string;
+  sceneId: string;
+}
+
+/** Advance from the exact version and active hold of the signed learner session. */
+export interface LearnerNativeAdvanceRequest extends LearnerStageScope {
+  stageId: string;
+  learnerRef: string;
+  expectedVersion: number;
+  idempotencyKey: string;
+  activeHoldActionId: string | null;
+  autoPause?: 'arrive' | 'resume';
+}
+
+/** `POST /learner-activity-releases` (C4): the student's "show solution". */
+export interface ShowSolutionRequest extends LearnerStageScope {
+  /** `"{class}:{scene}"`. */
+  activityId: string;
+  activityClass: string;
+  idempotencyKey: string;
+}
+
+export interface ShowSolutionResult {
+  sceneId: string;
+  activityId: string;
+  reason: string;
+  releasedAt: string;
+}
+
+/**
+ * GTP V1.1 P1/P2 (GT-01d, owner matrix d-22/d-27): `POST /learner-activity-pauses`, the
+ * server-observed start of a pause-and-try window (`slide_try:{sceneId}`, `pauseSeconds` 1..600).
+ */
+export interface ActivityPauseRequest extends LearnerStageScope {
+  /** `"slide_try:{sceneId}"`. */
+  activityId: string;
+  /** Integer 1..600, derived server-side from the stored Stage. */
+  pauseSeconds: number;
+}
+
+export interface ActivityPauseResult {
+  sceneId: string;
+  activityId: string;
+  startedAt: string;
+  endsAt: string;
+}
+
+/** `POST /learner-activity-outcomes` (C3): one in-slide activity outcome. */
+export interface ActivityOutcomeRequest extends LearnerStageScope {
+  activityId: string;
+  learnerRef?: string;
+  outcome: 'answered' | 'timed_out' | 'skipped';
+  response?: string;
+  submissionKey?: string;
+  /** GTP fix-plan V1.1 B4 (K2): a retake's superseded key (only with `submissionKey`). */
+  supersedesSubmissionKey?: string;
+  attemptId?: string;
+}
+
+export interface ActivityOutcomeResult {
+  reward?: ActivityReward;
+  sceneId: string;
+  activityId: string;
+  outcome: string;
+  status: string | null;
+  code: string | null;
+  evidenceClass: string;
+  explanation: string | null;
+  feedback: string | null;
+  recorded: boolean;
+  attemptId: string | null;
+  retryable: boolean;
+  /** GT-06 (D2): `recorded` | `pending` | `uncertain` | `failed`; only when sent. */
+  recordState?: string;
+  /** GT-06 (D3): `client_reported` for a time-out or skip; only when sent. */
+  provenance?: string;
+  /** GT-13 (D4), challenge fix 5: `false` on a replay (AI feedback is not stored); when sent. */
+  feedbackAvailable?: boolean;
+  /** GTP fix-plan V1.1 B5 (K4): `feedbackState`; only when sent. */
+  feedbackState?: string;
+  /**
+   * GTP fix-plan V1.1 D3: the TE grader's `recognitionEvidence` (`strategy` | `connection`),
+   * forwarded by the backend on its reply; only when sent and known.
+   */
+  recognitionEvidence?: 'strategy' | 'connection';
+  /**
+   * GTP fix-plan V1.1 D1: the TE grader's `rationale` (the chosen option's authored
+   * rationale after an incorrect choice), forwarded by the backend; only when sent as text.
+   */
+  rationale?: string;
+  /**
+   * GTP fix-plan V1.1 K8 (P5): the backend's distractor misconception signal (digest key +
+   * confidence only; never a reviewer label or explanation).
+   */
+  misconceptionSignal?: MisconceptionSignal;
+}
+
+export interface BankActivityEvidenceRequest {
+  tenantId: string;
+  questionId: number;
+  rowVersion: number;
+}
+
+function parseBindableBankQuestion(
+  raw: unknown,
+  expected: BankActivityEvidenceRequest,
+): BindableBankQuestion | null {
+  if (!isRecord(raw)) return null;
+  if (raw.questionId !== expected.questionId || raw.rowVersion !== expected.rowVersion) {
+    return null;
+  }
+  const prompt = typeof raw.prompt === 'string' ? raw.prompt.trim() : '';
+  const kind = raw.kind;
+  const answer = raw.answer;
+  if (!prompt || !isRecord(answer) || typeof answer.type !== 'string') return null;
+  if (kind === 'true_false') {
+    if (answer.type !== 'bool' || typeof answer.value !== 'boolean') return null;
+    return {
+      questionId: expected.questionId,
+      rowVersion: expected.rowVersion,
+      prompt,
+      kind: 'true_false',
+      answer: { type: 'bool', value: answer.value },
+    };
+  }
+  if (kind === 'choice') {
+    if (answer.type !== 'choice' || typeof answer.value !== 'string' || !answer.value.trim()) {
+      return null;
+    }
+    if (!Array.isArray(raw.options) || raw.options.length < 2) return null;
+    const options: Array<{ letter?: string; label: string; isCorrect?: boolean }> = [];
+    for (const entry of raw.options) {
+      if (!isRecord(entry) || typeof entry.label !== 'string' || !entry.label.trim()) return null;
+      options.push({
+        ...(typeof entry.letter === 'string' && entry.letter.trim()
+          ? { letter: entry.letter.trim() }
+          : {}),
+        label: entry.label.trim(),
+        ...(typeof entry.isCorrect === 'boolean' ? { isCorrect: entry.isCorrect } : {}),
+      });
+    }
+    return {
+      questionId: expected.questionId,
+      rowVersion: expected.rowVersion,
+      prompt,
+      kind: 'choice',
+      answer: { type: 'choice', value: answer.value.trim() },
+      options,
+    };
+  }
+  return null;
+}
+
+/** `POST /learner-stage-quiz-grades` (C5, D-9): a stage quiz graded and recorded. */
+export interface LearnerStageQuizGradeRequest extends LearnerStageScope {
+  answers: Record<string, unknown>;
+  attemptId?: string;
+  submissionKey?: string;
+  /** GTP fix-plan V1.1 B4 (K2): a retake's superseded key (only with `submissionKey`). */
+  supersedesSubmissionKey?: string;
+}
+
+export interface LearnerStageQuizGradeResult {
+  versionId: string;
+  sceneId: string;
+  results: Array<{
+    questionId: string;
+    status: string;
+    earned: number;
+    possible: number;
+    correctAnswer: unknown;
+    explanation: string | null;
+    /** GT-13 (D4/D5): learner-safe feedback; only when sent (a replay sends `null`). */
+    feedback?: string | null;
+    /** GT-13 (D4): `false` on a replay (AI feedback is not stored); only when sent. */
+    feedbackAvailable?: boolean;
+    /** GTP fix-plan V1.1 B5 (K4): `feedback_state`; only when sent. */
+    feedbackState?: string;
+    /** B5 (K4): no explanation (revision mismatch or no stored revision); only when true. */
+    explanationUnavailable?: true;
+  }>;
+  earned: number;
+  possible: number;
+  pendingPossible: number;
+  recorded: boolean;
+  attemptId: string | null;
+  submissionKey: string | null;
+  retryable: boolean;
+  /** GT-06/GT-13 (D2): only when sent. */
+  recordState?: string;
+}
+
+/** GTP fix-plan V1.1 B3 (K3): `POST /learner-submission-reads`. */
+export interface LearnerSubmissionReadRequest extends LearnerStageScope {
+  submissionKey: string;
+  /** An in-slide activity's attempt; absent: the quiz scene's attempt. */
+  activityId?: string;
+}
+
+export interface LearnerSubmissionReadResult {
+  /** `recorded | pending | grading | uncertain | failed`. */
+  recordState: string | null;
+  /** History only: never current, no explanation projected. */
+  superseded: boolean;
+  currentSubmissionKey: string | null;
+  /** A recorded quiz attempt's grade body; else `null`. */
+  grade: LearnerStageQuizGradeResult | null;
+  /** A recorded activity attempt's outcome body; else `null`. */
+  outcome: ActivityOutcomeResult | null;
+}
 
 export interface GroundingSearchRequest {
   tenantId: string;
@@ -287,6 +597,16 @@ function finiteNumber(value: unknown, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
 }
 
+/** GT-06/GT-13: an additive string field, present only when the body sent a string. */
+function optionalText<K extends string>(key: K, value: unknown): { [P in K]?: string } {
+  return (typeof value === 'string' ? { [key]: value } : {}) as { [P in K]?: string };
+}
+
+/** GT-13: an additive boolean field, present only when the body sent a boolean. */
+function optionalBoolean<K extends string>(key: K, value: unknown): { [P in K]?: boolean } {
+  return (typeof value === 'boolean' ? { [key]: value } : {}) as { [P in K]?: boolean };
+}
+
 /** Allowlist projection of one bank question; anything else Kafuo sends is dropped. */
 function bankQuizQuestionOf(raw: unknown): BankQuizQuestion | null {
   if (!isRecord(raw)) return null;
@@ -349,12 +669,31 @@ export class KafuoIntegrationError extends Error {
   readonly status: number;
   /** Kafuo's `error.code` when the body carried one (`student_ref_unknown`, …). */
   readonly code: string | null;
+  /**
+   * GTP remediation I-1 (contract delta D2): the refusal's `error.recordState` when it carries
+   * one, e.g. `uncertain` on 409 `teaching_stage_quiz_outcome_uncertain` (the grading outcome
+   * is unknown: the same key is retried, never a terminal failure).
+   */
+  readonly recordState: string | null;
+  /**
+   * GTP fix-plan V1.1 B4 (K2): the newest key of the retake lineage, on 409
+   * `teaching_stage_attempt_already_superseded` (another device already retook the attempt).
+   */
+  readonly currentSubmissionKey: string | null;
 
-  constructor(message: string, status: number, code: string | null) {
+  constructor(
+    message: string,
+    status: number,
+    code: string | null,
+    recordState: string | null = null,
+    currentSubmissionKey: string | null = null,
+  ) {
     super(message);
     this.name = 'KafuoIntegrationError';
     this.status = status;
     this.code = code;
+    this.recordState = recordState;
+    this.currentSubmissionKey = currentSubmissionKey;
   }
 }
 
@@ -365,6 +704,17 @@ export function isKafuoUnreachableError(error: unknown): error is KafuoUnreachab
       error !== null &&
       (error as { name?: unknown }).name === 'KafuoUnreachableError')
   );
+}
+
+/**
+ * Cross-bundle safe type guard for `KafuoIntegrationError` (V11-05): Next.js route/bundle
+ * boundaries can load separate class instances, where `instanceof` returns false.
+ */
+export function isKafuoIntegrationError(error: unknown): error is KafuoIntegrationError {
+  if (error instanceof KafuoIntegrationError) return true;
+  if (typeof error !== 'object' || error === null) return false;
+  const candidate = error as { name?: unknown; status?: unknown };
+  return candidate.name === 'KafuoIntegrationError' && typeof candidate.status === 'number';
 }
 
 /** A client-side configuration gap (no base URL / secret): surfaced as unreachable. */
@@ -396,10 +746,254 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+function isCheckpointSceneId(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 200 && /^[^\s\p{Cc}]+$/u.test(value);
+}
+
+function isCheckpointStepId(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value !== '' &&
+    value === value.trim() &&
+    Array.from(value).length <= 200 &&
+    !/[\p{Cc}\uFEFF]/u.test(value)
+  );
+}
+
+export function learnerCheckpointOf(
+  value: unknown,
+  stageId: string,
+  versionId: string,
+  kind: LearnerCheckpoint['kind'],
+  learnerRef?: string,
+): LearnerCheckpoint | null {
+  if (
+    !isRecord(value) ||
+    value.kind !== kind ||
+    value.stageId !== stageId ||
+    value.versionId !== versionId ||
+    !isCheckpointSceneId(value.currentSceneId) ||
+    !Array.isArray(value.previousSceneIds) ||
+    value.previousSceneIds.length > 512
+  ) {
+    return null;
+  }
+  const seen = new Set([value.currentSceneId]);
+  const previousSceneIds: string[] = [];
+  for (const sceneId of value.previousSceneIds) {
+    if (!isCheckpointSceneId(sceneId) || seen.has(sceneId)) return null;
+    seen.add(sceneId);
+    previousSceneIds.push(sceneId);
+  }
+  const scene = {
+    stageId,
+    versionId,
+    currentSceneId: value.currentSceneId,
+    previousSceneIds,
+  };
+  if (kind === 'scene-v1') {
+    const proof = value.quizAttemptProof;
+    if (
+      !learnerRef ||
+      !isRecord(proof) ||
+      proof.learnerRef !== learnerRef ||
+      !Array.isArray(proof.sceneIds) ||
+      proof.sceneIds.length === 0 ||
+      proof.sceneIds.length > previousSceneIds.length ||
+      !proof.sceneIds.every(isCheckpointSceneId)
+    ) {
+      return { kind, ...scene };
+    }
+    const provided = proof.sceneIds;
+    const supplied = new Set(provided);
+    const sceneIds = previousSceneIds.filter((id) => supplied.has(id));
+    if (
+      sceneIds.length !== provided.length ||
+      sceneIds.some((id, index) => id !== provided[index])
+    ) {
+      return { kind, ...scene };
+    }
+    return { kind, ...scene, quizAttemptProof: { learnerRef, sceneIds } };
+  }
+  const native = value.nativeEpisode;
+  if (
+    !isRecord(native) ||
+    !isCheckpointStepId(native.episodeId) ||
+    typeof native.stageRevision !== 'number' ||
+    !Number.isSafeInteger(native.stageRevision) ||
+    native.stageRevision < 0 ||
+    typeof native.programDigest !== 'string' ||
+    !/^[0-9a-f]{64}$/.test(native.programDigest) ||
+    (native.lastVisibleStepId !== null && !isCheckpointStepId(native.lastVisibleStepId))
+  )
+    return null;
+  const nativeEpisode = {
+    episodeId: native.episodeId,
+    stageRevision: native.stageRevision,
+    programDigest: native.programDigest,
+    lastVisibleStepId: native.lastVisibleStepId,
+  };
+  if (kind === 'native-step-v1') return { kind, ...scene, nativeEpisode };
+  const {
+    lastVisibleSentenceId,
+    activeHoldActionId,
+    cursorVersion,
+    activePauseResume,
+    autoPauseRemainingMs,
+  } = native;
+  if (
+    (lastVisibleSentenceId !== null && !isCheckpointStepId(lastVisibleSentenceId)) ||
+    (activeHoldActionId !== null && !isCheckpointStepId(activeHoldActionId)) ||
+    (nativeEpisode.lastVisibleStepId === null) !== (lastVisibleSentenceId === null) ||
+    (cursorVersion !== undefined &&
+      (typeof cursorVersion !== 'number' ||
+        !Number.isSafeInteger(cursorVersion) ||
+        cursorVersion < 0)) ||
+    (activePauseResume !== undefined &&
+      (activeHoldActionId === null ||
+        (activePauseResume !== 'auto' && activePauseResume !== 'learner'))) ||
+    (autoPauseRemainingMs !== undefined &&
+      autoPauseRemainingMs !== null &&
+      (activePauseResume !== 'auto' ||
+        typeof autoPauseRemainingMs !== 'number' ||
+        !Number.isSafeInteger(autoPauseRemainingMs) ||
+        autoPauseRemainingMs < 0 ||
+        autoPauseRemainingMs > MAX_PAUSE_MS))
+  )
+    return null;
+  return {
+    kind,
+    ...scene,
+    nativeEpisode: {
+      ...nativeEpisode,
+      lastVisibleSentenceId,
+      activeHoldActionId,
+      ...(cursorVersion !== undefined && { cursorVersion }),
+      ...(activePauseResume !== undefined && { activePauseResume }),
+      ...(activePauseResume === 'auto' && { autoPauseRemainingMs: autoPauseRemainingMs ?? null }),
+    },
+  };
+}
+
 function errorCodeOf(body: unknown): string | null {
   if (!isRecord(body)) return null;
   const error = body.error;
   return isRecord(error) && typeof error.code === 'string' ? error.code : null;
+}
+
+/** I-1: a learner-stage refusal's `error.recordState` (signed routes are camelCase). */
+function errorRecordStateOf(body: unknown): string | null {
+  if (!isRecord(body)) return null;
+  const error = body.error;
+  return isRecord(error) && typeof error.recordState === 'string' ? error.recordState : null;
+}
+
+/** B4 (K2): a lineage refusal's `error.currentSubmissionKey` (signed routes are camelCase). */
+function errorCurrentSubmissionKeyOf(body: unknown): string | null {
+  if (!isRecord(body)) return null;
+  const error = body.error;
+  return isRecord(error) && typeof error.currentSubmissionKey === 'string'
+    ? error.currentSubmissionKey
+    : null;
+}
+
+/**
+ * The `learner-activity-outcomes` 200 body (camelCase) as {@link ActivityOutcomeResult};
+ * `null` when it is not one. Shared by the outcome post and the B3 read (K3).
+ */
+function activityOutcomeOf(
+  body: unknown,
+  fallback: { sceneId: string; outcome?: string },
+): ActivityOutcomeResult | null {
+  if (!isRecord(body) || typeof body.activityId !== 'string') return null;
+  const text = (value: unknown) => (typeof value === 'string' ? value : null);
+  return {
+    sceneId: typeof body.sceneId === 'string' ? body.sceneId : fallback.sceneId,
+    activityId: body.activityId,
+    outcome: typeof body.outcome === 'string' ? body.outcome : (fallback.outcome ?? 'answered'),
+    status: text(body.status),
+    code: text(body.code),
+    evidenceClass: typeof body.evidenceClass === 'string' ? body.evidenceClass : 'formative',
+    explanation: text(body.explanation),
+    feedback: text(body.feedback),
+    ...activityReward(body.reward, body.recorded, body.status),
+    recorded: body.recorded === true,
+    attemptId: text(body.attemptId),
+    retryable: body.retryable === true,
+    // GT-06 (D2/D3): additive; absent stays absent.
+    ...optionalText('recordState', body.recordState ?? body.record_state),
+    ...optionalText('provenance', body.provenance),
+    // GT-13 (D4), challenge fix 5: additive; absent stays absent.
+    ...optionalBoolean('feedbackAvailable', body.feedbackAvailable ?? body.feedback_available),
+    // GTP fix-plan V1.1 B5 (K4): additive; absent stays absent (the browser maps it).
+    ...optionalText('feedbackState', body.feedbackState ?? body.feedback_state),
+    // GTP fix-plan V1.1 D3: additive; a known tag only, absent stays absent.
+    ...recognitionEvidenceField(body.recognitionEvidence ?? body.recognition_evidence),
+    // GTP fix-plan V1.1 D1: additive; text only, absent stays absent.
+    ...optionalText('rationale', body.rationale),
+    // GTP fix-plan V1.1 K8 (P5): additive; sanitized digest key + confidence only.
+    ...misconceptionSignalField(body.misconceptionSignal ?? body.misconception_signal),
+  };
+}
+
+function misconceptionSignalField(value: unknown): {
+  misconceptionSignal?: MisconceptionSignal;
+} {
+  const signal = parseMisconceptionSignal(value);
+  return signal ? { misconceptionSignal: signal } : {};
+}
+
+function recognitionEvidenceField(value: unknown): {
+  recognitionEvidence?: 'strategy' | 'connection';
+} {
+  return value === 'strategy' || value === 'connection' ? { recognitionEvidence: value } : {};
+}
+
+/**
+ * The `learner-stage-quiz-grades` 200 body (snake_case `quiz_grade_body`) as
+ * {@link LearnerStageQuizGradeResult}; `null` when it is not one. Shared by the grade post and
+ * the B3 read (K3).
+ */
+function quizGradeOf(
+  body: unknown,
+  fallback: { versionId: string; sceneId: string },
+): LearnerStageQuizGradeResult | null {
+  if (!isRecord(body) || !Array.isArray(body.results)) return null;
+  const text = (value: unknown) => (typeof value === 'string' ? value : null);
+  const results: LearnerStageQuizGradeResult['results'] = [];
+  for (const raw of body.results) {
+    if (!isRecord(raw) || typeof raw.question_id !== 'string' || typeof raw.status !== 'string')
+      continue;
+    results.push({
+      questionId: raw.question_id,
+      status: raw.status,
+      earned: finiteNumber(raw.earned, 0),
+      possible: finiteNumber(raw.possible, 0),
+      correctAnswer: raw.correct_answer ?? null,
+      explanation: text(raw.explanation),
+      // GT-13 (D4/D5): additive; absent stays absent.
+      ...('feedback' in raw ? { feedback: text(raw.feedback) } : {}),
+      ...optionalBoolean('feedbackAvailable', raw.feedbackAvailable ?? raw.feedback_available),
+      // GTP fix-plan V1.1 B5 (K4): additive; absent stays absent.
+      ...optionalText('feedbackState', raw.feedbackState ?? raw.feedback_state),
+      ...((raw.explanationUnavailable ?? raw.explanation_unavailable) === true
+        ? { explanationUnavailable: true as const }
+        : {}),
+    });
+  }
+  return {
+    versionId: text(body.teaching_package_version_id) ?? fallback.versionId,
+    sceneId: text(body.scene_id) ?? fallback.sceneId,
+    results,
+    earned: finiteNumber(body.earned, 0),
+    possible: finiteNumber(body.possible, 0),
+    pendingPossible: finiteNumber(body.pending_possible, 0),
+    recorded: body.recorded === true,
+    attemptId: text(body.attempt_id),
+    submissionKey: text(body.submission_key),
+    retryable: body.retryable === true,
+    ...optionalText('recordState', body.record_state ?? body.recordState),
+  };
 }
 
 export class KafuoIntegrationClient {
@@ -422,7 +1016,11 @@ export class KafuoIntegrationClient {
    * or 5xx; returns the status and parsed body (or `null`) otherwise, so each
    * call maps its own 2xx/4xx vocabulary.
    */
-  private async post(path: string, body: unknown): Promise<RawResponse> {
+  private async post(
+    path: string,
+    body: unknown,
+    options: { minTimeoutMs?: number } = {},
+  ): Promise<RawResponse> {
     const base = this.baseUrl();
     const secret = this.secret();
     if (!base || !secret) throw notConfigured();
@@ -431,7 +1029,10 @@ export class KafuoIntegrationClient {
     const timestamp = String(Math.floor(nowMs / 1000));
     const signature = signWebhookDelivery(secret, timestamp, rawBody);
     const fetchImpl = this.options.fetchImpl ?? fetch;
-    const timeoutMs = this.options.timeoutMs ?? kafuoIntegrationTimeoutMs();
+    const timeoutMs = Math.max(
+      this.options.timeoutMs ?? kafuoIntegrationTimeoutMs(),
+      options.minTimeoutMs ?? 0,
+    );
 
     let response: Response;
     try {
@@ -554,9 +1155,39 @@ export class KafuoIntegrationClient {
    * `KafuoUnreachableError`.
    */
   async checkLearnerAccess(request: LearnerAccessCheckRequest): Promise<LearnerAccessCheckResult> {
-    const { status, body } = await this.post('/learner-access/check', request);
+    const versionId = typeof request.versionId === 'string' ? request.versionId : undefined;
+    const checkpoint = request.checkpoint;
+    const payload = {
+      tenantId: request.tenantId,
+      studentRef: request.studentRef,
+      learningItemId: request.learningItemId,
+      learningItemType: request.learningItemType,
+      ...(versionId ? { versionId } : {}),
+      ...(checkpoint
+        ? {
+            checkpoint: {
+              kind: checkpoint.kind,
+              stageId: checkpoint.stageId,
+              learnerRef: checkpoint.learnerRef,
+            },
+          }
+        : {}),
+    };
+    const { status, body } = await this.post('/learner-access/check', payload);
     if (status === 200 && isRecord(body) && typeof body.allowed === 'boolean') {
-      if (body.allowed) return { allowed: true };
+      if (body.allowed) {
+        const verified =
+          versionId && checkpoint
+            ? learnerCheckpointOf(
+                body.checkpoint,
+                checkpoint.stageId,
+                versionId,
+                checkpoint.kind,
+                checkpoint.learnerRef,
+              )
+            : null;
+        return verified ? { allowed: true, checkpoint: verified } : { allowed: true };
+      }
       const reason = body.reason;
       return {
         allowed: false,
@@ -565,6 +1196,40 @@ export class KafuoIntegrationClient {
     }
     throw new KafuoIntegrationError(
       `Kafuo learner access check refused with HTTP ${status}`,
+      status,
+      errorCodeOf(body),
+    );
+  }
+
+  async advanceLearnerNativeEpisode(
+    request: LearnerNativeAdvanceRequest,
+  ): Promise<LearnerNativeSentenceCheckpoint> {
+    const { status, body } = await this.post('/learner-native-advance', request);
+    if (status === 200 && isRecord(body)) {
+      const checkpoint = learnerCheckpointOf(
+        body.checkpoint,
+        request.stageId,
+        request.versionId,
+        'native-step-v2',
+      );
+      if (checkpoint?.kind === 'native-step-v2' && checkpoint.currentSceneId === request.sceneId) {
+        const position = checkpoint.nativeEpisode;
+        const waiting =
+          request.autoPause !== undefined &&
+          position.cursorVersion === request.expectedVersion &&
+          position.activeHoldActionId === request.activeHoldActionId &&
+          position.activePauseResume === 'auto' &&
+          position.autoPauseRemainingMs != null;
+        const advanced =
+          request.autoPause !== 'arrive' &&
+          position.cursorVersion !== undefined &&
+          position.cursorVersion > request.expectedVersion &&
+          (position.lastVisibleSentenceId !== null || position.activePauseResume !== undefined);
+        if (waiting || advanced) return checkpoint;
+      }
+    }
+    throw new KafuoIntegrationError(
+      `Kafuo learner native advance failed with HTTP ${status}`,
       status,
       errorCodeOf(body),
     );
@@ -634,6 +1299,180 @@ export class KafuoIntegrationClient {
       status,
       errorCodeOf(body),
     );
+  }
+
+  /**
+   * GTP DG1-WP3 T6: `POST /activity-releases`. Which held activities of these scenes the
+   * backend has released for the student's session. The backend alone writes a release
+   * (a recorded WP1 attempt, or the student's DEC-04 a "show solution"). Any non-200
+   * throws; the caller treats every failure as held (fail closed).
+   */
+  async activityReleases(request: ActivityReleasesRequest): Promise<ActivityReleaseEntry[]> {
+    const { status, body } = await this.post('/activity-releases', request);
+    if (status === 200 && isRecord(body) && Array.isArray(body.released)) {
+      const out: ActivityReleaseEntry[] = [];
+      for (const raw of body.released) {
+        if (
+          isRecord(raw) &&
+          typeof raw.sceneId === 'string' &&
+          typeof raw.activityId === 'string' &&
+          (raw.reason === 'verified_attempt' || raw.reason === 'show_solution')
+        ) {
+          out.push({ sceneId: raw.sceneId, activityId: raw.activityId, reason: raw.reason });
+        }
+      }
+      return out;
+    }
+    throw new KafuoIntegrationError(
+      `Kafuo activity releases refused with HTTP ${status}`,
+      status,
+      errorCodeOf(body),
+    );
+  }
+
+  /**
+   * GTP DG5 T5 (C4): `POST /learner-activity-releases`, the student's "show solution" for a
+   * held activity. Any non-200 throws (a 4xx `KafuoIntegrationError` carrying the
+   * backend's `error.code`, a 5xx `KafuoUnreachableError`).
+   */
+  async showSolution(request: ShowSolutionRequest): Promise<ShowSolutionResult> {
+    const { status, body } = await this.post('/learner-activity-releases', request);
+    if (
+      status === 200 &&
+      isRecord(body) &&
+      typeof body.sceneId === 'string' &&
+      typeof body.activityId === 'string'
+    ) {
+      return {
+        sceneId: body.sceneId,
+        activityId: body.activityId,
+        reason: typeof body.reason === 'string' ? body.reason : 'show_solution',
+        releasedAt: typeof body.releasedAt === 'string' ? body.releasedAt : '',
+      };
+    }
+    throw new KafuoIntegrationError(
+      `Kafuo learner activity release refused with HTTP ${status}`,
+      status,
+      errorCodeOf(body),
+    );
+  }
+
+  /**
+   * GTP V1.1 P1/P2 (GT-01d): `POST /learner-activity-pauses`, the server-observed start of a
+   * pause-and-try window. First write wins on the backend; any non-200 throws.
+   */
+  async recordActivityPause(request: ActivityPauseRequest): Promise<ActivityPauseResult> {
+    const { status, body } = await this.post('/learner-activity-pauses', request);
+    if (
+      status === 200 &&
+      isRecord(body) &&
+      typeof body.sceneId === 'string' &&
+      typeof body.activityId === 'string' &&
+      typeof body.startedAt === 'string' &&
+      typeof body.endsAt === 'string'
+    ) {
+      return {
+        sceneId: body.sceneId,
+        activityId: body.activityId,
+        startedAt: body.startedAt,
+        endsAt: body.endsAt,
+      };
+    }
+    throw new KafuoIntegrationError(
+      `Kafuo learner activity pause refused with HTTP ${status}`,
+      status,
+      errorCodeOf(body),
+    );
+  }
+
+  async lessonRewards(scope: LearnerStageScope) {
+    const { status, body } = await this.post('/learner-lesson-rewards', scope);
+    const receipt = lessonReward(body);
+    if (status === 200 && receipt) return receipt;
+    throw new KafuoIntegrationError('Lesson reward unavailable', status, errorCodeOf(body));
+  }
+
+  /** GTP DG5 T5 (C3): `POST /learner-activity-outcomes`. Any non-200 throws. */
+  async recordActivityOutcome(request: ActivityOutcomeRequest): Promise<ActivityOutcomeResult> {
+    const { status, body } = await this.post('/learner-activity-outcomes', request);
+    const parsed = activityOutcomeOf(body, request);
+    if (status === 200 && parsed) return parsed;
+    throw new KafuoIntegrationError(
+      `Kafuo learner activity outcome refused with HTTP ${status}`,
+      status,
+      errorCodeOf(body),
+      errorRecordStateOf(body),
+      errorCurrentSubmissionKeyOf(body),
+    );
+  }
+
+  /**
+   * GTP DG5 T5 (C5, D-9): `POST /learner-stage-quiz-grades`. The 200 body is snake_case
+   * (`quiz_grade_body`); read here into camelCase. Any non-200 throws.
+   */
+  async gradeLearnerStageQuiz(
+    request: LearnerStageQuizGradeRequest,
+  ): Promise<LearnerStageQuizGradeResult> {
+    const { status, body } = await this.post('/learner-stage-quiz-grades', request, {
+      minTimeoutMs: LEARNER_STAGE_QUIZ_GRADE_MIN_TIMEOUT_MS,
+    });
+    const parsed = quizGradeOf(body, request);
+    if (status === 200 && parsed) return parsed;
+    throw new KafuoIntegrationError(
+      `Kafuo learner stage quiz grades refused with HTTP ${status}`,
+      status,
+      errorCodeOf(body),
+      errorRecordStateOf(body),
+      errorCurrentSubmissionKeyOf(body),
+    );
+  }
+
+  /**
+   * GTP fix-plan V1.1 B3 (K3): `POST /learner-submission-reads`, the student's own submission
+   * read back by key in its session (stores nothing). `grade` / `outcome` are read by the
+   * same parsers as the posts. Any non-200 throws (404 `teaching_stage_submission_unknown`).
+   */
+  async readLearnerSubmission(
+    request: LearnerSubmissionReadRequest,
+  ): Promise<LearnerSubmissionReadResult> {
+    const { status, body } = await this.post('/learner-submission-reads', request);
+    if (status === 200 && isRecord(body)) {
+      return {
+        recordState: typeof body.recordState === 'string' ? body.recordState : null,
+        superseded: body.superseded === true,
+        currentSubmissionKey:
+          typeof body.currentSubmissionKey === 'string' ? body.currentSubmissionKey : null,
+        grade: quizGradeOf(body.grade, request),
+        outcome: activityOutcomeOf(body.outcome, request),
+      };
+    }
+    throw new KafuoIntegrationError(
+      `Kafuo learner submission read refused with HTTP ${status}`,
+      status,
+      errorCodeOf(body),
+      errorRecordStateOf(body),
+    );
+  }
+
+  /**
+   * GTP Fix Plan V1.1 P5 (K8 / GT-05c): `POST /bank-activity-evidence` — service-only read of
+   * trusted pinned bank evidence for `(tenantId, questionId, rowVersion)`. Fails closed (`null`)
+   * when absent, stale, unapproved, malformed, or unreachable.
+   */
+  async bankActivityEvidence(
+    request: BankActivityEvidenceRequest,
+  ): Promise<BindableBankQuestion | null> {
+    try {
+      const { status, body } = await this.post('/bank-activity-evidence', {
+        tenantId: request.tenantId,
+        questionId: request.questionId,
+        rowVersion: request.rowVersion,
+      });
+      if (status !== 200 || !isRecord(body)) return null;
+      return parseBindableBankQuestion(body.item, request);
+    } catch {
+      return null;
+    }
   }
 
   /** `POST /grounding/search` (contracts §2.1). */

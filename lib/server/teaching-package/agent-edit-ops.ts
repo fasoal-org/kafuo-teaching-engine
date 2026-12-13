@@ -859,6 +859,12 @@ async function narrationLineOp(
     body,
     digest: agentOpDigest({ op: 'narration-line', sceneId, actionId, text: newText }),
     build: async (live, document) => {
+      if (live.type === 'whiteboard-episode') {
+        throw new TeachingPackageError(
+          'SCENE_TYPE_NOT_EDITABLE',
+          'Whiteboard episode narration cannot be edited as a slide narration line',
+        );
+      }
       const action = (live.actions ?? []).find((candidate) => candidate.id === actionId);
       if (!action || action.type !== 'speech') {
         throw new TeachingPackageError(

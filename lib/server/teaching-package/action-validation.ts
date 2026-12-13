@@ -58,6 +58,14 @@
  */
 import { isActionType, validateAction, type Action } from '@openmaic/dsl';
 
+import { isWellFormedAnchor } from '@/lib/choreography/speech-anchor';
+import { isConditionalActivity } from '@/lib/delivery/interactive-compatibility';
+import { targetProblem } from '@/lib/choreography/visual-targets';
+import {
+  activityStructureProblems,
+  conditionalPlacementProblems,
+  pauseStructureProblems,
+} from '@/lib/interaction/activity';
 import type { AppScene, Stage } from '@/lib/types/stage';
 
 /** The three refusal codes (plan §7.3 / §9.3). */
@@ -66,8 +74,8 @@ export type ActionValidationCode =
   | 'ACTION_TYPE_UNKNOWN'
   | 'ACTION_REFERENCE_INVALID';
 
-/** Reference categories actually validated (§9.2). */
-export type ActionReferenceCategory = 'element' | 'media' | 'agent';
+/** Reference categories actually validated (§9.2; `speech` for a GTP DG4 anchor). */
+export type ActionReferenceCategory = 'element' | 'media' | 'agent' | 'speech';
 
 /** One finding. Identity only — see the diagnostics contract above. */
 export interface ActionValidationFinding {
@@ -131,7 +139,7 @@ export function validateSceneActionStructure(
   for (const scene of scenes) {
     const ownElementIds = new Set(canvasElements(scene).map((element) => element.id));
     const actions = (scene.actions ?? []) as readonly Action[];
-    for (const action of actions) {
+    for (const [actionIndex, action] of actions.entries()) {
       const identity = {
         sceneId: scene.id,
         ...(typeof action.id === 'string' && action.id !== '' ? { actionId: action.id } : {}),
@@ -218,7 +226,230 @@ export function validateSceneActionStructure(
           });
         }
       }
+
+      // 5. GTP DG4 additions — checked only on actions that carry them, so every
+      //    existing action is judged exactly as before.
+      findings.push(
+        ...visualAdditionFindings(scene, action, record, identity, ownElementIds, actions),
+      );
+
+      // 6. GTP DG5-WP1/WP4: `pause` and `activity` structure (identity-only messages).
+      //    Reached only by those two types, so every existing action is unchanged.
+      const interactive =
+        action.type === 'pause'
+          ? pauseStructureProblems(record)
+          : action.type === 'activity'
+            ? [
+                ...activityStructureProblems(record),
+                // GTP fix-plan V1.1 D1: a recheck sits right after the activity it names.
+                ...conditionalPlacementProblems(actions, actionIndex),
+              ]
+            : [];
+      for (const problem of interactive) {
+        findings.push({
+          ...identity,
+          code: 'ACTION_STRUCTURE_INVALID',
+          path: problem.path,
+          message: `${action.type} on scene ${JSON.stringify(scene.id)}: ${problem.message}`,
+        });
+      }
     }
   }
   return findings;
+}
+
+const ANNOTATE_MARKS = new Set(['underline', 'circle', 'box', 'label']);
+const ANCHORED_TYPES = new Set([
+  'spotlight',
+  'laser',
+  'annotate',
+  'reveal',
+  'wb_draw_text',
+  'wb_draw_shape',
+  'wb_draw_latex',
+  'wb_draw_table',
+  'wb_draw_line',
+  'wb_transform',
+  'wb_delete',
+]);
+
+/**
+ * GTP fix-plan V1.1 E-review M1: the board verbs live play lands in a batch with their
+ * step's speech (`LECTURE_DRAWINGS` in `lib/playback/engine.ts`: every `wb_draw_*` and
+ * `wb_transform`); an `until` may not name one.
+ * F4-review m1: nor ANY `wb_*` action (a learner read removes every one,
+ * `lib/whiteboard/lecture-board-delivery.ts`, so the mark would never end there), nor an
+ * authored conditional recheck (skipped unless the decision asks for it, and removed for a
+ * client that does not declare `activity_conditional_v1`).
+ */
+function isUnendableUntilTarget(action: Action): boolean {
+  return action.type.startsWith('wb_') || isConditionalActivity(action);
+}
+
+/**
+ * GTP DG4-WP3 T1/T4, WP4, WP6 T2: `target` (spotlight, laser, annotate), `annotate`,
+ * `reveal` and `anchor`. A target that does not resolve inside its own element is a
+ * finding (T4): it is never moved to another element or match, which is what a silently
+ * retargeted target-bearing action would otherwise do. Identity only in messages — never
+ * the target text or a label.
+ */
+function visualAdditionFindings(
+  scene: AppScene,
+  action: Action,
+  record: Record<string, unknown>,
+  identity: Pick<ActionValidationFinding, 'sceneId' | 'actionId' | 'actionType'>,
+  ownElementIds: ReadonlySet<string>,
+  actions: readonly Action[],
+): ActionValidationFinding[] {
+  const out: ActionValidationFinding[] = [];
+  const where = `${action.type} on scene ${JSON.stringify(scene.id)}`;
+  const elementOf = (id: unknown) =>
+    typeof id === 'string'
+      ? (canvasElements(scene) as unknown as Array<Record<string, unknown>>).find(
+          (element) => element.id === id,
+        )
+      : undefined;
+
+  if (action.type === 'annotate') {
+    if (typeof record.elementId === 'string' && !ownElementIds.has(record.elementId)) {
+      out.push({
+        ...identity,
+        code: 'ACTION_REFERENCE_INVALID',
+        path: '/elementId',
+        category: 'element',
+        message: `${where} references an element that is not in the scene's canvas`,
+      });
+    }
+    if (!ANNOTATE_MARKS.has(record.mark as string)) {
+      out.push({
+        ...identity,
+        code: 'ACTION_STRUCTURE_INVALID',
+        path: '/mark',
+        message: `${where} has an unknown mark`,
+      });
+    }
+    const label = record.label;
+    if (
+      (label !== undefined && typeof label !== 'string') ||
+      (record.mark === 'label' && (typeof label !== 'string' || label.trim() === ''))
+    ) {
+      out.push({
+        ...identity,
+        code: 'ACTION_STRUCTURE_INVALID',
+        path: '/label',
+        message: `${where} needs a non-empty label for a label mark`,
+      });
+    }
+  }
+
+  if (action.type === 'reveal') {
+    const ids = record.elementIds;
+    if (!Array.isArray(ids) || ids.length === 0) {
+      out.push({
+        ...identity,
+        code: 'ACTION_STRUCTURE_INVALID',
+        path: '/elementIds',
+        message: `${where} names no element`,
+      });
+    } else {
+      ids.forEach((id, index) => {
+        if (typeof id === 'string' && ownElementIds.has(id)) return;
+        out.push({
+          ...identity,
+          code: 'ACTION_REFERENCE_INVALID',
+          path: `/elementIds/${index}`,
+          category: 'element',
+          message: `${where} reveals an element that is not in the scene's canvas`,
+        });
+      });
+    }
+  }
+
+  if (
+    record.target !== undefined &&
+    (action.type === 'spotlight' || action.type === 'laser' || action.type === 'annotate')
+  ) {
+    const element = elementOf(record.elementId);
+    // A missing element is already reported by the element reference check.
+    const problem = element ? targetProblem(record.target, element) : null;
+    if (problem) {
+      out.push({
+        ...identity,
+        code:
+          problem === 'TARGET_MALFORMED' ? 'ACTION_STRUCTURE_INVALID' : 'ACTION_REFERENCE_INVALID',
+        path: '/target',
+        ...(problem === 'TARGET_MALFORMED' ? {} : { category: 'element' as const }),
+        message: `${where} has a target that does not resolve in its element (${problem})`,
+      });
+    }
+  }
+
+  if (record.anchor !== undefined && ANCHORED_TYPES.has(action.type)) {
+    const anchor = record.anchor;
+    if (!isWellFormedAnchor(anchor)) {
+      out.push({
+        ...identity,
+        code: 'ACTION_STRUCTURE_INVALID',
+        path: '/anchor',
+        message: `${where} has a malformed anchor`,
+      });
+    } else {
+      const speech = actions.find(
+        (candidate) => candidate.type === 'speech' && candidate.id === anchor.speechActionId,
+      );
+      if (!speech || speech.type !== 'speech' || anchor.textOffset > speech.text.length) {
+        out.push({
+          ...identity,
+          code: 'ACTION_REFERENCE_INVALID',
+          path: '/anchor',
+          category: 'speech',
+          message: `${where} anchors to a speech position that is not in the scene`,
+        });
+      }
+    }
+  }
+
+  // GTP fix-plan V1.1 E1: `until` names a later action of the same scene (the mark ends,
+  // or the reveal re-hides, when that action starts).
+  if (record.until !== undefined && (action.type === 'annotate' || action.type === 'reveal')) {
+    const until = record.until;
+    if (typeof until !== 'string' || until === '') {
+      out.push({
+        ...identity,
+        code: 'ACTION_STRUCTURE_INVALID',
+        path: '/until',
+        message: `${where} has a malformed until`,
+      });
+    } else {
+      const at = actions.indexOf(action);
+      const target = actions.findIndex((candidate, index) => index > at && candidate.id === until);
+      if (target < 0) {
+        out.push({
+          ...identity,
+          code: 'ACTION_REFERENCE_INVALID',
+          path: '/until',
+          message: `${where} has an until that names no later action of the scene`,
+        });
+      } else if (isUnendableUntilTarget(actions[target]!)) {
+        // E-review M1: live play batches a step's drawings after its first (the cursor
+        // jumps past them), so a mark would never end there while a restore ends it.
+        // F4-review m1: a learner read drops every board action, and a recheck may never play.
+        out.push({
+          ...identity,
+          code: 'ACTION_REFERENCE_INVALID',
+          path: '/until',
+          message: `${where} has an until that names a board action or a conditional recheck, where play may never reach it`,
+        });
+      } else if (!actions.slice(at + 1, target).some((candidate) => candidate.type === 'speech')) {
+        // E-review Minor 1: no speech between the mark and its target is a 0 ms mark.
+        out.push({
+          ...identity,
+          code: 'ACTION_REFERENCE_INVALID',
+          path: '/until',
+          message: `${where} has an until with no speech before it, so the mark would never show`,
+        });
+      }
+    }
+  }
+  return out;
 }

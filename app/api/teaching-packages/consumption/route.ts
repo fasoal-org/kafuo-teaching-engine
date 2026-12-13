@@ -1,3 +1,4 @@
+import { packageCostReport } from '@/lib/server/consumption/package-cost';
 import { type NextRequest, NextResponse } from 'next/server';
 import { getServerPersistenceProvider } from '@/lib/persistence/server-provider';
 import { authenticateServiceRequest } from '@/lib/server/teaching-package/service-auth';
@@ -13,18 +14,25 @@ export async function GET(req: NextRequest) {
     const until = Number(q.get('until'));
     const tenant = q.get('tenant_id');
     const mode = q.get('mode') ?? 'summary';
+    const attemptId = q.get('generation_attempt_id');
+    const byPackage = mode === 'package';
     const limit = Number(q.get('limit') ?? 50);
     const group = q.get('group_by');
     if (
       !tenant ||
       !/^\d+$/.test(tenant) ||
-      !q.has('since') ||
-      !q.has('until') ||
-      !Number.isFinite(since) ||
-      !Number.isFinite(until) ||
-      since >= until ||
-      until - since > 366 * 86400 ||
-      !['summary', 'records', 'groups'].includes(mode) ||
+      (byPackage
+        ? !attemptId ||
+          !/^tpa-[a-zA-Z0-9_-]{12}$/.test(attemptId) ||
+          [...q.keys()].some((key) => !['mode', 'tenant_id', 'generation_attempt_id'].includes(key))
+        : !q.has('since') ||
+          !q.has('until') ||
+          !Number.isFinite(since) ||
+          !Number.isFinite(until) ||
+          since >= until ||
+          until - since > 366 * 86400 ||
+          !['summary', 'records', 'groups'].includes(mode) ||
+          attemptId !== null) ||
       !Number.isInteger(limit) ||
       limit < 1 ||
       limit > (mode === 'groups' ? 366 : 200) ||
@@ -69,8 +77,16 @@ export async function GET(req: NextRequest) {
     try {
       await client.query('BEGIN READ ONLY');
       await client.query("SET LOCAL statement_timeout = '5000ms'");
-      const report = await queryConsumptionReport(client, f);
+      const report = byPackage
+        ? await packageCostReport(
+            client,
+            tenant,
+            attemptId!,
+            process.env.CARTESIA_USD_PER_1000_CHARS,
+          )
+        : await queryConsumptionReport(client, f);
       await client.query('COMMIT');
+      if (!report) return NextResponse.json({ error: { code: 'NOT_FOUND' } }, { status: 404 });
       return NextResponse.json(report, { headers: { 'Cache-Control': 'no-store' } });
     } catch (error) {
       await client.query('ROLLBACK');

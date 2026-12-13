@@ -708,8 +708,18 @@ export async function generateTTSForScene(
         },
       );
       if (assetId) {
+        const previousAudioId = action.audioId;
         action.audioId = assetId;
         if (provenance) action.audioProvenance = provenance;
+        else if (
+          previousAudioId !== assetId &&
+          action.audioProvenance?.measuredDurationMs !== undefined
+        ) {
+          // GTP V1.1 E-review (the `setAudioId` rule): a measured duration describes one
+          // clip; a new clip without a provenance keeps the old one, never its duration.
+          const { measuredDurationMs: _stale, ...rest } = action.audioProvenance;
+          action.audioProvenance = rest;
+        }
         freshAllocations.push(assetId);
       }
     } catch (error) {

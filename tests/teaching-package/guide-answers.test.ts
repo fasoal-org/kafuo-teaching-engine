@@ -24,6 +24,7 @@ import {
   parseGuideLabel,
   resolveTeacherGuide,
   SOLUTION_KEY_POINT_PREFIX,
+  whiteboardSolutionWriterOutline,
   withGuideItems,
   withoutGuideAnswers,
   withoutHiddenAnswerKey,
@@ -261,6 +262,47 @@ describe('approved answers in first (plan §8 table)', () => {
   const plans = guideOutlinePlans(withAttempts, BOOK, resolved, { slideQuestions, facts: FACTS });
   const injected = injectGuideAnswers(withAttempts, plans);
   const byId = new Map(injected.map((outline) => [outline.id, outline]));
+
+  it('keeps native guide text private to the matching solution Writer and quiz content', () => {
+    const native = withAttempts.map((outline): SceneOutline => {
+      if (outline.type !== 'slide') return outline;
+      const { slideType: _slideType, contentRole, ...rest } = outline;
+      return { ...rest, type: 'whiteboard-episode', teachingRole: contentRole };
+    });
+    const nativePlans = guideOutlinePlans(native, BOOK, resolved, { slideQuestions, facts: FACTS });
+    expect(nativePlans).toEqual(plans);
+    const guard = createGuideAnswerGuard({ unitTexts: new Map() });
+    guard.usePlans(nativePlans);
+    const stored = injectGuideAnswers(native, nativePlans);
+    for (const entry of stored) {
+      if (entry.type === 'quiz') {
+        expect(entry.description).toContain('HIDDEN ANSWER KEY');
+        expect(withoutHiddenAnswerKey(entry)).toEqual(native.find((x) => x.id === entry.id));
+        continue;
+      }
+      expect(entry).toBe(native.find((x) => x.id === entry.id));
+      const writer = whiteboardSolutionWriterOutline(entry, guard);
+      if (entry.id === 'try-1') expect(writer).toBe(entry);
+      if (entry.id === 'sol-1') {
+        expect(writer.description).toContain('الإجابة (1A): 12');
+        expect(writer.description).not.toContain('71.9');
+      }
+      if (entry.id === 'ex-1') {
+        expect(writer.description).toContain('71.9');
+        expect(writer.description).not.toContain('الإجابة (1A)');
+      }
+      expect(writer.keyPoints).toBe(entry.keyPoints);
+      expect(writer).not.toHaveProperty('suggestedImageIds');
+      expect(writer).not.toHaveProperty('imagePlans');
+    }
+    const alone = stored.find((x) => x.id === 'sol-1')!;
+    guard.usePlans(guideOutlinePlans([alone], BOOK, resolved, { facts: FACTS }));
+    expect(whiteboardSolutionWriterOutline(alone, guard)).toBe(alone);
+    guard.usePlans(
+      guideOutlinePlans([alone], BOOK, resolved, { facts: FACTS, oneSlideChecks: true }),
+    );
+    expect(whiteboardSolutionWriterOutline(alone, guard).description).toContain('الإجابة (1A): 12');
+  });
 
   it('maps each outline to the items it solves, tries or asks', () => {
     // The check slide solves its two items; the exercise slide its two questions.

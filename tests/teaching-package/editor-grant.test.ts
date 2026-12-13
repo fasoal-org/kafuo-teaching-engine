@@ -497,6 +497,7 @@ describe('learner student context (Kafuo R1 contracts §3.2)', () => {
       student: handoff.student,
     });
     expect(payload.student).toEqual(STUDENT);
+    expect(payload.learnerRef).toBeUndefined();
     const headers = new Headers({
       cookie: `teaching_package_grant=${encodeURIComponent(JSON.stringify([grantToken]))}`,
     });
@@ -642,5 +643,45 @@ describe('learner student context (Kafuo R1 contracts §3.2)', () => {
     const grant = readEditorGrant(headers, 'stage-x')!;
     expect(grant).toMatchObject({ purpose: 'learner', student: STUDENT });
     expect(grant.learnerKey).toMatch(/^tp:/);
+  });
+
+  it('carries a valid opaque Teaching Session reference only on read-only staff preview grants', async () => {
+    const input = {
+      tenantId: 'tenant-grant',
+      versionId: 'tpv-1',
+      stageId: 'stage-x',
+      capability: 'read',
+      purpose: 'learner',
+      audience: 'staff_preview',
+      learnerRef: LEARNER_REF,
+      student: STUDENT,
+    } as const;
+    const { token } = mintEditorHandoffToken(input);
+    routeMocks.getVersion.mockResolvedValue({
+      id: 'tpv-1',
+      tenantId: 'tenant-grant',
+      status: 'approved',
+      currentStageId: 'stage-x',
+    });
+    const { GET } = await import('@/app/api/teaching-packages/editor-handoff/route');
+    const response = await GET(
+      new NextRequest(
+        `http://localhost/api/teaching-packages/editor-handoff?token=${encodeURIComponent(token)}`,
+      ),
+    );
+    expect(response.status).toBe(302);
+    const grantCookie = response.headers
+      .getSetCookie()
+      .find((cookie) => cookie.startsWith('teaching_package_grant='))!;
+    const grant = readEditorGrant(new Headers({ cookie: grantCookie.split(';')[0]! }), 'stage-x');
+    expect(grant).toMatchObject({ audience: 'staff_preview', learnerRef: LEARNER_REF });
+    expect(grant?.learnerKey).toMatch(/^tp:/);
+    for (const override of [
+      { purpose: 'preview' } as const,
+      { capability: 'write' } as const,
+      { learnerRef: 'not valid' },
+    ]) {
+      expect(buildEditorGrantPayload({ ...input, ...override }).payload.learnerRef).toBeUndefined();
+    }
   });
 });

@@ -11,7 +11,7 @@
  * unknown check, or targets a slide that was not sent is `unusable_output`,
  * which the executor answers with the fallback route.
  */
-import { QUIZ_UNIT_NOT_TESTED } from '@/lib/server/teaching-package/check-quiz-keys';
+import { QUIZ_UNIT_NOT_TESTED } from '@/lib/server/teaching-package/quiz-unit-check-id';
 import type {
   ReviewBookUnit,
   ReviewSlide,
@@ -73,8 +73,14 @@ export const CONCEPT_TEACHING_CHECK = 'S9' as const;
 export const QUIZ_UNIT_CHECK = QUIZ_UNIT_NOT_TESTED;
 /** The question checks a package quiz Scene is reviewed with (plan §4.3). */
 export const PACKAGE_QUIZ_CHECKS = ['Q1', 'Q2', 'Q5'] as const;
+/**
+ * GTP DG2-WP5 (g5.v16 only): the authored-performance accuracy checks. Accepted only by
+ * the `package-review-v16` parser scope, so a pinned schema can never emit them.
+ */
+export const AUTHORED_PERFORMANCE_CHECKS = ['AP1', 'AP2', 'AP3', 'AP4', 'AP5'] as const;
 export type PackageReviewCheck =
   | (typeof SLIDE_CHECKS)[number]
+  | (typeof AUTHORED_PERFORMANCE_CHECKS)[number]
   | (typeof LEARNER_FIRST_SLIDE_CHECKS)[number]
   | (typeof PACKAGE_QUIZ_CHECKS)[number]
   | typeof GENERATION_ISSUE_CHECK
@@ -402,6 +408,84 @@ export const PACKAGE_REVIEW_SCHEMA_V12: Record<string, unknown> = JSON.parse(
 
 export const PACKAGE_REVIEW_SYSTEM_V12 = `${bookFactInstructions()}\n\n${schemaInstruction(PACKAGE_REVIEW_SCHEMA_V12)}`;
 
+// ── g5.v16: authored-performance accuracy (GTP DG2-WP5, C5; S4 line DG2-WP2 §4.5) ──────
+
+/** The g5.v16 rubric version: the v12 rubric, the v16 S4 line and AP1–AP5. */
+export const PACKAGE_REVIEW_PROMPT_VERSION_V16 = 'package-review-v16';
+
+/** The `package-review-v16` codes: v12's and the authored-performance checks. */
+export const PACKAGE_REVIEW_CHECKS_V16: readonly PackageReviewCheck[] = [
+  ...PACKAGE_REVIEW_CHECKS_V12,
+  ...AUTHORED_PERFORMANCE_CHECKS,
+];
+
+const V1_S4_LINE =
+  '- S4: The Arabic is clear and in the agreed Saudi spoken teaching style, with no English leftovers, no internal labels or ids, and no placeholder text.';
+const V16_S4_LINE = `${V1_S4_LINE} Light educational humor that the lesson's register allows is not an S4 error. Report humor as S4 only when it mocks a person or group, uses city-specific slang, is not age-appropriate, or touches a Quran verse, a hadith or a religious matter; humor that changes the meaning is AP4, not S4.`;
+
+/** The AP rule lines, appended after the S9 line. */
+export const AUTHORED_PERFORMANCE_RULES = [
+  '- AP1: A question the lesson opens for the learner (a curiosity or hook question, including one listed under PLANNED QUESTIONS AND THREADS) is never answered later, or is answered where the learner cannot connect it to the question. Target the slide that opened it. A rhetorical question that the same slide answers is not AP1.',
+  '- AP2: The narration states as true a story, a historical claim (a person, a date, a discovery), a statistic or a real-world fact that neither the book nor well-established common knowledge supports. Quote the closest book words.',
+  '- AP3: An imagined scenario or character is told as if it really happened; it must be said as imagined («تخيّلوا…»).',
+  '- AP4: A joke, analogy, personification or exaggeration changes, blurs or overstates the scientific meaning, a value or a definition, or an analogy the learner could take literally is used without saying where it stops being true.',
+  "- AP5: A participation prompt (a prediction, a try, a pause before a solution) states or hints at the answer before the learner's attempt.",
+  '- AP1–AP5 are accuracy checks. Never report that humor, stories, questions or participation are missing, too few, too many or not to your taste; a lesson may have none.',
+].join('\n');
+
+/** `text` with `from` replaced by `to`; throws unless `from` occurs exactly once. */
+function replaceRubricLine(text: string, from: string, to: string): string {
+  if (text.split(from).length !== 2) {
+    throw new Error('package-review-v16 no longer holds the lines its rubric extends');
+  }
+  return text.replace(from, () => to);
+}
+
+/** g5.v16: the v12 rubric with the v16 S4 line and the AP lines after the S9 line. */
+function authoredPerformanceInstructions(): string {
+  return replaceRubricLine(
+    replaceRubricLine(bookFactInstructions(), V1_S4_LINE, V16_S4_LINE),
+    CONCEPT_TEACHING_RULE,
+    `${CONCEPT_TEACHING_RULE}\n${AUTHORED_PERFORMANCE_RULES}`,
+  );
+}
+
+/** g5.v16: the v12 schema with the AP codes. */
+export const PACKAGE_REVIEW_SCHEMA_V16: Record<string, unknown> = JSON.parse(
+  JSON.stringify(PACKAGE_REVIEW_SCHEMA_V12).replace(
+    JSON.stringify([...PACKAGE_REVIEW_CHECKS_V12]),
+    JSON.stringify([...PACKAGE_REVIEW_CHECKS_V16]),
+  ),
+) as Record<string, unknown>;
+
+export const PACKAGE_REVIEW_SYSTEM_V16 = `${authoredPerformanceInstructions()}\n\n${schemaInstruction(PACKAGE_REVIEW_SCHEMA_V16)}`;
+
+/** The plan block heading of a g5.v16 review (after the slides block). */
+export const PLANNED_INTENTS_HEADING = 'PLANNED QUESTIONS AND THREADS (from the lesson plan):';
+
+/**
+ * GTP DG2-WP5: the plan's questions and threads with where each opens and resolves, from
+ * the outlines' teaching-intent tags (labels are plan text and carry no answers). `''`
+ * when the plan has none.
+ */
+export function renderPlannedIntents(
+  entries: ReadonlyArray<{
+    id: string;
+    label: string;
+    openedOn: string;
+    resolvedOn: string | null;
+  }>,
+): string {
+  if (entries.length === 0) return '';
+  return [
+    PLANNED_INTENTS_HEADING,
+    ...entries.map(
+      (entry) =>
+        `${entry.id}, opened on slide ${entry.openedOn}, resolved on slide ${entry.resolvedOn ?? 'none planned'}: ${entry.label}`,
+    ),
+  ].join('\n');
+}
+
 /** The most printed facts one review's fact block names, in either list. */
 export const FACT_BLOCK_MAX = 60;
 
@@ -518,11 +602,12 @@ export const BOOK_TRUNCATED_NOTE =
  */
 export function renderBookBlock(
   units: readonly ReviewBookUnit[],
-  options: { truncated?: boolean } = {},
+  options: { truncated?: boolean; compactNative?: boolean } = {},
 ): string {
   const lines = ['BOOK TEXT (the authority):'];
   if (options.truncated) lines.push(BOOK_TRUNCATED_NOTE);
-  for (const unit of units) {
+  const first = new Map<string, number>();
+  for (const [position, unit] of units.entries()) {
     const head = [
       `unit_id=${unit.id}`,
       unit.role ? `role=${unit.role}` : null,
@@ -530,9 +615,66 @@ export function renderBookBlock(
     ]
       .filter(Boolean)
       .join(' | ');
-    lines.push(`<<UNIT ${head}>>`, unit.text, '<<END UNIT>>');
+    const prior = first.get(unit.text);
+    const reference = `[Same exact text as book unit #${prior} (unit_id=${prior ? units[prior - 1]?.id : ''}). Use that text and cite this unit's own ID.]`;
+    const reuse =
+      options.compactNative &&
+      !options.truncated &&
+      prior !== undefined &&
+      unit.text.length > reference.length;
+    if (prior === undefined) first.set(unit.text, position + 1);
+    lines.push(`<<UNIT ${head}>>`, reuse ? reference : unit.text, '<<END UNIT>>');
   }
   return lines.join('\n');
+}
+
+// Only deduplicate a summary when the *actual outgoing board* contains every
+// authored step in order. Preserve clipped, edited and partial evidence verbatim.
+function repeatedBoardText(slide: ReviewSlide) {
+  const steps = slide.whiteboardEpisode?.steps;
+  if (
+    slide.sceneType !== 'whiteboard-episode' ||
+    !steps?.length ||
+    slide.whiteboardInputPartial ||
+    !steps.every((step, i) => slide.board?.[i + 1] === JSON.stringify(step))
+  )
+    return {};
+  const speech = steps.flatMap(({ sentences }) => sentences.map(({ text }) => text));
+  // Retain formatted summaries for equations, tables and mixed media. Plain
+  // writing can be read directly from the ordered operations next to its cues.
+  const labels = steps.flatMap(({ ops }) =>
+    ops.flatMap((op) => {
+      if (!op || typeof op !== 'object' || !('op' in op) || op.op !== 'write') return [];
+      return 'text' in op && typeof op.text === 'string' ? [op.text] : [];
+    }),
+  );
+  return {
+    board: slide.board?.map((line, index) => {
+      const step = steps[index - 1];
+      if (!step) return line;
+      let last: string | undefined;
+      const ops = step.ops.map((op) => {
+        const cue = op && typeof op === 'object' && 'cue' in op ? op.cue : undefined;
+        const key = cue && typeof cue === 'object' ? JSON.stringify(cue) : undefined;
+        const repeat = key !== undefined && key === last;
+        last = key;
+        if (!key || !op || typeof op !== 'object' || !cue || typeof cue !== 'object') return op;
+        if (repeat) return { ...op, cue: 'same' };
+        if (
+          step.sentences.length === 1 &&
+          'sentenceId' in cue &&
+          cue.sentenceId === step.sentences[0]!.id
+        ) {
+          const { sentenceId: _id, ...anchor } = cue;
+          return { ...op, cue: anchor };
+        }
+        return op;
+      });
+      return JSON.stringify({ ...step, ops });
+    }),
+    narration: speech.join('\n') === slide.narration,
+    visible: labels.join('\n') === slide.visibleText,
+  };
 }
 
 function renderSlide(slide: ReviewSlide, learnerFirst: boolean): string {
@@ -542,7 +684,15 @@ function renderSlide(slide: ReviewSlide, learnerFirst: boolean): string {
     } | cited_units=${slide.citedUnitIds.join(',') || 'none'}>>`,
     `TITLE: ${slide.title}`,
   ];
-  if (slide.visibleText) lines.push('VISIBLE TEXT:', slide.visibleText);
+  const repeated = repeatedBoardText(slide);
+  if (slide.visibleText && !repeated.visible) lines.push('VISIBLE TEXT:', slide.visibleText);
+  // GTP DG1-WP4 T5: only a board slide carries it; the system rubric is unchanged.
+  if (slide.board?.length) {
+    lines.push(
+      'LECTURE BOARD (written while the teacher speaks; the learner sees it; judge it like the visible text under S1–S8):',
+      ...(repeated.board ?? slide.board),
+    );
+  }
   // g5.v10 quality plan W1: the pictures, charts and drawings, described (v2 only).
   if (learnerFirst && slide.visuals?.length) lines.push('PICTURES AND DRAWINGS:', ...slide.visuals);
   for (const [index, question] of (slide.questions ?? []).entries()) {
@@ -553,7 +703,7 @@ function renderSlide(slide: ReviewSlide, learnerFirst: boolean): string {
   }
   // g5.v11 (teacher-guide plan §8.6): set only on a g5.v11 package's solving slides.
   if (slide.guideAnswers?.length) lines.push(...slide.guideAnswers);
-  if (slide.narration) lines.push('NARRATION:', slide.narration);
+  if (slide.narration && !repeated.narration) lines.push('NARRATION:', slide.narration);
   lines.push('<<END SLIDE>>');
   return lines.join('\n');
 }
@@ -571,7 +721,14 @@ export function renderSlidesBlock(
     ? `RE-REVIEW. Check ONLY these slides: ${[...focusIds].join(', ')}. The other slides are neighbours for context; report nothing about them, and do not use S5.`
     : 'LESSON SLIDES, in order. Check every slide.';
   const learnerFirst = options.learnerFirst === true;
-  return [head, ...slides.map((slide) => renderSlide(slide, learnerFirst))].join('\n\n');
+  const guide = slides.some((slide) => slide.whiteboardEpisode)
+    ? [
+        'Within each step, cue "same" repeats the immediately preceding operation’s entire anchor including occurrence. A cue without sentenceId in a single-sentence step refers to its sole sentence.',
+        'For a native attempt, check the timed activity against its textbook source, calculation, options and private key. Check speech and board ink through afterSentenceId. A verbal request to pause followed by a solution without an actual hold exposes the answer (AP5). Do not flag pure exposition or a separate prerequisite quiz for having no activity.',
+        'For native boards, read ordered sentences[].text as NARRATION and ops as VISIBLE TEXT and drawings. Judge each against the other and the cited source.',
+      ]
+    : [];
+  return [head, ...guide, ...slides.map((slide) => renderSlide(slide, learnerFirst))].join('\n\n');
 }
 
 function text(value: unknown, field: string, max: number): string {
@@ -594,6 +751,8 @@ export function parseReviewerAnswer(
     learnerFirst?: boolean;
     /** g5.v12: the `package-review-v12` codes (S8) are accepted. */
     bookFacts?: boolean;
+    /** g5.v16 (DG2-WP5): the `package-review-v16` codes (AP1–AP5) are accepted. */
+    developmentRubric?: boolean;
   },
 ): ReviewerAnswer {
   const value = JSON.parse(unwrapJsonAnswer(raw)) as Record<string, unknown>;
@@ -608,11 +767,13 @@ export function parseReviewerAnswer(
     const f = entry as Record<string, unknown> | null;
     if (!f || typeof f !== 'object') throw new Error('a finding must be an object');
     const check = f.check as PackageReviewCheck;
-    const known = scope.bookFacts
-      ? PACKAGE_REVIEW_CHECKS_V12
-      : scope.learnerFirst
-        ? PACKAGE_REVIEW_CHECKS_V2
-        : PACKAGE_REVIEW_CHECKS;
+    const known = scope.developmentRubric
+      ? PACKAGE_REVIEW_CHECKS_V16
+      : scope.bookFacts
+        ? PACKAGE_REVIEW_CHECKS_V12
+        : scope.learnerFirst
+          ? PACKAGE_REVIEW_CHECKS_V2
+          : PACKAGE_REVIEW_CHECKS;
     if (!known.includes(check)) throw new Error(`unknown check ${String(f.check)}`);
     const severity = f.severity as FindingSeverity;
     if (severity !== 'high' && severity !== 'medium' && severity !== 'low') {

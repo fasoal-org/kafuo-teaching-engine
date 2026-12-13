@@ -1,4 +1,10 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import JSZip from 'jszip';
+import {
+  EPISODE_PRIVATE_STRINGS,
+  whiteboardEpisodeScene,
+} from '../fixtures/whiteboard-episode/episode-scene';
+import { NO_ASSETS, NO_PROBE } from './helpers';
 
 const mocks = vi.hoisted(() => ({
   accessDocument: vi.fn(),
@@ -13,7 +19,8 @@ const mocks = vi.hoisted(() => ({
   toVtt: vi.fn(),
 }));
 
-vi.mock('@/lib/video-export', () => ({
+vi.mock('@/lib/video-export', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/video-export')>()),
   compileVideoTimeline: mocks.compileVideoTimeline,
   emitHyperframes: mocks.emitHyperframes,
   toSrt: mocks.toSrt,
@@ -100,6 +107,109 @@ describe('buildExportZip CTA boundary', () => {
 });
 
 describe('buildExportZip app boundary', () => {
+  it('WB-DL03 packages a marker-only native Stage with empty sidecars and no authored assets', async () => {
+    const actualVideo =
+      await vi.importActual<typeof import('@/lib/video-export')>('@/lib/video-export');
+    const { collectVideoAssets } = await vi.importActual<
+      typeof import('@/lib/video-export-app/collect')
+    >('@/lib/video-export-app/collect');
+    const { packageVideoZip } = await vi.importActual<
+      typeof import('@/lib/video-export-app/package-zip')
+    >('@/lib/video-export-app/package-zip');
+    const audioUrl = '/api/classroom-media/stage-1/audio/private-native-run.mp3';
+    const native = {
+      ...whiteboardEpisodeScene('native-scene', 'stage-1', 0),
+      sourceContentUnitIds: ['private-native-source'],
+      actions: [
+        {
+          id: 'private-native-speech',
+          type: 'speech',
+          text: EPISODE_PRIVATE_STRINGS[7],
+          audioId: 'private-native-audio',
+          audioUrl,
+        },
+      ],
+    };
+    const original = structuredClone(native);
+    const marker = {
+      id: native.id,
+      stageId: native.stageId,
+      title: native.title,
+      order: native.order,
+      type: 'whiteboard-episode',
+      actions: [],
+    };
+    const records = { mediaByElementId: new Map() };
+    mocks.accessDocument.mockResolvedValue(undefined);
+    mocks.stageState.mockReturnValue({
+      stage: { id: native.stageId, name: 'Marker only' },
+      scenes: [native],
+    });
+    mocks.createVideoTimelineDeps.mockResolvedValue({
+      timing: NO_PROBE,
+      assets: NO_ASSETS,
+      records,
+    });
+    mocks.compileVideoTimeline.mockImplementation(actualVideo.compileVideoTimeline);
+    mocks.emitHyperframes.mockImplementation(actualVideo.emitHyperframes);
+    mocks.toSrt.mockImplementationOnce(actualVideo.toSrt);
+    mocks.toVtt.mockImplementationOnce(actualVideo.toVtt);
+    mocks.collectVideoAssets.mockImplementation(collectVideoAssets);
+    mocks.packageVideoZip.mockImplementation((project, blobs) =>
+      packageVideoZip(project, blobs, { gsapSource: '/* local test fixture */' }),
+    );
+
+    const built = await buildExportZip({
+      resolution: '720p',
+      locale: 'en-US',
+      burnInSubtitles: true,
+    });
+    expect(built).toMatchObject({ stageName: 'Marker only', missingCount: 0, errorCount: 1 });
+    const sidecars = await compileSubtitles({ resolution: '720p', locale: 'en-US' });
+    expect(sidecars).toMatchObject({ cueCount: 0, srt: '', vtt: 'WEBVTT\n\n' });
+    expect(mocks.compileVideoTimeline.mock.calls.map(([input]) => input.scenes)).toEqual([
+      [marker],
+      [marker],
+    ]);
+    expect(mocks.createVideoTimelineDeps.mock.calls.map(([input]) => input.scenes)).toEqual([
+      [],
+      [],
+    ]);
+    expect(mocks.createQuizLayoutProbe.mock.calls.map(([input]) => input.scenes)).toEqual([[], []]);
+    expect(mocks.collectVideoAssets).toHaveBeenCalledExactlyOnceWith(
+      expect.anything(),
+      [],
+      records,
+      { frameWidth: 1280 },
+    );
+
+    const zip = await JSZip.loadAsync(await built.zipBlob.arrayBuffer());
+    const manifest = await zip.file('openmaic-video-manifest.json')!.async('string');
+    expect(JSON.parse(manifest)).toMatchObject({
+      scenes: [
+        {
+          id: native.id,
+          supported: false,
+          markers: [{ kind: 'unsupported-scene' }, { kind: 'empty-scene' }],
+        },
+      ],
+      assets: { entries: [] },
+      subtitles: [],
+    });
+    expect(await zip.file('subtitles.srt')!.async('string')).toBe(sidecars.srt);
+    expect(await zip.file('subtitles.vtt')!.async('string')).toBe(sidecars.vtt);
+    const assets = zip.file(/^assets\//).map(({ name }) => name);
+    expect(assets).toEqual(['assets/vendor/gsap.min.js']);
+    for (const file of Object.values(zip.files).filter(({ dir }) => !dir)) {
+      expect(file.name).not.toContain('private-native-');
+      const text = await file.async('string');
+      for (const withheld of [...EPISODE_PRIVATE_STRINGS, 'private-native-', audioUrl]) {
+        expect(text).not.toContain(withheld);
+      }
+    }
+    expect(native).toEqual(original);
+  });
+
   it.each([
     ['persisted name', { document: { stage: { name: 'Renamed course' } } }, 'Renamed course'],
     ['missing document', undefined, 'Stage'],

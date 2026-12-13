@@ -21,6 +21,7 @@ import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 
 import { verifyAccessToken } from '@/lib/server/access-token';
+import { editorGrantCoversStage } from '@/lib/server/teaching-package/comparison-candidate';
 import {
   readEditorGrant,
   readEditorGrants,
@@ -71,7 +72,9 @@ export function accessCodeRequiredResponse(): Response {
  */
 export function hasAccessCookieOrTeacherGrant(headers: Headers): boolean {
   if (hasAccessCookieOrNoGate(headers)) return true;
-  return readEditorGrants(headers).some((grant) => grant.purpose !== 'learner');
+  return readEditorGrants(headers).some(
+    (grant) => grant.purpose !== 'learner' && grant.comparisonRevision === undefined,
+  );
 }
 
 /**
@@ -102,17 +105,14 @@ export function learnerRefusalWithoutAccessCode(
 
 /** Whether the request holds a non-learner editor grant for a Stage of its own tenant. */
 export async function holdsTenantEditorGrant(headers: Headers, stageId: string): Promise<boolean> {
-  const grant = readEditorGrant(headers, stageId);
+  const grant = readEditorGrant(headers, stageId, { allowComparison: true });
   if (!grant || grant.purpose === 'learner') return false;
   const url = process.env.DATABASE_URL;
   if (!url) return false;
   try {
-    const [{ getServerPersistenceProvider }, { stageBelongsToTenant }] = await Promise.all([
-      import('@/lib/persistence/server-provider'),
-      import('@/lib/persistence/teaching-package'),
-    ]);
+    const { getServerPersistenceProvider } = await import('@/lib/persistence/server-provider');
     const { pool } = await getServerPersistenceProvider(url);
-    return await stageBelongsToTenant(pool, stageId, grant.tenantId);
+    return await editorGrantCoversStage(pool, grant);
   } catch {
     return false;
   }
@@ -125,26 +125,25 @@ export async function holdsTenantEditorGrant(headers: Headers, stageId: string):
  */
 export async function holdsLessonEditorGrant(headers: Headers, stageId: string): Promise<boolean> {
   const grants = readEditorGrants(headers).filter(
-    (grant: VerifiedEditorGrant) => grant.purpose !== 'learner',
+    (grant: VerifiedEditorGrant) =>
+      grant.purpose !== 'learner' && grant.comparisonRevision === undefined,
   );
   if (grants.length === 0) return false;
   const url = process.env.DATABASE_URL;
   if (!url) return false;
   try {
-    const [
-      { getServerPersistenceProvider },
-      { stageBelongsToTenant, stageBelongsToVersionLesson },
-    ] = await Promise.all([
+    const [{ getServerPersistenceProvider }, { stageBelongsToVersionLesson }] = await Promise.all([
       import('@/lib/persistence/server-provider'),
       import('@/lib/persistence/teaching-package'),
     ]);
     const { pool } = await getServerPersistenceProvider(url);
     for (const grant of grants) {
-      const allowed =
-        grant.stageId === stageId
-          ? await stageBelongsToTenant(pool, stageId, grant.tenantId)
-          : await stageBelongsToVersionLesson(pool, stageId, grant.versionId, grant.tenantId);
-      if (allowed) return true;
+      if (grant.stageId === stageId) {
+        if (await editorGrantCoversStage(pool, grant)) return true;
+        continue;
+      }
+      if (await stageBelongsToVersionLesson(pool, stageId, grant.versionId, grant.tenantId))
+        return true;
     }
     return false;
   } catch {

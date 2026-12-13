@@ -12,17 +12,86 @@ import {
 } from 'react';
 import { useStageStore } from '@/lib/store';
 import { PENDING_SCENE_ID } from '@/lib/store/stage';
-import { useCanvasStore } from '@/lib/store/canvas';
 import { useSettingsStore } from '@/lib/store/settings';
 import { useI18n } from '@/lib/hooks/use-i18n';
 import { SceneSidebar } from '@/components/stage/scene-sidebar';
 import { Header } from '@/components/header';
+import { lessonTiming } from '@/components/whiteboard/lesson-flow';
+import { WhiteboardLessonHeader } from '@/components/whiteboard/WhiteboardLessonHeader';
+import { SceneProvider } from '@/lib/contexts/scene-context';
+import { SceneRenderer } from '@/components/stage/scene-renderer';
 import { CanvasArea } from '@/components/canvas/canvas-area';
 import { Roundtable } from '@/components/roundtable';
 import { PlaybackEngine, computePlaybackView, shouldAutoResumeLecture } from '@/lib/playback';
-import type { EngineMode, TriggerEvent, Effect } from '@/lib/playback';
+import type { EngineMode, PlaybackEngineCallbacks, TriggerEvent, Effect } from '@/lib/playback';
+import type { ActivityEvent, AuthoredPauseEvent } from '@/lib/playback/types';
+import type { WhiteboardAuthorPlayback } from '@/lib/playback/whiteboard-author-player';
+import {
+  createWhiteboardWidgetDraftInput,
+  type WhiteboardWidgetDraftInput,
+} from '@/lib/playback/whiteboard-widget-draft';
+import { ActivityPanel } from '@/components/scene-renderers/activity-panel';
+import type { WhiteboardWidgetTransport } from '@/components/scene-renderers/WhiteboardRuntimeHost';
+import { authoredRecheckIdOf } from '@/lib/interaction/activity';
+import { AuthoredPausePanel } from '@/components/scene-renderers/authored-pause-panel';
+import { HeldScenePanel } from '@/components/scene-renderers/held-scene-panel';
+import { WhiteboardEpisodePlaybackContext } from '@/components/scene-renderers/whiteboard-episode-renderer';
+import {
+  comparisonWhiteboardPlayback,
+  openAuthorWhiteboardRun,
+  useAuthorPreviewState,
+  useComparisonWhiteboardPreview,
+  type WhiteboardComparisonSelection,
+} from '@/lib/playback/comparison-whiteboard-preview';
+import {
+  createComparisonWhiteboardAudio,
+  createSignedStepAudio,
+  requestSignedWhiteboardAdvance,
+  signedWhiteboardPauseReached,
+  startSignedWhiteboardAutoPause,
+  useSignedWhiteboardRuntime,
+  useSignedWhiteboardStep,
+} from '@/lib/playback/signed-whiteboard-step';
+import type {
+  WhiteboardWebNarrationRun,
+  WhiteboardWebPlayer,
+  WhiteboardWebRuntimeArtifact,
+} from '@/lib/playback/whiteboard-episode-bridge';
+import type { WhiteboardEvidenceScope } from '@/lib/whiteboard/post-whiteboard-evidence';
+import {
+  whiteboardHostMessage,
+  type WhiteboardBridgeEpisode,
+} from '@/packages/@openmaic/whiteboard-runtime/src/host-protocol';
+import type { VisibleWidgetActivity } from '@/packages/@openmaic/whiteboard-runtime/src/widgets/authority-bridge';
+import {
+  isLearnerDeliveryStage,
+  lectureBoardRuntimeFor,
+} from '@/lib/classroom/stage-ownership-signal';
+import {
+  LEARNER_CHANGED_EVENT,
+  loadPauseEndedScenes,
+  recordActivityOutcome,
+  readLessonReward,
+  rememberPauseEndedScene,
+} from '@/lib/playback/attempt-hold';
+import {
+  noteLearnerChanged,
+  stageLearnerKey,
+  useStageLearnerKey,
+} from '@/lib/classroom/learner-binding';
+import {
+  attributableObjectiveRefOf,
+  clearArmedRecheck,
+  flushPendingActivityOutcomes,
+  getOrCreateLessonSessionId,
+  loadArmedRecheck,
+  openActivityPartition,
+  saveArmedRecheck,
+} from '@/lib/interaction/activity-storage';
+import { useAttemptRelease } from '@/lib/playback/use-attempt-release';
 import {
   canJumpWithinReconstructablePrefix,
+  getNextSafeSpeechActionIndex,
   isUnsafePlaybackNavigationAction,
 } from '@/lib/playback/action-navigation';
 import {
@@ -35,11 +104,14 @@ import {
 } from '@/lib/playback/action-resume';
 import { loadCursor, saveCursor, type PlaybackCursor } from '@/lib/playback/cursor';
 import { ActionEngine } from '@/lib/action/engine';
+import { endLectureBoard } from '@/lib/action/lecture-board';
+import { toggleShownBoard, useShownBoard } from '@/lib/whiteboard/shown-board';
 import { createAudioPlayer } from '@/lib/utils/audio-player';
 import { useDiscussionTTS } from '@/lib/hooks/use-discussion-tts';
 import { useWidgetIframeStore } from '@/lib/store/widget-iframe';
 import type { AudioIndicatorState } from '@/components/roundtable/audio-indicator';
 import type { Action, DiscussionAction, SpeechAction } from '@/lib/types/action';
+import type { Scene } from '@/lib/types/stage';
 import { cn } from '@/lib/utils';
 import { ChatArea, type ChatAreaRef } from '@/components/chat/chat-area';
 import type { SessionCleanupPayload } from '@/components/chat/use-chat-sessions';
@@ -79,6 +151,31 @@ type DraftElementReference = {
 type ElementReferenceSendSnapshot = Pick<DraftElementReference, 'reference' | 'selectionVersion'>;
 
 /**
+ * GTP fix-plan V1.1 D3-review-2: how long Done (or a recap) holds the lecture on a held
+ * scene's activity for its grade, then for the released re-read; past it the lecture goes on
+ * as today (a grade that arrives later still re-reads; a re-read that arrives later is
+ * dropped, and the next entry into the scene re-reads it).
+ */
+const RELEASE_WAIT_MS = 5000;
+
+/** `promise`, or null once `ms` passed first. */
+function withinLimit<T>(promise: Promise<T>, ms: number): Promise<T | null> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(null), ms);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      () => {
+        clearTimeout(timer);
+        resolve(null);
+      },
+    );
+  });
+}
+
+/**
  * Imperative handle exposed via `ref` so the parent (`Stage`) can tear
  * down playback state synchronously before flipping mode to `'edit'`.
  * Unmount cleanup would run anyway, but the toggle needs to `await`
@@ -107,6 +204,19 @@ interface PlaybackChromeRootProps {
   readonly hideHeaderGlobalControls?: boolean;
   readonly hideHeaderCourseActions?: boolean;
   readonly onInteractivePickerChange?: (state: PlaybackInteractivePickerState | null) => void;
+  readonly comparisonWhiteboard?: WhiteboardComparisonSelection;
+  /** Supplied only by the trusted preview/bootstrap owner, outside the stored Scene. */
+  readonly whiteboardPreview?: {
+    readonly artifact?: WhiteboardWebRuntimeArtifact;
+    readonly teachingModel?: import('@/lib/types/teaching-package').TeachingModelLineage;
+    readonly followCamera?: boolean;
+    /** Present only for an authorized saved preview with a matching manifest. */
+    readonly evidenceScopeForScene?: (sceneId: string) => WhiteboardEvidenceScope | undefined;
+    readonly runForScene: (sceneId: string) => WhiteboardWebNarrationRun | undefined;
+    readonly predecessorsForScene?: (
+      sceneId: string,
+    ) => readonly WhiteboardBridgeEpisode[] | undefined;
+  };
 }
 
 /**
@@ -129,6 +239,8 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
       hideHeaderGlobalControls,
       hideHeaderCourseActions,
       onInteractivePickerChange,
+      whiteboardPreview,
+      comparisonWhiteboard,
     },
     ref,
   ) {
@@ -137,6 +249,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
       mode,
       stage,
       getCurrentScene,
+      isOwner,
       scenes,
       currentSceneId,
       setCurrentSceneId,
@@ -147,6 +260,27 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
     const generationComplete = useStageStore.use.generationComplete();
 
     const currentScene = getCurrentScene();
+    const [captions, setCaptions] = useState(false);
+    const boardLesson =
+      mode === 'playback' &&
+      !comparisonWhiteboard &&
+      !whiteboardPreview &&
+      stage?.teachingMode !== 'slide' &&
+      scenes.some((s) => s.type === 'whiteboard-episode') &&
+      scenes.every((s) => s.type === 'whiteboard-episode' || s.type === 'quiz');
+    const [lessonAuto, setLessonAuto] = useState(true);
+    const [lessonRate, setLessonRate] = useState<number>();
+    const nextBoard = useRef<string | null>(null);
+    const reviewing = boardLesson && currentScene?.type === 'quiz';
+    const boardSource = reviewing
+      ? scenes
+          .slice(
+            0,
+            scenes.findIndex((s) => s.id === currentScene.id),
+          )
+          .reverse()
+          .find((s) => s.type === 'whiteboard-episode')
+      : currentScene;
     const piChatEnabled = isPiChatEnabled();
     const coursewareReferenceEnabled = isCoursewareReferenceEnabled();
     const [elementPickActive, setElementPickActiveState] = useState(false);
@@ -191,6 +325,401 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
     const [liveSpeech, setLiveSpeech] = useState<string | null>(null); // From buffer (discussion/QA)
     const [speechProgress, setSpeechProgress] = useState<number | null>(null); // StreamBuffer reveal progress (0–1)
     const [discussionTrigger, setDiscussionTrigger] = useState<TriggerEvent | null>(null);
+    // GTP DG5-WP1/WP4: the authored pause / in-slide activity the lecture waits on.
+    const [authoredPause, setAuthoredPause] = useState<AuthoredPauseEvent | null>(null);
+    // GTP fix-plan V1.1 A4: the scenes whose authored pause has ended (a non-Math
+    // pause-and-try offers "show solution" only after it).
+    const authoredPauseRef = useRef<AuthoredPauseEvent | null>(null);
+    const [pauseEndedScenes, setPauseEndedScenes] = useState<ReadonlySet<string>>(() => new Set());
+    const [activeActivity, setActiveActivity] = useState<ActivityEvent | null>(null);
+    // GTP DG5 T5 (d-6): a TE web learner delivery (the stage-meta sidecar's answer) is a
+    // capable client: its held scene shows the items card and, where allowed, "show
+    // solution"; its activity outcomes go to the backend. Every other viewer: unchanged.
+    const learnerStageId = stage?.id ?? currentScene?.stageId ?? '';
+    const learnerDelivery = learnerStageId !== '' && isLearnerDeliveryStage(learnerStageId);
+    const stageLearnerKeyNow = useStageLearnerKey(learnerStageId);
+    const signedSceneId =
+      learnerDelivery && currentScene?.type === 'whiteboard-episode' ? currentScene.id : '';
+    const boardReadId = learnerDelivery && reviewing ? (boardSource?.id ?? '') : signedSceneId;
+    const signedArtifact = useSignedWhiteboardRuntime(
+      learnerStageId,
+      boardReadId ? stageLearnerKeyNow : null,
+    );
+    const {
+      delivery: signedBoard,
+      leadingPause: boardPause,
+      recheck: recheckSignedStep,
+    } = useSignedWhiteboardStep(signedArtifact, learnerStageId, boardReadId, stageLearnerKeyNow);
+    const signedStep = reviewing ? null : signedBoard;
+    const leadingPause = reviewing ? null : boardPause;
+    const comparingEpisode = Boolean(
+      comparisonWhiteboard && !learnerDelivery && currentScene?.type === 'whiteboard-episode',
+    );
+    const comparison = useComparisonWhiteboardPreview(
+      comparingEpisode ? comparisonWhiteboard : undefined,
+      learnerStageId,
+      comparingEpisode ? (currentScene?.id ?? '') : '',
+    );
+    const {
+      preview: authorPreview,
+      loading: previewLoading,
+      failed: previewFailed,
+      retry: retryPreview,
+    } = useAuthorPreviewState(
+      !learnerDelivery &&
+        !comparingEpisode &&
+        !whiteboardPreview &&
+        boardSource?.type === 'whiteboard-episode'
+        ? boardSource
+        : null,
+      !isOwner,
+    );
+    const staffPreview = comparison ?? authorPreview;
+    const nativeRun =
+      signedBoard?.run ??
+      staffPreview?.run ??
+      (currentScene?.type === 'whiteboard-episode' && !learnerDelivery && !comparingEpisode
+        ? whiteboardPreview?.runForScene(currentScene.id)
+        : undefined);
+    const nativePlayerRef = useRef<WhiteboardWebPlayer | null>(null);
+    const visibleWhiteboardSentence = useRef<{
+      stageId: string;
+      sceneId: string;
+      audioUrl: string;
+      sentenceId: string;
+    } | null>(null);
+    const [finishedSignedAudio, setFinishedSignedAudio] = useState<string | null>(null);
+    const [paintedSignedSentence, setPaintedSignedSentence] = useState<string | null>(null);
+    const pauseStep =
+      signedStep?.position && signedStep.activeHold?.kind === 'pause'
+        ? signedStep.activeHold
+        : null;
+    const signedPause =
+      leadingPause ??
+      (signedStep?.position && pauseStep
+        ? {
+            stageId: signedStep.scene.stageId,
+            sceneId: signedStep.scene.id,
+            position: signedStep.position,
+            action: pauseStep.action,
+            autoPauseRemainingMs: pauseStep.autoPauseRemainingMs,
+          }
+        : null);
+    const pauseReceipt =
+      pauseStep && signedStep?.position
+        ? JSON.stringify([
+            stageLearnerKeyNow,
+            signedStep.run.audioId,
+            signedStep.position.lastVisibleSentenceId,
+          ])
+        : null;
+    const reachedPause = signedWhiteboardPauseReached(
+      Boolean(leadingPause),
+      pauseReceipt,
+      finishedSignedAudio,
+      paintedSignedSentence,
+    );
+    const visibleSignedPause =
+      signedPause && (reachedPause || signedPause.autoPauseRemainingMs !== null)
+        ? signedPause
+        : null;
+    const shownPause = visibleSignedPause
+      ? { ...visibleSignedPause.action, sceneId: visibleSignedPause.sceneId }
+      : authoredPause;
+    const automaticPause = visibleSignedPause?.action.resume === 'auto' ? visibleSignedPause : null;
+    const automaticPauseKey =
+      automaticPause &&
+      stageLearnerKeyNow &&
+      JSON.stringify([
+        stageLearnerKeyNow,
+        automaticPause.stageId,
+        automaticPause.sceneId,
+        automaticPause.position.versionId,
+        automaticPause.position.cursorVersion,
+        automaticPause.action.id,
+      ]);
+    const latestAutomaticPause = useRef({
+      automaticPause,
+      reachedPause,
+      stageLearnerKeyNow,
+      recheckSignedStep,
+    });
+    latestAutomaticPause.current = {
+      automaticPause,
+      reachedPause,
+      stageLearnerKeyNow,
+      recheckSignedStep,
+    };
+    useEffect(() => {
+      const { automaticPause, reachedPause, stageLearnerKeyNow, recheckSignedStep } =
+        latestAutomaticPause.current;
+      if (automaticPauseKey && automaticPause && stageLearnerKeyNow)
+        return startSignedWhiteboardAutoPause(
+          automaticPause,
+          stageLearnerKeyNow,
+          reachedPause,
+          () => void recheckSignedStep(),
+        );
+    }, [automaticPauseKey]);
+    const nativeHold = useRef<{
+      actionId: string;
+      resume: (options?: { recheck?: boolean }) => void;
+      signedAudioUrl?: string;
+    } | null>(null);
+    const signedContinuation = useRef<{
+      sceneId: string;
+      versionId: string;
+      cursor: number;
+      learner: string;
+    } | null>(null);
+    const signedAdvance = useRef<{
+      partition: string;
+      idempotencyKey: string;
+      pending: boolean;
+    } | null>(null);
+    const advanceSignedBoard = async (afterActivity = false, follow = false) => {
+      const presented = signedStep?.position
+        ? {
+            stageId: signedStep.scene.stageId,
+            sceneId: signedStep.scene.id,
+            position: signedStep.position,
+            actionId: signedStep.activeHold?.action.id ?? null,
+          }
+        : leadingPause
+          ? { ...leadingPause, actionId: leadingPause.action.id }
+          : null;
+      if (!presented || !stageLearnerKeyNow || signedAdvance.current?.pending) return;
+      const { stageId, sceneId } = presented;
+      const sameScene = () => {
+        const state = useStageStore.getState();
+        return state.stage?.id === stageId && state.currentSceneId === sceneId;
+      };
+      const rechecked = afterActivity ? await recheckSignedStep() : null;
+      if (
+        !sameScene() ||
+        (afterActivity &&
+          (!signedStep?.position ||
+            !rechecked?.position ||
+            rechecked.scene.stageId !== stageId ||
+            rechecked.scene.id !== sceneId ||
+            rechecked.position.versionId !== presented.position.versionId ||
+            rechecked.position.lastVisibleSentenceId !==
+              signedStep.position.lastVisibleSentenceId ||
+            rechecked.activeHold))
+      )
+        return;
+      const position = afterActivity ? rechecked!.position! : presented.position;
+      const actionId = afterActivity ? null : presented.actionId;
+      const partition = JSON.stringify([
+        stageLearnerKeyNow,
+        stageId,
+        sceneId,
+        position.versionId,
+        position.cursorVersion,
+        actionId,
+      ]);
+      if (signedAdvance.current?.pending) return;
+      const command =
+        signedAdvance.current?.partition === partition
+          ? signedAdvance.current
+          : { partition, idempotencyKey: crypto.randomUUID(), pending: false };
+      signedAdvance.current = command;
+      command.pending = true;
+      try {
+        const response = await requestSignedWhiteboardAdvance({
+          stageId,
+          sceneId,
+          learnerKey: stageLearnerKeyNow,
+          versionId: position.versionId,
+          expectedVersion: position.cursorVersion,
+          idempotencyKey: command.idempotencyKey,
+          activeHoldActionId: actionId,
+        });
+        if (!sameScene()) return;
+        if (!response.ok) {
+          if (response.status === 409) void recheckSignedStep();
+          return;
+        }
+        if (signedStep && nativeHold.current?.signedAudioUrl === signedStep.run.audioId) {
+          const { actionId } = nativeHold.current;
+          nativeHold.current = null;
+          setActiveActivity((event) => (event?.id === actionId ? null : event));
+          setAuthoredPause((event) => (event?.id === actionId ? null : event));
+          activeWidget.current = null;
+          setWidgetDraftInput(undefined);
+        }
+        if (follow && !actionId && signedStep?.position && !signedStep.activeHold) {
+          signedContinuation.current = {
+            sceneId,
+            versionId: position.versionId,
+            cursor: position.cursorVersion,
+            learner: stageLearnerKeyNow,
+          };
+        }
+        void recheckSignedStep();
+      } catch {
+        // The same cursor can retry this command with its original idempotency key.
+      } finally {
+        command.pending = false;
+      }
+    };
+    const widgetTransport = useRef<WhiteboardWidgetTransport | null>(null);
+    const activeWidget = useRef<{
+      binding: VisibleWidgetActivity;
+      input: WhiteboardWidgetDraftInput;
+    } | null>(null);
+    const [widgetDraftInput, setWidgetDraftInput] = useState<WhiteboardWidgetDraftInput>();
+    const bindWidgetInput = useCallback(
+      (
+        scope: Omit<VisibleWidgetActivity['scope'], 'attemptRef' | 'widgetId'>,
+        widget: { stepId: string; widgetId: string; opIndex: number },
+      ) => {
+        const transport = widgetTransport.current;
+        const attemptRef = getOrCreateLessonSessionId(openActivityPartition(), scope.stageId);
+        if (!transport || !attemptRef) return undefined;
+        const binding: VisibleWidgetActivity = {
+          scope: { ...scope, attemptRef, widgetId: widget.widgetId },
+          visible: true,
+          deliveryRef: transport.deliveryRef,
+        };
+        transport.send(whiteboardHostMessage('pause', {}));
+        const input = createWhiteboardWidgetDraftInput(
+          binding,
+          () => {
+            const current = activeWidget.current?.binding;
+            if (!current) return null;
+            return widgetTransport.current === transport ? current : { ...current, visible: false };
+          },
+          (value) =>
+            transport.send(
+              whiteboardHostMessage('restore-widget-input', {
+                episodeId: scope.episodeId,
+                ...widget,
+                value,
+              }),
+            ),
+        );
+        activeWidget.current = { binding, input };
+        return input;
+      },
+      [],
+    );
+    const authorPlayback = useMemo<WhiteboardAuthorPlayback | undefined>(() => {
+      if (comparison && comparisonWhiteboard)
+        return comparisonWhiteboardPlayback(comparison, comparisonWhiteboard);
+      if (!authorPreview?.participation) return undefined;
+      const { scene, versionId, participation, evidenceScope } = authorPreview;
+      const { stageId, id: sceneId } = scene;
+      const { program } = scene.content;
+      return {
+        content: scene.content,
+        scope: evidenceScope,
+        plan: participation,
+        openRun: (request, signal) =>
+          openAuthorWhiteboardRun(evidenceScope, request, signal, !isOwner),
+        presentHold(action, resume) {
+          const hold = { actionId: action.id, resume };
+          nativeHold.current = hold;
+          const dismiss = () => {
+            if (nativeHold.current === hold) nativeHold.current = null;
+          };
+          if (action.type === 'pause') {
+            const event = { ...action, sceneId };
+            setAuthoredPause(event);
+            return () => {
+              dismiss();
+              setAuthoredPause((current) => (current === event ? null : current));
+            };
+          }
+          const event = { sceneId, id: action.id, action };
+          const widget = participation.timeline.participation?.find(
+            ({ actionId }) => actionId === action.id,
+          )?.widgetInput;
+          const input =
+            widget && versionId
+              ? bindWidgetInput(
+                  {
+                    stageId,
+                    versionId,
+                    sceneId,
+                    episodeId: program.episodeId,
+                    activityId: action.id,
+                    widgetInstanceRef: JSON.stringify([
+                      evidenceScope.stageRev,
+                      evidenceScope.sceneRev,
+                      program.steps.findIndex(({ id }) => id === widget.stepId),
+                      widget.opIndex,
+                    ]),
+                  },
+                  widget,
+                )
+              : undefined;
+          setWidgetDraftInput(input);
+          setActiveActivity(event);
+          return () => {
+            dismiss();
+            if (activeWidget.current?.input === input) activeWidget.current = null;
+            setWidgetDraftInput((current) => (current === input ? undefined : current));
+            setActiveActivity((current) => (current === event ? null : current));
+          };
+        },
+      };
+    }, [authorPreview, bindWidgetInput, comparison, comparisonWhiteboard, isOwner]);
+    const [nativeAudio] = useState(createAudioPlayer);
+    const [signedAudio] = useState(createSignedStepAudio);
+    const [comparisonAudio] = useState(createComparisonWhiteboardAudio);
+    // GTP fix-plan V1.1 B-review minor 5: the ended pauses survive a reload resume (the tab's
+    // session storage, per Stage); a scene whose kept narration ended counts as ended too.
+    const pauseStageIdRef = useRef(learnerStageId);
+    pauseStageIdRef.current = learnerStageId;
+    useEffect(() => {
+      setPauseEndedScenes(loadPauseEndedScenes(learnerStageId));
+    }, [learnerStageId]);
+    const markPauseEnded = useCallback((sceneId: string) => {
+      rememberPauseEndedScene(pauseStageIdRef.current, sceneId);
+      setPauseEndedScenes((previous) =>
+        previous.has(sceneId) ? previous : new Set(previous).add(sceneId),
+      );
+    }, []);
+    // GTP fix-plan V1.1 B2 (M03): the Stage learner grant's own key (stage-meta). The learner
+    // panels are keyed by it (a new learner re-mounts them) and bind it at mount.
+    // GTP remediation GT-06 (D2): a learner delivery retries the Stage's unsaved activity
+    // outcomes (same submission key, same payload) on load and on reconnect, also when the
+    // activity's panel is no longer on screen. No timer, no loop.
+    const flushLearnerOutcomes = mode === 'playback' && learnerDelivery ? learnerStageId : null;
+    useEffect(() => {
+      if (!flushLearnerOutcomes) return;
+      const flush = () => {
+        void flushPendingActivityOutcomes(flushLearnerOutcomes, (input) =>
+          // B2: an entry posts its own bound key; one written before B2 (no key) the Stage's
+          // current key, whose partition holds it.
+          recordActivityOutcome({
+            stageId: flushLearnerOutcomes,
+            learnerKey: stageLearnerKey(flushLearnerOutcomes),
+            ...input,
+          }).then((grade) => {
+            // GTP fix-plan V1.1 D3-review-2: a flushed verified attempt on the held scene
+            // re-reads it exactly like one posted from its panel (deferred while an activity
+            // or a live session is open).
+            void attemptReleaseRef.current.afterOutcome(input.sceneId, grade, input.activityId);
+            return grade;
+          }),
+        );
+      };
+      flush();
+      window.addEventListener('online', flush);
+      return () => window.removeEventListener('online', flush);
+    }, [flushLearnerOutcomes]);
+    // B2: a `learner_changed` refusal asks stage-meta again (re-keys the panels, purges the
+    // other learners' partitions).
+    useEffect(() => {
+      const changed = (event: Event) => {
+        const stageId = (event as CustomEvent<{ stageId?: unknown }>).detail?.stageId;
+        if (typeof stageId === 'string') void noteLearnerChanged(stageId);
+      };
+      window.addEventListener(LEARNER_CHANGED_EVENT, changed);
+      return () => window.removeEventListener(LEARNER_CHANGED_EVENT, changed);
+    }, []);
 
     // Speaking agent tracking (Issue 2)
     const [speakingAgentId, setSpeakingAgentId] = useState<string | null>(null);
@@ -230,9 +759,10 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
     const [controlsVisible, setControlsVisible] = useState(true);
     const [isPresentationInteractionActive, setIsPresentationInteractionActive] = useState(false);
 
-    // Whiteboard state (from canvas store so AI tools can open it)
-    const whiteboardOpen = useCanvasStore.use.whiteboardOpen();
-    const setWhiteboardOpenManually = useCanvasStore.use.setWhiteboardOpenManually();
+    // Whiteboard state (from canvas store so AI tools can open it). W2: the shown board is
+    // the lecture's own board during a lecture phase, the tutor's otherwise.
+    const shownBoard = useShownBoard();
+    const whiteboardOpen = shownBoard.visible;
 
     // Selected agents from settings store (Zustand)
     const selectedAgentIds = useSettingsStore((s) => s.selectedAgentIds);
@@ -291,6 +821,122 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
     const lectureActionCounterRef = useRef(0);
     const currentPlaybackActionIndexRef = useRef<number | null>(currentPlaybackActionIndex);
     const activeSceneIdRef = useRef<string | null>(currentSceneId);
+    // GTP fix-plan V1.1 D3-review-2: the latest scenes, for engine callbacks that outlive a
+    // render (a released scene adopted in place keeps the engine and its callbacks).
+    const scenesRef = useRef(scenes);
+    scenesRef.current = scenes;
+
+    // GTP fix-plan V1.1 D3-review M1 / D3-review-2: a released scene of the CURRENT scene is
+    // adopted by the running engine in place (`adoptScene`): no rebuild, no scene switch, the
+    // live lecture / Q&A session kept, play state kept. `inPlaceSceneRef` tells the engine
+    // effect the store swap is already in the engine. Only when the engine refuses is it
+    // rebuilt, still never as a scene switch (`sameSceneReleaseRef`), resuming at the next
+    // speech after the proof activity by action id (`releaseResumeRef`).
+    const inPlaceSceneRef = useRef<Scene | null>(null);
+    const sameSceneReleaseRef = useRef<{ sceneId: string; autoplay: boolean } | null>(null);
+    const releaseResumeRef = useRef<{ sceneId: string; actionId: string } | null>(null);
+    const adoptReleasedScene = useCallback((released: Scene): boolean => {
+      const engine = engineRef.current;
+      if (!engine || activeSceneIdRef.current !== released.id) return false;
+      if (!engine.adoptScene(released)) return false;
+      inPlaceSceneRef.current = released;
+      return true;
+    }, []);
+    const handleReleasedScene = useCallback(
+      (released: Scene, anchorActionId: string | null) => {
+        releaseResumeRef.current = null;
+        const actions = released.actions ?? [];
+        const anchor = anchorActionId ? actions.findIndex((a) => a.id === anchorActionId) : -1;
+        const target = anchor >= 0 ? getNextSafeSpeechActionIndex(actions, anchor) : null;
+        if (adoptReleasedScene(released)) {
+          // A verified attempt's re-read that ran after its activity had already ended (a
+          // late grade): the lecture goes back to the solution, in the same play state.
+          const engine = engineRef.current!;
+          if (target !== null && engine.canJumpToAction(target)) {
+            void engine.jumpToAction(target, { autoplay: engine.getMode() === 'playing' });
+          }
+          return;
+        }
+        if (activeSceneIdRef.current === released.id) {
+          sameSceneReleaseRef.current = {
+            sceneId: released.id,
+            autoplay: engineRef.current?.getMode() === 'playing',
+          };
+        }
+        if (target !== null) {
+          releaseResumeRef.current = { sceneId: released.id, actionId: actions[target]!.id };
+        }
+      },
+      [adoptReleasedScene],
+    );
+    const attemptRelease = useAttemptRelease(
+      learnerStageId,
+      currentScene,
+      mode === 'playback' && learnerDelivery,
+      learnerDelivery ? stageLearnerKeyNow : null,
+      {
+        activityOpen: !!activeActivity && activeActivity.sceneId === currentScene?.id,
+        live: engineMode === 'live',
+        onReleased: handleReleasedScene,
+      },
+    );
+    // D3-review-2: the in-flight grade of each open activity (Done waits for it), and the
+    // activity whose Done is being settled (a second Done is ignored).
+    const gradesInFlightRef = useRef(new Map<string, Promise<unknown>>());
+    const settlingDoneRef = useRef<string | null>(null);
+    /**
+     * D3-review-2: the panel's Done (or a recap) while a verified attempt's re-read may be
+     * pending: the engine stays on the activity (it never starts the held scene's next
+     * action) until the re-read settles, within {@link RELEASE_WAIT_MS}. Released: the
+     * engine adopts the scene in place, the store swaps, then `then` runs on the released
+     * scene. Not released, timed out or nothing pending: `then` runs as today.
+     */
+    const attemptReleaseRef = useRef(attemptRelease);
+    attemptReleaseRef.current = attemptRelease;
+    const settleActivityEnd = useCallback(
+      async (activityId: string, sceneId: string, then: () => void): Promise<void> => {
+        // Only a held scene can be released: everywhere else the activity ends at once.
+        if (!attemptReleaseRef.current.held || activeSceneIdRef.current !== sceneId) {
+          then();
+          return;
+        }
+        if (settlingDoneRef.current === activityId) return;
+        settlingDoneRef.current = activityId;
+        const engine = engineRef.current;
+        let rebuilt = false;
+        try {
+          const grading = gradesInFlightRef.current.get(activityId);
+          if (grading)
+            await withinLimit(
+              grading.catch(() => null),
+              RELEASE_WAIT_MS,
+            );
+          // A live session holds the release (it runs when the session ends).
+          const reread =
+            engine && engine.getMode() !== 'live'
+              ? attemptReleaseRef.current.takeRelease(sceneId)
+              : null;
+          const released = reread ? await withinLimit(reread, RELEASE_WAIT_MS) : null;
+          // GTP fix-plan V1.1 F4-review: past the limit the lecture goes on, but the re-read is
+          // kept: a late release is still adopted in place (`handleReleasedScene`, the same
+          // refusal rules), unless the scene was left meanwhile.
+          if (reread && !released) attemptReleaseRef.current.releaseLate(reread);
+          if (released && engineRef.current === engine) {
+            if (!adoptReleasedScene(released)) {
+              // The engine refused: rebuilt on the released scene (never a scene switch),
+              // resuming at the next speech after this activity.
+              handleReleasedScene(released, activityId);
+              rebuilt = true;
+            }
+            attemptReleaseRef.current.commitRelease(released);
+          }
+        } finally {
+          settlingDoneRef.current = null;
+        }
+        if (!rebuilt && engineRef.current === engine) then();
+      },
+      [adoptReleasedScene, handleReleasedScene],
+    );
     const discussionAbortRef = useRef<AbortController | null>(null);
     const presentationIdleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const cursorSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -301,11 +947,20 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
 
     const sendMessageWithElementReference = useCallback(
       (text: string, snapshot?: ElementReferenceSendSnapshot) => {
+        const observed = visibleWhiteboardSentence.current;
+        const state = useStageStore.getState();
+        const whiteboardObservation =
+          observed &&
+          observed.stageId === state.stage?.id &&
+          observed.sceneId === state.currentSceneId
+            ? { audioUrl: observed.audioUrl, sentenceId: observed.sentenceId }
+            : undefined;
         return chatAreaRef.current?.sendMessage(
           text,
           snapshot
             ? {
                 elementReference: snapshot.reference,
+                whiteboardObservation,
                 onResponseAccepted: (response) => {
                   const current = draftElementReferenceRef.current;
                   if (
@@ -320,7 +975,9 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
                   setDraftElementReference(null);
                 },
               }
-            : undefined,
+            : whiteboardObservation
+              ? { whiteboardObservation }
+              : undefined,
         );
       },
       [setDraftElementReference],
@@ -362,7 +1019,9 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
     const saveSceneResumePosition = useCallback(
       (sceneId: string | null | undefined, actionIndex: number | null | undefined) => {
         if (!sceneId || typeof window === 'undefined') return;
-        const scene = scenes.find((s) => s.id === sceneId);
+        // D3-review-2: the latest scenes (an engine that adopted a released scene in place
+        // keeps this callback from an earlier render).
+        const scene = scenesRef.current.find((s) => s.id === sceneId);
         const actions = scene?.actions ?? [];
         if (!scene || actions.length === 0) return;
 
@@ -390,7 +1049,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
         }
         saveActionResumePosition(window.sessionStorage, actionResumeStorageKey, sceneId, position);
       },
-      [actionResumeStorageKey, scenes],
+      [actionResumeStorageKey],
     );
 
     const clearSceneResumePosition = useCallback(
@@ -559,6 +1218,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
       ref,
       () => ({
         teardown: async () => {
+          nativePlayerRef.current?.destroy();
           await chatAreaRef.current?.endActiveSession();
           if (discussionAbortRef.current) {
             discussionAbortRef.current.abort();
@@ -672,8 +1332,25 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
 
     // Initialize playback engine when scene changes
     useEffect(() => {
+      // GTP fix-plan V1.1 D3-review-2: a released scene the running engine already adopted
+      // in place: nothing to rebuild, no scene switch, the session and play state kept.
+      if (currentScene && inPlaceSceneRef.current === currentScene) {
+        inPlaceSceneRef.current = null;
+        return;
+      }
+      inPlaceSceneRef.current = null;
+      // D3-review-2: a released scene the engine refused is rebuilt, but it is the same
+      // scene: never a scene switch (the live lecture / Q&A session and its state stay).
+      const sameSceneRelease =
+        !!currentScene &&
+        sameSceneReleaseRef.current?.sceneId === currentScene.id &&
+        activeSceneIdRef.current === currentScene.id
+          ? sameSceneReleaseRef.current
+          : null;
+      sameSceneReleaseRef.current = null;
       let cancelled = false;
       const initializeScene = async () => {
+        endLectureBoard(); // whiteboard plan §5.7: no lecture board rides into the next scene
         const previousSceneId = activeSceneIdRef.current;
         if (previousSceneId && previousSceneId !== currentScene?.id) {
           saveSceneResumePosition(previousSceneId, currentPlaybackActionIndexRef.current);
@@ -684,7 +1361,9 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
 
         // Wait for an in-flight presentation action before initializing the next
         // scene against shared whiteboard state.
-        await chatAreaRef.current?.endActiveSession({ source: 'scene_switch' });
+        if (!sameSceneRelease) {
+          await chatAreaRef.current?.endActiveSession({ source: 'scene_switch' });
+        }
         if (cancelled) return;
 
         // Also abort the engine-level discussion controller
@@ -696,8 +1375,21 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
         // Stop any in-flight discussion TTS audio on scene switch
         discussionTTS.cleanup();
 
-        const sessionResumeCursor =
-          currentScene && typeof window !== 'undefined'
+        // D3-review M1: a scene just released after a verified attempt resumes at its mapped
+        // point (by action id), before the session or stored cursor.
+        const releaseResume = releaseResumeRef.current;
+        releaseResumeRef.current = null;
+        const releaseResumeIndex =
+          currentScene && releaseResume?.sceneId === currentScene.id
+            ? (currentScene.actions ?? []).findIndex((a) => a.id === releaseResume.actionId)
+            : -1;
+        const releasePosition =
+          currentScene && releaseResumeIndex > 0
+            ? createActionResumePosition(currentScene.actions ?? [], releaseResumeIndex)
+            : null;
+        const sessionResumeCursor = releasePosition
+          ? { actionIndex: releasePosition.actionIndex, position: releasePosition }
+          : currentScene && typeof window !== 'undefined'
             ? getActionResumeRestoreCursor(
                 readActionResumeState(window.sessionStorage, actionResumeStorageKey),
                 currentScene.id,
@@ -706,7 +1398,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
             : { actionIndex: 0, position: null };
         let savedResumeActionIndex = sessionResumeCursor.actionIndex;
         const playbackStageId = stage?.id ?? currentScene?.stageId;
-        if (currentScene && playbackStageId && !sessionResumeCursor.position) {
+        if (!boardLesson && currentScene && playbackStageId && !sessionResumeCursor.position) {
           try {
             const cursor = await loadCursor(playbackStageId);
             if (
@@ -728,11 +1420,15 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
         // Reset all roundtable/live state so scenes are fully isolated. Use the
         // saved action cursor immediately so mount/refresh cannot persist the
         // default first-speech cursor before the async engine jump finishes.
-        resetSceneState({
-          actionIndex: savedResumeActionIndex,
-          lectureSpeech:
-            savedResumeAction?.type === 'speech' ? (savedResumeAction as SpeechAction).text : null,
-        });
+        if (!sameSceneRelease) {
+          resetSceneState({
+            actionIndex: savedResumeActionIndex,
+            lectureSpeech:
+              !boardLesson && savedResumeAction?.type === 'speech'
+                ? (savedResumeAction as SpeechAction).text
+                : null,
+          });
+        }
 
         // A slide scene with no actions is still playable: the engine dwells on it
         // (see resolvePlaybackCursor) so a freshly inserted / emptied blank slide
@@ -742,12 +1438,23 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
         // handoff `currentScene` is null while a pending auto-start legitimately
         // waits for the next generated scene to materialize.
         const hasPlayableActions =
+          !boardLesson &&
+          !nativeRun &&
+          !signedSceneId &&
+          !comparingEpisode &&
           !!currentScene?.actions &&
           (currentScene.actions.length > 0 || currentScene.type === 'slide');
         if (!currentScene || !hasPlayableActions) {
+          // Whiteboard plan §5.7 (W2, F-12): the dropped engine is stopped, so none of its
+          // timers or callbacks play on after the switch.
+          engineRef.current?.stop();
           engineRef.current = null;
           setEngineMode('idle');
           activeSceneIdRef.current = currentSceneId;
+          if (nativeRun && autoStartRef.current) {
+            autoStartRef.current = false;
+            nativePlayerRef.current?.restart();
+          }
 
           return;
         }
@@ -767,15 +1474,26 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
         const widgetSendMessage = (type: string, payload: Record<string, unknown>) =>
           useWidgetIframeStore.getState().getSendMessage(sceneIdForWidget)?.(type, payload);
 
+        // Expandable whiteboard (plan §4.14, §4.9): the runtime provider of BOTH engines. It
+        // reads the session's selection for this Stage when an engine asks, which is once at
+        // the start of each board lifetime, so a stage-meta answer that arrives after the
+        // engines exist applies from the next lifetime and never inside one. No answer, or one
+        // that could not be fetched, is the legacy runtime. The canvas is given nothing: it
+        // reads the runtime from the board record the engines open.
+        const lectureBoardRuntime = () => lectureBoardRuntimeFor(playbackStageId ?? '');
+
         // Create ActionEngine for playback (with audioPlayer for TTS and widget messaging)
         const actionEngine = new ActionEngine(
           useStageStore,
           audioPlayerRef.current,
           widgetSendMessage,
+          currentScene.id, // W2: its lecture board writes stop when another scene is current
+          lectureBoardRuntime,
         );
 
-        // Create new PlaybackEngine
-        const engine = new PlaybackEngine([currentScene], actionEngine, audioPlayerRef.current, {
+        // Create new PlaybackEngine. Its callbacks are named first so that the runtime
+        // provider can follow them without moving a line of them.
+        const playbackCallbacks: PlaybackEngineCallbacks = {
           onModeChange: (mode) => {
             setEngineMode(mode);
           },
@@ -786,7 +1504,34 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
             if (engineRef.current !== null && engineRef.current !== engine) return;
             updateCurrentPlaybackActionIndex(snapshot.actionIndex);
             saveSceneResumePosition(snapshot.sceneId, snapshot.actionIndex);
+            // GTP V1.1 P5 (D1 / FR-E11): persist armed recheck per learner partition so it
+            // survives Help/Pi interrupts, slide navigation, and full page reload; clear once
+            // playback advances past the recheck action.
             if (playbackStageId && snapshot.sceneId) {
+              const partition = openActivityPartition();
+              if (snapshot.armedRecheck) {
+                saveArmedRecheck(
+                  partition,
+                  playbackStageId,
+                  snapshot.sceneId,
+                  snapshot.armedRecheck,
+                );
+              } else {
+                const storedArmed = loadArmedRecheck(partition, playbackStageId, snapshot.sceneId);
+                if (storedArmed) {
+                  const latestScene =
+                    scenesRef.current.find((s) => s.id === snapshot.sceneId) ?? currentScene;
+                  const recheckIndex = (latestScene?.actions ?? []).findIndex(
+                    (a) =>
+                      a.type === 'activity' &&
+                      (a as { conditional?: { after?: string } }).conditional?.after ===
+                        storedArmed,
+                  );
+                  if (recheckIndex < 0 || snapshot.actionIndex > recheckIndex) {
+                    clearArmedRecheck(partition, playbackStageId, snapshot.sceneId);
+                  }
+                }
+              }
               scheduleCursorSave(playbackStageId, {
                 sceneId: snapshot.sceneId,
                 actionIndex: snapshot.actionIndex,
@@ -849,6 +1594,26 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
           onProactiveHide: () => {
             setDiscussionTrigger(null);
           },
+          // GTP DG5-WP1/WP4: authored pauses and in-slide activities (only a development
+          // Teaching Model version generates them; absent from every existing package).
+          onAuthoredPauseStart: (pause) => {
+            if (engineRef.current !== null && engineRef.current !== engine) return;
+            authoredPauseRef.current = pause;
+            setAuthoredPause(pause);
+          },
+          onAuthoredPauseEnd: () => {
+            // GTP fix-plan V1.1 B-review minor 5: a stale engine's pause end changes nothing.
+            if (engineRef.current !== null && engineRef.current !== engine) return;
+            const ended = authoredPauseRef.current;
+            authoredPauseRef.current = null;
+            setAuthoredPause(null);
+            if (ended) markPauseEnded(ended.sceneId);
+          },
+          onActivityStart: (activity) => {
+            if (engineRef.current !== null && engineRef.current !== engine) return;
+            setActiveActivity(activity);
+          },
+          onActivityEnd: () => setActiveActivity(null),
           onDiscussionConfirmed: (topic, prompt, agentId) => {
             // Start SSE discussion via ChatArea
             handleDiscussionSSE(topic, prompt, agentId);
@@ -891,9 +1656,19 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
             // lectureSpeech intentionally NOT cleared — last sentence stays visible
             // until scene transition (auto-play) or user restarts. Scene change
             // effect handles the reset.
-            updateCurrentPlaybackActionIndex(currentScene.actions?.length ?? 0);
+            // D3-review-2: the scene's latest actions (a release may have been adopted).
+            const latest = scenesRef.current.find((s) => s.id === currentScene.id) ?? currentScene;
+            updateCurrentPlaybackActionIndex(latest.actions?.length ?? 0);
             clearSceneResumePosition(currentScene.id);
+            if (playbackStageId) {
+              clearArmedRecheck(openActivityPartition(), playbackStageId, currentScene.id);
+            }
             setPlaybackCompleted(true);
+            // GTP fix-plan V1.1 B-review minor 5: the scene's kept narration (a try's speech
+            // cue) has ended: its "show solution" may be offered now.
+            if (engineRef.current === null || engineRef.current === engine) {
+              markPauseEnded(currentScene.id);
+            }
 
             // End lecture session on playback complete
             if (lectureSessionIdRef.current) {
@@ -904,6 +1679,9 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
             const { autoPlayLecture } = useSettingsStore.getState();
             if (autoPlayLecture) {
               setTimeout(() => {
+                // W2: a switch during the pause owns the next move (an edit of the same slide
+                // rebuilds the engine and still advances).
+                if (useStageStore.getState().currentSceneId !== currentScene.id) return;
                 const stageState = useStageStore.getState();
                 if (!useSettingsStore.getState().autoPlayLecture) return;
                 const allScenes = stageState.scenes;
@@ -939,7 +1717,14 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
               }, 1500);
             }
           },
-        });
+        };
+        const engine = new PlaybackEngine(
+          [currentScene],
+          actionEngine,
+          audioPlayerRef.current,
+          playbackCallbacks,
+          lectureBoardRuntime,
+        );
 
         engineRef.current = engine;
         activeSceneIdRef.current = currentScene.id;
@@ -950,16 +1735,41 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
           (async () => {
             if (currentScene && chatAreaRef.current) {
               const sessionId = await chatAreaRef.current.startLecture(currentScene.id);
+              // W2 (F-12): a switch during the await replaced this engine; it never starts.
+              if (cancelled || engineRef.current !== engine) {
+                await chatAreaRef.current?.endSession(sessionId);
+                return;
+              }
               lectureSessionIdRef.current = sessionId;
               lectureActionCounterRef.current = 0;
             }
+            if (cancelled || engineRef.current !== engine) return;
             engine.start();
           })();
         } else {
-          // Load saved playback state and restore position (but never auto-play).
+          // Load saved playback state and restore position (but never auto-play; D3-review-2:
+          // a same-scene release goes on playing when it was playing).
+          // GTP V1.1 P5 (D1 / FR-E11): restore any durably armed recheck for this scene/learner
+          // so reload, Help/Pi return, and slide navigation never skip a pending recheck.
+          const rawArmed =
+            playbackStageId && currentScene
+              ? loadArmedRecheck(openActivityPartition(), playbackStageId, currentScene.id)
+              : null;
+          const savedArmedRecheck =
+            rawArmed &&
+            (currentScene.actions ?? []).some(
+              (a) =>
+                a.type === 'activity' &&
+                (a as { conditional?: { after?: string } }).conditional?.after === rawArmed,
+            )
+              ? rawArmed
+              : null;
           if (savedResumeActionIndex > 0 && engine.canJumpToAction(savedResumeActionIndex)) {
             void engine
-              .jumpToAction(savedResumeActionIndex, { autoplay: false })
+              .jumpToAction(savedResumeActionIndex, {
+                autoplay: sameSceneRelease?.autoplay === true,
+                ...(savedArmedRecheck ? { armedRecheck: savedArmedRecheck } : {}),
+              })
               .then((restored) => {
                 if (!restored || engineRef.current !== engine) return;
                 updateCurrentPlaybackActionIndex(savedResumeActionIndex);
@@ -968,6 +1778,14 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
                   setLectureSpeech(action.text);
                 }
               });
+          } else if (savedArmedRecheck) {
+            engine.restoreFromSnapshot({
+              sceneIndex: 0,
+              actionIndex: savedResumeActionIndex,
+              consumedDiscussions: [],
+              sceneId: currentScene.id,
+              armedRecheck: savedArmedRecheck,
+            });
           }
         }
       };
@@ -977,7 +1795,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
         cancelled = true;
       };
       // eslint-disable-next-line react-hooks/exhaustive-deps -- Only re-run when scene changes, functions are stable refs
-    }, [currentScene]);
+    }, [currentScene, nativeRun, signedSceneId, comparingEpisode, boardLesson]);
 
     // Cleanup on unmount
     useEffect(() => {
@@ -994,6 +1812,9 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
           engineRef.current.stop();
         }
         audioPlayer.destroy();
+        nativeAudio.destroy();
+        signedAudio.stop();
+        comparisonAudio.stop();
         if (discussionAbortRef.current) {
           discussionAbortRef.current.abort();
         }
@@ -1007,20 +1828,29 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
     // Sync mute state from settings store to audioPlayer
     useEffect(() => {
       audioPlayerRef.current.setMuted(ttsMuted);
-    }, [ttsMuted]);
+      nativeAudio.setMuted(ttsMuted);
+      signedAudio.setMuted(ttsMuted);
+      comparisonAudio.setMuted(ttsMuted);
+    }, [nativeAudio, signedAudio, comparisonAudio, ttsMuted]);
 
     // Sync volume from settings store to audioPlayer
     const ttsVolume = useSettingsStore((s) => s.ttsVolume);
     useEffect(() => {
       if (!ttsMuted) {
         audioPlayerRef.current.setVolume(ttsVolume);
+        nativeAudio.setVolume(ttsVolume);
+        signedAudio.setVolume(ttsVolume);
+        comparisonAudio.setVolume(ttsVolume);
       }
-    }, [ttsVolume, ttsMuted]);
+    }, [nativeAudio, signedAudio, comparisonAudio, ttsVolume, ttsMuted]);
 
     // Sync playback speed to audio player (for live-updating current audio)
     const playbackSpeed = useSettingsStore((s) => s.playbackSpeed);
     useEffect(() => {
       audioPlayerRef.current.setPlaybackRate(playbackSpeed);
+      // GTP V1.1 E2: running effect caps, reading timers and landing drawings follow the
+      // new speed in media time (also while paused).
+      engineRef.current?.setPlaybackSpeed(playbackSpeed || 1);
     }, [playbackSpeed]);
 
     /**
@@ -1144,6 +1974,10 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
 
     // play/pause toggle
     const handlePlayPause = useCallback(async () => {
+      if (nativePlayerRef.current) {
+        nativePlayerRef.current.playPause();
+        return;
+      }
       const engine = engineRef.current;
       if (!engine) return;
 
@@ -1167,6 +2001,11 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
         // Starting playback - create/reuse lecture session
         if (currentScene && chatAreaRef.current) {
           const sessionId = await chatAreaRef.current.startLecture(currentScene.id);
+          // W2 (F-12): a switch during the await replaced this engine; it never starts.
+          if (engineRef.current !== engine) {
+            await chatAreaRef.current?.endSession(sessionId);
+            return;
+          }
           lectureSessionIdRef.current = sessionId;
         }
         if (wasCompleted) {
@@ -1226,6 +2065,43 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
     const currentSceneIndex = isPendingScene
       ? scenes.length
       : scenes.findIndex((s) => s.id === currentSceneId);
+    const summaryScene =
+      (isPendingScene || currentSceneIndex === scenes.length - 1) && isCourseComplete
+        ? scenes.at(-1)?.id
+        : undefined;
+    const [summary, setSummary] = useState<{
+      owner: string;
+      total: number;
+      completion: number;
+    } | null>(null);
+    const rewardOwner = JSON.stringify([learnerStageId, stageLearnerKeyNow, summaryScene]);
+    useEffect(() => {
+      if (!learnerDelivery || !summaryScene || !stageLearnerKeyNow || activeActivity) return;
+      let live = true;
+      const update = () =>
+        void readLessonReward({
+          stageId: learnerStageId,
+          sceneId: summaryScene,
+          learnerKey: stageLearnerKeyNow,
+        }).then((value) => {
+          if (live) setSummary(value ? { ...value, owner: rewardOwner } : null);
+        });
+      update();
+      window.addEventListener('focus', update);
+      return () => {
+        live = false;
+        window.removeEventListener('focus', update);
+      };
+    }, [
+      learnerStageId,
+      stageLearnerKeyNow,
+      summaryScene,
+      learnerDelivery,
+      rewardOwner,
+      isPendingScene,
+      activeActivity,
+      playbackCompleted,
+    ]);
     const totalScenesCount = scenes.length + (canAdvanceToPendingSlot ? 1 : 0);
     const showElementReference = piChatEnabled && coursewareReferenceEnabled && mode === 'playback';
     const canPickSlideElement = Boolean(
@@ -1429,7 +2305,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
     // whiteboard toggle
     const handleWhiteboardToggle = () => {
       if (!whiteboardOpen) setElementPickActive(false);
-      setWhiteboardOpenManually(!whiteboardOpen);
+      toggleShownBoard(shownBoard);
     };
 
     const isPresentationShortcutTarget = useCallback((target: EventTarget | null) => {
@@ -1449,6 +2325,20 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
     useEffect(() => {
       const onKeyDown = (event: KeyboardEvent) => {
         if (event.defaultPrevented) return;
+        if (
+          boardLesson &&
+          ['s', 'c', 'm', 'arrowup', 'arrowdown'].includes(event.key.toLowerCase())
+        )
+          return;
+        if (boardLesson && event.target instanceof Element && event.target.closest('dialog'))
+          return;
+        if (
+          boardLesson &&
+          ((event.target instanceof Element && event.target.closest('button')) ||
+            currentScene?.type === 'quiz') &&
+          event.key !== 'Escape'
+        )
+          return;
         // Let modifier-key combos (Ctrl+C, Ctrl+S, etc.) pass through to the browser
         if (event.ctrlKey || event.metaKey || event.altKey) return;
         if (
@@ -1521,6 +2411,8 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
     }, [
       chatSessionType,
       chatAreaCollapsed,
+      boardLesson,
+      currentScene?.type,
       handleNextScene,
       handlePlayPause,
       handlePreviousScene,
@@ -1586,28 +2478,73 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
       return `calc(100% - ${headerHeight + roundtableHeight}px)`;
     })();
 
-    return (
+    const timing = useMemo(
+      () => (boardLesson ? lessonTiming(scenes, currentSceneIndex) : undefined),
+      [boardLesson, scenes, currentSceneIndex],
+    );
+    const moveLesson = (id: string, play: boolean) => {
+      signedContinuation.current = null;
+      const target = scenes.find((s) => s.id === id);
+      nextBoard.current = play && target?.type === 'whiteboard-episode' ? id : null;
+      void gatedSceneSwitch(id).then((changed) => {
+        if (!changed && nextBoard.current === id) nextBoard.current = null;
+      });
+    };
+    const continueLesson = () => {
+      const next = scenes[currentSceneIndex + 1];
+      if (next) moveLesson(next.id, true);
+      else handleNextScene();
+    };
+    const playbackChrome = (
       <div
         ref={stageRef}
         className={cn(
           'flex-1 flex overflow-hidden bg-gray-50 dark:bg-gray-900',
-          isPresenting && !controlsVisible && 'cursor-none',
+          isPresenting && !boardLesson && !controlsVisible && 'cursor-none',
         )}
       >
-        <SceneSidebar
-          collapsed={sidebarCollapsed}
-          onCollapseChange={setSidebarCollapsed}
-          onSceneSelect={gatedSceneSwitch}
-          onRetryOutline={onRetryOutline}
-          isCourseComplete={isCourseComplete}
-        />
+        {!boardLesson && (
+          <SceneSidebar
+            collapsed={sidebarCollapsed}
+            onCollapseChange={setSidebarCollapsed}
+            onSceneSelect={gatedSceneSwitch}
+            onRetryOutline={onRetryOutline}
+            isCourseComplete={isCourseComplete}
+          />
+        )}
 
         {/* Main Content Area */}
         <div className="flex-1 flex flex-col overflow-hidden min-w-0 relative">
           {/* Header — playback only. The Pro Switch fires `onEnterProMode`
             (passed by the parent Stage) which awaits our `teardown()`
             before the parent flips mode to 'edit'. */}
-          {!isPresenting && !hideHeader && (
+          {boardLesson && (
+            <WhiteboardLessonHeader
+              emptyTitle={t(isCourseComplete ? 'stage.courseComplete' : 'common.loading')}
+              scenes={scenes}
+              index={currentSceneIndex}
+              back={headerBackControl}
+              hideBack={hideHeader || hideHeaderBackControl || isPresenting}
+              edit={!hideHeader && canEnterProMode && !isPresenting ? onEnterProMode : undefined}
+              fullscreen={isPresenting}
+              toggleFullscreen={togglePresentation}
+              captions={captions}
+              toggleCaptions={() => setCaptions((v) => !v)}
+              select={(id) => moveLesson(id, engineMode === 'playing')}
+              prev={
+                currentSceneIndex > 0
+                  ? () => moveLesson(scenes[currentSceneIndex - 1]!.id, engineMode === 'playing')
+                  : undefined
+              }
+              next={
+                !isPendingScene &&
+                (currentSceneIndex + 1 < scenes.length || canAdvanceToPendingSlot)
+                  ? continueLesson
+                  : undefined
+              }
+            />
+          )}
+          {!boardLesson && !isPresenting && !hideHeader && (
             <Header
               currentSceneTitle={
                 currentScene?.title ||
@@ -1630,65 +2567,301 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
           <div
             className="overflow-hidden relative flex-1 min-h-0 isolate"
             style={{
-              height: sceneViewerHeight,
+              height: boardLesson ? undefined : sceneViewerHeight,
             }}
             suppressHydrationWarning
           >
-            <CanvasArea
-              currentScene={currentScene}
-              currentSceneIndex={currentSceneIndex}
-              scenesCount={totalScenesCount}
-              mode={mode}
-              engineState={canvasEngineState}
-              isLiveSession={
-                chatIsStreaming ||
-                chatIsSoftClosing ||
-                isTopicPending ||
-                engineMode === 'live' ||
-                !!chatSessionType
-              }
-              isSoftClosing={chatIsSoftClosing}
-              softCloseDeadline={softCloseDeadline}
-              whiteboardOpen={whiteboardOpen}
-              sidebarCollapsed={sidebarCollapsed}
-              chatCollapsed={chatAreaCollapsed}
-              onToggleSidebar={() => setSidebarCollapsed(!sidebarCollapsed)}
-              onToggleChat={() => setChatAreaCollapsed(!chatAreaCollapsed)}
-              onPrevSlide={handlePreviousScene}
-              onNextSlide={handleNextScene}
-              onPlayPause={handlePlayPause}
-              onWhiteboardClose={handleWhiteboardToggle}
-              isPresenting={isPresenting}
-              onTogglePresentation={togglePresentation}
-              showStopDiscussion={
-                engineMode === 'live' ||
-                ((chatIsStreaming || chatIsSoftClosing) &&
-                  (chatSessionType === 'qa' || chatSessionType === 'discussion'))
-              }
-              onStopDiscussion={handleStopDiscussion}
-              onContinueDiscussion={handleContinueDiscussion}
-              showElementReference={showElementReference}
-              canPickSlideElement={canPickElement}
-              elementPickActive={elementPickActive}
-              onToggleElementPick={handleToggleElementPick}
-              onPickElement={handlePickElement}
-              onCancelElementPick={() => setElementPickActive(false)}
-              hideToolbar={mode === 'playback' || (isPresenting && !controlsVisible)}
-              isPendingScene={isPendingScene}
-              isCourseComplete={isCourseComplete}
-              isGenerationFailed={
-                isPendingScene && failedOutlines.some((f) => f.id === generatingOutlines[0]?.id)
-              }
-              onRetryGeneration={
-                onRetryOutline && generatingOutlines[0]
-                  ? () => onRetryOutline(generatingOutlines[0].id)
-                  : undefined
-              }
-            />
+            {boardLesson && currentScene ? (
+              <div
+                className={cn('flex h-full min-h-0 flex-col lg:flex-row', reviewing && 'bg-muted')}
+              >
+                <div
+                  className={cn(
+                    'min-h-0 min-w-0 flex-1',
+                    reviewing && (!nativeRun || !boardSource) && 'hidden',
+                  )}
+                >
+                  {previewLoading || previewFailed ? (
+                    <div
+                      role="status"
+                      className="flex h-full flex-col items-center justify-center gap-4 px-6 text-center"
+                    >
+                      {t(previewLoading ? 'whiteboard.episodeLoading' : 'whiteboard.previewError')}
+                      {previewFailed && (
+                        <button
+                          type="button"
+                          className="rounded-lg bg-teal-700 px-4 py-2 text-white"
+                          onClick={retryPreview}
+                        >
+                          {t('common.retry')}
+                        </button>
+                      )}
+                    </div>
+                  ) : boardSource && (!reviewing || nativeRun) ? (
+                    <SceneProvider>
+                      <SceneRenderer
+                        scene={signedBoard?.scene ?? staffPreview?.scene ?? boardSource}
+                        mode={mode}
+                      />
+                    </SceneProvider>
+                  ) : null}
+                </div>
+                {reviewing && (
+                  <section
+                    className={cn(
+                      'flex min-h-0 flex-col overflow-hidden border-s bg-background',
+                      nativeRun && boardSource ? 'h-[56%] lg:h-full lg:w-[42%]' : 'flex-1',
+                    )}
+                  >
+                    <div className="min-h-0 flex-1">
+                      <SceneProvider>
+                        <SceneRenderer scene={currentScene} mode={mode} inlinePractice />
+                      </SceneProvider>
+                    </div>
+                    <button
+                      type="button"
+                      className="mx-4 my-2 rounded-xl bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800"
+                      onClick={continueLesson}
+                    >
+                      {t(
+                        currentSceneIndex + 1 < scenes.length
+                          ? 'whiteboard.resumeLesson'
+                          : 'stage.courseComplete',
+                      )}
+                    </button>
+                  </section>
+                )}
+              </div>
+            ) : (
+              <CanvasArea
+                currentScene={signedStep?.scene ?? staffPreview?.scene ?? currentScene}
+                currentSceneIndex={currentSceneIndex}
+                scenesCount={totalScenesCount}
+                mode={mode}
+                engineState={canvasEngineState}
+                isLiveSession={
+                  chatIsStreaming ||
+                  chatIsSoftClosing ||
+                  isTopicPending ||
+                  engineMode === 'live' ||
+                  !!chatSessionType
+                }
+                isSoftClosing={chatIsSoftClosing}
+                softCloseDeadline={softCloseDeadline}
+                whiteboardOpen={whiteboardOpen}
+                sidebarCollapsed={sidebarCollapsed}
+                chatCollapsed={chatAreaCollapsed}
+                onToggleSidebar={() => setSidebarCollapsed(!sidebarCollapsed)}
+                onToggleChat={() => setChatAreaCollapsed(!chatAreaCollapsed)}
+                onPrevSlide={handlePreviousScene}
+                onNextSlide={handleNextScene}
+                onPlayPause={handlePlayPause}
+                onWhiteboardClose={handleWhiteboardToggle}
+                isPresenting={isPresenting}
+                onTogglePresentation={togglePresentation}
+                showStopDiscussion={
+                  engineMode === 'live' ||
+                  ((chatIsStreaming || chatIsSoftClosing) &&
+                    (chatSessionType === 'qa' || chatSessionType === 'discussion'))
+                }
+                onStopDiscussion={handleStopDiscussion}
+                onContinueDiscussion={handleContinueDiscussion}
+                showElementReference={showElementReference}
+                canPickSlideElement={canPickElement}
+                elementPickActive={elementPickActive}
+                onToggleElementPick={handleToggleElementPick}
+                onPickElement={handlePickElement}
+                onCancelElementPick={() => setElementPickActive(false)}
+                hideToolbar={mode === 'playback' || (isPresenting && !controlsVisible)}
+                isPendingScene={isPendingScene}
+                isCourseComplete={isCourseComplete}
+                isGenerationFailed={
+                  isPendingScene && failedOutlines.some((f) => f.id === generatingOutlines[0]?.id)
+                }
+                onRetryGeneration={
+                  onRetryOutline && generatingOutlines[0]
+                    ? () => onRetryOutline(generatingOutlines[0].id)
+                    : undefined
+                }
+              />
+            )}
+            {learnerDelivery &&
+              !activeActivity &&
+              summary?.owner === rewardOwner &&
+              summary.total > 0 &&
+              (isPendingScene || playbackCompleted) && (
+                <div
+                  role="status"
+                  className="pointer-events-none absolute inset-x-0 bottom-16 z-20 mx-auto w-fit rounded-full bg-emerald-800 px-4 py-2 text-sm text-white"
+                >
+                  {t('activity.totalXP')} <bdi>{summary.total} XP</bdi>
+                  {summary.completion > 0 && (
+                    <span>
+                      {' '}
+                      · {t('activity.completedXP')} <bdi>{summary.completion} XP</bdi>
+                    </span>
+                  )}
+                </div>
+              )}
+            {/* GTP DG5-WP1/WP4: an authored pause or an in-slide activity, over the slide. */}
+            {mode === 'playback' && activeActivity && (
+              <ActivityPanel
+                key={`${stageLearnerKeyNow ?? ''}:${activeActivity.sceneId}:${activeActivity.id}`}
+                learnerKey={learnerDelivery ? stageLearnerKeyNow : null}
+                event={activeActivity}
+                widgetDraftInput={widgetDraftInput}
+                stageId={stage?.id ?? currentScene?.stageId ?? ''}
+                // A native hold pauses narration while the question clock runs.
+                nativeQuestion={currentScene?.content.type === 'whiteboard-episode'}
+                lecturePaused={
+                  currentScene?.content.type !== 'whiteboard-episode' && engineMode !== 'playing'
+                }
+                // GTP fix-plan V1.1 D1: the authored recheck placed right after this activity.
+                recheckId={authoredRecheckIdOf(
+                  scenes.find((scene) => scene.id === activeActivity.sceneId)?.actions,
+                  activeActivity.id,
+                )}
+                // GTP V1.1 P5 (FR-E10-01 / FR-E10-02): single verified, unambiguous learning
+                // objective ref (never falls back to sourceContentUnitIds) + explicit session id.
+                objectiveRef={attributableObjectiveRefOf(
+                  scenes.find((s) => s.id === activeActivity.sceneId),
+                  activeActivity.action as { objectiveRef?: unknown },
+                )}
+                lessonSessionId={getOrCreateLessonSessionId(
+                  openActivityPartition(),
+                  stage?.id ?? currentScene?.stageId ?? '',
+                )}
+                onDone={(activityId, options) => {
+                  const hold = nativeHold.current;
+                  if (hold?.actionId === activityId) {
+                    hold.resume(options);
+                    return;
+                  }
+                  // D3-review-2: a pending verified re-read settles first (the lecture
+                  // never plays the held scene's next action), then the activity ends.
+                  // D1: `{ recheck: true }` (the panel's decision) plays the recheck next.
+                  const sceneId = activeActivity.sceneId;
+                  const activeStageId = stage?.id ?? currentScene?.stageId ?? '';
+                  if (activeStageId) {
+                    const partition = openActivityPartition();
+                    if (options?.recheck && !activeActivity.action.conditional) {
+                      saveArmedRecheck(partition, activeStageId, sceneId, activityId);
+                    } else if (activeActivity.action.conditional) {
+                      clearArmedRecheck(partition, activeStageId, sceneId);
+                    }
+                  }
+                  void settleActivityEnd(activityId, sceneId, () => {
+                    engineRef.current?.completeActivity(activityId, options);
+                  });
+                }}
+                onRecap={() => {
+                  if (nativeHold.current?.actionId === activeActivity.id) {
+                    nativePlayerRef.current?.restart();
+                    return;
+                  }
+                  // WP7-T1: the learner's explicit choice; the slide replays from its start.
+                  // D3-review-2: from the start of the released scene when one is pending.
+                  const activeStageId = stage?.id ?? currentScene?.stageId ?? '';
+                  if (activeStageId) {
+                    clearArmedRecheck(
+                      openActivityPartition(),
+                      activeStageId,
+                      activeActivity.sceneId,
+                    );
+                  }
+                  void settleActivityEnd(activeActivity.id, activeActivity.sceneId, () => {
+                    void engineRef.current?.jumpToAction(0, { autoplay: true });
+                  });
+                }}
+                slideAssistance={
+                  currentScene?.content.type === 'slide'
+                    ? currentScene.content.assistance
+                    : undefined
+                }
+                {...(learnerDelivery
+                  ? {
+                      // GT-06 (D1): the panel's stable submission key travels with the post.
+                      // B4: a retake's `supersedesSubmissionKey` travels with it too.
+                      gradeRemote: (input: {
+                        activityId: string;
+                        outcome: 'answered' | 'timed_out' | 'skipped';
+                        response?: string;
+                        submissionKey: string;
+                        learnerKey?: string;
+                        supersedesSubmissionKey?: string;
+                      }) => {
+                        const grading = recordActivityOutcome({
+                          stageId: learnerStageId,
+                          sceneId: activeActivity.sceneId,
+                          ...input,
+                        }).then((grade) => {
+                          // C1 lead ruling (6 Dec): a recorded verified attempt in a held
+                          // scene re-reads it, so its released solution appears. D3-review
+                          // M1: once this activity ends, resuming after it (its action id).
+                          void attemptRelease.afterOutcome(
+                            activeActivity.sceneId,
+                            grade,
+                            activeActivity.id,
+                          );
+                          return grade;
+                        });
+                        // D3-review-2: Done waits for this grade before the lecture goes on.
+                        const inFlight = gradesInFlightRef.current;
+                        inFlight.set(activeActivity.id, grading);
+                        void grading
+                          .catch(() => null)
+                          .then(() => {
+                            if (inFlight.get(activeActivity.id) === grading) {
+                              inFlight.delete(activeActivity.id);
+                            }
+                          });
+                        return grading;
+                      },
+                    }
+                  : {})}
+              />
+            )}
+            {mode === 'playback' && !activeActivity && shownPause && (
+              <AuthoredPausePanel
+                pause={shownPause}
+                onContinue={
+                  automaticPause
+                    ? undefined
+                    : () => {
+                        if (visibleSignedPause) {
+                          void advanceSignedBoard();
+                          return;
+                        }
+                        const hold = nativeHold.current;
+                        if (hold?.actionId === shownPause.id) hold.resume();
+                        else engineRef.current?.continueAfterPause();
+                      }
+                }
+              />
+            )}
+            {mode === 'playback' && !activeActivity && !shownPause && attemptRelease.held && (
+              <HeldScenePanel
+                key={`${stageLearnerKeyNow ?? ''}:${attemptRelease.held.activityId}`}
+                held={attemptRelease.held}
+                pending={attemptRelease.pending}
+                pauseEnded={currentScene ? pauseEndedScenes.has(currentScene.id) : false}
+                proofUngradable={attemptRelease.proofUngradable}
+                onShowSolution={attemptRelease.showSolution}
+              />
+            )}
           </div>
 
+          {boardLesson &&
+            captions &&
+            currentScene?.type === 'whiteboard-episode' &&
+            (engineMode === 'playing' || engineMode === 'paused') &&
+            lectureSpeech && (
+              <div className="max-h-24 shrink-0 overflow-auto bg-background px-5 pb-3 text-center text-sm leading-relaxed">
+                {lectureSpeech}
+              </div>
+            )}
           {/* Roundtable Area */}
-          {mode === 'playback' && (
+          {!boardLesson && mode === 'playback' && (
             <div
               className={cn(
                 'transition-opacity duration-300',
@@ -1698,6 +2871,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
             >
               <Roundtable
                 mode={mode}
+                hidePlaybackSpeed={Boolean(nativeRun)}
                 initialParticipants={participants}
                 playbackView={playbackView}
                 currentSpeech={liveSpeech}
@@ -1807,6 +2981,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
                     }
                   }
                   // Also pause playback engine
+                  nativePlayerRef.current?.pause();
                   if (engineRef.current && (engineMode === 'playing' || engineMode === 'live')) {
                     engineRef.current.pause();
                   }
@@ -1870,76 +3045,78 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
         {/* Chat Area — playback / autonomous always renders it here; Pro
           (edit) mode unmounts this whole PlaybackChromeRoot, so the
           edit branch has no chat. */}
-        <div className="flex shrink-0">
-          <ChatArea
-            ref={chatAreaRef}
-            width={chatAreaWidth}
-            onWidthChange={setChatAreaWidth}
-            collapsed={chatAreaCollapsed}
-            onCollapseChange={setChatAreaCollapsed}
-            activeBubbleId={activeBubbleId}
-            onActiveBubble={(id) => setActiveBubbleId(id)}
-            currentSceneId={currentSceneId}
-            currentActionIndex={currentPlaybackActionIndex}
-            canJumpToAction={canJumpToAction}
-            onJumpToAction={(sceneId, actionIndex) => {
-              void handleJumpToAction(sceneId, actionIndex);
-            }}
-            onLiveSpeech={(text, agentId) => {
-              // Capture epoch at call time — discard if scene has changed since
-              const epoch = sceneEpochRef.current;
-              // Use queueMicrotask to let any pending scene-switch reset settle first
-              queueMicrotask(() => {
-                if (sceneEpochRef.current !== epoch) return; // stale — scene changed
-                setLiveSpeech(text);
-                if (agentId !== undefined) {
-                  setSpeakingAgentId(agentId);
-                }
-                if (text !== null || agentId) {
-                  setChatIsStreaming(true);
-                  setChatSessionType(chatAreaRef.current?.getActiveSessionType?.() ?? null);
-                  setIsTopicPending(false);
-                } else if (text === null && agentId === null) {
-                  setChatIsStreaming(false);
-                  // Don't clear chatSessionType here — it's needed by the stop
-                  // button when director cues user (cue_user → done → liveSpeech null).
-                  // It gets properly cleared in doSessionCleanup and scene change.
-                }
-              });
-            }}
-            onSpeechProgress={(ratio) => {
-              const epoch = sceneEpochRef.current;
-              queueMicrotask(() => {
-                if (sceneEpochRef.current !== epoch) return;
-                setSpeechProgress(ratio);
-              });
-            }}
-            onThinking={(state) => {
-              const epoch = sceneEpochRef.current;
-              queueMicrotask(() => {
-                if (sceneEpochRef.current !== epoch) return;
-                setThinkingState(state);
-              });
-            }}
-            onCueUser={(_fromAgentId, _prompt) => {
-              setIsCueUser(true);
-            }}
-            onLiveSessionError={handleLiveSessionError}
-            onSoftCloseSession={() => {
-              setThinkingState(null);
-              setSpeechProgress(null);
-              setIsCueUser(false);
-              setActiveBubbleId(null);
-            }}
-            onSoftClosingChange={(softClosing, deadline) => {
-              setChatIsSoftClosing(softClosing);
-              setSoftCloseDeadline(deadline);
-            }}
-            onStopSession={handleSessionStop}
-            onSegmentSealed={discussionTTS.handleSegmentSealed}
-            shouldHoldAfterReveal={discussionTTS.shouldHold}
-          />
-        </div>
+        {!boardLesson && (
+          <div className="flex shrink-0">
+            <ChatArea
+              ref={chatAreaRef}
+              width={chatAreaWidth}
+              onWidthChange={setChatAreaWidth}
+              collapsed={chatAreaCollapsed}
+              onCollapseChange={setChatAreaCollapsed}
+              activeBubbleId={activeBubbleId}
+              onActiveBubble={(id) => setActiveBubbleId(id)}
+              currentSceneId={currentSceneId}
+              currentActionIndex={currentPlaybackActionIndex}
+              canJumpToAction={canJumpToAction}
+              onJumpToAction={(sceneId, actionIndex) => {
+                void handleJumpToAction(sceneId, actionIndex);
+              }}
+              onLiveSpeech={(text, agentId) => {
+                // Capture epoch at call time — discard if scene has changed since
+                const epoch = sceneEpochRef.current;
+                // Use queueMicrotask to let any pending scene-switch reset settle first
+                queueMicrotask(() => {
+                  if (sceneEpochRef.current !== epoch) return; // stale — scene changed
+                  setLiveSpeech(text);
+                  if (agentId !== undefined) {
+                    setSpeakingAgentId(agentId);
+                  }
+                  if (text !== null || agentId) {
+                    setChatIsStreaming(true);
+                    setChatSessionType(chatAreaRef.current?.getActiveSessionType?.() ?? null);
+                    setIsTopicPending(false);
+                  } else if (text === null && agentId === null) {
+                    setChatIsStreaming(false);
+                    // Don't clear chatSessionType here — it's needed by the stop
+                    // button when director cues user (cue_user → done → liveSpeech null).
+                    // It gets properly cleared in doSessionCleanup and scene change.
+                  }
+                });
+              }}
+              onSpeechProgress={(ratio) => {
+                const epoch = sceneEpochRef.current;
+                queueMicrotask(() => {
+                  if (sceneEpochRef.current !== epoch) return;
+                  setSpeechProgress(ratio);
+                });
+              }}
+              onThinking={(state) => {
+                const epoch = sceneEpochRef.current;
+                queueMicrotask(() => {
+                  if (sceneEpochRef.current !== epoch) return;
+                  setThinkingState(state);
+                });
+              }}
+              onCueUser={(_fromAgentId, _prompt) => {
+                setIsCueUser(true);
+              }}
+              onLiveSessionError={handleLiveSessionError}
+              onSoftCloseSession={() => {
+                setThinkingState(null);
+                setSpeechProgress(null);
+                setIsCueUser(false);
+                setActiveBubbleId(null);
+              }}
+              onSoftClosingChange={(softClosing, deadline) => {
+                setChatIsSoftClosing(softClosing);
+                setSoftCloseDeadline(deadline);
+              }}
+              onStopSession={handleSessionStop}
+              onSegmentSealed={discussionTTS.handleSegmentSealed}
+              shouldHoldAfterReveal={discussionTTS.shouldHold}
+            />
+          </div>
+        )}
 
         {/* Scene switch confirmation dialog */}
         <AlertDialog
@@ -1987,6 +3164,204 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
           </AlertDialogContent>
         </AlertDialog>
       </div>
+    );
+    const pdfExport =
+      signedSceneId && signedArtifact && stageLearnerKeyNow
+        ? { learnerKey: stageLearnerKeyNow }
+        : undefined;
+    if (!boardLesson && !nativeRun && !pdfExport) return playbackChrome;
+    return (
+      <WhiteboardEpisodePlaybackContext.Provider
+        value={{
+          artifact:
+            signedBoard || pdfExport
+              ? signedArtifact
+              : (staffPreview?.artifact ?? whiteboardPreview?.artifact),
+          teachingMode: stage?.teachingMode ?? 'whiteboard',
+          teachingModel: staffPreview?.teachingModel ?? whiteboardPreview?.teachingModel,
+          followCamera: signedBoard || staffPreview ? true : whiteboardPreview?.followCamera,
+          evidenceScope:
+            (isOwner ? authorPreview?.evidenceScope : undefined) ??
+            (!signedStep && !staffPreview && currentScene
+              ? whiteboardPreview?.evidenceScopeForScene?.(currentScene.id)
+              : undefined),
+          authorPlayback,
+          run: nativeRun,
+          rasters: signedBoard?.rasters ?? authorPreview?.rasters,
+          predecessors:
+            signedBoard?.predecessors ??
+            staffPreview?.predecessors ??
+            (currentScene ? whiteboardPreview?.predecessorsForScene?.(currentScene.id) : undefined),
+          audio: signedBoard ? signedAudio : staffPreview ? comparisonAudio : nativeAudio,
+          pdfExport,
+          rate: (boardLesson && lessonRate) || playbackSpeed || 1,
+          lesson: boardLesson
+            ? {
+                timing,
+                reviewing,
+                auto: lessonAuto,
+                setAuto: setLessonAuto,
+                setRate: setLessonRate,
+                consumeStart: () => {
+                  const follow = signedContinuation.current;
+                  if (
+                    follow &&
+                    signedBoard?.position &&
+                    !reviewing &&
+                    currentSceneId === follow.sceneId &&
+                    useStageStore.getState().currentSceneId === follow.sceneId &&
+                    follow.learner === stageLearnerKeyNow &&
+                    follow.versionId === signedBoard.position.versionId &&
+                    signedBoard.position.cursorVersion > follow.cursor
+                  ) {
+                    signedContinuation.current = null;
+                    return lessonAuto;
+                  }
+                  if (
+                    !currentSceneId ||
+                    nextBoard.current !== currentSceneId ||
+                    reviewing ||
+                    useStageStore.getState().currentSceneId !== currentSceneId
+                  )
+                    return false;
+                  nextBoard.current = null;
+                  return true;
+                },
+                onEnded: () => {
+                  if (
+                    !lessonAuto ||
+                    reviewing ||
+                    activeActivity ||
+                    authoredPause ||
+                    signedBoard?.activeHold ||
+                    useStageStore.getState().currentSceneId !== currentSceneId
+                  )
+                    return;
+                  if (signedBoard) {
+                    if (signedBoard.position) void advanceSignedBoard(false, true);
+                    return;
+                  }
+                  continueLesson();
+                },
+              }
+            : undefined,
+          register: (player) => {
+            nativePlayerRef.current = player;
+          },
+          onPlayback: (nativeMode) => {
+            setEngineMode(nativeMode === 'finished' ? 'idle' : nativeMode);
+            setPlaybackCompleted(nativeMode === 'finished');
+            if (pauseReceipt)
+              setFinishedSignedAudio(nativeMode === 'finished' ? pauseReceipt : null);
+            if (
+              signedStep &&
+              nativeMode === 'finished' &&
+              signedStep.activeHold?.kind === 'activity'
+            ) {
+              const { action, widgetInput } = signedStep.activeHold;
+              nativeHold.current = {
+                actionId: action.id,
+                signedAudioUrl: signedStep.run.audioId,
+                resume: () => void advanceSignedBoard(true),
+              };
+              const {
+                stageId,
+                id: sceneId,
+                content: { program },
+              } = signedStep.scene;
+              const input =
+                widgetInput && signedStep.position
+                  ? bindWidgetInput(
+                      {
+                        stageId,
+                        versionId: signedStep.position.versionId,
+                        sceneId,
+                        episodeId: program.episodeId,
+                        activityId: action.id,
+                        widgetInstanceRef: JSON.stringify([
+                          program.steps.findIndex(({ id }) => id === widgetInput.stepId),
+                          widgetInput.opIndex,
+                        ]),
+                      },
+                      widgetInput,
+                    )
+                  : undefined;
+              setWidgetDraftInput(input);
+              setActiveActivity({
+                sceneId,
+                id: action.id,
+                action: {
+                  ...signedStep.activeHold.action,
+                  ...(widgetInput && {
+                    whiteboardWidgetInput: {
+                      stepId: widgetInput.stepId,
+                      widgetId: widgetInput.widgetId,
+                    },
+                  }),
+                },
+              });
+            } else if (signedStep && nativeMode === 'finished' && !signedStep.position) {
+              void recheckSignedStep();
+            }
+          },
+          onAdvanceStep:
+            signedStep?.position && !signedStep.activeHold
+              ? () => void advanceSignedBoard()
+              : undefined,
+          onSpeech: setLectureSpeech,
+          onWidgetTransport:
+            authorPlayback || signedStep?.activeHold?.kind === 'activity'
+              ? (transport) => {
+                  widgetTransport.current = transport;
+                  const active = activeWidget.current;
+                  if (
+                    !active ||
+                    !signedStep ||
+                    nativeHold.current?.signedAudioUrl !== signedStep.run.audioId ||
+                    signedStep.activeHold?.kind !== 'activity' ||
+                    signedStep.activeHold.action.id !== active.binding.scope.activityId
+                  )
+                    return;
+                  const widget = signedStep.activeHold.widgetInput;
+                  if (!widget || widget.widgetId !== active.binding.scope.widgetId) return;
+                  if (!transport) {
+                    // Re-render the activity with the same stored value and an inactive frame.
+                    setWidgetDraftInput({ ...active.input });
+                    return;
+                  }
+                  const {
+                    widgetId: _widget,
+                    attemptRef: _attempt,
+                    ...scope
+                  } = active.binding.scope;
+                  setWidgetDraftInput(bindWidgetInput(scope, widget));
+                }
+              : undefined,
+          onWidgetPainted: () => activeWidget.current?.input.onPainted(),
+          onWidgetEvent:
+            authorPlayback || signedStep?.activeHold?.kind === 'activity'
+              ? (message, source) => activeWidget.current?.input.receive(message, source)
+              : undefined,
+          onObservedSentence: signedStep
+            ? (sentenceId) => {
+                if (pauseReceipt)
+                  setPaintedSignedSentence(
+                    sentenceId === signedStep.position?.lastVisibleSentenceId ? pauseReceipt : null,
+                  );
+                visibleWhiteboardSentence.current = sentenceId
+                  ? {
+                      stageId: signedStep.scene.stageId,
+                      sceneId: signedStep.scene.id,
+                      audioUrl: signedStep.run.audioId,
+                      sentenceId,
+                    }
+                  : null;
+              }
+            : undefined,
+        }}
+      >
+        {playbackChrome}
+      </WhiteboardEpisodePlaybackContext.Provider>
     );
   },
 );

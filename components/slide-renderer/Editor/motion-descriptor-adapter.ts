@@ -64,11 +64,12 @@ function applyUnit(value: MotionValue, unit: string | undefined): MotionValue {
   return unit !== undefined && typeof value === 'number' ? `${value}${unit}` : value;
 }
 
-function resolveTransition(track: Track): Transition {
+function resolveTransition(track: Track, rateScale = 1): Transition {
   const transition: Record<string, unknown> = {};
+  const scale = rateScale > 1 && Number.isFinite(rateScale) ? rateScale : 1;
 
-  if (track.durationMs !== undefined) transition.duration = track.durationMs / 1000;
-  if (track.delayMs !== undefined) transition.delay = track.delayMs / 1000;
+  if (track.durationMs !== undefined) transition.duration = track.durationMs / 1000 / scale;
+  if (track.delayMs !== undefined) transition.delay = track.delayMs / 1000 / scale;
 
   if (track.easing?.type === 'cubicBezier') {
     transition.ease = track.easing.points;
@@ -119,6 +120,12 @@ export function resolveMotionLayer(
     geometry?: Partial<Record<GeometryRef, number>>;
     params?: Record<string, string | number | undefined>;
     units?: Partial<Record<string, string>>;
+    /**
+     * GTP V1.1 P6: playback speed above 1× scales ONLY `phase === 'exit'` track durations
+     * by `1 / exitRate` so rendered exit fades retire within the media-time bar at 1.5×+
+     * while leaving 1× and slower speeds byte-identical to pinned descriptors.
+     */
+    exitRate?: number;
   },
 ): ResolvedMotionLayer {
   const layer = descriptor.layers.find((candidate) => candidate.id === layerId);
@@ -147,9 +154,10 @@ export function resolveMotionLayer(
     const unit = units && hasOwn(units, track.property) ? units[track.property] : undefined;
     const from = applyUnit(resolveValue(track.from, geometry, params, descriptor.id), unit);
     const to = applyUnit(resolveValue(track.to, geometry, params, descriptor.id), unit);
-    const propertyTransition = resolveTransition(track);
+    const isExit = (track.phase ?? 'enter') === 'exit';
+    const propertyTransition = resolveTransition(track, isExit ? (options?.exitRate ?? 1) : 1);
 
-    if ((track.phase ?? 'enter') === 'exit') {
+    if (isExit) {
       hasExit = true;
       setOwn(exitTarget, track.property, to);
       setOwn(exitTransition, track.property, propertyTransition);

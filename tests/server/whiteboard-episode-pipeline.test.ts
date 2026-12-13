@@ -1,0 +1,1199 @@
+import { randomUUID } from 'node:crypto';
+import { stripContentUnitIdLabels } from '@/lib/server/teaching-package/outline-unit-labels';
+import { createGuideAnswerGuard } from '@/lib/server/teaching-package/guide-answer-guard';
+import {
+  guideOutlinePlans,
+  resolveTeacherGuide,
+  injectGuideAnswers,
+  withoutGuideAnswers,
+} from '@/lib/server/teaching-package/guide-answers';
+import { insertAttemptQuizzes } from '@/lib/server/teaching-package/attempt-quizzes';
+import { readFile, realpath, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { PGlite } from '@electric-sql/pglite';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import type { SceneOutline } from '@openmaic/generation';
+import {
+  generateClassroom,
+  currencyConflict,
+  SPEECH_REGISTER_MAX_ATTEMPTS,
+  type ClassroomPersistenceSink,
+  type GenerateClassroomInput,
+} from '@/lib/server/classroom-generation';
+import { narrationAudioFileName } from '@/lib/server/speech/narration-audio-store';
+import { probeEpisodeAudioRun } from '@/lib/server/speech/episode-alignment';
+import { getServerPersistenceProvider } from '@/lib/persistence/server-provider';
+import {
+  createEvaluationSpendState,
+  withEvaluationSpendAttempt,
+} from '@/lib/server/teaching-package/evaluation-spend';
+import { factsDroppedByWriter } from '@/lib/server/teaching-package/book-fact-coverage';
+import { LESSON_BUDGET_V16_TEACHING_MODEL } from '@/lib/server/teaching-package/book-coverage';
+import { resolveSubjectModelPolicy } from '@/lib/server/teaching-model/resolve-policy';
+import {
+  readWhiteboardLedger,
+  requireWhiteboardLedger,
+} from '../fixtures/whiteboard-episode/ledger-trace';
+
+const fixture = await vi.hoisted(async () => {
+  const { mkdtempSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const storage = mkdtempSync(join(tmpdir(), 'whiteboard-evaluation-fixture-'));
+  const previousStorage = process.env.OPENMAIC_CLASSROOMS_DIR;
+  process.env.OPENMAIC_CLASSROOMS_DIR = storage;
+  return { storage, previousStorage, generateTTS: vi.fn() };
+});
+afterAll(async () => {
+  await rm(fixture.storage, { recursive: true, force: true });
+  if (fixture.previousStorage === undefined) delete process.env.OPENMAIC_CLASSROOMS_DIR;
+  else process.env.OPENMAIC_CLASSROOMS_DIR = fixture.previousStorage;
+});
+vi.mock('@/lib/audio/tts-providers', async (original) => ({
+  ...(await original<typeof import('@/lib/audio/tts-providers')>()),
+  generateTTS: fixture.generateTTS,
+}));
+vi.mock('@/lib/server/provider-config', async (original) => ({
+  ...(await original<typeof import('@/lib/server/provider-config')>()),
+  getServerTTSProviders: () => ({ 'openai-tts': { disabled: false } }),
+  resolveTTSApiKey: () => 'fixture-voice-key',
+  resolveTTSBaseUrl: () => undefined,
+}));
+vi.mock('@/lib/server/usage-storage', () => ({ recordGenerationUsage: vi.fn() }));
+
+const callLLM = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/ai/llm', async (original) => ({
+  ...(await original<typeof import('@/lib/ai/llm')>()),
+  callLLM,
+  streamLLM: vi.fn(),
+}));
+vi.mock('@/lib/ai/providers', async (original) => ({
+  ...(await original<typeof import('@/lib/ai/providers')>()),
+  isProviderKeyRequired: () => false,
+}));
+vi.mock('@/lib/server/resolve-model', async () => {
+  const { getModelInfo, parseModelString } = await import('@/lib/ai/providers');
+  return {
+    resolveModel: async ({ modelString = 'openai:gpt-5.6-terra' }: { modelString?: string }) => {
+      const { providerId, modelId } = parseModelString(modelString);
+      return {
+        model: { provider: providerId, modelId, modelString },
+        modelInfo: getModelInfo(providerId, modelId) ?? {},
+        modelString,
+        providerId,
+        modelId,
+        apiKey: 'fixture-only',
+      };
+    },
+  };
+});
+
+const ledgerScope = { tenantId: 'tenant-fixture', attemptId: 'attempt-fixture' };
+
+const flow: NonNullable<GenerateClassroomInput['teachingFlow']> = [
+  {
+    stage: 'lesson_opener',
+    instructions: 'Introduce the coordinate axis.',
+    scenePolicy: {
+      sceneTypes: ['slide'],
+      contentRoles: ['orientation'],
+      cardinality: 'exactly_one',
+    },
+  },
+  {
+    stage: 'outcome_check_understanding',
+    instructions: 'Check whether the learner can identify the origin.',
+    scenePolicy: { sceneTypes: ['quiz'], cardinality: 'exactly_one' },
+  },
+  {
+    stage: 'outcome_visual_explanations',
+    instructions: 'Explain the positive side of the same coordinate axis.',
+    scenePolicy: {
+      sceneTypes: ['slide'],
+      contentRoles: ['explanation'],
+      cardinality: 'one_or_more',
+    },
+  },
+];
+
+const governed = {
+  contract: 'kafuo.teaching-skills.v1',
+  teachingModel: LESSON_BUDGET_V16_TEACHING_MODEL,
+  flow,
+} as const;
+
+function plan(): SceneOutline[] {
+  return [
+    {
+      id: 'axis',
+      type: 'whiteboard-episode',
+      order: 1,
+      title: 'Coordinate axis',
+      description: 'Draw a number line.',
+      keyPoints: ['origin'],
+      teachingRole: 'orientation',
+      teachingStage: { key: flow[0]!.stage, flowIndex: 0 },
+      narrationBeats: ['Introduce the origin.'],
+      boardNeeds: ['Draw the axis.'],
+      cameraNeeds: [],
+      predecessorEpisodeIds: [],
+    },
+    {
+      id: 'origin-check',
+      type: 'quiz',
+      order: 2,
+      title: 'Find the origin',
+      description: 'Identify the origin.',
+      keyPoints: ['origin'],
+      teachingStage: { key: flow[1]!.stage, flowIndex: 1 },
+      quizConfig: { questionCount: 1, difficulty: 'medium', questionTypes: ['single'] },
+    },
+    {
+      id: 'positive-side',
+      type: 'whiteboard-episode',
+      order: 3,
+      title: 'Positive side',
+      description: 'Explain positive coordinates.',
+      keyPoints: ['positive side'],
+      teachingRole: 'explanation',
+      teachingStage: { key: flow[2]!.stage, flowIndex: 2 },
+      narrationBeats: ['Show the positive side.'],
+      boardNeeds: ['Use the existing axis.'],
+      cameraNeeds: [],
+      predecessorEpisodeIds: ['axis'],
+    },
+  ];
+}
+
+const independentEpisodeIds = ['grid-left', 'grid-right'];
+
+function independentPlan(): SceneOutline[] {
+  const original = plan();
+  return [
+    ...original.slice(0, 2),
+    ...independentEpisodeIds.map((id, index) => ({
+      ...original[2]!,
+      id,
+      title: id,
+      order: index + 3,
+      boardNeeds: ['Draw a separate example.'],
+      predecessorEpisodeIds: [],
+    })),
+    { ...original[2]!, order: 5, predecessorEpisodeIds: ['axis', 'grid-right'] },
+  ];
+}
+
+const firstSpeech = 'Find the origin on this line.';
+const secondSpeech = 'Positive numbers sit to the right.';
+function writerContent(id: string) {
+  return {
+    type: 'whiteboard-episode',
+    formatVersion: 1,
+    program: {
+      episodeId: id,
+      title: id === 'axis' ? 'Coordinate axis' : 'Positive side',
+      lang: 'en',
+      steps: [
+        {
+          title: 'Observe',
+          say: id === 'axis' ? firstSpeech : secondSpeech,
+          sentences: [{ id: id + '-sentence', text: id === 'axis' ? firstSpeech : secondSpeech }],
+          ops:
+            id === 'axis'
+              ? [{ op: 'line', id: 'axis-line', x1: 0, y1: 30, x2: 150, y2: 30 }]
+              : [{ op: 'refer', ids: ['axis-line'] }],
+        },
+      ],
+    },
+  };
+}
+
+function fakeReply(stage: string, system: string, user: string): string {
+  if (stage === 'scene-outlines-stream') {
+    expect(system).toContain('# Whiteboard Lesson Planner');
+    return JSON.stringify({ courseTitle: 'Coordinate axes', outlines: plan() });
+  }
+  if (stage === 'scene-content:quiz') {
+    return JSON.stringify([
+      {
+        id: 'origin-question',
+        type: 'single_choice',
+        question: 'What marks the origin?',
+        options: ['Zero', 'One'],
+        answer: ['A'],
+        score: 1,
+      },
+    ]);
+  }
+  if (stage === 'scene-actions') {
+    if (user.includes('Episode ID: axis')) return JSON.stringify(writerContent('axis'));
+    if (user.includes('Episode ID: positive-side')) {
+      expect(user).toContain('axis-line');
+      expect(user).toMatch(/"episodeId":\s*"axis"/);
+      return JSON.stringify(writerContent('positive-side'));
+    }
+    return JSON.stringify([{ type: 'speech', text: 'Choose the origin on the number line.' }]);
+  }
+  throw new Error('Unexpected model call ' + stage);
+}
+
+describe('governed Whiteboard-Only episode pipeline', () => {
+  let db: PGlite;
+  let persist: ReturnType<typeof vi.fn<ClassroomPersistenceSink['persist']>>;
+  let persistence: ClassroomPersistenceSink;
+  let providerStages: string[];
+  let generationRun: number;
+
+  beforeEach(async () => {
+    vi.unstubAllEnvs();
+    vi.stubEnv('DATABASE_URL', 'postgres://whiteboard-pipeline-' + randomUUID());
+    vi.stubEnv('ASSET_S3_BUCKET', '');
+    providerStages = [];
+    generationRun = 0;
+    callLLM.mockReset();
+    callLLM.mockImplementation(
+      async (params: { messages: { content: string }[] }, stage: string) => {
+        providerStages.push(stage);
+        const usage = { inputTokens: 10, outputTokens: 10 };
+        return {
+          text: fakeReply(stage, params.messages[0]!.content, params.messages[1]!.content),
+          finishReason: 'stop',
+          usage,
+          totalUsage: usage,
+        };
+      },
+    );
+    db = new PGlite();
+    await db.waitReady;
+    await getServerPersistenceProvider(
+      process.env.DATABASE_URL!,
+      () =>
+        ({
+          query: db.query.bind(db),
+          connect: async () => ({ query: db.query.bind(db), release() {} }),
+          end: () => db.close(),
+        }) as never,
+    );
+    persist = vi.fn(async ({ id, stage, scenes }) => ({
+      id,
+      stage,
+      scenes,
+      url: '/classroom/' + id,
+      createdAt: '2026-12-09T00:00:00.000Z',
+    }));
+    persistence = {
+      reserve: async (makeStage) => ({ id: 'fixture-stage', stage: makeStage('fixture-stage') }),
+      persist,
+      release: vi.fn(async () => {}),
+    };
+  });
+
+  afterEach(async ({ task }) => {
+    try {
+      const rows = await requireWhiteboardLedger(db, ledgerScope, task.name);
+      for (const row of rows) {
+        expect(row).toMatchObject({
+          capability: 'package_generation',
+          version_id: null,
+          scene_regeneration_id: null,
+          scene_insertion_id: null,
+        });
+        expect(row.generation_run).toBeGreaterThanOrEqual(1);
+        expect(row.generation_run).toBeLessThanOrEqual(generationRun);
+      }
+    } finally {
+      await db.close();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  async function run(
+    input: Partial<GenerateClassroomInput> = {},
+    correction?: Parameters<typeof generateClassroom>[1]['correction'],
+    recovery?: Parameters<typeof generateClassroom>[1]['recovery'],
+  ) {
+    const modelPolicy = await resolveSubjectModelPolicy('MATH');
+    return generateClassroom(
+      {
+        requirement: 'Teach the origin and positive side of an axis.',
+        language: 'en',
+        subjectCode: 'MATH',
+        teachingMode: 'whiteboard',
+        enableTTS: false,
+        teachingFlow: flow,
+        governed,
+        modelPolicy,
+        attribution: {
+          tenantId: ledgerScope.tenantId,
+          generationAttemptId: ledgerScope.attemptId,
+          generationRun: ++generationRun,
+          learningItemType: 'lesson',
+          learningItemId: 'lesson-fixture',
+        },
+        ...input,
+      },
+      { baseUrl: '', persistence, correction, recovery },
+    );
+  }
+
+  const ledger = () => readWhiteboardLedger(db);
+  const modelReservationMicros = 100_000;
+
+  async function seedSpendLimit(limitMicros: number) {
+    const { primary } = await resolveSubjectModelPolicy('MATH');
+    const state = createEvaluationSpendState({
+      evaluationId: 'isolated-episode-fixture',
+      limitMicros,
+      requestBoundsMicros: {
+        [JSON.stringify(['model', primary.providerId, primary.modelString])]:
+          modelReservationMicros,
+        [JSON.stringify(['tts', 'openai-tts', 'gpt-4o-mini-tts', 'alloy'])]: 1,
+      },
+    });
+    await db.query(
+      `INSERT INTO teaching_package_generation_attempts
+         (id, tenant_id, learning_item_type, learning_item_id, kind, status,
+          requested_by_actor_ref, teaching_model_key, teaching_model_version, input_snapshot, created_at)
+       VALUES ($1, $2, 'lesson', 'lesson-fixture', 'initial', 'running',
+               'fixture-owner', 'g5', 'v16', $3::jsonb, 0)`,
+      [ledgerScope.attemptId, ledgerScope.tenantId, JSON.stringify({ evaluationSpend: state })],
+    );
+    // PGlite emulates one connection. Serialize BEGIN/COMMIT so concurrent fixture work
+    // cannot share a transaction; the separate PostgreSQL rehearsal exercises real locking.
+    let available = Promise.resolve();
+    const spendPool = {
+      query: db.query.bind(db),
+      connect: async () => {
+        const preceding = available;
+        const lease = Promise.withResolvers<void>();
+        available = lease.promise;
+        await preceding;
+        return { query: db.query.bind(db), release: lease.resolve };
+      },
+    };
+    return <T>(work: () => Promise<T>) => withEvaluationSpendAttempt(spendPool, ledgerScope, work);
+  }
+
+  async function spendState() {
+    const { rows } = await db.query<{ spend: ReturnType<typeof createEvaluationSpendState> }>(
+      `SELECT input_snapshot -> 'evaluationSpend' AS spend
+         FROM teaching_package_generation_attempts WHERE id = $1`,
+      [ledgerScope.attemptId],
+    );
+    return rows[0]!.spend;
+  }
+
+  it('routes a one-episode Math answer only to its solution Writer, outside the saved plan', async () => {
+    const book = {
+      units: [
+        { contentUnitId: '6837', element: 'try_it', kind: 'UNDERSTANDING_CHECK', required: true },
+      ],
+    } as const;
+    const facts = { '6837': { itemLabels: ['4'], hiddenSteps: [] } };
+    const guide = resolveTeacherGuide(
+      {
+        guideId: 'fixture',
+        items: [
+          {
+            contentUnitId: '6837',
+            label: '4',
+            status: 'approved',
+            answer: { type: 'number', value: 987654321 },
+          },
+        ],
+      },
+      { units: [...book.units] },
+      facts,
+    );
+    const guard = createGuideAnswerGuard({ unitTexts: new Map() });
+    const produced = await run(
+      { guideAnswerGuard: guard },
+      {
+        finalizeOutlines(planned) {
+          const native = planned.map(
+            (o): SceneOutline =>
+              o.id === 'positive-side'
+                ? { ...o, teachingRole: 'worked_example', sourceContentUnitIds: ['6837'] }
+                : o,
+          );
+          const plans = guideOutlinePlans(native, { units: [...book.units] }, guide, {
+            facts,
+            oneSlideChecks: true,
+          });
+          guard.usePlans(plans);
+          return injectGuideAnswers(native, plans);
+        },
+      },
+    );
+    const calls = callLLM.mock.calls.filter(([params]) =>
+      JSON.stringify(params.messages).includes('987654321'),
+    );
+    expect(calls).toHaveLength(1);
+    expect(calls[0]![1]).toBe('scene-actions');
+    expect(calls[0]![0].messages[1].content).toContain('Episode ID: positive-side');
+    expect(JSON.stringify(produced.outlines)).not.toContain('987654321');
+  });
+
+  it('finalizes sparse lesson 214 outlines and writes the dependent episode and quiz', async () => {
+    const outlines = plan();
+    Reflect.deleteProperty(outlines[0]!, 'description');
+    Reflect.deleteProperty(outlines[1]!, 'description');
+    Reflect.deleteProperty(outlines[1]!, 'keyPoints');
+    Reflect.deleteProperty(outlines[2]!, 'keyPoints');
+    outlines[2]!.description = '6820 | Explain positive coordinates.';
+    callLLM.mockResolvedValueOnce({
+      text: JSON.stringify({ courseTitle: 'Coordinate axes', outlines }),
+      finishReason: 'stop',
+      usage: { inputTokens: 0, outputTokens: 0 },
+    });
+    const finalizeOutlines = vi.fn((planned: SceneOutline[]) => {
+      const cleaned = withoutGuideAnswers(stripContentUnitIdLabels(planned, ['6820']));
+      expect(cleaned).toMatchObject([
+        { description: '', keyPoints: ['origin'] },
+        { type: 'quiz', description: '', keyPoints: [] },
+        {
+          description: 'Explain positive coordinates.',
+          keyPoints: [],
+          predecessorEpisodeIds: ['axis'],
+        },
+      ]);
+      return insertAttemptQuizzes(cleaned, undefined);
+    });
+    await run({}, { finalizeOutlines });
+    expect(finalizeOutlines).toHaveBeenCalledOnce();
+    expect(persist.mock.lastCall![0].scenes.map((scene) => scene.outlineId)).toEqual([
+      'axis',
+      'origin-check',
+      'positive-side',
+    ]);
+  });
+
+  it('uses the native Planner and the routed Writer, with the same stored serial fold at both pool sizes', async () => {
+    const observed: unknown[] = [];
+    for (const concurrency of ['1', '4']) {
+      vi.stubEnv('TE_SCENE_CONTENT_CONCURRENCY', concurrency);
+      providerStages = [];
+      await run();
+      const { stage, scenes } = persist.mock.lastCall![0];
+      expect(stage.teachingMode).toBe('whiteboard');
+      expect(scenes.map(({ outlineId, type }) => [outlineId, type])).toEqual([
+        ['axis', 'whiteboard-episode'],
+        ['origin-check', 'quiz'],
+        ['positive-side', 'whiteboard-episode'],
+      ]);
+      expect(scenes[0]?.actions).toMatchObject([{ type: 'speech', text: firstSpeech }]);
+      expect(scenes[2]?.actions).toMatchObject([{ type: 'speech', text: secondSpeech }]);
+      expect(providerStages.filter((name) => name === 'scene-outlines-stream')).toHaveLength(1);
+      expect(providerStages.filter((name) => name === 'scene-content:quiz')).toHaveLength(1);
+      expect(providerStages).not.toContain('scene-content:slide');
+      const rows = (await ledger()).filter((row) => row.generation_run === generationRun);
+      for (const scene of [scenes[0]!, scenes[2]!]) {
+        const rowsForScene = rows.filter((row) => row.scene_id === scene.id);
+        expect(rowsForScene.map((row) => row.stage)).toEqual(['scene-actions']);
+      }
+      expect(rows.some((row) => row.stage === 'scene-content:slide')).toBe(false);
+      observed.push(
+        scenes.map(({ type, outlineId, content, actions }) => ({
+          type,
+          outlineId,
+          content,
+          narration: actions?.map((action) =>
+            action.type === 'speech' ? action.text : action.type,
+          ),
+        })),
+      );
+    }
+    expect(observed[0]).toEqual(observed[1]);
+  });
+
+  it.each([false, true])(
+    'prepares measured evaluation audio in the isolated stage with timed check %s',
+    async (interactive) => {
+      if (interactive) {
+        const regularReply = callLLM.getMockImplementation()!;
+        callLLM.mockImplementation(
+          async (params: { messages: { content: string }[] }, stage: string) => {
+            const result = await regularReply(params, stage);
+            if (
+              stage !== 'scene-actions' ||
+              !params.messages[1]?.content.includes('Episode ID: axis')
+            )
+              return result;
+            const data = JSON.parse(result.text);
+            data.program.steps[0].id = 'before';
+            data.program.steps.push({
+              id: 'after',
+              title: 'Solution',
+              sentences: [{ id: 'reveal', text: 'The point is five.' }],
+              ops: [],
+            });
+            data.checks = [
+              { afterStepId: 'before', seconds: 30, prompt: 'Calculate 2 + 3', answer: '5' },
+            ];
+            return { ...result, text: JSON.stringify(data) };
+          },
+        );
+      }
+      // Decode an exact one-second PCM recording through the normal synthesis path.
+      const clip = Buffer.alloc(44 + 16_000);
+      clip.write('RIFF', 0);
+      clip.writeUInt32LE(clip.length - 8, 4);
+      clip.write('WAVEfmt ', 8);
+      clip.writeUInt32LE(16, 16);
+      clip.writeUInt16LE(1, 20);
+      clip.writeUInt16LE(1, 22);
+      clip.writeUInt32LE(8000, 24);
+      clip.writeUInt32LE(16_000, 28);
+      clip.writeUInt16LE(2, 32);
+      clip.writeUInt16LE(16, 34);
+      clip.write('data', 36);
+      clip.writeUInt32LE(clip.length - 44, 40);
+      fixture.generateTTS.mockReset().mockResolvedValue({ audio: clip, format: 'wav' });
+
+      const unexpectedRequest = vi.fn(() =>
+        Promise.reject(new Error('local fixture cannot call the network')),
+      );
+      vi.stubGlobal('fetch', unexpectedRequest);
+      try {
+        const guarded = await seedSpendLimit(100 * modelReservationMicros);
+        const produced = await guarded(() => run({ enableTTS: true }));
+        expect(callLLM.mock.calls[0]?.[0]).toMatchObject({
+          providerOptions: { openai: { serviceTier: 'default' } },
+        });
+        expect(callLLM.mock.calls[0]?.[3]).toEqual({ mode: 'enabled', effort: 'low' });
+        expect(produced.stage.teachingMode).toBe('whiteboard');
+        const boards = produced.scenes.filter(
+          (scene) => scene.content.type === 'whiteboard-episode',
+        );
+        expect(boards).toHaveLength(2);
+        if (interactive) {
+          const scene = boards[0]!;
+          const { deriveNativeEpisodeProgressMetadata } =
+            await import('@/lib/server/teaching-package/whiteboard-episode/progress-metadata');
+          const { gradeActivityInScenes } =
+            await import('@/lib/server/teaching-package/learner-activity');
+          const { sceneToReviewSlide } =
+            await import('@/lib/server/teaching-package/package-review-input');
+          expect(scene.actions).toMatchObject([
+            { type: 'speech', text: firstSpeech },
+            { type: 'activity', timer: { durationMs: 30000 } },
+            { type: 'speech', text: 'The point is five.' },
+          ]);
+          const id = scene.actions![1]!.id;
+          expect(
+            deriveNativeEpisodeProgressMetadata(scene, {
+              stageId: scene.stageId,
+              stageRevision: 1,
+              submittedStageRevision: 1,
+            }),
+          ).toMatchObject({
+            sentenceHolds: [
+              {
+                kind: 'activity',
+                actionId: id,
+                afterSentenceId: 'axis-sentence',
+                release: 'verified_attempt',
+              },
+            ],
+            firstUnverifiedSentenceId: null,
+          });
+          const gradingScene = {
+            id: scene.id,
+            type: scene.type,
+            order: scene.order,
+            title: scene.title,
+            outlineId: scene.outlineId,
+            sourceContentUnitIds: scene.sourceContentUnitIds,
+            content: { type: scene.content.type },
+            actions: scene.actions?.map((action) => ({ ...action })),
+          };
+          expect(
+            gradeActivityInScenes([gradingScene], scene.id, id, '5', false).result.status,
+          ).toBe('correct');
+          expect(
+            gradeActivityInScenes([gradingScene], scene.id, id, '4', false).result.status,
+          ).toBe('incorrect');
+          expect(sceneToReviewSlide(scene, undefined, boards).board?.join(' ')).toContain(id);
+        }
+        const root = await realpath(fixture.storage);
+        for (const scene of boards) {
+          const speech = scene.actions?.find((action) => action.type === 'speech');
+          expect(speech?.audioId).toBeTruthy();
+          const provenance = speech?.audioProvenance;
+          expect(provenance?.responseFormat).toBe('wav');
+          const filename = narrationAudioFileName(speech!.id, provenance!.fingerprint, 'wav');
+          expect(filename).toMatch(/^[\w-]+\.wav$/);
+          const file = await realpath(join(root, produced.stage.id, 'audio', filename));
+          expect(file.startsWith(join(root, produced.stage.id, 'audio') + '/')).toBe(true);
+          const measured = probeEpisodeAudioRun({
+            bytes: await readFile(file),
+            format: 'wav',
+            segmentMap: speech!.audioProvenance?.episodeSegmentMap,
+          });
+          expect(measured?.durationMs).toBeGreaterThanOrEqual(1000);
+          expect(measured?.sentences[0]).toMatchObject({ startMs: 0, source: 'segment' });
+        }
+        expect(fixture.generateTTS).toHaveBeenCalled();
+        for (const call of fixture.generateTTS.mock.calls) {
+          expect(call[2]).toMatchObject({
+            route: ['tts', 'openai-tts', 'gpt-4o-mini-tts', 'alloy'],
+          });
+        }
+        expect(providerStages.slice().sort()).toEqual(
+          (await ledger()).map(({ stage }) => stage).sort(),
+        );
+        expect(await spendState()).toMatchObject({
+          stopped: null,
+          reservedMicros:
+            providerStages.length * modelReservationMicros + fixture.generateTTS.mock.calls.length,
+        });
+        expect(unexpectedRequest).not.toHaveBeenCalled();
+        expect((await ledger()).some(({ stage }) => stage === 'scene-content:slide')).toBe(false);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
+  it('stops the real generation entry at its cumulative cap and leaves the classroom unsaved', async () => {
+    const guarded = await seedSpendLimit(modelReservationMicros);
+    await expect(guarded(() => run())).rejects.toThrow();
+
+    expect(providerStages).toEqual(['scene-outlines-stream']);
+    expect(persist).not.toHaveBeenCalled();
+    expect(await spendState()).toMatchObject({
+      reservedMicros: modelReservationMicros,
+      stopped: 'limit_exceeded',
+    });
+    await expect(guarded(() => run())).rejects.toMatchObject({ reason: 'limit_exceeded' });
+    expect(providerStages).toHaveLength(1);
+  });
+
+  it('keeps a retained short hold between speech actions and a separate quiz before the next Writer commit', async () => {
+    const first = await run();
+    const axis = first.scenes[0]!;
+    axis.actions = [
+      { id: 'first', type: 'speech', text: 'Find the origin.' },
+      { id: 'observe', type: 'pause', purpose: 'observation', durationMs: 1200, resume: 'auto' },
+      { id: 'second', type: 'speech', text: 'Look along this line.' },
+    ];
+    providerStages = [];
+    await run(
+      {},
+      {
+        resumeOutlines: {
+          outlines: first.outlines,
+          courseTitle: first.stage.name,
+          languageDirective: 'Use English.',
+        },
+        resumeScenes: {
+          stageId: first.stage.id,
+          stage: first.stage,
+          scenes: first.scenes,
+          regenerateOutlineIds: ['positive-side'],
+          sourceServingMapping: {},
+          sourceManifest: [],
+        },
+      },
+    );
+    const { scenes } = persist.mock.lastCall![0];
+    expect(scenes.map(({ outlineId }) => outlineId)).toEqual([
+      'axis',
+      'origin-check',
+      'positive-side',
+    ]);
+    expect(scenes[0]?.actions).toEqual(axis.actions);
+    expect(scenes[2]?.actions).toMatchObject([{ type: 'speech', text: secondSpeech }]);
+    expect(providerStages).toEqual(['scene-actions']);
+    expect((await ledger()).filter(({ generation_run }) => generation_run === 2)).toMatchObject([
+      { stage: 'scene-actions', scene_id: scenes[2]!.id, outcome: 'succeeded' },
+    ]);
+  });
+
+  it.each([false, true])(
+    'keeps ready writers ordered (shared predecessor = %s)',
+    async (shared) => {
+      const regularReply = callLLM.getMockImplementation()!;
+      const outlines = independentPlan();
+      if (shared) {
+        outlines[2]!.predecessorEpisodeIds = ['axis'];
+        outlines[3]!.predecessorEpisodeIds = ['axis'];
+      }
+      const observations = [];
+      for (const concurrency of ['1', '4']) {
+        vi.stubEnv('TE_SCENE_CONTENT_CONCURRENCY', concurrency);
+        const secondStarted = Promise.withResolvers<void>();
+        const prompts = new Map<string, string>();
+        const finished: string[] = [];
+        let active = 0;
+        let peak = 0;
+        callLLM.mockImplementation(
+          async (params: { messages: { content: string }[] }, stage: string) => {
+            const base = await regularReply(params, stage);
+            const user = params.messages[1]?.content ?? '';
+            const id = independentEpisodeIds.find((episode) =>
+              user.includes(`Episode ID: ${episode}`),
+            );
+            if (stage !== 'scene-actions' || !id) return base;
+            prompts.set(id, user);
+            active += 1;
+            peak = Math.max(peak, active);
+            if (id === 'grid-right') secondStarted.resolve();
+            if (id === 'grid-left' && concurrency === '4') await secondStarted.promise;
+            const result = writerContent(id);
+            result.program.steps[0]!.ops = [
+              { op: 'line', id: `${id}-line`, x1: 0, y1: 80, x2: 120, y2: 80 },
+            ];
+            active -= 1;
+            finished.push(id);
+            return { ...base, text: JSON.stringify(result) };
+          },
+        );
+
+        const { scenes } = await run(
+          {},
+          {
+            resumeOutlines: {
+              outlines,
+              courseTitle: 'Coordinate axes',
+              languageDirective: 'Use English.',
+            },
+          },
+        );
+        expect(peak).toBe(concurrency === '1' ? 1 : 2);
+        expect(finished[0]).toBe(concurrency === '1' ? 'grid-left' : 'grid-right');
+        expect(scenes.map(({ outlineId }) => outlineId)).toEqual(outlines.map(({ id }) => id));
+        const right = scenes.find((scene) => scene.outlineId === 'grid-right');
+        expect(right?.content).toMatchObject({
+          program: { steps: [{ ops: [{ id: 'grid-right-line', y1: 230, y2: 230 }] }] },
+        });
+        if (shared) {
+          expect(prompts.get('grid-left')).toContain('axis-line');
+          expect(prompts.get('grid-right')).toContain('axis-line');
+        }
+        expect(prompts.get('grid-right')).not.toContain('grid-left-line');
+        expect(prompts.get('grid-right')).toContain(
+          'Previous planned topic (transition only): grid-left',
+        );
+        expect(prompts.get('grid-right')).not.toContain(
+          'Previous page speech (for transition reference)',
+        );
+        const rows = (await ledger()).filter((row) => row.generation_run === generationRun);
+        for (const scene of scenes.filter(({ outlineId }) =>
+          independentEpisodeIds.includes(outlineId ?? ''),
+        )) {
+          expect(
+            rows.filter(({ scene_id }) => scene_id === scene.id).map(({ stage }) => stage),
+          ).toEqual(['scene-actions']);
+        }
+        observations.push({
+          prompts: independentEpisodeIds.map((id) => prompts.get(id)),
+          scenes: scenes.map(({ content }) => content),
+        });
+      }
+      expect(observations[0]).toEqual(observations[1]);
+      expect((await ledger()).some((row) => row.stage === 'scene-content:slide')).toBe(false);
+    },
+  );
+
+  it.each([
+    [
+      'erases shared ink',
+      { op: 'erase', all: true },
+      'An independent whiteboard episode tried to modify shared board objects',
+    ],
+    [
+      'reads an invisible sibling drawing',
+      { op: 'refer', ids: ['grid-left-line'] },
+      'An independent whiteboard episode tried to modify shared board objects',
+    ],
+    [
+      'reuses a sibling drawing ID',
+      { op: 'line', id: 'grid-left-line', x1: 0, y1: 80, x2: 120, y2: 80 },
+      'The whiteboard episode failed its technical screen',
+    ],
+  ])('refuses an independent program that %s', async (_description, badOp, message) => {
+    vi.stubEnv('TE_SCENE_CONTENT_CONCURRENCY', '4');
+    const regularReply = callLLM.getMockImplementation()!;
+    callLLM.mockImplementation(
+      async (params: { messages: { content: string }[] }, stage: string) => {
+        const base = await regularReply(params, stage);
+        const user = params.messages[1]?.content ?? '';
+        const id = independentEpisodeIds.find((episode) => user.includes(`Episode ID: ${episode}`));
+        if (stage !== 'scene-actions' || !id) return base;
+        const result = writerContent(id);
+        const content = {
+          ...result,
+          program: {
+            ...result.program,
+            steps: [
+              {
+                ...result.program.steps[0]!,
+                ops: [
+                  id === 'grid-right'
+                    ? badOp
+                    : { op: 'line', id: 'grid-left-line', x1: 0, y1: 80, x2: 120, y2: 80 },
+                ],
+              },
+            ],
+          },
+        };
+        return { ...base, text: JSON.stringify(content) };
+      },
+    );
+
+    await expect(
+      run(
+        {},
+        {
+          resumeOutlines: {
+            outlines: independentPlan(),
+            courseTitle: 'Coordinate axes',
+            languageDirective: 'Use English.',
+          },
+        },
+      ),
+    ).rejects.toMatchObject({ code: 'SCENE_RUNTIME_UNAVAILABLE', message });
+    expect(persist).not.toHaveBeenCalled();
+    expect(providerStages).not.toContain('scene-content:slide');
+  });
+
+  it('refuses a malformed resumed dependency before the Writer, quiz, reservation or persistence', async () => {
+    const outlines = plan();
+    outlines[0]!.predecessorEpisodeIds = ['positive-side'];
+    const reserve = vi.spyOn(persistence, 'reserve');
+    await expect(
+      run(
+        {},
+        {
+          resumeOutlines: {
+            outlines,
+            courseTitle: 'Coordinate axes',
+            languageDirective: 'Use English.',
+          },
+        },
+      ),
+    ).rejects.toMatchObject({ code: 'WHITEBOARD_EPISODE_DEPENDENCY_INVALID' });
+    expect(providerStages).toEqual([]);
+    expect(await ledger()).toEqual([]);
+    expect(reserve).not.toHaveBeenCalled();
+    expect(persist).not.toHaveBeenCalled();
+  });
+
+  it('rejects non-development Whiteboard-Only requests before any model spend', async () => {
+    await expect(
+      run({
+        governed: {
+          ...governed,
+          teachingModel: { key: 'g5', version: 'g5.v15' },
+        },
+      }),
+    ).rejects.toMatchObject({ code: 'SCENE_RUNTIME_UNAVAILABLE' });
+    expect(providerStages).toEqual([]);
+    expect(await ledger()).toEqual([]);
+  });
+
+  it.each([false, true])(
+    'checks cue order inside the bounded Writer loop (persistent error = %s)',
+    async (persistent) => {
+      const regularReply = callLLM.getMockImplementation()!;
+      const prompts: string[] = [];
+      callLLM.mockImplementation(
+        async (params: { messages: { content: string }[] }, stage: string) => {
+          const result = await regularReply(params, stage);
+          if (
+            stage !== 'scene-actions' ||
+            !params.messages[1]?.content.includes('Episode ID: axis')
+          )
+            return result;
+          prompts.push(params.messages.map((message) => message.content).join('\n'));
+          const backwards = persistent || prompts.length === 1;
+          const episode = writerContent('axis');
+          const step = episode.program.steps[0]!;
+          const cue = (text: string) => ({ sentenceId: 'axis-sentence', text });
+          if (prompts.length === 2) {
+            return {
+              ...result,
+              text: JSON.stringify({ cue: cue(persistent ? 'origin' : 'line') }),
+            };
+          }
+          const ops = [
+            { ...step.ops[0], cue: cue(backwards ? 'line' : 'origin') },
+            { op: 'laser', target: 'axis-line', cue: cue(backwards ? 'origin' : 'line') },
+          ];
+          return {
+            ...result,
+            text: JSON.stringify({
+              ...episode,
+              program: { ...episode.program, steps: [{ ...step, ops }] },
+            }),
+          };
+        },
+      );
+      if (persistent) {
+        await expect(run()).rejects.toMatchObject({ code: 'WHITEBOARD_NARRATION_ORDER' });
+        expect(persist).not.toHaveBeenCalled();
+        expect(prompts).toHaveLength(SPEECH_REGISTER_MAX_ATTEMPTS);
+      } else {
+        const { scenes } = await run();
+        expect(scenes[0]!.content).toMatchObject({
+          program: {
+            steps: [
+              {
+                ops: [
+                  { op: 'line', cue: { text: 'line' } },
+                  { op: 'laser', cue: { text: 'line' } },
+                ],
+              },
+            ],
+          },
+        });
+        expect(prompts).toHaveLength(2);
+      }
+      expect(prompts[0]).toContain('Cue order within each step');
+      expect(prompts[1]).toContain('WHITEBOARD_NARRATION_ORDER at /program/steps/0/ops/1/cue');
+      expect(prompts[1]).toContain('operation 2 cues earlier than operation 1');
+      expect(providerStages).not.toContain('scene-content:slide');
+    },
+  );
+
+  it('passes a complete fenced Writer program through the routed executor and native parser', async () => {
+    const regularReply = callLLM.getMockImplementation()!;
+    callLLM.mockImplementation(
+      async (params: { messages: { content: string }[] }, stage: string) => {
+        const result = await regularReply(params, stage);
+        return stage === 'scene-actions' && params.messages[1]?.content.includes('Episode ID: axis')
+          ? { ...result, text: '```json\n' + result.text + '\n```' }
+          : result;
+      },
+    );
+    const { scenes } = await run();
+    expect(scenes[0]?.content).toMatchObject({ program: { episodeId: 'axis' } });
+    expect((await ledger()).filter((row) => row.scene_id === scenes[0]?.id)).toHaveLength(1);
+  });
+
+  it('does not fall back to a Slide-Based scene when the Writer reply fails validation', async () => {
+    const regularReply = callLLM.getMockImplementation()!;
+    callLLM.mockImplementation(
+      async (params: { messages: { content: string }[] }, stage: string) => {
+        const result = await regularReply(params, stage);
+        return stage === 'scene-actions' && params.messages[1]?.content.includes('Episode ID: axis')
+          ? { ...result, text: '{"type":"whiteboard-episode","formatVersion":1}' }
+          : result;
+      },
+    );
+    await expect(run()).rejects.toMatchObject({ code: 'WHITEBOARD_WRITER_INVALID_PROGRAM' });
+    expect(providerStages).not.toContain('scene-content:slide');
+    expect((await ledger()).filter(({ stage }) => stage === 'scene-actions')).toHaveLength(
+      SPEECH_REGISTER_MAX_ATTEMPTS,
+    );
+    expect(persist).not.toHaveBeenCalled();
+  });
+
+  it('leaves written-fact repair on its own legacy path when the governed plan is native', async () => {
+    const outlines = plan();
+    const native = outlines[2]!;
+    const factText = 'The experiment happened in 1998';
+    native.keyPoints = [factText];
+    native.sourceContentUnitIds = ['book-scale'];
+    const writtenFactUnits: NonNullable<GenerateClassroomInput['writtenFactUnits']> = [
+      {
+        unit: {
+          contentUnitId: 'book-scale',
+          kind: 'KEY_CONCEPT',
+          element: 'key_concept',
+          required: true,
+          partIndex: 0,
+        },
+        facts: [
+          {
+            kind: 'year',
+            text: '1998',
+            aliases: [],
+            key: 'year-1998',
+            groupIndex: 0,
+            sentence: factText,
+            examinable: true,
+            match: { type: 'year', value: '1998' },
+          },
+        ],
+      },
+    ];
+    // The corresponding written-slide fixture would qualify for its one legacy repair.
+    const slideControl = { ...native, type: 'slide' as const, contentRole: 'explanation' as const };
+    expect(
+      factsDroppedByWriter(
+        slideControl,
+        {
+          id: native.id,
+          outlineId: native.id,
+          title: native.title,
+          sourceContentUnitIds: native.sourceContentUnitIds,
+          content: { type: 'slide', contentRole: 'explanation', elements: [] },
+        },
+        writtenFactUnits,
+      ),
+    ).toHaveLength(1);
+    const result = await run(
+      { writtenFactUnits, sourceUnits: [{ id: 'book-scale', text: factText }] },
+      {
+        resumeOutlines: {
+          outlines,
+          courseTitle: 'Coordinate axes',
+          languageDirective: 'Use English.',
+        },
+      },
+    );
+    const scene = result.scenes.find(({ outlineId }) => outlineId === native.id)!;
+    expect(scene.type).toBe('whiteboard-episode');
+    expect(JSON.stringify(scene.content)).not.toContain('1998');
+    expect((await ledger()).filter(({ scene_id }) => scene_id === scene.id)).toMatchObject([
+      { stage: 'scene-actions', outcome: 'succeeded' },
+    ]);
+    expect(result.outlines.find(({ id }) => id === native.id)?.writtenFactsDropped).toBeUndefined();
+  });
+
+  it('retries an unapproved figure reference only through the Whiteboard Writer', async () => {
+    const outlines = plan();
+    const regularReply = callLLM.getMockImplementation()!;
+    let axisCalls = 0;
+    callLLM.mockImplementation(
+      async (params: { messages: { content: string }[] }, stage: string) => {
+        const result = await regularReply(params, stage);
+        if (stage !== 'scene-actions' || !params.messages[1]?.content.includes('Episode ID: axis'))
+          return result;
+        axisCalls += 1;
+        if (axisCalls !== 1) return result;
+        const episode = writerContent('axis');
+        const missingSource = {
+          op: 'image',
+          id: 'unavailable-figure',
+          x: 10,
+          y: 10,
+          w: 150,
+          h: 100,
+          src: '/api/classroom-media/fixture-stage/media/unavailable-figure.png',
+        };
+        return {
+          ...result,
+          text: JSON.stringify({
+            ...episode,
+            program: {
+              ...episode.program,
+              steps: [{ ...episode.program.steps[0], ops: [missingSource] }],
+            },
+          }),
+        };
+      },
+    );
+    const result = await run(
+      {},
+      {
+        resumeOutlines: {
+          outlines,
+          courseTitle: 'Coordinate axes',
+          languageDirective: 'Use English.',
+        },
+      },
+    );
+    const axis = result.scenes[0]!;
+    expect(axis.type).toBe('whiteboard-episode');
+    expect(JSON.stringify(axis.content)).not.toContain('unavailable-figure');
+    expect(axisCalls).toBe(2);
+    expect(
+      (await ledger()).filter(({ scene_id }) => scene_id === axis.id).map(({ stage }) => stage),
+    ).toEqual(['scene-actions', 'scene-actions']);
+  });
+
+  it('replays a saved plan and only the validated Writer after a later provider failure', async () => {
+    const parts = new Map<string, string>();
+    const recovery = {
+      read: async (k: string) => parts.get(k) ?? null,
+      save: async (k: string, v: string) => {
+        parts.set(k, v);
+      },
+      discard: async (k: string) => {
+        parts.delete(k);
+      },
+    };
+    const regular = callLLM.getMockImplementation()!;
+    callLLM.mockImplementation(
+      async (params: { messages: { content: string }[] }, stage: string) => {
+        if (
+          stage === 'scene-actions' &&
+          params.messages[1]?.content.includes('Episode ID: positive-side')
+        ) {
+          throw Object.assign(new Error('fixture outage'), { statusCode: 400 });
+        }
+        return regular(params, stage);
+      },
+    );
+    const finalizeOutlines = (planned: SceneOutline[]) =>
+      planned.map((outline) => ({
+        ...outline,
+        description: outline.description + ' FINALIZED',
+      }));
+    await expect(run({}, { finalizeOutlines }, recovery)).rejects.toMatchObject({
+      code: 'TEACHING_MODEL_UNAVAILABLE',
+    });
+    expect(persist).not.toHaveBeenCalled();
+    expect(parts.has('scene:0')).toBe(true);
+    expect(parts.has('scene:1')).toBe(true);
+    const plan = JSON.parse(parts.get('plan')!);
+    callLLM.mockClear().mockImplementation(regular);
+    expect(JSON.stringify(plan)).not.toContain('FINALIZED');
+    const result = await run({}, { resumeOutlines: plan, finalizeOutlines }, recovery);
+    expect(result.scenes).toHaveLength(3);
+    expect(callLLM.mock.calls.some(([, stage]) => stage === 'scene-content:quiz')).toBe(false);
+    const prompts = callLLM.mock.calls.map(([params]) => params.messages[1]?.content);
+    expect(prompts.some((p) => p.includes('Episode ID: axis'))).toBe(false);
+    expect(prompts.some((p) => p.includes('Episode ID: positive-side'))).toBe(true);
+    expect(persist).toHaveBeenCalledOnce();
+  });
+
+  it('records a failed Writer provider attempt with no slide fallback', async () => {
+    const regularReply = callLLM.getMockImplementation()!;
+    callLLM.mockImplementation(
+      async (params: { messages: { content: string }[] }, stage: string) => {
+        if (stage === 'scene-actions' && params.messages[1]?.content.includes('Episode ID: axis')) {
+          providerStages.push(stage);
+          throw Object.assign(new Error('Fixture request rejected'), { statusCode: 400 });
+        }
+        return regularReply(params, stage);
+      },
+    );
+    await expect(run()).rejects.toMatchObject({ code: 'TEACHING_MODEL_UNAVAILABLE' });
+    expect(persist).not.toHaveBeenCalled();
+    expect((await ledger()).filter(({ stage }) => stage === 'scene-actions')).toMatchObject([
+      { generation_run: 1, scene_id: expect.any(String), outcome: 'request_rejected' },
+    ]);
+  });
+
+  it('fails the SQL trace when an actual attempt row is changed to the slide stage', async () => {
+    await run();
+    const row = (await ledger()).find(({ stage }) => stage === 'scene-actions')!;
+    await db.query('UPDATE teaching_model_attempts SET stage = $2 WHERE id = $1', [
+      row.id,
+      'scene-content:slide',
+    ]);
+    try {
+      await expect(requireWhiteboardLedger(db, ledgerScope)).rejects.toThrow(
+        'unexpected scene-content:slide ledger row',
+      );
+      expect(providerStages).not.toContain('scene-content:slide');
+    } finally {
+      await db.query('UPDATE teaching_model_attempts SET stage = $2 WHERE id = $1', [
+        row.id,
+        row.stage,
+      ]);
+    }
+  });
+});
+
+it('gives explicit source units priority over conflicting figure metadata', () => {
+  expect(currencyConflict('التكلفة بالريال', 'Cost in Egyptian Pounds')).toBe(true);
+  expect(currencyConflict('ثلاثون ريالًا', 'التكلفة بالجنيه المصري')).toBe(true);
+  expect(currencyConflict('تحويل الريال إلى جنيه', 'جنيه')).toBe(false);
+  expect(currencyConflict('التكلفة بالريال', 'السعر بالريال')).toBe(false);
+});

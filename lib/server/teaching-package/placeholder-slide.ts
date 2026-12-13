@@ -12,7 +12,12 @@
  * slide.
  */
 
-import type { GeneratedQuizContent, GeneratedSlideContent } from '@openmaic/generation';
+import {
+  hasIntentTags,
+  stripIntentTags,
+  type GeneratedQuizContent,
+  type GeneratedSlideContent,
+} from '@openmaic/generation';
 
 /** What the placeholder needs from an outline: its own planned content only. */
 export interface PlaceholderOutline {
@@ -43,17 +48,24 @@ function escapeHtml(text: string): string {
 export function placeholderSlideContent(
   outline: PlaceholderOutline,
   textDirection?: 'rtl' | 'ltr',
+  /**
+   * GTP DG2 (review m2, g5.v16 only): the description shown is the planner's without its
+   * teaching-intent tags (plan text, never learner-visible). Absent → today's text.
+   */
+  options: { developmentModel?: boolean } = {},
 ): GeneratedSlideContent {
   const rtl = textDirection === 'rtl';
   const align = rtl ? 'right' : 'left';
   const notice = rtl ? NEEDS_REGENERATION.rtl : NEEDS_REGENERATION.ltr;
   const points = (outline.keyPoints ?? []).map((point) => point.trim()).filter(Boolean);
+  const description =
+    options.developmentModel && outline.description && hasIntentTags(outline.description)
+      ? stripIntentTags(outline.description)
+      : outline.description;
   const body =
     points.length > 0
       ? points.map((point) => `<p style="text-align: ${align};">• ${escapeHtml(point)}</p>`)
-      : [
-          `<p style="text-align: ${align};">${escapeHtml(outline.description?.trim() || notice)}</p>`,
-        ];
+      : [`<p style="text-align: ${align};">${escapeHtml(description?.trim() || notice)}</p>`];
 
   return {
     elements: [

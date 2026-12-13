@@ -157,6 +157,10 @@ const SMALL = {
   messages: [{ role: 'user' as const, content: 'ما هو التبرير الاستقرائي؟' }],
 };
 
+const SIZED_REQUEST = { prompt: 'abc', maxOutputTokens: 10 };
+// OpenAI Luna's rounded Standard maximum: 325 input × 0.25 + 10 output × 0.50.
+const SIZED_LUNA_MICROS = 87;
+
 describe('executeTeachingCall / executeTeachingStream', () => {
   let pool: RecordingPool;
   let ids: number;
@@ -203,6 +207,147 @@ describe('executeTeachingCall / executeTeachingStream', () => {
   afterEach(async () => {
     resetLedgerRetryQueueForTests();
     await pool.end();
+  });
+
+  async function seedEvaluation(limitMicros: number, requestBoundsMicros: Record<string, number>) {
+    const { createEvaluationSpendState, withEvaluationSpendAttempt } =
+      await import('@/lib/server/teaching-package/evaluation-spend');
+    const state = createEvaluationSpendState({
+      evaluationId: 'isolated-model-retry',
+      limitMicros,
+      requestBoundsMicros,
+    });
+    const scope = {
+      tenantId: generationCtx.tenantId,
+      attemptId: generationCtx.association.generationAttemptId,
+    };
+    await pool.db.exec(`CREATE TABLE teaching_package_generation_attempts
+      (id text, tenant_id text, input_snapshot jsonb)`);
+    await pool.query(
+      'INSERT INTO teaching_package_generation_attempts VALUES ($1, $2, $3::jsonb)',
+      [scope.attemptId, scope.tenantId, JSON.stringify({ evaluationSpend: state })],
+    );
+    const spendPool = {
+      query: pool.query.bind(pool),
+      connect: async () => ({ query: pool.query.bind(pool), release() {} }),
+    };
+    return <T>(work: () => Promise<T>) => withEvaluationSpendAttempt(spendPool, scope, work);
+  }
+
+  async function evaluationSnapshot() {
+    const { rows } = await pool.query<{ spend: unknown }>(
+      `SELECT input_snapshot -> 'evaluationSpend' AS spend FROM teaching_package_generation_attempts`,
+    );
+    return rows[0]?.spend;
+  }
+
+  function terraFallback() {
+    return {
+      ...policy.primary,
+      role: 'fallback' as const,
+      modelString: 'openai:gpt-6.1-terra',
+      modelId: 'gpt-6.1-terra',
+      modelInfo: getModelInfo('openai', 'gpt-6.1-terra')!,
+    };
+  }
+
+  const modelReservation = (modelString: string) =>
+    JSON.stringify(['model', 'openai', modelString]);
+
+  it('reserves the failed primary and stops before dispatching an over-cap fallback', async () => {
+    const fallback = terraFallback();
+    const guarded = await seedEvaluation(986, {
+      [modelReservation(policy.primary.modelString)]: SIZED_LUNA_MICROS,
+      [modelReservation(fallback.modelString)]: 900,
+    });
+    mocks.callLLM.mockRejectedValueOnce(apiError(429));
+    await expect(
+      guarded(() =>
+        execute.executeTeachingCall({ ...policy, fallback }, generationCtx, SIZED_REQUEST, opts()),
+      ),
+    ).rejects.toMatchObject({ reason: 'limit_exceeded' });
+    expect(mocks.callLLM).toHaveBeenCalledTimes(1);
+    expect(await readAttempt(pool, 'tma-2')).toBeNull();
+    expect(await evaluationSnapshot()).toMatchObject({
+      reservedMicros: SIZED_LUNA_MICROS,
+      stopped: 'limit_exceeded',
+    });
+  });
+
+  it('refuses a request whose measured input exceeds its route reservation before dispatch', async () => {
+    const guarded = await seedEvaluation(1000, {
+      [modelReservation(policy.primary.modelString)]: SIZED_LUNA_MICROS,
+    });
+    await expect(
+      guarded(() =>
+        execute.executeTeachingCall(
+          policy,
+          generationCtx,
+          { ...SIZED_REQUEST, prompt: 'abcdefgh' },
+          opts(),
+        ),
+      ),
+    ).rejects.toMatchObject({ reason: 'bound_unavailable' });
+    expect(mocks.callLLM).not.toHaveBeenCalled();
+    expect(await readAttempt(pool, 'tma-1')).toBeNull();
+    expect(await evaluationSnapshot()).toMatchObject({
+      reservedMicros: 0,
+      stopped: 'bound_unavailable',
+    });
+  });
+
+  it('admits a request at the exact route and cumulative bound with Standard processing', async () => {
+    const guarded = await seedEvaluation(SIZED_LUNA_MICROS, {
+      [modelReservation(policy.primary.modelString)]: SIZED_LUNA_MICROS,
+    });
+    mocks.callLLM.mockResolvedValueOnce(ok('الجواب الصحيح هو ٤.'));
+    await expect(
+      guarded(() => execute.executeTeachingCall(policy, generationCtx, SIZED_REQUEST, opts())),
+    ).resolves.toMatchObject({ servedBy: 'primary' });
+    expect(mocks.callLLM.mock.calls[0]?.[0]).toMatchObject({
+      maxOutputTokens: 10,
+      maxRetries: 0,
+      providerOptions: { openai: { serviceTier: 'default' } },
+    });
+    expect(await evaluationSnapshot()).toMatchObject({
+      reservedMicros: SIZED_LUNA_MICROS,
+      stopped: null,
+    });
+  });
+
+  it('checks the same input again at the fallback route prices and stops before its dispatch', async () => {
+    const fallback = terraFallback();
+    const guarded = await seedEvaluation(2000, {
+      [modelReservation(policy.primary.modelString)]: SIZED_LUNA_MICROS,
+      [modelReservation(fallback.modelString)]: SIZED_LUNA_MICROS,
+    });
+    mocks.callLLM.mockRejectedValueOnce(apiError(429));
+    await expect(
+      guarded(() =>
+        execute.executeTeachingCall({ ...policy, fallback }, generationCtx, SIZED_REQUEST, opts()),
+      ),
+    ).rejects.toMatchObject({ reason: 'bound_unavailable' });
+    expect(mocks.callLLM).toHaveBeenCalledTimes(1);
+    expect(await readAttempt(pool, 'tma-2')).toBeNull();
+    expect(await evaluationSnapshot()).toMatchObject({
+      reservedMicros: SIZED_LUNA_MICROS,
+      stopped: 'bound_unavailable',
+    });
+  });
+
+  it('requests native JSON for opted-in board calls on both targets without SDK retries', async () => {
+    mocks.callLLM.mockRejectedValueOnce(apiError(429)).mockResolvedValueOnce(ok('{"value":20}'));
+    await execute.executeTeachingCall(
+      policy,
+      turnCtx,
+      { ...SMALL, output: { kind: 'json', nativeJson: true, validate: JSON.parse } },
+      opts(),
+    );
+    expect(mocks.callLLM).toHaveBeenCalledTimes(2);
+    for (const [request] of mocks.callLLM.mock.calls) {
+      expect(await request.output.responseFormat).toMatchObject({ type: 'json' });
+      expect(request.maxRetries).toBe(0);
+    }
   });
 
   it('primary 429 → fallback: two rows sharing turn_id, maxRetries 0, per-target thinking, primary_failure_ms', async () => {

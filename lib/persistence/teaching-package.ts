@@ -291,6 +291,17 @@ $$;
  * regenerate. `revision` is the optimistic-concurrency token of every edit.
  */
 const GENERATION_CHECKPOINT_TABLES = `
+CREATE TABLE IF NOT EXISTS teaching_whiteboard_recovery (
+  attempt_id TEXT NOT NULL REFERENCES teaching_package_generation_attempts(id) ON DELETE CASCADE,
+  scope_hash TEXT NOT NULL,
+  part TEXT NOT NULL,
+  payload TEXT NOT NULL,
+  checksum TEXT NOT NULL,
+  expires_at BIGINT NOT NULL,
+  PRIMARY KEY (attempt_id, part)
+);
+CREATE INDEX IF NOT EXISTS teaching_whiteboard_recovery_expiry ON teaching_whiteboard_recovery(expires_at);
+
 CREATE TABLE IF NOT EXISTS teaching_package_generation_checkpoints (
   attempt_id TEXT PRIMARY KEY
     REFERENCES teaching_package_generation_attempts(id) ON DELETE RESTRICT,
@@ -372,6 +383,25 @@ BEGIN
   END IF;
 END;
 $$;
+-- Whiteboard Teaching Mode plan v1.2 S1 (WB-C01, K-06): the mode the version's current
+-- Stage was made in, written by the generation binding. Additive, nullable, idempotent,
+-- no backfill: NULL is every version made before the mode existed and every version
+-- whose attempt recorded no used mode. "automatic" is a request, never a stored result.
+ALTER TABLE teaching_package_versions ADD COLUMN IF NOT EXISTS teaching_mode TEXT
+  CHECK (teaching_mode IN ('slide', 'whiteboard'));
+
+-- WB-BE05 (TC-02 A): one latest candidate of each mode for an aggregate. A
+-- candidate keeps its Stage live after a relink without occupying a version slot.
+CREATE TABLE IF NOT EXISTS teaching_package_comparison_candidates (
+  ${TENANT_CHECK},
+  learning_item_type TEXT NOT NULL CHECK (learning_item_type IN ('lesson', 'section')),
+  learning_item_id TEXT NOT NULL,
+  teaching_mode TEXT NOT NULL CHECK (teaching_mode IN ('slide', 'whiteboard')),
+  version_id TEXT NOT NULL REFERENCES teaching_package_versions(id) ON DELETE RESTRICT,
+  stage_id TEXT NOT NULL UNIQUE REFERENCES document_stages(id) ON DELETE RESTRICT,
+  revision BIGINT NOT NULL CHECK (revision >= 0),
+  PRIMARY KEY (tenant_id, learning_item_type, learning_item_id, teaching_mode)
+);
 
 ALTER TABLE teaching_package_generation_attempts ADD COLUMN IF NOT EXISTS tenant_id TEXT;
 UPDATE teaching_package_generation_attempts SET tenant_id = '${LEGACY_TENANT_ID}' WHERE tenant_id IS NULL;
@@ -465,6 +495,7 @@ $$;
 -- When a paused attempt last resumed: the stale reclaim measures a resumed
 -- attempt from here, never from its original created_at. NULL = never resumed.
 ALTER TABLE teaching_package_generation_attempts ADD COLUMN IF NOT EXISTS last_resumed_at DOUBLE PRECISION;
+ALTER TABLE teaching_package_generation_attempts ADD COLUMN IF NOT EXISTS last_progress_at DOUBLE PRECISION;
 -- The single-in-flight index must count the paused status, and IF NOT EXISTS
 -- never changes an existing index's predicate: the old name is dropped here and
 -- the widened index is created under a new name in TEACHING_PACKAGE_INDEXES.
@@ -999,6 +1030,7 @@ interface RawTeachingPackageVersionRow extends Record<string, unknown> {
   current_attempt_id: string | null;
   teaching_model_key: string;
   teaching_model_version: string;
+  teaching_mode: string | null;
   predecessor_version_id: string | null;
   superseded_by_version_id: string | null;
   submitted_stage_rev: number | string | null;
@@ -1020,6 +1052,7 @@ const VERSION_COLUMNS = `id,
   current_attempt_id,
   teaching_model_key,
   teaching_model_version,
+  teaching_mode,
   predecessor_version_id,
   superseded_by_version_id,
   submitted_stage_rev,
@@ -1046,6 +1079,9 @@ function rowToVersion(row: RawTeachingPackageVersionRow): TeachingPackageVersion
       key: row.teaching_model_key,
       version: row.teaching_model_version,
     },
+    ...(row.teaching_mode === 'slide' || row.teaching_mode === 'whiteboard'
+      ? { teachingMode: row.teaching_mode }
+      : {}),
     predecessorVersionId: row.predecessor_version_id,
     supersededByVersionId: row.superseded_by_version_id,
     submittedStageRev: row.submitted_stage_rev === null ? null : Number(row.submitted_stage_rev),
@@ -1075,6 +1111,7 @@ export interface InsertTeachingPackageVersionInput {
   currentStageId: string;
   currentAttemptId?: string | null;
   teachingModel: TeachingModelLineage;
+  teachingMode?: TeachingPackageVersion['teachingMode'];
   predecessorVersionId?: string | null;
   now: number;
 }
@@ -1087,8 +1124,8 @@ export async function insertVersion(
     `INSERT INTO teaching_package_versions
        (id, tenant_id, learning_item_type, learning_item_id, version, status,
         current_stage_id, current_attempt_id, teaching_model_key, teaching_model_version,
-        predecessor_version_id, created_at, updated_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $12)
+        predecessor_version_id, created_at, updated_at, teaching_mode)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $12, $13)
      RETURNING ${VERSION_COLUMNS}`,
     [
       input.id,
@@ -1103,6 +1140,7 @@ export async function insertVersion(
       input.teachingModel.version,
       input.predecessorVersionId ?? null,
       input.now,
+      input.teachingMode ?? null,
     ],
   );
   return rowToVersion(inserted.rows[0]);
@@ -1290,6 +1328,23 @@ export async function relinkVersionStage(
   );
   const row = result.rows[0];
   return row ? rowToVersion(row) : null;
+}
+
+/**
+ * Mark a version row with the mode its current Stage was made in (Whiteboard Teaching
+ * Mode plan v1.2 S1, WB-C01): `slide` or `whiteboard`, or NULL when the producing
+ * attempt recorded none. Written by the generation binding, inside its transaction.
+ * Version reads omit the field when the stored mark is NULL.
+ */
+export async function recordVersionTeachingMode(
+  queryable: Queryable,
+  versionId: string,
+  mode: 'slide' | 'whiteboard' | null,
+): Promise<void> {
+  await queryable.query(`UPDATE teaching_package_versions SET teaching_mode = $2 WHERE id = $1`, [
+    versionId,
+    mode,
+  ]);
 }
 
 interface RawReviewEventRow extends Record<string, unknown> {
@@ -1532,10 +1587,18 @@ function attemptSnapshotOf(raw: unknown): GenerationInputSnapshot {
       },
     };
   }
-  if (!snapshot || typeof snapshot !== 'object' || !('outlineAnswerDiagnostics' in snapshot)) {
+  if (
+    !snapshot ||
+    typeof snapshot !== 'object' ||
+    !('outlineAnswerDiagnostics' in snapshot || 'evaluationSpend' in snapshot)
+  ) {
     return snapshot;
   }
-  const { outlineAnswerDiagnostics: _diagnosisOnly, ...record } = snapshot;
+  const {
+    outlineAnswerDiagnostics: _diagnosisOnly,
+    evaluationSpend: _internalBudget,
+    ...record
+  } = snapshot as GenerationInputSnapshot & { evaluationSpend?: unknown };
   return record as GenerationInputSnapshot;
 }
 
@@ -1795,12 +1858,12 @@ export async function readAttemptByRequestId(
 /**
  * Reclaim attempts whose runner died in-process: both `queued` (the `after()`
  * never ran) and `running` rows older than `staleBefore` — measured from the
- * last resume of a resumed attempt, else from creation — fail with
+ * latest runner progress, claim, resume or creation — fail with
  * `ATTEMPT_RECLAIMED_STALE`. Returns the reclaimed rows so a caller can emit
  * the Phase 4 `generation_failed` event. `scope = null` reclaims across every
  * aggregate (the periodic sweep); a scoped call reclaims one aggregate under
  * its advisory lock. The execution input was never persisted, so a reclaimed
- * attempt cannot be resumed.
+ * attempt remains terminal. A fresh whiteboard command may recover its validated parts.
  */
 export async function reclaimStaleAttempts(
   queryable: Queryable,
@@ -1817,7 +1880,10 @@ export async function reclaimStaleAttempts(
             error_retryable = TRUE,
             completed_at = $1
       WHERE status IN ('queued', 'running')
-        AND COALESCE(last_resumed_at, created_at) < $2
+        AND CASE WHEN status = 'running'
+                 THEN GREATEST(last_progress_at, started_at, last_resumed_at, created_at)
+                 ELSE COALESCE(last_resumed_at, created_at)
+            END < $2
         ${scoped ? 'AND tenant_id = $3 AND learning_item_type = $4 AND learning_item_id = $5' : ''}
       RETURNING ${ATTEMPT_COLUMNS}`,
     scoped
@@ -1885,6 +1951,22 @@ export async function claimQueuedAttemptForRun(
   );
   const row = result.rows[0];
   return row ? rowToAttempt(row) : null;
+}
+
+/** Only real progress renews a run. A dead runner must still expire. */
+export async function recordRunningProgress(
+  queryable: Queryable,
+  id: string,
+  progress: object,
+): Promise<boolean> {
+  const result = await queryable.query(
+    `UPDATE teaching_package_generation_attempts
+        SET progress = $2::jsonb, last_progress_at = $3
+      WHERE id = $1 AND status = 'running'
+      RETURNING id`,
+    [id, JSON.stringify(progress), Date.now()],
+  );
+  return result.rows.length > 0;
 }
 
 export async function updateAttempt(
@@ -2015,6 +2097,85 @@ export interface StageReferences {
   versions: Array<{ id: string; status: TeachingPackageStatus }>;
   /** True iff an attempt row retains this Stage (`stage_id` set, not released). */
   retainedDisplaced: boolean;
+}
+
+export interface ComparisonCandidate {
+  teachingMode: NonNullable<TeachingPackageVersion['teachingMode']>;
+  versionId: string;
+  versionNumber: number;
+  stageId: string;
+  revision: number;
+}
+
+/** Snapshot rows verified against their exact version and aggregate. */
+export async function readComparisonCandidates(
+  queryable: Queryable,
+  { tenantId, learningItem }: TeachingPackageAggregateKey,
+): Promise<ComparisonCandidate[]> {
+  const { rows } = await queryable.query<{
+    teaching_mode: ComparisonCandidate['teachingMode'];
+    version_id: string;
+    version_number: number;
+    stage_id: string;
+    revision: number | string;
+  }>(
+    `SELECT c.teaching_mode, c.version_id, v.version AS version_number, c.stage_id, c.revision
+       FROM teaching_package_comparison_candidates c
+       JOIN teaching_package_versions v
+         ON v.id = c.version_id AND v.tenant_id = c.tenant_id
+        AND v.learning_item_type = c.learning_item_type AND v.learning_item_id = c.learning_item_id
+      WHERE c.tenant_id = $1 AND c.learning_item_type = $2 AND c.learning_item_id = $3
+      ORDER BY c.teaching_mode`,
+    [tenantId, learningItem.type, learningItem.id],
+  );
+  return rows.map((row) => ({
+    teachingMode: row.teaching_mode,
+    versionId: row.version_id,
+    versionNumber: row.version_number,
+    stageId: row.stage_id,
+    revision: Number(row.revision),
+  }));
+}
+
+/** Called with the aggregate and candidate Stage locked by generation completion. */
+export async function recordComparisonCandidate(
+  queryable: Queryable,
+  version: TeachingPackageVersion,
+  candidate: Pick<ComparisonCandidate, 'teachingMode' | 'stageId' | 'revision'>,
+): Promise<void> {
+  await queryable.query(
+    `INSERT INTO teaching_package_comparison_candidates
+       (tenant_id, learning_item_type, learning_item_id, teaching_mode, version_id, stage_id, revision)
+     VALUES ($1, $2, $3, $4, $5, $6, $7)
+     ON CONFLICT (tenant_id, learning_item_type, learning_item_id, teaching_mode)
+     DO UPDATE SET version_id = EXCLUDED.version_id, stage_id = EXCLUDED.stage_id,
+                   revision = EXCLUDED.revision`,
+    [
+      version.tenantId,
+      version.learningItem.type,
+      version.learningItem.id,
+      candidate.teachingMode,
+      version.id,
+      candidate.stageId,
+      candidate.revision,
+    ],
+  );
+}
+
+export async function stageIsArchivedComparisonCandidate(
+  queryable: Queryable,
+  stageId: string,
+): Promise<boolean> {
+  const { rows } = await queryable.query<{ archived: boolean }>(
+    `SELECT EXISTS(
+       SELECT 1
+         FROM teaching_package_comparison_candidates c
+         JOIN teaching_package_versions v ON v.id = c.version_id
+        WHERE c.stage_id = $1 AND v.current_stage_id <> c.stage_id
+     ) AS archived`,
+    [stageId],
+  );
+  return rows[0]?.archived === true;
 }
 
 /**
@@ -2419,7 +2580,8 @@ export async function readRetainedVersionContext(
     if (!row) return null;
     if (row.current_attempt_id) {
       const attempt = await queryable.query<Record<string, unknown>>(
-        `SELECT a.id, a.input_snapshot, c.text AS source_text, c.truncated AS source_truncated
+        `SELECT a.id, a.input_snapshot - 'evaluationSpend' AS input_snapshot,
+                c.text AS source_text, c.truncated AS source_truncated
            FROM teaching_package_generation_attempts a
            LEFT JOIN teaching_package_source_contexts c
              ON c.attempt_id = a.id AND c.tenant_id = a.tenant_id

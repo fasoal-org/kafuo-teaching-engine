@@ -95,6 +95,13 @@ export interface CourseToolDeps {
   synthesizeTts?: (input: SceneTtsInput) => Promise<SceneTtsSummary>;
   /** Resolve the skill that owns structural diagnostics for the current turn. */
   getActiveSkill?: () => LoadedSkill | null;
+  /**
+   * GT-07 challenge 2: whether a Stage is a development Teaching Model (g5.v16) package
+   * Stage, where a `patch_stage` write to its actions or content is marked ungoverned.
+   * Absent → the lazy default (package lineage read when a DATABASE_URL is configured;
+   * false otherwise). A failed read refuses the patch (nothing written).
+   */
+  isDevelopmentModelStage?: (stageId: string) => Promise<boolean>;
 }
 
 /**

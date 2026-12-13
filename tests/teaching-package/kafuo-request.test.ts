@@ -10,6 +10,8 @@ import {
   canonicalRequestDigest,
   canonicalRequestPayload,
   parseKafuoGenerationRequest,
+  resolvedTeachingModeOf,
+  teachingModeEchoOf,
 } from '@/lib/server/teaching-package/kafuo-request';
 
 function body(overrides: Record<string, unknown> = {}) {
@@ -972,5 +974,135 @@ describe('routePin ("regenerate as the original", plan D-18)', () => {
     expect(() => parseKafuoGenerationRequest(regeneration(overrides))).toThrowError(
       expect.objectContaining({ code: 'GENERATION_ROUTE_INVALID', status: 400 }),
     );
+  });
+});
+
+describe('teachingMode (Whiteboard Teaching Mode plan v1.2 S1, WB-C01)', () => {
+  const vectors = JSON.parse(
+    readFileSync(path.join(__dirname, '..', 'fixtures', 'kafuo-digest-vectors.json'), 'utf8'),
+  ) as { vectors: Array<{ request: Record<string, unknown>; digest: string }> };
+  const clone = (value: Record<string, unknown>) =>
+    JSON.parse(JSON.stringify(value)) as Record<string, unknown>;
+
+  it('absent stays absent: no mode on the request, the payload, the start snapshot or the context', () => {
+    const { request, aggregate } = parseKafuoGenerationRequest(body());
+    expect(request).not.toHaveProperty('teachingMode');
+    expect(canonicalRequestPayload(request)).not.toHaveProperty('teachingMode');
+    const { start, kafuo } = buildKafuoStartRequest(request, aggregate);
+    expect(start).not.toHaveProperty('teachingMode');
+    expect(start).not.toHaveProperty('resolvedTeachingMode');
+    expect(kafuo).not.toHaveProperty('teachingMode');
+    // Vector 1 (no mode) keeps its pinned legacy digest.
+    expect(
+      canonicalRequestDigest(parseKafuoGenerationRequest(vectors.vectors[0]!.request).request),
+    ).toBe(vectors.vectors[0]!.digest);
+  });
+
+  it.each([
+    {
+      index: 14,
+      mode: 'whiteboard',
+      requestId: 'kafuo-req-15',
+      digest: '04429acd44557903c0f3c5d788df446cebedcf18d61f9a7142f8813fb23d19dd',
+    },
+    {
+      index: 15,
+      mode: 'automatic',
+      requestId: 'kafuo-req-16',
+      digest: '85abfc6c60e601e14e79148a87d31ee74f57fc3896693668d5a146f90e7eb874',
+    },
+  ])(
+    'pins shared vector $requestId (teachingMode $mode): vector 1 plus the mode, nothing else',
+    ({ index, mode, requestId, digest }) => {
+      const vector = vectors.vectors[index]!;
+      expect(vector.request.requestId).toBe(requestId);
+      expect(vector.request.teachingMode).toBe(mode);
+      expect(vector.digest).toBe(digest);
+      const { request } = parseKafuoGenerationRequest(vector.request);
+      expect(request.teachingMode).toBe(mode);
+      expect(canonicalRequestPayload(request).teachingMode).toBe(mode);
+      expect(canonicalRequestDigest(request)).toBe(digest);
+      // Without the field (requestId is outside the digest) it is vector 1, byte for byte.
+      const { teachingMode: _mode, requestId: _id, ...rest } = clone(vector.request);
+      const { requestId: _id1, ...first } = clone(vectors.vectors[0]!.request);
+      expect(rest).toEqual(first);
+      expect(
+        canonicalRequestDigest(parseKafuoGenerationRequest({ ...rest, requestId }).request),
+      ).toBe(vectors.vectors[0]!.digest);
+    },
+  );
+
+  it('an explicit "slide" is its own request: no mode and each of the three modes digest apart', () => {
+    const digest = (overrides: Record<string, unknown>) =>
+      canonicalRequestDigest(parseKafuoGenerationRequest(body(overrides)).request);
+    const all = [
+      digest({}),
+      digest({ teachingMode: 'slide' }),
+      digest({ teachingMode: 'whiteboard' }),
+      digest({ teachingMode: 'automatic' }),
+    ];
+    expect(new Set(all).size).toBe(4);
+  });
+
+  it.each([
+    ['another value', 'board'],
+    ['another case', 'Whiteboard'],
+    ['an empty string', ''],
+    ['null (only an absent field means today)', null],
+    ['a number', 1],
+    ['an object', { mode: 'whiteboard' }],
+    ['a list', ['whiteboard']],
+  ])('refuses %s with INVALID_REQUEST (400)', (_label, teachingMode) => {
+    expect(() => parseKafuoGenerationRequest(body({ teachingMode }))).toThrowError(
+      expect.objectContaining({
+        code: 'INVALID_REQUEST',
+        status: 400,
+        message: expect.stringContaining('teachingMode must be one of'),
+      }),
+    );
+  });
+
+  it.each(['slide', 'whiteboard', 'automatic'] as const)(
+    '%s: the start snapshot keeps the mode as sent and the context carries it; never a generation input',
+    (mode) => {
+      const plain = parseKafuoGenerationRequest(body());
+      const { request, aggregate } = parseKafuoGenerationRequest(body({ teachingMode: mode }));
+      const { start, kafuo } = buildKafuoStartRequest(request, aggregate);
+      expect(start.teachingMode).toBe(mode);
+      expect(kafuo.teachingMode).toBe(mode);
+      // The used mode is known at admission for an explicit mode only (PPD-08).
+      if (mode === 'automatic') {
+        expect(start).not.toHaveProperty('resolvedTeachingMode');
+      } else {
+        expect(start.resolvedTeachingMode).toBe(mode);
+      }
+      // Not a `generation` switch (K-03): the execution input and the requirement are
+      // exactly those of the same request without a mode.
+      const today = buildKafuoStartRequest(plain.request, plain.aggregate);
+      expect(start.generation).toEqual(today.start.generation);
+      expect(kafuo.generation).toEqual(today.kafuo.generation);
+      expect(kafuo.requirement).toBe(today.kafuo.requirement);
+      // The requested value is what the 202 echoes back from the snapshot.
+      expect(teachingModeEchoOf({ inputSnapshot: start })).toBe(mode);
+    },
+  );
+
+  it('resolves an explicit mode as requested and nothing for automatic or no mode', () => {
+    expect(resolvedTeachingModeOf('slide')).toBe('slide');
+    expect(resolvedTeachingModeOf('whiteboard')).toBe('whiteboard');
+    expect(resolvedTeachingModeOf('automatic')).toBeUndefined();
+    expect(resolvedTeachingModeOf(undefined)).toBeUndefined();
+  });
+
+  it('echoes the requested value as stored, never a resolved one; nothing without a mode', () => {
+    expect(
+      teachingModeEchoOf({
+        inputSnapshot: { teachingMode: 'automatic', resolvedTeachingMode: 'whiteboard' },
+      }),
+    ).toBe('automatic');
+    expect(teachingModeEchoOf({ inputSnapshot: { resolvedTeachingMode: 'slide' } })).toBeNull();
+    expect(teachingModeEchoOf({ inputSnapshot: { teachingMode: 'board' } })).toBeNull();
+    expect(teachingModeEchoOf({ inputSnapshot: null })).toBeNull();
+    expect(teachingModeEchoOf(null)).toBeNull();
   });
 });

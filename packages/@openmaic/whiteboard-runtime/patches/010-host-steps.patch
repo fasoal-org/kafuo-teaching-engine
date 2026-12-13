@@ -1,0 +1,416 @@
+--- a/player/index.html
++++ b/player/index.html
+@@ -101,15 +101,15 @@
+ <script src="widgets/supply-demand.js"></script>
+ <script src="widgets/seasons.js"></script>
+ <script>
+-const UI_LANG=new URLSearchParams(location.search).get('lang')==='zh'?'zh':'en';
+-const ZH=UI_LANG==='zh';
+-const PDF_RENDER=new URLSearchParams(location.search).get('pdf')==='1';
++const UI_LANG='en';
++const ZH=false;
++const PDF_RENDER=false;
+ let LOAD_ERROR=null;
+ const tr=(en,zh)=>ZH?zh:en;
+-document.documentElement.lang=ZH?'zh-CN':'en';
+-document.title=tr('Whiteboard AI Tutor · player','白板 AI 导师 · 播放器');
++document.documentElement.lang='en';
++document.title='Whiteboard AI Tutor · player';
+ const NS='http://www.w3.org/2000/svg';
+-const BASE='../';   // the player lives in /player/, data lives at the repo root
++const BASE='';
+ const COLORS={ink:'#1d1d1f',blue:'#1f4fd8',red:'#d32f2f',green:'#1b8a4a',gray:'#9a9a9a'};
+ COLORS.sun='#d98f00';   // widget-only extra colour (the sun)
+ const FONT="'Ink Free','Segoe Print','KaiTi','STKaiti','Microsoft YaHei',cursive";
+@@ -131,34 +131,19 @@
+  'interrupt-hint':['To simulate an interruption, turn off Auto-advance, pause after a step, then export the board state.','模拟打断：关闭自动播放下一步，在一步结束后暂停，再导出白板状态。']
+ };
+ for(const [id,labels] of Object.entries(LABELS))$('#'+id).textContent=tr(...labels);
+-$('#back-gallery').href=ZH?'../gallery.zh.html':'../index.html';
+-if(new URLSearchParams(location.search).get('from')==='compare'){
+- const params=new URLSearchParams(location.search),back=new URL(ZH?'../compare.zh.html':'../compare.html',location.href);
+- for(const key of ['sc','cond','a','b'])if(params.has(key))back.searchParams.set(key,params.get(key));
+- $('#back-gallery').href=back.href;$('#back-gallery').textContent=tr('← Back to comparison','← 返回模型对比');
+-}
++$('#back-gallery').removeAttribute('href');
+ 
+ $('#sel').setAttribute('aria-label',tr('Choose a lesson','选择讲解场景'));
+ $('#speed').setAttribute('aria-label',tr('Playback speed','播放速度'));
+ $('#statetxt').setAttribute('aria-label',tr('Current board state JSON','当前白板状态 JSON'));
+ $('#badge').title=tr('Show lint details','显示检查详情');
+-const languageLink=$('#language');languageLink.textContent=ZH?'English':'中文';
+-function updateLanguageLink(){const url=new URL(location.href);url.searchParams.set('lang',ZH?'en':'zh');if(!url.searchParams.has('run')&&$('#sel').value)url.searchParams.set('s',$('#sel').value);languageLink.href=url.href;}
+-updateLanguageLink();
+-function updatePDFLink(enabled){
++const languageLink=$('#language');languageLink.removeAttribute('href');languageLink.textContent='English';
++function updateLanguageLink(){}
++function updatePDFLink(){
+  const link=$('#pdf-export');
+- const widgetLesson=new URLSearchParams(location.search).has('dir')||!!(S&&S.entry&&/^Interactive widgets/.test(S.entry.group||''));   // the PDF preview only knows the recorded v1 scenarios
+- if(!enabled||!S||widgetLesson||S.steps.length<=S.atStep){link.removeAttribute('href');link.setAttribute('aria-disabled','true');link.tabIndex=-1;return;}
+- const url=new URL('../lesson-pdf.html',location.href),query=new URLSearchParams(location.search);
+- url.searchParams.set('lang',UI_LANG);
+- if(query.get('run')){
+-  url.searchParams.set('run',S.entry.id);
+-  const scenario=query.get('sc')||INDEX.find(e=>S.entry.id.includes('-'+e.id+'-'))?.id;
+-  if(scenario)url.searchParams.set('sc',scenario);
+- }else url.searchParams.set('s',S.entry.id);
+- if(query.get('from')==='compare')for(const key of ['from','cond','a','b'])if(query.has(key))url.searchParams.set(key,query.get(key));
+- link.href=url.href;link.setAttribute('aria-disabled','false');link.tabIndex=0;
++ link.removeAttribute('href');link.setAttribute('aria-disabled','true');link.tabIndex=-1;
+ }
++updatePDFLink();
+ function setLoading(loading){
+  if(loading)LOAD_ERROR=null;
+  updatePDFLink(!loading);
+@@ -361,11 +346,17 @@
+ 
+ /* ───────── loading scripts ───────── */
+ let INDEX=[],S=null,cursor=0;
+-async function fetchJSON(f){const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),20000);try{const r=await fetch(f,{signal:controller.signal});if(!r.ok)throw new Error(f+' → '+r.status);return await r.json();}finally{clearTimeout(timer);}}
+-async function loadSteps(entry){
+-  const j=await fetchJSON(BASE+entry.file);
++const HOST_SCRIPTS=new Map();
++let HOST_EPISODES=[],REDUCED_MOTION=false,BOARD_HEIGHT=900,VIEW_BAND={top:0,height:900};
++let DRAWN_STEP=-1;
++const DRAWN_OPS=new Set();
++async function fetchJSON(){throw new Error('Network fetches are disabled in the whiteboard runtime');}
++async function loadSteps(entry){
++  const j=HOST_SCRIPTS.get(entry.id);
++  if(!j)throw new Error('Episode not delivered by host: '+entry.id);
+   if(j.mode==='continue'){
+-    const be=INDEX.find(e=>e.id===j.base),bj=await fetchJSON(BASE+be.file),at=j.atStep|0;
++    const bj=HOST_SCRIPTS.get(j.base),at=j.atStep|0;
++    if(!bj)throw new Error('Base episode not delivered by host: '+j.base);
+     return {steps:bj.steps.slice(0,at).map(s=>({...s,src:'base'})).concat((j.steps||[]).map(s=>({...s,src:'cont'}))),
+             question:j.question||entry.question||'',atStep:at,cont:true};
+   }
+@@ -461,7 +452,6 @@
+   $('#statetxt').value=JSON.stringify(st,null,1);
+   $('#statehint').textContent=st.midStep?tr('A step is still being drawn. Turn off Auto-advance and export after the step finishes.','当前步骤仍在绘制，请关闭自动播放下一步，在步骤结束后导出。'):tr(`Steps 1–${st.atStep} have been played.`,`已播放 ${st.atStep} 步。`);
+   box.style.display='block';
+-  if(navigator.clipboard)navigator.clipboard.writeText($('#statetxt').value).catch(()=>{});
+ };
+ 
+ /* ───────── linter (deterministic rules, no model self-assessment) ───────── */
+@@ -556,53 +546,17 @@
+ };
+ 
+ /* ───────── benchmark runs: load, lint, render ───────── */
+-const INTERRUPT_BASE={'r1-i1-seasons-distance':['r1-seasons',3],'r1-i2-demand-simpler':['r1-supply-demand',5],'r1-i3-arrow-meaning':['r1-supply-demand',5]};
+-async function stepsFromRun(obj,scenario){
+-  const b=INTERRUPT_BASE[scenario];
+-  if(b){
+-    const be=INDEX.find(e=>e.id===b[0]),bj=await fetchJSON(BASE+be.file);
+-    return {steps:bj.steps.slice(0,b[1]).map(s=>({...s,src:'base'})).concat((obj.steps||[]).map(s=>({...s,src:'cont'}))),atStep:b[1],cont:true};
+-  }
++async function stepsFromRun(obj){
+   return {steps:(obj.steps||[]).map(s=>({...s,src:'main'})),atStep:0,cont:false};
+ }
+-async function loadRun(runId,scenario,dir){
+-  const obj=await fetchJSON(BASE+'results/'+(dir||'')+'scripts/'+runId+'.json');
+-  const L=await stepsFromRun(obj,scenario);
+-  S={entry:{id:runId,title:obj.title||''},question:INDEX.find(e=>e.id===scenario)?.question||obj.title||'',...L};
+-  await prepareBoard();
+-  return S;
+-}
++async function loadRun(){throw new Error('Network fetches are disabled in the whiteboard runtime');}
+ async function finishBoard(){
+   const tok=TOKEN;INSTANT=true;
+   for(let i=cursor;i<S.steps.length;i++)for(const op of S.steps[i].ops||[])await doOp(op,i+1,tok);
+   INSTANT=false;cursor=S.steps.length;
+ }
+-async function lintRuns(phases){
+-  const rows=[];
+-  for(const ph of phases){
+-    const txt=await (await fetch(BASE+'results/runs/'+ph+'.jsonl?t='+Date.now())).text();
+-    for(const line of txt.split('\n')){
+-      if(!line.trim())continue;
+-      const r=JSON.parse(line);
+-      const row={run_id:r.run_id,model:r.model,cond:r.cond,scenario:r.scenario,rep:r.rep,http:r.http,parse_ok:r.parse_ok};
+-      if(r.http===200&&r.parse_ok){
+-        try{
+-          const obj=await fetchJSON(BASE+'results/scripts/'+r.run_id+'.json');
+-          const L=await stepsFromRun(obj,r.scenario),res=lintSim(L.steps);
+-          row.hard=res.hard.map(i=>i.code+'|s'+i.step+'|'+i.msg);row.soft=res.soft.map(i=>i.code);
+-          row.ops=L.steps.filter(s=>s.src!=='base').reduce((n,s)=>n+(s.ops||[]).length,0);
+-          row.steps=L.steps.filter(s=>s.src!=='base').length;
+-        }catch(e){row.lint_error=String(e);}
+-      }
+-      rows.push(row);
+-    }
+-  }
+-  return rows;
+-}
+-async function saveFile(name,body,type){
+-  const r=await fetch('/save/'+name,{method:'POST',body,headers:{'Content-Type':type||'application/octet-stream'}});
+-  if(!r.ok)throw new Error('save failed '+r.status);
+-}
++async function lintRuns(){throw new Error('Network fetches are disabled in the whiteboard runtime');}
++async function saveFile(){throw new Error('Network writes are disabled in the whiteboard runtime');}
+ const xmlEsc=t=>String(t).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+ function wrapText(t,max){const w=String(t||'').split(/\s+/),out=[];let cur='';for(const x of w){if((cur+' '+x).trim().length>max){out.push(cur);cur=x;}else cur=(cur+' '+x).trim();}if(cur)out.push(cur);return out;}
+ function boardSVG(cap){
+@@ -702,41 +656,228 @@
+   return done;
+ }
+ 
+-async function renderFromFile(listPath,outDir){const list=await fetchJSON(BASE+listPath);return renderRuns(list,outDir);}
+-async function lintToFile(phases,outName){const rows=await lintRuns(phases);await saveFile(outName,JSON.stringify(rows),'application/json');return rows.length;}
++async function renderFromFile(){throw new Error('Network fetches are disabled in the whiteboard runtime');}
++async function lintToFile(){throw new Error('Network writes are disabled in the whiteboard runtime');}
+ 
+-/* ───────── startup ───────── */
+-(async()=>{
+-  setLoading(true);
+-  if(PDF_RENDER){document.body.classList.add('boardonly');await document.fonts.ready;}
+-  const idx=await fetchJSON(BASE+'scenarios/index.json');
+-  INDEX=idx.scripts;
+-  try{const wi=await fetchJSON(BASE+'scenarios/interactive.json');INDEX=INDEX.concat(wi.scripts);}catch(e){}   // optional: hand-written widget lessons
+-  const sel=$('#sel'),groups={};
+-  INDEX.forEach(e=>{
+-    if(!groups[e.group]){groups[e.group]=document.createElement('optgroup');groups[e.group].label=e.group==='Lessons'?tr('Lessons','讲解'):e.group==='Interruptions'?tr('Interruptions','打断续讲'):e.group==='Interactive widgets (hand-written)'?tr(e.group,'互动板件（手写）'):e.group;sel.appendChild(groups[e.group]);}
+-    const SCENARIO_ZH={'r1-seasons':'为什么会有四季？','r1-pythagoras':'勾股定理为什么成立？','r1-quadratic':'解方程：中途换一种方法','r1-supply-demand':'需求增加时，价格会怎样？','r1-photosynthesis':'光合作用发生在哪里？','r1-i1-seasons-distance':'打断：地球更远，为什么更热？','r1-i2-demand-simpler':'打断：能换个简单的讲法吗？','r1-i3-arrow-meaning':'打断：这条箭头是什么意思？'};
+-    const o=document.createElement('option');o.value=e.id;o.textContent=ZH?(SCENARIO_ZH[e.id]||e.title):e.title;groups[e.group].appendChild(o);
+-  });
+-  const want=new URLSearchParams(location.search).get('s');
+-  const first=(want&&INDEX.find(e=>e.id===want))?want:INDEX[0].id;
+-  sel.value=first;
+-  const qp=new URLSearchParams(location.search);
+-  if(qp.get('run')){                       // ?run=<run id>&sc=<scenario id>[&board=1]: replay one benchmark run
+-    if(qp.get('board'))document.body.classList.add('boardonly');
+-    const sc=INDEX.find(e=>e.id===qp.get('sc'));
+-    await loadRun(qp.get('run'),qp.get('sc')||'',qp.get('dir')||'');   // dir=widgets/ replays the widget experiment
+-    $('#sel').style.display='none';
+-    $('#q').textContent=sc?tr('The question: ','问题：')+sc.question:'';
+-    $('#run-info').textContent=tr('Run: ','原始生成记录：')+qp.get('run');
+-    if(!PDF_RENDER)runLintUI();
+-    if(PDF_RENDER){renderChips();syncBtn();}else if(qp.get('board')||matchMedia('(prefers-reduced-motion: reduce)').matches){await finishBoard();renderChips();syncBtn();$('#stitle').textContent=tr('Finished board','最终白板');}else{renderChips();syncBtn();start();}   // a replay starts playing by itself
+-  }else await loadEntry(first);
+-  if(!$('#status').classList.contains('error'))setLoading(false);
+-  window.__ready=true;
+-})().catch(loadError);
+-window.__wb={loadEntry,lintAll,getState,loadSteps,get S(){return S;},objs,finishNow:()=>$('#finish').click(),
+-  lintRuns,renderRuns,renderFromFile,lintToFile,loadRun,finishBoard,saveFile,captureRun,lessonSnapshots,get error(){return LOAD_ERROR;},get playback(){return {cursor,paused,running:runningFlag,speed};},get ready(){return !!window.__ready;}};
++/* ───────── host-injected playback & bridge hooks (patch 010) ───────── */
++let _widgetEventListener=null;
++let _lastWidgetEventCount=0;
++if(typeof renderEvents==='function'){
++  const _origRenderEvents=renderEvents;
++  renderEvents=function(){
++    _origRenderEvents();
++    if(typeof studentEvents==='undefined'||!Array.isArray(studentEvents))return;
++    if(studentEvents.length<_lastWidgetEventCount){_lastWidgetEventCount=studentEvents.length;return;}
++    if(_widgetEventListener&&studentEvents.length>_lastWidgetEventCount){
++      const batch=studentEvents.slice(_lastWidgetEventCount);
++      _lastWidgetEventCount=studentEvents.length;
++      for(const ev of batch)_widgetEventListener(ev);
++    }
++  };
++}
++function opSentenceId(step,opIndex,timeline){
++  const ops=step.ops||[];
++  const op=ops[opIndex];
++  if(op&&op.cue&&typeof op.cue.sentenceId==='string')return op.cue.sentenceId;
++  if(timeline&&Array.isArray(timeline.entries)){
++    const entry=timeline.entries.find(e=>e.stepId===step.id&&e.opIndex===opIndex);
++    if(entry)return entry.sentenceId;
++  }
++  const sents=step.sentences||[];
++  return sents.length>0?sents[0].id:null;
++}
++function locateSentence(episodeId,sentenceId){
++  const epIndex=HOST_EPISODES.findIndex(e=>e.episodeId===episodeId);
++  if(epIndex<0)throw new Error('Unknown episode: '+episodeId);
++  let stepOffset=0;
++  for(let k=0;k<epIndex;k++)stepOffset+=(HOST_EPISODES[k].program.steps||[]).length;
++  const ep=HOST_EPISODES[epIndex];
++  if(sentenceId===null)return {epIndex,ep,stepIdx:stepOffset,sentIdx:-1};
++  const epSteps=ep.program.steps||[];
++  for(let i=0;i<epSteps.length;i++){
++    const sents=epSteps[i].sentences||[];
++    const sentIdx=sents.findIndex(s=>s.id===sentenceId);
++    if(sentIdx>=0)return {epIndex,ep,stepIdx:stepOffset+i,sentIdx};
++  }
++  throw new Error('Unknown sentence: '+sentenceId);
++}
++async function loadEpisodes(episodes){
++  HOST_EPISODES=episodes.slice();
++  HOST_SCRIPTS.clear();
++  INDEX=[];
++  DRAWN_STEP=-1;
++  DRAWN_OPS.clear();
++  const steps=[];
++  let atStep=0;
++  for(let idx=0;idx<episodes.length;idx++){
++    const ep=episodes[idx];
++    const isPred=idx<episodes.length-1;
++    HOST_SCRIPTS.set(ep.episodeId,{...ep.program,timeline:ep.timeline});
++    INDEX.push({id:ep.episodeId,title:ep.program.title,question:ep.program.title});
++    for(const st of ep.program.steps||[]){
++      steps.push({...st,episodeId:ep.episodeId,src:isPred?'base':(atStep>0?'cont':'main')});
++      if(isPred)atStep++;
++    }
++  }
++  const last=episodes[episodes.length-1];
++  S={entry:{id:last.episodeId,title:last.program.title},question:last.program.title,steps,atStep,cont:atStep>0};
++  await prepareBoard();
++  return {episodeIds:episodes.map(e=>e.episodeId),height:BOARD_HEIGHT};
++}
++async function seekTo(episodeId,sentenceId){
++  if(!S)throw new Error('No episodes loaded');
++  const loc=locateSentence(episodeId,sentenceId);
++  resetBoard();
++  cursor=0;
++  DRAWN_STEP=-1;
++  DRAWN_OPS.clear();
++  const tok=TOKEN;
++  INSTANT=true;
++  try{
++    for(let i=0;i<loc.stepIdx;i++)for(const op of S.steps[i].ops||[])await doOp(op,i+1,tok);
++    cursor=loc.stepIdx;
++    if(sentenceId!==null&&loc.sentIdx>0){
++      DRAWN_STEP=loc.stepIdx;
++      const st=S.steps[loc.stepIdx],sents=st.sentences||[],ops=st.ops||[];
++      for(let oi=0;oi<ops.length;oi++){
++        const sid=opSentenceId(st,oi,loc.ep.timeline);
++        const pos=sents.findIndex(s=>s.id===sid);
++        if(pos>=0&&pos<loc.sentIdx){await doOp(ops[oi],loc.stepIdx+1,tok);DRAWN_OPS.add(oi);}
++      }
++    }
++  }finally{INSTANT=false;}
++  renderChips();syncBtn();
++  return {height:BOARD_HEIGHT};
++}
++async function playSentence(episodeId,sentenceId,reducedMotion){
++  if(!S)throw new Error('No episodes loaded');
++  const loc=locateSentence(episodeId,sentenceId);
++  const st=S.steps[loc.stepIdx],sents=st.sentences||[],ops=st.ops||[];
++  if(DRAWN_STEP!==loc.stepIdx){DRAWN_STEP=loc.stepIdx;DRAWN_OPS.clear();}
++  const tok=TOKEN,prevInstant=INSTANT;
++  inStep=true;
++  if(reducedMotion||REDUCED_MOTION)INSTANT=true;
++  try{
++    for(let oi=0;oi<ops.length;oi++){
++      if(DRAWN_OPS.has(oi))continue;
++      if(opSentenceId(st,oi,loc.ep.timeline)===sentenceId){
++        DRAWN_OPS.add(oi);
++        await doOp(ops[oi],loc.stepIdx+1,tok);
++      }
++    }
++    if(loc.sentIdx===sents.length-1){
++      cursor=Math.max(cursor,loc.stepIdx+1);
++      DRAWN_OPS.clear();DRAWN_STEP=-1;
++    }
++  }finally{INSTANT=prevInstant;inStep=false;}
++  renderChips();syncBtn();
++  return {height:BOARD_HEIGHT};
++}
++async function stepTo(stepCount){
++  if(!S)throw new Error('No episodes loaded');
++  const target=Math.max(0,Math.min(S.steps.length,stepCount|0));
++  resetBoard();
++  cursor=0;
++  DRAWN_STEP=-1;
++  DRAWN_OPS.clear();
++  const tok=TOKEN;
++  INSTANT=true;
++  try{
++    for(let i=0;i<target;i++)for(const op of S.steps[i].ops||[])await doOp(op,i+1,tok);
++    cursor=target;
++  }finally{INSTANT=false;}
++  renderChips();syncBtn();
++  return getState();
++}
++function collectEvidence(episodeId){
++  const epIndex=HOST_EPISODES.findIndex(e=>e.episodeId===episodeId);
++  if(epIndex<0)throw new Error('Unknown episode: '+episodeId);
++  const allSteps=[];
++  for(let idx=0;idx<=epIndex;idx++){
++    const ep=HOST_EPISODES[idx],isPred=idx<epIndex;
++    for(const st of ep.program.steps||[]){
++      allSteps.push({...st,episodeId:ep.episodeId,src:isPred?'base':(epIndex>0?'cont':'main')});
++    }
++  }
++  const lint=lintSim(allSteps);
++  const hold=$('#meas');hold.innerHTML='';
++  const present=new Map(),simWidgets=new Map(),snapshots=[];
++  try{
++    allSteps.forEach((st,si)=>{
++      for(const op of st.ops||[]){
++        if(validateOp(op))continue;
++        if(op.op==='erase'){
++          const tg=eraseTargets(op,present);
++          tg.forEach(o=>{o.g.remove();present.delete(o.id);});
++          continue;
++        }
++        if(op.op==='widget'&&typeof WIDGETS!=='undefined'&&WIDGETS[op.kind]){
++          const def=WIDGETS[op.kind];
++          let w=simWidgets.get(op.id);
++          if(!w){w={id:op.id,kind:op.kind,params:{...def.defaults},ids:new Set(),step:si+1};simWidgets.set(op.id,w);}
++          let to={...w.params,...(op.params||{})};
++          if(def.normalize)to=def.normalize(to,op.params||{});
++          const r=def.expand(to),seen=new Set();
++          for(const raw of r.ops){
++            const wop={...raw,id:w.id+'.'+raw.id};seen.add(wop.id);
++            if(validateOp(wop))continue;
++            const prev=present.get(wop.id);if(prev)prev.g.remove();
++            const o=build(wop,hold,si+1,false);o.widget=w.id;present.set(wop.id,o);w.ids.add(wop.id);
++          }
++          for(const oldId of [...w.ids])if(!seen.has(oldId)){const prev=present.get(oldId);if(prev)prev.g.remove();present.delete(oldId);w.ids.delete(oldId);}
++          w.params=to;w.step=si+1;
++          continue;
++        }
++        if(present.has(op.id))continue;
++        const o=build(op,hold,si+1,false);present.set(op.id,o);
++      }
++      if(st.episodeId===episodeId){
++        snapshots.push({
++          stepId:st.id,
++          state:{
++            script:episodeId,
++            episodeId,
++            stepId:st.id,
++            atStep:si+1,
++            midStep:false,
++            objects:[...present.values()].map(o=>{
++              const r={id:o.id,type:o.op,bbox:[o.bb.x,o.bb.y,o.bb.w,o.bb.h].map(Math.round),color:o.spec.color||'ink',step:o.step};
++              if(o.spec.text)r.text=o.spec.text;
++              return r;
++            }),
++            widgets:[...simWidgets.values()].map(w=>{
++              const def=WIDGETS[w.kind];
++              const summary=def&&def.summary?def.summary(w.params):undefined;
++              const row={id:w.id,kind:w.kind,params:def&&def.publicParams?def.publicParams(w.params):w.params};
++              if(summary!==undefined)row.state=summary;
++              return row;
++            }),
++            student_events:[]
++          }
++        });
++      }
++    });
++    const boxes=[...present.values()].map(o=>({id:o.id,x:o.bb.x,y:o.bb.y,w:Math.max(0,o.bb.w),h:Math.max(0,o.bb.h)}));
++    return {boxes,lint,snapshots};
++  }finally{hold.innerHTML='';}
++}
++
++/* ───────── startup ───────── */
++document.body.classList.add('boardonly');$('#wrap').style.padding='0 28px 36px';
++setLoading(false);
++window.__ready=true;
++window.__wb={loadEntry,lintAll,getState,loadSteps,boardSVG,prepareBoard,lintSim,loadEpisodes,seekTo,playSentence,stepTo,collectEvidence,
++  setPaused:(flag)=>{paused=!!flag;syncBtn();},
++  setSpeed:(rate)=>{speed=rate;},
++  setReducedMotion:(flag)=>{REDUCED_MOTION=!!flag;},
++  setView:(top,height)=>{VIEW_BAND={top,height};},
++  getBoardHeight:()=>BOARD_HEIGHT,
++  onWidgetEvent:(cb)=>{_widgetEventListener=cb;},
++  get S(){return S;},objs,finishNow:()=>$('#finish').click(),
++  lintRuns,renderRuns,renderFromFile,lintToFile,loadRun,finishBoard,saveFile,captureRun,lessonSnapshots,
++  get view(){return {...VIEW_BAND};},get reducedMotion(){return REDUCED_MOTION;},
++  get error(){return LOAD_ERROR;},get playback(){return {cursor,paused,running:runningFlag,speed};},get ready(){return !!window.__ready;}};
+ </script>
++<script src="kafuo-bridge.js"></script>
+ </body>
+ </html>

@@ -12,10 +12,12 @@ import {
   grantCookieValueForRedeem,
 } from '@/lib/server/teaching-package/editor-grant';
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
+import { readLiveScene } from '@/lib/server/teaching-package/scene-regeneration-store';
 import { teachingPackageStageGuardFence } from '@/lib/server/teaching-package/stage-guard';
 import type { AppScene } from '@/lib/types/stage';
 import type { AppStage } from '@/lib/document-store/persistence-types';
 import { makeDocument, makeSlideScene } from '../agent-runtime/_stage-fixtures';
+import { whiteboardEpisodeScene } from '../fixtures/whiteboard-episode/episode-scene';
 
 /**
  * Roles phase 1 review OM-01 (row 10): POST
@@ -181,6 +183,40 @@ describe('POST narration-audio grant refusal (review OM-01 row 10)', () => {
       expect(await response.text()).toBe('Not found');
     }
     expect(mocks.regenerateAudio).not.toHaveBeenCalled();
+  });
+
+  it('an exact write grant cannot start legacy audio repair for a saved native episode', async () => {
+    const store = createOwnerBoundDocumentStore<AppScene, AppStage>({
+      pool,
+      ownerId: TEACHING_PACKAGE_STAGE_OWNER,
+      validateScene: validateAppScene,
+      validateStage: validateAppStage,
+      mutationFence: teachingPackageStageGuardFence(),
+    });
+    const native = whiteboardEpisodeScene('native', STAGE, 2);
+    await store.putScene(STAGE, native);
+    const before = await store.loadDocument(STAGE);
+    const live = await readLiveScene(pool as never, STAGE, native.id);
+    const synthesize = vi.fn(async () => ({
+      available: true,
+      changed: false,
+      generated: 0,
+      skipped: 0,
+      failed: [],
+    }));
+    const { regenerateSceneNarrationAudio } = await vi.importActual<
+      typeof import('@/lib/server/teaching-package/scene-narration-audio')
+    >('@/lib/server/teaching-package/scene-narration-audio');
+    mocks.regenerateAudio.mockImplementationOnce((grant, sceneId, deps) =>
+      regenerateSceneNarrationAudio(grant, sceneId, { ...deps, synthesize }),
+    );
+
+    const response = await post(cookieFor(STAGE, 'write', { purpose: 'edit' }).cookie, native.id);
+    expect(response.status).toBe(422);
+    expect(await response.json()).toMatchObject({ error: { code: 'SCENE_TYPE_NOT_EDITABLE' } });
+    expect(synthesize).not.toHaveBeenCalled();
+    expect(await store.loadDocument(STAGE)).toEqual(before);
+    expect(await readLiveScene(pool as never, STAGE, native.id)).toEqual(live);
   });
 
   it('a write grant passes the grant check and reaches the audio service with the grant’s scope', async () => {

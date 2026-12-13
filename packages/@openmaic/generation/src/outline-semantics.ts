@@ -26,6 +26,7 @@ import {
   SLIDE_CONTENT_KINDS_BY_ROLE,
   SLIDE_CONTENT_ROLES,
   SLIDE_TYPES,
+  type StageTeachingMode,
   isSlideContentKindForRole,
   isSlideContentRole,
   isSlideType,
@@ -33,7 +34,7 @@ import {
   slideSemanticsRequireAssistance,
 } from '@openmaic/dsl';
 import type { OutlineDiagnostic } from './outline-diagnostics.js';
-import type { SceneOutline, SlideOutlineSemantics } from './outline-types.js';
+import type { PdfImage, SceneOutline, SlideOutlineSemantics } from './outline-types.js';
 
 /** Every `Slide.type` value an outline may plan — the `@openmaic/dsl` list. */
 export const OUTLINE_SLIDE_TYPES = SLIDE_TYPES;
@@ -52,6 +53,7 @@ const INSTRUCTIONAL_SLIDE_TYPES: readonly string[] = ['cover', 'content'];
  * already treat as a retryable bad model answer.
  */
 export const OUTLINE_SLIDE_SEMANTICS_ERROR = 'OUTLINE_SLIDE_SEMANTICS_INVALID';
+export const OUTLINE_EPISODE_SEMANTICS_ERROR = 'OUTLINE_EPISODE_SEMANTICS_INVALID';
 
 /** The outline fields that belong to the slide-semantics contract. */
 const SEMANTIC_FIELDS = [
@@ -177,6 +179,163 @@ export function validateOutlineSlideSemantics(outlines: SceneOutline[]): Outline
   });
 
   return issues;
+}
+
+/** Validate the native plan metadata before any slide-only normalization. */
+export function outlineEpisodeDiagnostics(
+  outlines: readonly SceneOutline[],
+  teachingMode?: StageTeachingMode,
+  sourceImages?: readonly PdfImage[],
+): OutlineDiagnostic[] {
+  const diagnostics: OutlineDiagnostic[] = [];
+  const listFields = [
+    'narrationBeats',
+    'boardNeeds',
+    'cameraNeeds',
+    'predecessorEpisodeIds',
+    'sourceFigureIds',
+  ] as const;
+  const episodeFields = [
+    'teachingRole',
+    ...listFields,
+    'prerequisiteQuizOutlineIds',
+    'transition',
+  ] as const;
+  const approvedFigures = sourceImages && new Map(sourceImages.map((image) => [image.id, image]));
+  const idCounts = new Map<string, number>();
+  if (outlines.some((outline) => outline.type === 'whiteboard-episode')) {
+    for (const outline of outlines) {
+      idCounts.set(outline.id, (idCounts.get(outline.id) ?? 0) + 1);
+    }
+  }
+  const quizPositions = new Map(
+    outlines.flatMap((outline, index) =>
+      outline.type === 'quiz' ? [[outline.id, index] as const] : [],
+    ),
+  );
+  for (const [outlineIndex, outline] of outlines.entries()) {
+    const episode = outline.type === 'whiteboard-episode';
+    const report = (field: string, message: string, allowedValues?: string[]) => {
+      diagnostics.push({
+        code: OUTLINE_EPISODE_SEMANTICS_ERROR,
+        disposition: 'admin_correctable',
+        outlineIndex,
+        ...(outline.id ? { outlineId: outline.id } : {}),
+        field,
+        message,
+        ...(allowedValues ? { allowedValues } : {}),
+      });
+    };
+    if (episode && teachingMode === 'slide') {
+      report('type', 'whiteboard episodes require the whiteboard teaching mode');
+    }
+    if (outline.type === 'slide' && teachingMode === 'whiteboard') {
+      report('type', 'whiteboard teaching must be planned as a native episode', [
+        'whiteboard-episode',
+      ]);
+    }
+    if (!episode) {
+      if (teachingMode === 'whiteboard') {
+        for (const field of episodeFields) {
+          if (outline[field] !== undefined)
+            report(field, `${field} belongs to a whiteboard episode`);
+        }
+      }
+      continue;
+    }
+    if (typeof outline.id !== 'string' || !outline.id.trim()) {
+      report('id', 'a whiteboard episode requires a stable outline ID');
+    } else if ((idCounts.get(outline.id) ?? 0) > 1) {
+      report('id', `episode ID ${JSON.stringify(outline.id)} is shared by multiple outlines`);
+    }
+    for (const field of [
+      ...SEMANTIC_FIELDS,
+      'narrationPoints',
+      'imagePlans',
+      'suggestedImageIds',
+      'mediaGenerations',
+    ] as const) {
+      if (outline[field] !== undefined)
+        report(field, `${field} does not belong to a whiteboard episode`);
+    }
+    if (!isSlideContentRole(outline.teachingRole)) {
+      report('teachingRole', 'a whiteboard episode requires a known teachingRole', [
+        ...SLIDE_CONTENT_ROLES,
+      ]);
+    }
+    for (const field of listFields) {
+      const items = outline[field];
+      if (field === 'sourceFigureIds' && items === undefined) continue;
+      if (!Array.isArray(items) || items.some((item) => typeof item !== 'string' || !item.trim())) {
+        report(field, `${field} must be an array of non-blank strings`);
+      } else if (field === 'narrationBeats' && items.length === 0) {
+        report(field, 'a whiteboard episode requires at least one narration beat');
+      } else if (
+        (field === 'sourceFigureIds' || field === 'predecessorEpisodeIds') &&
+        new Set(items).size !== items.length
+      ) {
+        report(field, `${field} must be unique`);
+      }
+    }
+    const quizIds = outline.prerequisiteQuizOutlineIds;
+    if (
+      quizIds !== undefined &&
+      (!Array.isArray(quizIds) ||
+        quizIds.length > 64 ||
+        new Set(quizIds).size !== quizIds.length ||
+        quizIds.some(
+          (id) =>
+            typeof id !== 'string' ||
+            !id.trim() ||
+            idCounts.get(id) !== 1 ||
+            (quizPositions.get(id) ?? Infinity) >= outlineIndex,
+        ))
+    ) {
+      report('prerequisiteQuizOutlineIds', 'use unique stable IDs of earlier quiz outlines only');
+    }
+    if (approvedFigures && Array.isArray(outline.sourceFigureIds)) {
+      for (const id of outline.sourceFigureIds) {
+        if (typeof id !== 'string' || !id.trim()) continue;
+        const figure = approvedFigures.get(id);
+        if (!figure) {
+          report(
+            'sourceFigureIds',
+            `figure ${JSON.stringify(id)} was not supplied in the approved source`,
+          );
+        } else if (
+          figure.sourceContentUnitIds?.length &&
+          !figure.sourceContentUnitIds.some(
+            (unitId) =>
+              Array.isArray(outline.sourceContentUnitIds) &&
+              outline.sourceContentUnitIds.includes(unitId),
+          )
+        ) {
+          report(
+            'sourceFigureIds',
+            `figure ${JSON.stringify(id)} belongs to a different Content Unit`,
+          );
+        }
+      }
+    }
+    if (
+      outline.transition !== undefined &&
+      (typeof outline.transition !== 'string' || !outline.transition.trim())
+    ) {
+      report('transition', 'transition must be a non-blank string when supplied');
+    }
+  }
+  if (
+    teachingMode === 'whiteboard' &&
+    !outlines.some((outline) => outline.type === 'whiteboard-episode')
+  ) {
+    diagnostics.push({
+      code: OUTLINE_EPISODE_SEMANTICS_ERROR,
+      disposition: 'admin_correctable',
+      field: 'type',
+      message: 'a whiteboard teaching plan requires at least one native episode',
+    });
+  }
+  return diagnostics;
 }
 
 const VISUAL_PLAN_MODES: readonly string[] = ['image', 'native', 'omitted'];

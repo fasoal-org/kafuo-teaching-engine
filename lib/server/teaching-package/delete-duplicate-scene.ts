@@ -54,6 +54,10 @@ import {
   projectAgentScenes,
   type AgentScene,
 } from '@/lib/server/teaching-package/agent-read/scenes';
+import {
+  BLOCKING_ISSUE_SCENE_REMOVED,
+  sceneRemovalRefusal,
+} from '@/lib/server/teaching-package/assessment-authority-fence';
 import { isBankQuizScene } from '@/lib/server/teaching-package/bank-quiz-scene';
 import {
   citedContentUnitIds,
@@ -499,6 +503,33 @@ export async function deleteDuplicateScene(
       ? { droppedCheckQuizIds: context.droppedCheckQuizIds }
       : {}),
   });
+  // GTP final closure (fix pass, round 2 · review finding 1), development model (g5.v16)
+  // only: this delete is a write path too, so the editor route's two removal rules hold
+  // here as well (`assessment-authority-fence.ts`). A slide that still carries a blocking
+  // mark only a server path can clear, or the lesson's required assessment with no slide
+  // that stays carrying it, is not "a duplicate" to delete: the kept slide would not carry
+  // the mark, and the assessment would be gone unseen. The delete below is fenced on the
+  // revisions read above, so what is checked here is what is deleted.
+  const removal = await sceneRemovalRefusal(
+    pool as unknown as Queryable,
+    context.version,
+    document,
+    plan.scene.id,
+  );
+  if (removal?.code === BLOCKING_ISSUE_SCENE_REMOVED) {
+    throw refuse(
+      'SCENE_NOT_DUPLICATE',
+      'the slide still carries an open issue that only regenerating or repairing it can clear, so it is not deleted as a duplicate',
+      { reason: 'open_generation_issue', codes: removal.codes },
+    );
+  }
+  if (removal) {
+    throw refuse(
+      'SCENE_NOT_DUPLICATE',
+      'the slide carries the lesson’s required assessment and no slide that stays carries it, so it is not deleted as a duplicate',
+      { reason: 'required_assessment_not_covered' },
+    );
+  }
   const result = {
     sceneId: plan.scene.id,
     keepSceneId: plan.keep.id,

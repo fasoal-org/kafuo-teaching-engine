@@ -11,12 +11,18 @@ import {
   REVIEWER_REGENERATION_LEASE_MAX_SECONDS,
   worseningFindings,
 } from '@/lib/server/teaching-package/package-review-fix-loop';
-import { REVIEW_LEASE_MS, reviewStatusOf } from '@/lib/server/teaching-package/package-review';
+import {
+  generationIssueFindings,
+  REVIEW_LEASE_MS,
+  reviewStatusOf,
+} from '@/lib/server/teaching-package/package-review';
 import {
   DEFAULT_SCENE_REGENERATION_LEASE_SECONDS,
   sceneRegenerationLeaseSeconds,
 } from '@/lib/server/teaching-package/scene-regeneration-store';
 import { reviewSlidesOf } from '@/lib/server/teaching-package/package-review-input';
+import { intentFindingGate } from '@/lib/server/teaching-package/package-review-freshness';
+import { seedRefixFindings } from '@/lib/server/teaching-package/package-review-refix';
 import {
   packageReviewWire,
   type PackageReview,
@@ -639,6 +645,29 @@ describe('package review fix loop (D-1)', () => {
       ]);
     });
 
+    it('GTP V1.1 F4-review M1: a recheck-only removal (advisory) is no G1 and costs no regeneration; a mixed removal still does', async () => {
+      const marked = (code: string) => [
+        scenes[0]!,
+        slide('s2', 2, 'ب', { generationIssues: [{ code, message: 'm' }] }),
+        scenes[2]!,
+      ];
+      const noted = marked('ACTIVITY_RECHECK_DROPPED');
+      const quiet = setup({
+        scenes: noted,
+        findings: generationIssueFindings(noted, reviewSlidesOf(noted)),
+        rereview: () => [],
+      });
+      await quiet.run();
+      expect(quiet.regenerate).toHaveBeenCalledTimes(0);
+
+      const mixed = marked('ACTIVITY_GATE_STRIPPED');
+      const findings = generationIssueFindings(mixed, reviewSlidesOf(mixed));
+      expect(findings.map((f) => [f.check, f.targetId])).toEqual([['G1', 's2']]);
+      const loud = setup({ scenes: mixed, findings, rereview: () => [] });
+      await loud.run();
+      expect(loud.regenerate).toHaveBeenCalledTimes(1);
+    });
+
     it('a G1 finding is decided by the live scene (its code re-check), not by other HIGH errors', async () => {
       const broken = slide('s2', 2, 'ب', {
         generationIssues: [{ code: 'NARRATION_MISSING', message: 'm' }],
@@ -652,6 +681,231 @@ describe('package review fix loop (D-1)', () => {
       expect(result.findings.map((f) => [f.id, f.check, f.status])).toEqual([
         ['i1', 'G1', 'fixed'],
         ['r-2-1', 'S3', 'open'],
+      ]);
+    });
+
+    it('GTP V1.1 D2 follow-up: an open AP1 is regenerated once with its fix note (no manual edit), then closes', async () => {
+      const ap1 = { ...finding('f1', 's2', 'AP1'), fixNote: 'أجب عن سؤال الكرة' };
+      const { run, regenerate } = setup({ scenes, findings: [ap1], rereview: () => [] });
+      const result = await run();
+      expect(regenerate).toHaveBeenCalledTimes(1);
+      expect((regenerate.mock.calls[0] as unknown[])[2] as { instruction: string }).toMatchObject({
+        instruction: expect.stringContaining('أجب عن سؤال الكرة'),
+      });
+      expect(result.findings.map((f) => [f.id, f.check, f.status, f.teacherReason])).toEqual([
+        ['f1', 'AP1', 'fixed', null],
+      ]);
+    });
+
+    it('GTP V1.1 D2-rereview minor 5: only a regeneration for the intent’s own finding (AP1/AP4, or the G1 of an intent mark) is an intent fix', async () => {
+      const depsOf = async (findings: StoredFinding[], slides = scenes) => {
+        const { run, regenerate } = setup({ scenes: slides, findings, rereview: () => [] });
+        await run();
+        return (regenerate.mock.calls[0] as unknown[])[3] as Record<string, unknown>;
+      };
+      expect(await depsOf([finding('f1', 's2', 'AP1')])).toMatchObject({
+        originPath: 'auto_fix',
+        intentFix: true,
+      });
+      expect(await depsOf([finding('f1', 's2', 'AP4')])).toMatchObject({ intentFix: true });
+      expect(await depsOf([finding('f1', 's2', 'S1')])).not.toHaveProperty('intentFix');
+      const marked = slide('s2', 2, 'ب', {
+        generationIssues: [{ code: 'INTENT_DROPPED', message: 'T1' }],
+      });
+      const placeholder = slide('s2', 2, 'ب', {
+        generationIssues: [{ code: 'NARRATION_MISSING', message: 'm' }],
+      });
+      expect(
+        await depsOf([finding('i1', 's2', 'G1')], [scenes[0]!, marked, scenes[2]!]),
+      ).toMatchObject({ intentFix: true });
+      expect(
+        await depsOf([finding('i1', 's2', 'G1')], [scenes[0]!, placeholder, scenes[2]!]),
+      ).not.toHaveProperty('intentFix');
+    });
+
+    it('GTP V1.1 D2-review B1: a refused AP4 (VERSION_CHANGED) is cleared by one press: seeded, regenerated, fixed', async () => {
+      const stored = { ...finding('f1', 's2', 'AP4'), teacherReason: 'VERSION_CHANGED' as const };
+      const slides = reviewSlidesOf(scenes);
+      expect(intentFindingGate(stored, [], slides)).toBe('refuse');
+      const seed = seedRefixFindings([stored], slides);
+      expect(seed.sceneIds).toEqual(['s2']);
+      const { run, regenerate } = setup({ scenes, findings: seed.findings, rereview: () => [] });
+      const result = await run();
+      expect(regenerate).toHaveBeenCalledTimes(1);
+      expect(result.findings[0]).toMatchObject({ id: 'f1', status: 'fixed' });
+    });
+
+    it('GTP V1.1 D2 follow-up: an AP1 the re-review reports again stays open as STILL_WRONG', async () => {
+      const { run, regenerate } = setup({
+        scenes,
+        findings: [finding('f1', 's2', 'AP1')],
+        rereview: (focus) => [{ ...relabelled(focus, 'high'), check: 'AP1' }],
+      });
+      const result = await run();
+      expect(regenerate).toHaveBeenCalledTimes(1);
+      expect(result.findings[0]).toMatchObject({
+        check: 'AP1',
+        status: 'open',
+        teacherReason: 'STILL_WRONG',
+      });
+    });
+
+    it('GTP V1.1 D2-review B2 (m3): an AP1 fix that drops the tagged question does not read fixed; it goes to the warning path', async () => {
+      // The fix loop's own regeneration writes the after-fix note (origin auto_fix).
+      const dropped = { code: 'INTENT_DROPPED_AFTER_FIX', message: 'Q1' };
+      const next = slide('s2', 2, 'مصحح', { generationIssues: [dropped] });
+      const regenerateAudio = vi.fn(async (_grant, sceneId: string) => ({
+        sceneId,
+        scene: next,
+        rev: 3,
+        generated: 1,
+        missing: 0,
+      }));
+      const regenerate = vi.fn(async (_grant, sceneId: string) => {
+        return {
+          status: 200,
+          body: {
+            regenerationId: `tpsr-${sceneId}`,
+            status: 'succeeded',
+            replayed: false,
+            sceneId,
+            scene: next,
+            resultSceneRev: 2,
+            current: { rev: 2, scene: next },
+          },
+        };
+      });
+      const { run } = setup({
+        scenes,
+        findings: [finding('f1', 's2', 'AP1')],
+        regenerate,
+        regenerateAudio,
+        rereview: () => [],
+      });
+      const result = await run();
+      // The re-review is silent, but the regenerated slide no longer voices the question:
+      // the AP1 stays open after its one regeneration, and the gate warns (never refuses).
+      expect(result.findings[0]).toMatchObject({
+        check: 'AP1',
+        status: 'open',
+        teacherReason: 'STILL_WRONG',
+      });
+      expect(result.fixes.map((fix) => fix.outcome)).toEqual(['still_wrong']);
+      expect(regenerate).toHaveBeenCalledTimes(1);
+      expect(intentFindingGate(result.findings[0]!, result.fixes, reviewSlidesOf([next]))).toBe(
+        'warn',
+      );
+    });
+
+    it('GTP V1.1 D2-review B2 (m3): on a slide marked BEFORE the fix, only the G1 stays open; a cleared S1 reads fixed', async () => {
+      const marked = slide('s2', 2, 'ب', {
+        generationIssues: [{ code: 'INTENT_DROPPED', message: 'T1' }],
+      });
+      const next = slide('s2', 2, 'مصحح', {
+        generationIssues: [{ code: 'INTENT_DROPPED_AFTER_FIX', message: 'T1' }],
+      });
+      const regenerate = vi.fn(async (_grant, sceneId: string) => ({
+        status: 200,
+        body: {
+          regenerationId: `tpsr-${sceneId}`,
+          status: 'succeeded',
+          replayed: false,
+          sceneId,
+          scene: next,
+          resultSceneRev: 2,
+          current: { rev: 2, scene: next },
+        },
+      }));
+      const regenerateAudio = vi.fn(async (_grant, sceneId: string) => ({
+        sceneId,
+        scene: next,
+        rev: 3,
+        generated: 1,
+        missing: 0,
+      }));
+      const { run } = setup({
+        scenes: [scenes[0]!, marked, scenes[2]!],
+        findings: [finding('i1', 's2', 'G1'), finding('f1', 's2', 'S1')],
+        regenerate,
+        regenerateAudio,
+        rereview: () => [],
+      });
+      const result = await run();
+      expect(regenerate).toHaveBeenCalledTimes(1);
+      // EXPECTATION CHANGED by the D2-rereview minor 2 ruling: the regenerated slide's only
+      // issue is the advisory note, which is no kept generation issue (`isAdvisorySceneIssue`),
+      // so the G1 closes too -- no press pays again for it; the note's gate warning is the
+      // exit. (Before: G1 open STILL_WRONG, fix still_wrong.)
+      expect(result.findings.map((f) => [f.id, f.check, f.status, f.teacherReason])).toEqual([
+        ['i1', 'G1', 'fixed', null],
+        ['f1', 'S1', 'fixed', null],
+      ]);
+      expect(result.fixes.map((fix) => fix.outcome)).toEqual(['fixed']);
+      // A blocking mark the regeneration keeps (any non-advisory code) still holds the G1.
+    });
+
+    it('GTP V1.1 D2-review B2 (m3): the blocking mark a regeneration writes keeps the AP1 open too', async () => {
+      const next = slide('s2', 2, 'مصحح', {
+        generationIssues: [{ code: 'INTENT_DROPPED', message: 'Q1' }],
+      });
+      const regenerate = vi.fn(async (_grant, sceneId: string) => ({
+        status: 200,
+        body: {
+          regenerationId: `tpsr-${sceneId}`,
+          status: 'succeeded',
+          replayed: false,
+          sceneId,
+          scene: next,
+          resultSceneRev: 2,
+          current: { rev: 2, scene: next },
+        },
+      }));
+      const regenerateAudio = vi.fn(async (_grant, sceneId: string) => ({
+        sceneId,
+        scene: next,
+        rev: 3,
+        generated: 1,
+        missing: 0,
+      }));
+      const { run } = setup({
+        scenes,
+        findings: [finding('f1', 's2', 'AP1')],
+        regenerate,
+        regenerateAudio,
+        rereview: () => [],
+      });
+      const result = await run();
+      expect(result.findings[0]).toMatchObject({ status: 'open', teacherReason: 'STILL_WRONG' });
+    });
+
+    it('GTP V1.1 D2: a G1 whose one regeneration still drops a tagged intent stays open, no second regeneration', async () => {
+      const dropped = { code: 'INTENT_DROPPED', message: 'T1' };
+      const broken = slide('s2', 2, 'ب', { generationIssues: [dropped] });
+      const regenerate = vi.fn(async (_grant, sceneId: string) => {
+        const next = slide(sceneId, 2, 'مصحح', { generationIssues: [dropped] });
+        return {
+          status: 200,
+          body: {
+            regenerationId: `tpsr-${sceneId}`,
+            status: 'succeeded',
+            replayed: false,
+            sceneId,
+            scene: next,
+            resultSceneRev: 2,
+            current: { rev: 2, scene: next },
+          },
+        };
+      });
+      const { run } = setup({
+        scenes: [scenes[0]!, broken, scenes[2]!],
+        findings: [{ ...finding('i1', 's2', 'G1') }],
+        regenerate,
+        rereview: () => [],
+      });
+      const result = await run();
+      expect(regenerate).toHaveBeenCalledTimes(1);
+      expect(result.findings.map((f) => [f.id, f.check, f.status, f.teacherReason])).toEqual([
+        ['i1', 'G1', 'open', 'STILL_WRONG'],
       ]);
     });
 

@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { PGlite } from '@electric-sql/pglite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { readStageFreshnessManifest } from '@openmaic/storage';
 import type { ConnectableQueryable } from '@openmaic/storage/server/reference';
 
 import type { AppStage } from '@/lib/document-store/persistence-types';
@@ -78,13 +79,14 @@ function slideSceneWithMedia(stageId: string, order = 1): AppScene {
 }
 
 /** The default mock: reserve → persist through the real sink, like the pipeline. */
-function mockSuccessfulGeneration(): void {
-  mocks.generateClassroom.mockImplementation(async (execution, options) => {
+function mockSuccessfulGeneration(teachingMode?: 'whiteboard'): void {
+  mocks.generateClassroom.mockImplementation(async (_execution, options) => {
     const reserved = await options.persistence.reserve((id: string) => ({
       id,
       name: 'Generated course',
       createdAt: 1,
       updatedAt: 1,
+      ...(teachingMode ? { teachingMode } : {}),
     }));
     const scenes = [slideSceneWithMedia(reserved.id)];
     const persisted = await options.persistence.persist(
@@ -238,6 +240,216 @@ describe('teaching package generation', () => {
   }
 
   describe('initial generation', () => {
+    it('replays quiz review and narration in order across repeated interruptions', async () => {
+      const { sceneRecovery } =
+        await import('@/lib/server/teaching-package/whiteboard-episode/recovery');
+      const parts = new Map<string, string>();
+      const store = {
+        read: async (part: string) => parts.get(part) ?? null,
+        save: async (part: string, value: string) => {
+          parts.set(part, value);
+        },
+        discard: async (part: string) => {
+          parts.delete(part);
+        },
+      };
+      const original = sceneRecovery(store, 1, 'old');
+      original.record(['quiz'], 'question');
+      original.record(['audit'], 'accepted');
+      original.record(['narration'], '/api/classroom-media/old/media/audio');
+      await original.commit();
+      const first = sceneRecovery(store, 1, 'next');
+      expect(await first.replayQuizCall(['quiz'])).toBe('question');
+      await first.commit();
+      const second = sceneRecovery(store, 1, 'current');
+      expect(await second.replayQuizCall(['quiz'])).toBe('question');
+      expect(await second.replayQuizCall(['audit'])).toBe('accepted');
+      expect(await second.replayQuizCall(['changed'])).toBeNull();
+      expect(await second.replayQuizCall(['narration'])).toBe(
+        '/api/classroom-media/current/media/audio',
+      );
+      expect(await second.replayQuizCall(['narration'])).toBeNull();
+    });
+
+    it('isolates recovery by attempt, rejects drift, rebinds assets and expires checkpoints', async () => {
+      const { generation } = await freshModules();
+      const { openRecovery, sceneRecovery, recoverySummary, cleanRecovery } =
+        await import('@/lib/server/teaching-package/whiteboard-episode/recovery');
+      const req = { ...baseRequest(), requestDigest: 'b'.repeat(64) };
+      const start = async (request: typeof req & { resumeFailedAttemptId?: string }) => {
+        const { attempt } = await generation.startGenerationAttempt(txPool(), request);
+        await pool.query(
+          "UPDATE teaching_package_generation_attempts SET status='running' WHERE id=$1",
+          [attempt.id],
+        );
+        return attempt;
+      };
+      const first = await start(req);
+      const a = await openRecovery(qp(), first, 'source');
+      await a.recovery.save('plan', JSON.stringify({ outlines: [{ id: 'axis' }] }));
+      const scene = sceneRecovery(a.recovery, 1, 'old');
+      scene.record(
+        ['prior', '/api/classroom-media/old/media/a'],
+        '/api/classroom-media/old/media/a',
+      );
+      await scene.commit();
+      await generation.failGenerationAttempt(txPool(), first.id, 'disconnected');
+      expect(await recoverySummary(qp(), first.id)).toMatchObject({ scenes: 1 });
+      const retry = { ...req, resumeFailedAttemptId: first.id };
+      await expect(start({ ...retry, requestDigest: 'c'.repeat(64) })).rejects.toMatchObject({
+        code: 'INVALID_REQUEST',
+      });
+      // A second interruption during acquisition must not orphan the first checkpoint.
+      const interrupted = await start(retry);
+      expect(await recoverySummary(qp(), interrupted.id)).toMatchObject({ scenes: 1 });
+      expect(await recoverySummary(qp(), first.id)).toBeUndefined();
+      await generation.failGenerationAttempt(txPool(), interrupted.id, 'connection lost');
+      const second = await start({ ...retry, resumeFailedAttemptId: interrupted.id });
+      await expect(openRecovery(qp(), second, 'changed', interrupted.id)).rejects.toMatchObject({
+        code: 'INVALID_REQUEST',
+      });
+      const b = await openRecovery(qp(), second, 'source', interrupted.id);
+      expect(b.plan?.outlines[0]?.id).toBe('axis');
+      const restored = sceneRecovery(b.recovery, 1, 'new');
+      expect(await restored.reuse(['changed'])).toBeNull();
+      expect(await restored.reuse(['prior', '/api/classroom-media/new/media/a'])).toBe(
+        '/api/classroom-media/new/media/a',
+      );
+      await pool.query(
+        "UPDATE teaching_whiteboard_recovery SET payload='corrupt' WHERE part='scene:1'",
+      );
+      expect(await b.recovery.read('scene:1')).toBeNull();
+      await pool.query('UPDATE teaching_whiteboard_recovery SET expires_at=0');
+      await cleanRecovery(qp());
+      expect(await recoverySummary(qp(), second.id)).toBeUndefined();
+    });
+
+    it('binds the isolated evaluation to one pinned command and keeps its spend state private', async () => {
+      const { startGenerationAttempt } = await import('@/lib/server/teaching-package/generation');
+      const requestDigest = 'a'.repeat(64);
+      vi.stubEnv('DATABASE_URL', 'postgresql://unused@127.0.0.1:1/openmaic_wave3_lesson214');
+      vi.stubEnv('ASSET_S3_BUCKET', '');
+      vi.stubEnv('WAVE3_LESSON214_EVALUATION', undefined);
+
+      const request = {
+        tenantId: '7',
+        learningItem: { type: 'lesson' as const, id: '214' },
+        teachingModel: { key: 'g5', version: 'g5.v16' },
+        generation: {
+          requirement: 'Teach one lesson',
+          enableTTS: true,
+          agentMode: 'default' as const,
+        },
+        actorRef: '5',
+        requestId: 'fixture-command',
+        requestDigest,
+        contentResource: { id: 'approved-resource', mimeType: 'application/pdf' },
+        teachingSkillsContract: 'teaching_skills.v1',
+        teachingMode: 'whiteboard' as const,
+        resolvedTeachingMode: 'whiteboard' as const,
+      };
+
+      await expect(startGenerationAttempt(qp(), request)).rejects.toMatchObject({
+        code: 'INTEGRATION_NOT_CONFIGURED',
+      });
+      vi.stubEnv(
+        'WAVE3_LESSON214_EVALUATION',
+        JSON.stringify({
+          requestDigest,
+          actorRef: '5',
+          limitMicros: 8,
+          requestBoundsMicros: {
+            '["model","fixture","fixture:model"]': 3,
+            '["tts","fixture","fixture-model","fixture-voice"]': 2,
+          },
+        }),
+      );
+      await expect(
+        startGenerationAttempt(qp(), { ...request, actorRef: '6' }),
+      ).rejects.toMatchObject({
+        code: 'INVALID_REQUEST',
+      });
+      await expect(
+        startGenerationAttempt(qp(), { ...request, requestDigest: 'b'.repeat(64) }),
+      ).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+
+      const { attempt, created } = await startGenerationAttempt(qp(), request);
+      expect(created).toBe(true);
+      expect(attempt.inputSnapshot).not.toHaveProperty('evaluationSpend');
+      const { rows } = await pool.query(
+        `SELECT input_snapshot ? 'evaluationSpend' AS guarded
+           FROM teaching_package_generation_attempts WHERE id = $1`,
+        [attempt.id],
+      );
+      expect(rows).toEqual([{ guarded: true }]);
+      const replay = await startGenerationAttempt(qp(), request);
+      expect(replay).toMatchObject({ attempt: { id: attempt.id }, created: false });
+
+      await pool.query(
+        `UPDATE teaching_package_generation_attempts SET status = 'failed' WHERE id = $1`,
+        [attempt.id],
+      );
+      await expect(
+        startGenerationAttempt(qp(), { ...request, requestId: 'new-command' }),
+      ).rejects.toMatchObject({
+        code: 'IDEMPOTENCY_CONFLICT',
+      });
+    });
+
+    it('writes the concrete mode to the version read and generation webhook for each Stage binding', async () => {
+      const { readAttempt, readVersion } = await import('@/lib/persistence/teaching-package');
+      const request = baseRequest({
+        teachingMode: 'automatic',
+        resolvedTeachingMode: 'whiteboard',
+      });
+      mockSuccessfulGeneration('whiteboard');
+      const { attempt } = await startAndRun(request);
+      const completed = await readAttempt(qp(), attempt.id, { tenantId: TENANT });
+      const versionId = completed!.versionId!;
+
+      const readEventVersions = async () => {
+        const { rows } = await pool.query(
+          `SELECT payload FROM teaching_package_webhook_deliveries
+            WHERE event_type = 'teaching_package.generation_succeeded' ORDER BY sequence`,
+        );
+        return rows.map((row) => (row as { payload: { version: unknown } }).payload.version);
+      };
+
+      expect(await readVersion(qp(), versionId, { tenantId: TENANT })).toMatchObject({
+        teachingMode: 'whiteboard',
+      });
+      expect((await readEventVersions()).at(-1)).toMatchObject({
+        id: versionId,
+        teachingMode: 'whiteboard',
+      });
+
+      const rebuild = {
+        tenantId: TENANT,
+        learningItem: request.learningItem,
+        teachingModel: request.teachingModel,
+        generation: { requirement: 'Rebuild the same version' },
+        versionId,
+        actorRef: 'actor-2',
+      };
+      mockSuccessfulGeneration();
+      await startAndRun({ ...rebuild, teachingMode: 'slide', resolvedTeachingMode: 'slide' });
+      expect(await readVersion(qp(), versionId, { tenantId: TENANT })).toMatchObject({
+        teachingMode: 'slide',
+      });
+      expect((await readEventVersions()).at(-1)).toMatchObject({
+        id: versionId,
+        teachingMode: 'slide',
+      });
+
+      await startAndRun(rebuild);
+      expect(await readVersion(qp(), versionId, { tenantId: TENANT })).not.toHaveProperty(
+        'teachingMode',
+      );
+      const legacyVersion = (await readEventVersions()).at(-1);
+      expect(legacyVersion).toMatchObject({ id: versionId });
+      expect(legacyVersion).not.toHaveProperty('teachingMode');
+    });
+
     it('creates v1 draft linked to the persisted stage, with the created event', async () => {
       const request = baseRequest();
       const { attempt } = await startAndRun(request);
@@ -503,6 +715,114 @@ describe('teaching package generation', () => {
       const started = await startAndRun(request);
       return { request, first: started.attempt };
     }
+
+    it('keeps the exact other-mode Stage and media, and changes only the successfully regenerated mode', async () => {
+      const { request, first } = await seedInitialDraft();
+      const { readAttempt, readVersion, readComparisonCandidates } =
+        await import('@/lib/persistence/teaching-package');
+      const stageA = (await readAttempt(qp(), first.id, { tenantId: TENANT }))!.stageId!;
+      const versionId = (await readAttempt(qp(), first.id, { tenantId: TENANT }))!.versionId!;
+      const scope = { tenantId: TENANT, learningItem: request.learningItem };
+      expect(await readComparisonCandidates(qp(), scope)).toEqual([]);
+      const store = await teachingPackageStoreAsync();
+      await store.putScene(stageA, makeSlideScene('scene-2', stageA, 2));
+      const revisionA = (await readStageFreshnessManifest(stageA, qp())).rev;
+      await seedStageMediaDir(stageA);
+
+      const rebuild = {
+        ...request,
+        versionId,
+        teachingMode: 'whiteboard' as const,
+        resolvedTeachingMode: 'whiteboard' as const,
+      };
+      mockSuccessfulGeneration('whiteboard');
+      const { attempt: second } = await startAndRun(rebuild);
+      const stageB = (await readAttempt(qp(), second.id, { tenantId: TENANT }))!.stageId!;
+      const revisionB = (await readStageFreshnessManifest(stageB, qp())).rev;
+      const slide = {
+        teachingMode: 'slide',
+        versionId,
+        versionNumber: 1,
+        stageId: stageA,
+        revision: revisionA,
+      };
+      const whiteboard = {
+        teachingMode: 'whiteboard',
+        versionId,
+        versionNumber: 1,
+        stageId: stageB,
+        revision: revisionB,
+      };
+      const eventData = async () => {
+        const result = await pool.query(
+          `SELECT payload FROM teaching_package_webhook_deliveries
+           WHERE event_type = 'teaching_package.generation_succeeded' ORDER BY sequence`,
+        );
+        return result.rows.map((row) => (row as { payload: Record<string, unknown> }).payload);
+      };
+      expect((await eventData())[0]).not.toHaveProperty('comparisonCandidates');
+      expect((await eventData()).at(-1)?.comparisonCandidates).toEqual([slide, whiteboard]);
+      await expect(liveStageIds()).resolves.toEqual([stageA, stageB].sort());
+      await expect(mediaDirExists(stageA)).resolves.toBe(true);
+      await expect(store.loadDocument(stageA)).resolves.not.toBeNull();
+      await expect(store.deleteDocument(stageA)).rejects.toMatchObject({ reason: 'package-owned' });
+
+      mocks.generateClassroom.mockRejectedValueOnce(new Error('generation failed'));
+      await startAndRun(rebuild);
+      expect(await readComparisonCandidates(qp(), scope)).toEqual([slide, whiteboard]);
+      expect((await readVersion(qp(), versionId, { tenantId: TENANT }))?.currentStageId).toBe(
+        stageB,
+      );
+
+      mockSuccessfulGeneration();
+      const { attempt: third } = await startAndRun({
+        ...rebuild,
+        teachingMode: 'slide',
+        resolvedTeachingMode: 'slide',
+      });
+      const stageC = (await readAttempt(qp(), third.id, { tenantId: TENANT }))!.stageId!;
+      const revisionC = (await readStageFreshnessManifest(stageC, qp())).rev;
+      expect((await eventData()).at(-1)?.comparisonCandidates).toEqual([
+        { ...slide, stageId: stageC, revision: revisionC },
+        whiteboard,
+      ]);
+      await expect(liveStageIds()).resolves.toEqual([stageB, stageC].sort());
+      await expect(mediaDirExists(stageA)).resolves.toBe(false);
+    });
+
+    it('refuses comparison when an unmarked outgoing version has conflicting native Stage evidence', async () => {
+      const { request, first } = await seedInitialDraft();
+      const { readAttempt, readComparisonCandidates, readVersion } =
+        await import('@/lib/persistence/teaching-package');
+      const initial = (await readAttempt(qp(), first.id, { tenantId: TENANT }))!;
+      const stageId = initial.stageId!;
+      await seedStageMediaDir(stageId);
+      await pool.query(
+        `UPDATE document_stages SET data = data || '{"teachingMode":"whiteboard"}'::jsonb WHERE id = $1`,
+        [stageId],
+      );
+      mockSuccessfulGeneration('whiteboard');
+      const { attempt: replacement } = await startAndRun({
+        ...request,
+        versionId: initial.versionId!,
+        teachingMode: 'whiteboard',
+        resolvedTeachingMode: 'whiteboard',
+      });
+      expect((await readAttempt(qp(), replacement.id, { tenantId: TENANT }))?.status).toBe(
+        'failed',
+      );
+      expect(
+        (await readVersion(qp(), initial.versionId!, { tenantId: TENANT }))?.currentStageId,
+      ).toBe(stageId);
+      await expect(liveStageIds()).resolves.toEqual([stageId]);
+      await expect(mediaDirExists(stageId)).resolves.toBe(true);
+      expect(
+        await readComparisonCandidates(qp(), {
+          tenantId: TENANT,
+          learningItem: request.learningItem,
+        }),
+      ).toEqual([]);
+    });
 
     it('replaces the current stage in place and retires the old one, leaving exactly one live stage', async () => {
       const { request, first } = await seedInitialDraft();

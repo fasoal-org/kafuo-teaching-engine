@@ -356,6 +356,70 @@ describe('slide regeneration routes', () => {
     expect(row!.model_route).toEqual(description);
   });
 
+  it('GTP DG1-WP3 T4 (D-08): a g5.v13 MATH version passes its book’s try_it units as the one-slide checks', async () => {
+    const aggregate = {
+      tenantId: 'tenant-test',
+      learningItem: { type: 'lesson' as const, id: `li-${STAGE}` },
+    };
+    const snapshotFor = (subjectCode: string) => ({
+      learningItem: aggregate.learningItem,
+      teachingModel: { key: 'g5', version: 'g5.v13' },
+      learningObjectives: [],
+      contentUnitRefs: [],
+      sourceRefs: [],
+      generationContext: {},
+      generationOptions: {},
+      requirementDigest: '0'.repeat(64),
+      requirementPreview: 'p',
+      pdfContentSummary: null,
+      requestedAt: 1,
+      subjectCode,
+      policyVersion: 'configured-2026-11',
+      bookStructure: {
+        templateVersionId: 't1',
+        rules: [],
+        units: [
+          {
+            contentUnitId: 'u-example',
+            kind: 'WORKED_EXAMPLE',
+            element: 'worked_example',
+            required: true,
+          },
+          {
+            contentUnitId: 'u-check',
+            kind: 'UNDERSTANDING_CHECK',
+            element: 'try_it',
+            required: true,
+          },
+          { contentUnitId: 'u-ex', kind: 'PRACTICE', element: 'exercise', required: true },
+        ],
+      },
+    });
+    const regenerateWith = async (subjectCode: string, attemptId: string, key: string) => {
+      await insertAttempt(pool as never, {
+        id: attemptId,
+        aggregate,
+        versionId: `tpv-${STAGE}`,
+        kind: 'initial',
+        status: 'succeeded',
+        requestedByActorRef: 'kafuo',
+        teachingModel: { key: 'g5', version: 'g5.v13' },
+        inputSnapshot: snapshotFor(subjectCode) as never,
+        now: 1,
+      });
+      await pool.query(
+        `UPDATE teaching_package_versions SET current_attempt_id = $2, teaching_model_version = 'g5.v13' WHERE id = $1`,
+        [`tpv-${STAGE}`, attemptId],
+      );
+      return post('scene-1', body(key));
+    };
+    expect((await regenerateWith('MATH', 'tpa-v13-math', 'key-v13-math')).status).toBe(200);
+    expect(mocks.regenerate.mock.calls.at(-1)![0].oneSlideCheckUnitIds).toEqual(['u-check']);
+    // Every other subject keeps v13's attempt-quiz checks: nothing is passed.
+    expect((await regenerateWith('PHYSICS', 'tpa-v13-phys', 'key-v13-phys')).status).toBe(200);
+    expect(mocks.regenerate.mock.calls.at(-1)![0]).not.toHaveProperty('oneSlideCheckUnitIds');
+  });
+
   it('AI reviewer (plan §4.4): a system actor is recorded on the row and the audit events, with no session', async () => {
     const { regenerateSlideScene } =
       await import('@/lib/server/teaching-package/scene-regeneration');
@@ -381,6 +445,80 @@ describe('slide regeneration routes', () => {
       audit.map(() => 'system:package-reviewer'),
     );
     expect(audit.length).toBeGreaterThan(0);
+  });
+
+  it('L3 correction B3: the editor route asks for no authority repair; an authorized actor keeps the bounded one', async () => {
+    // The teacher's own "Regenerate slide": the editor write grant and nothing else.
+    expect((await post('scene-1', body())).status).toBe(200);
+    expect(mocks.regenerate.mock.calls.at(-1)![0]).toMatchObject({ authorityRepair: false });
+
+    // An authorized run (the package reviewer): the bounded C-R repair is kept.
+    const { regenerateSlideScene } =
+      await import('@/lib/server/teaching-package/scene-regeneration');
+    const authorized = await regenerateSlideScene(
+      {
+        tenantId: 'tenant-test',
+        versionId: `tpv-${STAGE}`,
+        stageId: STAGE,
+        learnerKey: 'system:package-reviewer',
+      },
+      'scene-1',
+      body(),
+      { pool: pool as never, actor: { actorRef: 'system:package-reviewer', sessionRef: null } },
+    );
+    expect(authorized.status).toBe(200);
+    expect(mocks.regenerate.mock.calls.at(-1)![0]).toMatchObject({ authorityRepair: true });
+  });
+
+  it('GTP V1.1 D2-review B2: only the fix loop’s regeneration for the intent’s own finding asks the after-fix intent note', async () => {
+    const { regenerateSlideScene } =
+      await import('@/lib/server/teaching-package/scene-regeneration');
+    const grant = {
+      tenantId: 'tenant-test',
+      versionId: `tpv-${STAGE}`,
+      stageId: STAGE,
+      learnerKey: 'system:package-reviewer',
+    };
+    const reviewer = { actorRef: 'system:package-reviewer', sessionRef: null };
+    await regenerateSlideScene(grant, 'scene-1', body('key-b2-fix'), {
+      pool: pool as never,
+      actor: reviewer,
+      originPath: 'auto_fix',
+      intentFix: true,
+    });
+    expect(mocks.regenerate.mock.calls.at(-1)![0]).toMatchObject({ intentAfterFix: true });
+    // EXPECTATION CHANGED by the D2-rereview minor 5 ruling: a fix-loop regeneration for
+    // an unrelated finding (an S1, say) is no regeneration of the intent: no note.
+    await regenerateSlideScene(grant, 'scene-2', body('key-b2-other'), {
+      pool: pool as never,
+      actor: reviewer,
+      originPath: 'auto_fix',
+    });
+    expect(mocks.regenerate.mock.calls.at(-1)![0]).not.toHaveProperty('intentAfterFix');
+    await regenerateSlideScene(grant, 'scene-2', body('key-b2-editor'), { pool: pool as never });
+    expect(mocks.regenerate.mock.calls.at(-1)![0]).not.toHaveProperty('intentAfterFix');
+  });
+
+  it('GT-10: the voice of the regenerated slide gets the package version’s Teaching Model (measured durations on g5.v16)', async () => {
+    const { regenerateSlideScene } =
+      await import('@/lib/server/teaching-package/scene-regeneration');
+    const voice = vi.fn(async (candidate: AppScene, _stage: unknown, _deps: unknown) => candidate);
+    const grant = {
+      tenantId: 'tenant-test',
+      versionId: `tpv-${STAGE}`,
+      stageId: STAGE,
+      learnerKey: 'system:package-reviewer',
+    };
+    const response = await regenerateSlideScene(grant, 'scene-1', body('key-gt10-voice'), {
+      pool: pool as never,
+      actor: { actorRef: 'system:package-reviewer', sessionRef: null },
+      voice: voice as never,
+    });
+    expect(response.status).toBe(200);
+    expect(voice).toHaveBeenCalledTimes(1);
+    expect(voice.mock.calls[0]![2]).toMatchObject({
+      teachingModel: { key: 'g5', version: 'g5.v1' },
+    });
   });
 
   const reviewerGrant = {

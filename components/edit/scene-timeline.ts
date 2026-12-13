@@ -12,5 +12,6 @@ export function supportsNarrationTimeline(
   sceneType: SceneType,
   hasRegisteredSurface: boolean,
 ): boolean {
+  if (sceneType === 'whiteboard-episode') return false;
   return hasRegisteredSurface || NARRATION_ONLY_TYPES.has(sceneType);
 }

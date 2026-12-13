@@ -1,0 +1,1313 @@
+{
+  "_comment": [
+    "Hand-stated expectations for the lecture board's shared geometry (@openmaic/dsl board-geometry.ts).",
+    "Every expected value below was worked out by hand from the rule, never copied from the code's output.",
+    "Units are the board's logical units (the sheet is 1000 wide). `material` is the predicate's answer.",
+    "`measure` states the quantities the rule compares, so a second implementation (the point-sampling",
+    "reference of the tests, or another client) can be checked against the same numbers.",
+    "Box T is 400 x 100 at (100, 100): its ink region is inset by 8, so it spans x 108-492 and y 108-192.",
+    "Box U is 200 x 12 at (100, 300): its ink region is inset by min(8, 50, 3) = 3, so it spans x 103-297 and y 303-309."
+  ],
+  "boxes": {
+    "T": { "x": 100, "y": 100, "width": 400, "height": 100 },
+    "U": { "x": 100, "y": 300, "width": 200, "height": 12 }
+  },
+  "inkRegion": [
+    {
+      "name": "a text line: inset 8 on every side",
+      "box": { "x": 100, "y": 100, "width": 400, "height": 100 },
+      "ink": { "x": 108, "y": 108, "width": 384, "height": 84 }
+    },
+    {
+      "name": "a box 12 high: inset min(8, 50, 3) = 3, ink 6 high",
+      "box": { "x": 100, "y": 300, "width": 200, "height": 12 },
+      "ink": { "x": 103, "y": 303, "width": 194, "height": 6 }
+    },
+    {
+      "name": "a box narrower than 16: inset min(8, 3, 25) = 3, ink 6 wide",
+      "box": { "x": 100, "y": 300, "width": 12, "height": 100 },
+      "ink": { "x": 103, "y": 303, "width": 6, "height": 94 }
+    },
+    {
+      "name": "a box 16 x 16: inset 4, the ink keeps half of each side",
+      "box": { "x": 20, "y": 20, "width": 16, "height": 16 },
+      "ink": { "x": 24, "y": 24, "width": 8, "height": 8 }
+    },
+    {
+      "name": "a box 40 x 20: inset min(8, 10, 5) = 5",
+      "box": { "x": 0, "y": 0, "width": 40, "height": 20 },
+      "ink": { "x": 5, "y": 5, "width": 30, "height": 10 }
+    },
+    {
+      "name": "a box exactly 32 x 32: inset 8, the largest inset",
+      "box": { "x": 0, "y": 0, "width": 32, "height": 32 },
+      "ink": { "x": 8, "y": 8, "width": 16, "height": 16 }
+    }
+  ],
+  "boxBox": [
+    {
+      "name": "sharing 8 x 12.5: area 100, material on every threshold at once",
+      "a": { "x": 100, "y": 100, "width": 200, "height": 100 },
+      "b": { "x": 292, "y": 187.5, "width": 100, "height": 50 },
+      "measure": { "sharedWidth": 8, "sharedHeight": 12.5, "area": 100 },
+      "material": true
+    },
+    {
+      "name": "sharing 8 x 12.4: area 99.2, below 100",
+      "a": { "x": 100, "y": 100, "width": 200, "height": 100 },
+      "b": { "x": 292, "y": 187.6, "width": 100, "height": 50 },
+      "measure": { "sharedWidth": 8, "sharedHeight": 12.4, "area": 99.2 },
+      "material": false
+    },
+    {
+      "name": "sharing 7.9 x 40: the width is below 8",
+      "a": { "x": 100, "y": 100, "width": 200, "height": 100 },
+      "b": { "x": 292.1, "y": 160, "width": 100, "height": 50 },
+      "measure": { "sharedWidth": 7.9, "sharedHeight": 40, "area": 316 },
+      "material": false
+    },
+    {
+      "name": "sharing 100 x 7.9: the height is below 8",
+      "a": { "x": 100, "y": 100, "width": 200, "height": 100 },
+      "b": { "x": 150, "y": 192.1, "width": 100, "height": 50 },
+      "measure": { "sharedWidth": 100, "sharedHeight": 7.9, "area": 790 },
+      "material": false
+    },
+    {
+      "name": "sharing 7.99 x 50: just below 8 shared units",
+      "a": { "x": 100, "y": 100, "width": 200, "height": 100 },
+      "b": { "x": 292.01, "y": 150, "width": 100, "height": 100 },
+      "measure": { "sharedWidth": 7.99, "sharedHeight": 50, "area": 399.5 },
+      "material": false
+    },
+    {
+      "name": "sharing 8 x 50: exactly 8 shared units",
+      "a": { "x": 100, "y": 100, "width": 200, "height": 100 },
+      "b": { "x": 292, "y": 150, "width": 100, "height": 100 },
+      "measure": { "sharedWidth": 8, "sharedHeight": 50, "area": 400 },
+      "material": true
+    },
+    {
+      "name": "sharing 8.01 x 50: just above 8 shared units",
+      "a": { "x": 100, "y": 100, "width": 200, "height": 100 },
+      "b": { "x": 291.99, "y": 150, "width": 100, "height": 100 },
+      "measure": { "sharedWidth": 8.01, "sharedHeight": 50, "area": 400.5 },
+      "material": true
+    },
+    {
+      "name": "sharing 10 x 10: area exactly 100",
+      "a": { "x": 100, "y": 100, "width": 200, "height": 100 },
+      "b": { "x": 290, "y": 190, "width": 100, "height": 50 },
+      "measure": { "sharedWidth": 10, "sharedHeight": 10, "area": 100 },
+      "material": true
+    },
+    {
+      "name": "sharing 9.99 x 10: area 99.9, both sides above 8",
+      "a": { "x": 100, "y": 100, "width": 200, "height": 100 },
+      "b": { "x": 290.01, "y": 190, "width": 100, "height": 50 },
+      "measure": { "sharedWidth": 9.99, "sharedHeight": 10, "area": 99.9 },
+      "material": false
+    },
+    {
+      "name": "sharing 10.01 x 10: area 100.1",
+      "a": { "x": 100, "y": 100, "width": 200, "height": 100 },
+      "b": { "x": 289.99, "y": 190, "width": 100, "height": 50 },
+      "measure": { "sharedWidth": 10.01, "sharedHeight": 10, "area": 100.1 },
+      "material": true
+    },
+    {
+      "name": "two boxes that only touch along an edge",
+      "a": { "x": 100, "y": 100, "width": 200, "height": 100 },
+      "b": { "x": 300, "y": 100, "width": 100, "height": 100 },
+      "measure": { "sharedWidth": 0, "sharedHeight": 100, "area": 0 },
+      "material": false
+    },
+    {
+      "name": "two boxes apart",
+      "a": { "x": 100, "y": 100, "width": 200, "height": 100 },
+      "b": { "x": 500, "y": 400, "width": 100, "height": 50 },
+      "measure": { "sharedWidth": 0, "sharedHeight": 0, "area": 0 },
+      "material": false
+    },
+    {
+      "name": "one box inside the other",
+      "a": { "x": 100, "y": 100, "width": 400, "height": 100 },
+      "b": { "x": 200, "y": 120, "width": 60, "height": 36 },
+      "measure": { "sharedWidth": 60, "sharedHeight": 36, "area": 2160 },
+      "material": true
+    }
+  ],
+  "strokeBox": [
+    {
+      "name": "width 4, the centre line 1.5 outside the ink's top edge, parallel to it, 8 long: the width covers the ink",
+      "stroke": { "startX": 200, "startY": 106.5, "endX": 208, "endY": 106.5, "width": 4 },
+      "box": "T",
+      "measure": { "lengthInside": 8, "threshold": 8 },
+      "material": true
+    },
+    {
+      "name": "the same stroke with width 2: the widened region ends 1 unit out",
+      "stroke": { "startX": 200, "startY": 106.5, "endX": 208, "endY": 106.5, "width": 2 },
+      "box": "T",
+      "measure": { "lengthInside": 0, "threshold": 8 },
+      "material": false
+    },
+    {
+      "name": "width 4, the same line 7.99 long",
+      "stroke": { "startX": 200, "startY": 106.5, "endX": 207.99, "endY": 106.5, "width": 4 },
+      "box": "T",
+      "measure": { "lengthInside": 7.99, "threshold": 8 },
+      "material": false
+    },
+    {
+      "name": "width 4, only through the square corner of a rectangular widening, outside the rounded one: no ink contact",
+      "stroke": { "startX": 98, "startY": 114.5, "endX": 114.5, "endY": 98, "width": 4 },
+      "box": "T",
+      "measure": { "lengthInside": 0, "threshold": 8 },
+      "material": false
+    },
+    {
+      "name": "width 2, entering the widened region for 7.9 units",
+      "stroke": { "startX": 50, "startY": 150, "endX": 114.9, "endY": 150, "width": 2 },
+      "box": "T",
+      "measure": { "lengthInside": 7.9, "threshold": 8 },
+      "material": false
+    },
+    {
+      "name": "width 2, entering the widened region for exactly 8 units",
+      "stroke": { "startX": 50, "startY": 150, "endX": 115, "endY": 150, "width": 2 },
+      "box": "T",
+      "measure": { "lengthInside": 8, "threshold": 8 },
+      "material": true
+    },
+    {
+      "name": "width 2, entering the widened region for 8.1 units",
+      "stroke": { "startX": 50, "startY": 150, "endX": 115.1, "endY": 150, "width": 2 },
+      "box": "T",
+      "measure": { "lengthInside": 8.1, "threshold": 8 },
+      "material": true
+    },
+    {
+      "name": "width 2, straight through the middle of the line",
+      "stroke": { "startX": 0, "startY": 150, "endX": 600, "endY": 150, "width": 2 },
+      "box": "T",
+      "measure": { "lengthInside": 386, "threshold": 8 },
+      "material": true
+    },
+    {
+      "name": "width 2, a diagonal from the box corner through the ink corner: 1 in the rounded corner, 84 x sqrt(2) across the ink, sqrt(2) out",
+      "stroke": { "startX": 100, "startY": 100, "endX": 200, "endY": 200, "width": 2 },
+      "box": "T",
+      "measure": { "lengthInside": 121.208, "threshold": 8 },
+      "material": true
+    },
+    {
+      "name": "width 2, far from the box",
+      "stroke": { "startX": 100, "startY": 400, "endX": 500, "endY": 400, "width": 2 },
+      "box": "T",
+      "measure": { "lengthInside": 0, "threshold": 8 },
+      "material": false
+    },
+    {
+      "name": "a stroke of no length inside the ink",
+      "stroke": { "startX": 300, "startY": 150, "endX": 300, "endY": 150, "width": 4 },
+      "box": "T",
+      "measure": { "lengthInside": 0, "threshold": 8 },
+      "material": false
+    },
+    {
+      "name": "a box 12 high crossed from top to bottom by a stroke of width 1: the widened region is 7 high, the threshold is 7",
+      "stroke": { "startX": 200, "startY": 290, "endX": 200, "endY": 320, "width": 1 },
+      "box": "U",
+      "measure": { "lengthInside": 7, "threshold": 7 },
+      "material": true
+    },
+    {
+      "name": "the same box, a stroke of width 1 that crosses 6.9 units of the widened region",
+      "stroke": { "startX": 200, "startY": 290, "endX": 200, "endY": 309.4, "width": 1 },
+      "box": "U",
+      "measure": { "lengthInside": 6.9, "threshold": 7 },
+      "material": false
+    },
+    {
+      "name": "the same box, a stroke of width 4 along its length: the threshold is 8, the widened region being 10 high",
+      "stroke": { "startX": 150, "startY": 306, "endX": 158, "endY": 306, "width": 4 },
+      "box": "U",
+      "measure": { "lengthInside": 8, "threshold": 8 },
+      "material": true
+    }
+  ],
+  "discBox": [
+    {
+      "name": "a marker of size 16 centred on a corner of the ink region: distance 0 < 8, shares 8 on both axes",
+      "disc": { "cx": 108, "cy": 108, "r": 8 },
+      "box": "T",
+      "measure": { "distance": 0, "spanX": 8, "spanY": 8 },
+      "material": true
+    },
+    {
+      "name": "a marker of size 12 centred on the same corner: shares 6 on both axes",
+      "disc": { "cx": 108, "cy": 108, "r": 6 },
+      "box": "T",
+      "measure": { "distance": 0, "spanX": 6, "spanY": 6 },
+      "material": false
+    },
+    {
+      "name": "a marker of size 12 whose centre is 5.9 outside the ink region: shares 0.1 on x (and 2 x sqrt(36 - 5.9 x 5.9) = 2.182 on y)",
+      "disc": { "cx": 102.1, "cy": 150, "r": 6 },
+      "box": "T",
+      "measure": { "distance": 5.9, "spanX": 0.1, "spanY": 2.182 },
+      "material": false
+    },
+    {
+      "name": "a marker of size 10 that touches a corner of the ink region from outside: the distance equals the radius (3-4-5), and the test is strict",
+      "disc": { "cx": 105, "cy": 104, "r": 5 },
+      "box": "T",
+      "measure": { "distance": 5, "spanX": 0, "spanY": 0 },
+      "material": false
+    },
+    {
+      "name": "a marker of size 24 centred 4 left of and 4 above the ink corner: its bounding square shares 8 on both axes, the disc itself only 7.314",
+      "disc": { "cx": 104, "cy": 104, "r": 12 },
+      "box": "T",
+      "measure": { "distance": 5.657, "spanX": 7.314, "spanY": 7.314 },
+      "material": false
+    },
+    {
+      "name": "a marker of size 24 centred on the ink edge: shares 24 on x and 12 on y",
+      "disc": { "cx": 300, "cy": 108, "r": 12 },
+      "box": "T",
+      "measure": { "distance": 0, "spanX": 24, "spanY": 12 },
+      "material": true
+    },
+    {
+      "name": "a marker of size 16 centred 4 above the ink edge: shares 13.856 on x and only 4 on y",
+      "disc": { "cx": 300, "cy": 104, "r": 8 },
+      "box": "T",
+      "measure": { "distance": 4, "spanX": 13.856, "spanY": 4 },
+      "material": false
+    },
+    {
+      "name": "a marker of size 24 inside the line",
+      "disc": { "cx": 300, "cy": 150, "r": 12 },
+      "box": "T",
+      "measure": { "distance": 0, "spanX": 24, "spanY": 24 },
+      "material": true
+    },
+    {
+      "name": "a marker far from the box",
+      "disc": { "cx": 700, "cy": 400, "r": 12 },
+      "box": "T",
+      "measure": { "distance": 294.156, "spanX": 0, "spanY": 0 },
+      "material": false
+    },
+    {
+      "name": "a box 12 high with a marker of size 8 centred on it: 8 on x and the whole ink height, 6, on y",
+      "disc": { "cx": 200, "cy": 306, "r": 4 },
+      "box": "U",
+      "measure": { "distance": 0, "spanX": 8, "spanY": 6 },
+      "material": true
+    }
+  ],
+  "shapes": [
+    {
+      "name": "a text: its content box, with its effective height (one line of 3 characters at font 20: 20 x 1.4 + 8 = 36)",
+      "operation": {
+        "type": "wb_draw_text",
+        "content": "abc",
+        "x": 60,
+        "y": 40,
+        "width": 400,
+        "height": 100,
+        "fontSize": 20
+      },
+      "geometry": { "shape": "box", "box": { "x": 60, "y": 40, "width": 400, "height": 36 } }
+    },
+    {
+      "name": "a formula with no size: 400 x 80",
+      "operation": { "type": "wb_draw_latex", "latex": "x = 2", "x": 60, "y": 160 },
+      "geometry": { "shape": "box", "box": { "x": 60, "y": 160, "width": 400, "height": 80 } }
+    },
+    {
+      "name": "a table: its own box",
+      "operation": {
+        "type": "wb_draw_table",
+        "x": 500,
+        "y": 60,
+        "width": 300,
+        "height": 120,
+        "data": [["a", "b"]]
+      },
+      "geometry": { "shape": "box", "box": { "x": 500, "y": 60, "width": 300, "height": 120 } }
+    },
+    {
+      "name": "a line with no width: a stroke 2 wide",
+      "operation": {
+        "type": "wb_draw_line",
+        "startX": 560,
+        "startY": 300,
+        "endX": 940,
+        "endY": 300
+      },
+      "geometry": {
+        "shape": "stroke",
+        "stroke": { "startX": 560, "startY": 300, "endX": 940, "endY": 300, "width": 2 }
+      }
+    },
+    {
+      "name": "a connector: a stroke with its stored width",
+      "operation": {
+        "type": "wb_draw_line",
+        "from": "wb_1",
+        "to": "wb_2",
+        "startX": 300,
+        "startY": 200,
+        "endX": 300,
+        "endY": 260,
+        "width": 4
+      },
+      "geometry": {
+        "shape": "stroke",
+        "stroke": { "startX": 300, "startY": 200, "endX": 300, "endY": 260, "width": 4 }
+      }
+    },
+    {
+      "name": "a point marker of size 12: a disc of radius 6 at the centre of its box",
+      "operation": {
+        "type": "wb_draw_shape",
+        "shape": "circle",
+        "x": 700,
+        "y": 240,
+        "width": 12,
+        "height": 12
+      },
+      "geometry": { "shape": "disc", "disc": { "cx": 706, "cy": 246, "r": 6 } }
+    },
+    {
+      "name": "a rectangle is not a board shape",
+      "operation": {
+        "type": "wb_draw_shape",
+        "shape": "rectangle",
+        "x": 700,
+        "y": 240,
+        "width": 12,
+        "height": 12
+      },
+      "geometry": null
+    },
+    {
+      "name": "a circle that is wider than high is not a point marker",
+      "operation": {
+        "type": "wb_draw_shape",
+        "shape": "circle",
+        "x": 700,
+        "y": 240,
+        "width": 20,
+        "height": 12
+      },
+      "geometry": null
+    },
+    {
+      "name": "a chart has no shape",
+      "operation": {
+        "type": "wb_draw_chart",
+        "chartType": "bar",
+        "x": 100,
+        "y": 100,
+        "width": 300,
+        "height": 200
+      },
+      "geometry": null
+    },
+    {
+      "name": "a transform, a delete and a reference are not drawings",
+      "operation": { "type": "wb_refer", "elementIds": ["wb_1"] },
+      "geometry": null
+    },
+    {
+      "name": "a line with an end that is not a number has no shape",
+      "operation": {
+        "type": "wb_draw_line",
+        "startX": "560",
+        "startY": 300,
+        "endX": 940,
+        "endY": 300
+      },
+      "geometry": null
+    }
+  ],
+  "legacyLabel": [
+    {
+      "name": "a labelled connector: 160 x 36, its left edge 8 right of the midpoint, centred on it vertically",
+      "operation": {
+        "type": "wb_draw_line",
+        "from": "wb_1",
+        "to": "wb_2",
+        "label": "يساوي",
+        "startX": 300,
+        "startY": 200,
+        "endX": 300,
+        "endY": 260
+      },
+      "geometry": { "shape": "box", "box": { "x": 308, "y": 212, "width": 160, "height": 36 } }
+    },
+    {
+      "name": "near the right edge: the left edge stops at 1000 - 160",
+      "operation": {
+        "type": "wb_draw_line",
+        "from": "wb_1",
+        "to": "wb_2",
+        "label": "ينتج",
+        "startX": 900,
+        "startY": 100,
+        "endX": 900,
+        "endY": 300
+      },
+      "geometry": { "shape": "box", "box": { "x": 840, "y": 182, "width": 160, "height": 36 } }
+    },
+    {
+      "name": "near the top edge: the top stops at 0",
+      "operation": {
+        "type": "wb_draw_line",
+        "from": "wb_1",
+        "to": "wb_2",
+        "label": "ينتج",
+        "startX": 100,
+        "startY": 4,
+        "endX": 300,
+        "endY": 16
+      },
+      "geometry": { "shape": "box", "box": { "x": 208, "y": 0, "width": 160, "height": 36 } }
+    },
+    {
+      "name": "a blank label is no label",
+      "operation": {
+        "type": "wb_draw_line",
+        "from": "wb_1",
+        "to": "wb_2",
+        "label": "  ",
+        "startX": 300,
+        "startY": 200,
+        "endX": 300,
+        "endY": 260
+      },
+      "geometry": null
+    },
+    {
+      "name": "a free line has no label, whatever it stores",
+      "operation": {
+        "type": "wb_draw_line",
+        "label": "محور",
+        "startX": 300,
+        "startY": 200,
+        "endX": 300,
+        "endY": 260
+      },
+      "geometry": null
+    }
+  ],
+  "verdict": [
+    {
+      "name": "two content boxes of one group, sharing 8 x 12.5",
+      "a": {
+        "id": "wb_1",
+        "kind": "text",
+        "groupId": "wbg_1",
+        "geometry": { "shape": "box", "box": { "x": 100, "y": 100, "width": 200, "height": 100 } }
+      },
+      "b": {
+        "id": "wb_2",
+        "kind": "latex",
+        "groupId": "wbg_1",
+        "geometry": { "shape": "box", "box": { "x": 292, "y": 187.5, "width": 100, "height": 50 } }
+      },
+      "expect": { "predicate": "box-box", "material": true, "unintended": true }
+    },
+    {
+      "name": "the same two boxes in two groups: the same verdict",
+      "a": {
+        "id": "wb_1",
+        "kind": "text",
+        "groupId": "wbg_1",
+        "geometry": { "shape": "box", "box": { "x": 100, "y": 100, "width": 200, "height": 100 } }
+      },
+      "b": {
+        "id": "wb_2",
+        "kind": "table",
+        "groupId": "wbg_2",
+        "geometry": { "shape": "box", "box": { "x": 292, "y": 187.5, "width": 100, "height": 50 } }
+      },
+      "expect": { "predicate": "box-box", "material": true, "unintended": true }
+    },
+    {
+      "name": "two content boxes sharing 7.9 x 40",
+      "a": {
+        "id": "wb_1",
+        "kind": "text",
+        "groupId": "wbg_1",
+        "geometry": { "shape": "box", "box": { "x": 100, "y": 100, "width": 200, "height": 100 } }
+      },
+      "b": {
+        "id": "wb_2",
+        "kind": "text",
+        "groupId": "wbg_1",
+        "geometry": { "shape": "box", "box": { "x": 292.1, "y": 160, "width": 100, "height": 50 } }
+      },
+      "expect": { "predicate": "box-box", "material": false, "unintended": false }
+    },
+    {
+      "name": "a free line through a label of its own group",
+      "a": {
+        "id": "wb_3",
+        "kind": "line",
+        "groupId": "wbg_1",
+        "geometry": {
+          "shape": "stroke",
+          "stroke": { "startX": 0, "startY": 150, "endX": 600, "endY": 150, "width": 2 }
+        }
+      },
+      "b": {
+        "id": "wb_4",
+        "kind": "text",
+        "groupId": "wbg_1",
+        "geometry": { "shape": "box", "box": { "x": 100, "y": 100, "width": 400, "height": 100 } }
+      },
+      "expect": { "predicate": "stroke-box", "material": true, "unintended": true }
+    },
+    {
+      "name": "the same pair given in the other order",
+      "a": {
+        "id": "wb_4",
+        "kind": "text",
+        "groupId": "wbg_1",
+        "geometry": { "shape": "box", "box": { "x": 100, "y": 100, "width": 400, "height": 100 } }
+      },
+      "b": {
+        "id": "wb_3",
+        "kind": "line",
+        "groupId": "wbg_1",
+        "geometry": {
+          "shape": "stroke",
+          "stroke": { "startX": 0, "startY": 150, "endX": 600, "endY": 150, "width": 2 }
+        }
+      },
+      "expect": { "predicate": "stroke-box", "material": true, "unintended": true }
+    },
+    {
+      "name": "a free line that passes beside a text of another group",
+      "a": {
+        "id": "wb_3",
+        "kind": "line",
+        "groupId": "wbg_1",
+        "geometry": {
+          "shape": "stroke",
+          "stroke": { "startX": 100, "startY": 400, "endX": 500, "endY": 400, "width": 2 }
+        }
+      },
+      "b": {
+        "id": "wb_4",
+        "kind": "text",
+        "groupId": "wbg_2",
+        "geometry": { "shape": "box", "box": { "x": 100, "y": 100, "width": 400, "height": 100 } }
+      },
+      "expect": { "predicate": "stroke-box", "material": false, "unintended": false }
+    },
+    {
+      "name": "a marker on the label of that marker",
+      "a": {
+        "id": "wb_5",
+        "kind": "marker",
+        "groupId": "wbg_1",
+        "geometry": { "shape": "disc", "disc": { "cx": 300, "cy": 150, "r": 12 } }
+      },
+      "b": {
+        "id": "wb_6",
+        "kind": "text",
+        "groupId": "wbg_1",
+        "geometry": { "shape": "box", "box": { "x": 100, "y": 100, "width": 400, "height": 100 } }
+      },
+      "expect": { "predicate": "disc-box", "material": true, "unintended": true }
+    },
+    {
+      "name": "a marker beside its label",
+      "a": {
+        "id": "wb_5",
+        "kind": "marker",
+        "groupId": "wbg_1",
+        "geometry": { "shape": "disc", "disc": { "cx": 88, "cy": 150, "r": 6 } }
+      },
+      "b": {
+        "id": "wb_6",
+        "kind": "text",
+        "groupId": "wbg_1",
+        "geometry": { "shape": "box", "box": { "x": 100, "y": 100, "width": 400, "height": 100 } }
+      },
+      "expect": { "predicate": "disc-box", "material": false, "unintended": false }
+    },
+    {
+      "name": "a connector that ends 6 units outside one of its own end boxes: it meets the box at its edge",
+      "a": {
+        "id": "wb_7",
+        "kind": "connector",
+        "groupId": "wbg_1",
+        "from": "wb_8",
+        "to": "wb_9",
+        "geometry": {
+          "shape": "stroke",
+          "stroke": { "startX": 300, "startY": 206, "endX": 300, "endY": 294, "width": 2 }
+        }
+      },
+      "b": {
+        "id": "wb_8",
+        "kind": "text",
+        "groupId": "wbg_1",
+        "geometry": { "shape": "box", "box": { "x": 100, "y": 100, "width": 400, "height": 100 } }
+      },
+      "expect": { "predicate": "stroke-box", "material": false, "unintended": false }
+    },
+    {
+      "name": "a connector whose line runs 40 units into the ink of one of its own end boxes: ink beyond the edge is never exempt",
+      "a": {
+        "id": "wb_7",
+        "kind": "connector",
+        "groupId": "wbg_1",
+        "from": "wb_8",
+        "to": "wb_9",
+        "geometry": {
+          "shape": "stroke",
+          "stroke": { "startX": 300, "startY": 152, "endX": 300, "endY": 294, "width": 2 }
+        }
+      },
+      "b": {
+        "id": "wb_8",
+        "kind": "text",
+        "groupId": "wbg_1",
+        "geometry": { "shape": "box", "box": { "x": 100, "y": 100, "width": 400, "height": 100 } }
+      },
+      "expect": { "predicate": "stroke-box", "material": true, "unintended": true }
+    },
+    {
+      "name": "a connector through a text that is not one of its ends",
+      "a": {
+        "id": "wb_7",
+        "kind": "connector",
+        "groupId": "wbg_1",
+        "from": "wb_8",
+        "to": "wb_9",
+        "geometry": {
+          "shape": "stroke",
+          "stroke": { "startX": 300, "startY": 60, "endX": 300, "endY": 294, "width": 2 }
+        }
+      },
+      "b": {
+        "id": "wb_10",
+        "kind": "text",
+        "groupId": "wbg_2",
+        "geometry": { "shape": "box", "box": { "x": 100, "y": 100, "width": 400, "height": 100 } }
+      },
+      "expect": { "predicate": "stroke-box", "material": true, "unintended": true }
+    },
+    {
+      "name": "a connector's line over its own label, expandable format",
+      "a": {
+        "id": "wb_7",
+        "kind": "connector",
+        "groupId": "wbg_1",
+        "from": "wb_8",
+        "to": "wb_9",
+        "geometry": {
+          "shape": "stroke",
+          "stroke": { "startX": 200, "startY": 230, "endX": 500, "endY": 230, "width": 2 }
+        }
+      },
+      "b": {
+        "id": "wb_7_label",
+        "kind": "label",
+        "groupId": "wbg_1",
+        "connector": "wb_7",
+        "geometry": { "shape": "box", "box": { "x": 358, "y": 212, "width": 160, "height": 36 } }
+      },
+      "format": "expandable",
+      "expect": { "predicate": "stroke-box", "material": true, "unintended": true }
+    },
+    {
+      "name": "the same pair on a legacy-format board: the label is kept where it has always been drawn",
+      "a": {
+        "id": "wb_7",
+        "kind": "connector",
+        "groupId": null,
+        "from": "wb_8",
+        "to": "wb_9",
+        "geometry": {
+          "shape": "stroke",
+          "stroke": { "startX": 200, "startY": 230, "endX": 500, "endY": 230, "width": 2 }
+        }
+      },
+      "b": {
+        "id": "wb_7_label",
+        "kind": "label",
+        "groupId": null,
+        "connector": "wb_7",
+        "geometry": { "shape": "box", "box": { "x": 358, "y": 212, "width": 160, "height": 36 } }
+      },
+      "format": "legacy",
+      "expect": { "predicate": "stroke-box", "material": true, "unintended": false }
+    },
+    {
+      "name": "another connector's line over that label on a legacy-format board: not its own, so not exempt",
+      "a": {
+        "id": "wb_11",
+        "kind": "connector",
+        "groupId": null,
+        "from": "wb_8",
+        "to": "wb_9",
+        "geometry": {
+          "shape": "stroke",
+          "stroke": { "startX": 200, "startY": 230, "endX": 500, "endY": 230, "width": 2 }
+        }
+      },
+      "b": {
+        "id": "wb_7_label",
+        "kind": "label",
+        "groupId": null,
+        "connector": "wb_7",
+        "geometry": { "shape": "box", "box": { "x": 358, "y": 212, "width": 160, "height": 36 } }
+      },
+      "format": "legacy",
+      "expect": { "predicate": "stroke-box", "material": true, "unintended": true }
+    },
+    {
+      "name": "a connector label over another content box",
+      "a": {
+        "id": "wb_7_label",
+        "kind": "label",
+        "groupId": "wbg_1",
+        "connector": "wb_7",
+        "geometry": { "shape": "box", "box": { "x": 358, "y": 212, "width": 160, "height": 36 } }
+      },
+      "b": {
+        "id": "wb_12",
+        "kind": "latex",
+        "groupId": "wbg_2",
+        "geometry": { "shape": "box", "box": { "x": 400, "y": 200, "width": 400, "height": 80 } }
+      },
+      "expect": { "predicate": "box-box", "material": true, "unintended": true }
+    },
+    {
+      "name": "a marker on a connector label",
+      "a": {
+        "id": "wb_5",
+        "kind": "marker",
+        "groupId": "wbg_2",
+        "geometry": { "shape": "disc", "disc": { "cx": 438, "cy": 230, "r": 8 } }
+      },
+      "b": {
+        "id": "wb_7_label",
+        "kind": "label",
+        "groupId": "wbg_1",
+        "connector": "wb_7",
+        "geometry": { "shape": "box", "box": { "x": 358, "y": 212, "width": 160, "height": 36 } }
+      },
+      "expect": { "predicate": "disc-box", "material": true, "unintended": true }
+    },
+    {
+      "name": "a connector crossing a free line",
+      "a": {
+        "id": "wb_7",
+        "kind": "connector",
+        "groupId": "wbg_1",
+        "from": "wb_8",
+        "to": "wb_9",
+        "geometry": {
+          "shape": "stroke",
+          "stroke": { "startX": 300, "startY": 60, "endX": 300, "endY": 294, "width": 2 }
+        }
+      },
+      "b": {
+        "id": "wb_3",
+        "kind": "line",
+        "groupId": "wbg_1",
+        "geometry": {
+          "shape": "stroke",
+          "stroke": { "startX": 0, "startY": 150, "endX": 600, "endY": 150, "width": 2 }
+        }
+      },
+      "expect": { "predicate": "none", "material": false, "unintended": false }
+    },
+    {
+      "name": "a connector through a marker",
+      "a": {
+        "id": "wb_7",
+        "kind": "connector",
+        "groupId": "wbg_1",
+        "from": "wb_8",
+        "to": "wb_9",
+        "geometry": {
+          "shape": "stroke",
+          "stroke": { "startX": 300, "startY": 60, "endX": 300, "endY": 294, "width": 2 }
+        }
+      },
+      "b": {
+        "id": "wb_5",
+        "kind": "marker",
+        "groupId": "wbg_1",
+        "geometry": { "shape": "disc", "disc": { "cx": 300, "cy": 150, "r": 12 } }
+      },
+      "expect": { "predicate": "none", "material": false, "unintended": false }
+    },
+    {
+      "name": "two axes that cross, in one group",
+      "a": {
+        "id": "wb_13",
+        "kind": "line",
+        "groupId": "wbg_3",
+        "geometry": {
+          "shape": "stroke",
+          "stroke": { "startX": 560, "startY": 300, "endX": 940, "endY": 300, "width": 2 }
+        }
+      },
+      "b": {
+        "id": "wb_14",
+        "kind": "line",
+        "groupId": "wbg_3",
+        "geometry": {
+          "shape": "stroke",
+          "stroke": { "startX": 750, "startY": 100, "endX": 750, "endY": 500, "width": 2 }
+        }
+      },
+      "expect": { "predicate": "none", "material": false, "unintended": false }
+    },
+    {
+      "name": "a point on a plotted line, in one group",
+      "a": {
+        "id": "wb_15",
+        "kind": "marker",
+        "groupId": "wbg_3",
+        "geometry": { "shape": "disc", "disc": { "cx": 750, "cy": 300, "r": 6 } }
+      },
+      "b": {
+        "id": "wb_13",
+        "kind": "line",
+        "groupId": "wbg_3",
+        "geometry": {
+          "shape": "stroke",
+          "stroke": { "startX": 560, "startY": 300, "endX": 940, "endY": 300, "width": 2 }
+        }
+      },
+      "expect": { "predicate": "none", "material": false, "unintended": false }
+    },
+    {
+      "name": "two markers that touch, in two groups: the pair has no rule of its own",
+      "a": {
+        "id": "wb_15",
+        "kind": "marker",
+        "groupId": "wbg_3",
+        "geometry": { "shape": "disc", "disc": { "cx": 750, "cy": 300, "r": 6 } }
+      },
+      "b": {
+        "id": "wb_16",
+        "kind": "marker",
+        "groupId": "wbg_4",
+        "geometry": { "shape": "disc", "disc": { "cx": 756, "cy": 300, "r": 6 } }
+      },
+      "expect": { "predicate": "none", "material": false, "unintended": false }
+    },
+    {
+      "name": "a drawing of a kind with no shape (a chart) against a text on its place",
+      "a": { "id": "wb_17", "kind": "other", "groupId": null, "geometry": null },
+      "b": {
+        "id": "wb_4",
+        "kind": "text",
+        "groupId": "wbg_1",
+        "geometry": { "shape": "box", "box": { "x": 100, "y": 100, "width": 400, "height": 100 } }
+      },
+      "expect": { "predicate": "none", "material": false, "unintended": false }
+    }
+  ],
+  "groups": {
+    "_comment": [
+      "graph: two axes of width 2 and one point. Its rigid hull, stroke width and radius included,",
+      "spans x 559-941 and y 99-301: { x: 559, y: 99, width: 382, height: 202 }."
+    ],
+    "members": {
+      "graph": [
+        {
+          "id": "wb_1",
+          "kind": "line",
+          "groupId": "wbg_1",
+          "geometry": {
+            "shape": "stroke",
+            "stroke": { "startX": 560, "startY": 300, "endX": 940, "endY": 300, "width": 2 }
+          }
+        },
+        {
+          "id": "wb_2",
+          "kind": "line",
+          "groupId": "wbg_1",
+          "geometry": {
+            "shape": "stroke",
+            "stroke": { "startX": 560, "startY": 300, "endX": 560, "endY": 100, "width": 2 }
+          }
+        },
+        {
+          "id": "wb_3",
+          "kind": "marker",
+          "groupId": "wbg_1",
+          "geometry": { "shape": "disc", "disc": { "cx": 706, "cy": 246, "r": 6 } }
+        },
+        {
+          "id": "wb_4",
+          "kind": "text",
+          "groupId": "wbg_1",
+          "geometry": { "shape": "box", "box": { "x": 700, "y": 20, "width": 400, "height": 40 } }
+        }
+      ],
+      "graphOnTop": [
+        {
+          "id": "wb_5",
+          "kind": "line",
+          "groupId": "wbg_2",
+          "geometry": {
+            "shape": "stroke",
+            "stroke": { "startX": 900, "startY": 250, "endX": 980, "endY": 250, "width": 2 }
+          }
+        },
+        {
+          "id": "wb_6",
+          "kind": "line",
+          "groupId": "wbg_2",
+          "geometry": {
+            "shape": "stroke",
+            "stroke": { "startX": 900, "startY": 250, "endX": 900, "endY": 150, "width": 2 }
+          }
+        }
+      ],
+      "graphBelow": [
+        {
+          "id": "wb_7",
+          "kind": "line",
+          "groupId": "wbg_3",
+          "geometry": {
+            "shape": "stroke",
+            "stroke": { "startX": 560, "startY": 500, "endX": 940, "endY": 500, "width": 2 }
+          }
+        },
+        {
+          "id": "wb_8",
+          "kind": "line",
+          "groupId": "wbg_3",
+          "geometry": {
+            "shape": "stroke",
+            "stroke": { "startX": 560, "startY": 500, "endX": 560, "endY": 400, "width": 2 }
+          }
+        }
+      ],
+      "graphTouching": [
+        {
+          "id": "wb_9",
+          "kind": "line",
+          "groupId": "wbg_4",
+          "geometry": {
+            "shape": "stroke",
+            "stroke": { "startX": 934, "startY": 320, "endX": 990, "endY": 320, "width": 2 }
+          }
+        },
+        {
+          "id": "wb_10",
+          "kind": "line",
+          "groupId": "wbg_4",
+          "geometry": {
+            "shape": "stroke",
+            "stroke": { "startX": 934, "startY": 320, "endX": 934, "endY": 294, "width": 2 }
+          }
+        }
+      ],
+      "loneLine": [
+        {
+          "id": "wb_11",
+          "kind": "line",
+          "groupId": "wbg_5",
+          "geometry": {
+            "shape": "stroke",
+            "stroke": { "startX": 600, "startY": 200, "endX": 900, "endY": 120, "width": 2 }
+          }
+        }
+      ],
+      "lonePoint": [
+        {
+          "id": "wb_12",
+          "kind": "marker",
+          "groupId": "wbg_6",
+          "geometry": { "shape": "disc", "disc": { "cx": 800, "cy": 200, "r": 6 } }
+        }
+      ],
+      "lonePointFar": [
+        {
+          "id": "wb_13",
+          "kind": "marker",
+          "groupId": "wbg_7",
+          "geometry": { "shape": "disc", "disc": { "cx": 300, "cy": 450, "r": 6 } }
+        }
+      ],
+      "lineAndConnector": [
+        {
+          "id": "wb_14",
+          "kind": "line",
+          "groupId": "wbg_8",
+          "geometry": {
+            "shape": "stroke",
+            "stroke": { "startX": 600, "startY": 200, "endX": 900, "endY": 120, "width": 2 }
+          }
+        },
+        {
+          "id": "wb_15",
+          "kind": "connector",
+          "groupId": "wbg_8",
+          "from": "wb_1",
+          "to": "wb_2",
+          "geometry": {
+            "shape": "stroke",
+            "stroke": { "startX": 600, "startY": 150, "endX": 900, "endY": 150, "width": 2 }
+          }
+        }
+      ],
+      "textOnly": [
+        {
+          "id": "wb_16",
+          "kind": "text",
+          "groupId": "wbg_9",
+          "geometry": { "shape": "box", "box": { "x": 600, "y": 150, "width": 300, "height": 100 } }
+        },
+        {
+          "id": "wb_17",
+          "kind": "latex",
+          "groupId": "wbg_9",
+          "geometry": { "shape": "box", "box": { "x": 600, "y": 260, "width": 300, "height": 36 } }
+        }
+      ]
+    },
+    "hulls": [
+      { "group": "graph", "hull": { "x": 559, "y": 99, "width": 382, "height": 202 } },
+      { "group": "graphOnTop", "hull": { "x": 899, "y": 149, "width": 82, "height": 102 } },
+      { "group": "graphBelow", "hull": { "x": 559, "y": 399, "width": 382, "height": 102 } },
+      { "group": "graphTouching", "hull": { "x": 933, "y": 293, "width": 58, "height": 28 } },
+      { "group": "loneLine", "hull": { "x": 599, "y": 119, "width": 302, "height": 82 } },
+      { "group": "lonePoint", "hull": { "x": 794, "y": 194, "width": 12, "height": 12 } },
+      { "group": "lineAndConnector", "hull": { "x": 599, "y": 119, "width": 302, "height": 82 } },
+      { "group": "textOnly", "hull": null }
+    ],
+    "pairs": [
+      {
+        "name": "two diagrams drawn over each other: the hulls share 42 x 102",
+        "a": "graph",
+        "b": "graphOnTop",
+        "expect": { "test": "hull-hull", "material": true }
+      },
+      {
+        "name": "two diagrams one below the other",
+        "a": "graph",
+        "b": "graphBelow",
+        "expect": { "test": "hull-hull", "material": false }
+      },
+      {
+        "name": "two diagrams whose hulls share 8 x 8: area 64, below 100",
+        "a": "graph",
+        "b": "graphTouching",
+        "expect": { "test": "hull-hull", "material": false }
+      },
+      {
+        "name": "one line of another group on the diagram: reported, never moved",
+        "a": "graph",
+        "b": "loneLine",
+        "expect": { "test": "member-hull", "material": true, "member": "wb_11" }
+      },
+      {
+        "name": "the same pair given in the other order",
+        "a": "loneLine",
+        "b": "graph",
+        "expect": { "test": "member-hull", "material": true, "member": "wb_11" }
+      },
+      {
+        "name": "one point of another group on the diagram",
+        "a": "lonePoint",
+        "b": "graph",
+        "expect": { "test": "member-hull", "material": true, "member": "wb_12" }
+      },
+      {
+        "name": "one point of another group far from the diagram",
+        "a": "lonePointFar",
+        "b": "graph",
+        "expect": { "test": "member-hull", "material": false, "member": "wb_13" }
+      },
+      {
+        "name": "a line and a connector: the connector is not rigid, so this is one rigid member against the diagram",
+        "a": "lineAndConnector",
+        "b": "graph",
+        "expect": { "test": "member-hull", "material": true, "member": "wb_14" }
+      },
+      {
+        "name": "one line against one point: a stroke with a disc, never material",
+        "a": "loneLine",
+        "b": "lonePoint",
+        "expect": { "test": "none", "material": false }
+      },
+      {
+        "name": "a group of content boxes inside the diagram's hull: the hull is not ink, the pairs decide",
+        "a": "textOnly",
+        "b": "graph",
+        "expect": { "test": "none", "material": false }
+      }
+    ]
+  },
+  "stepRuns": {
+    "actions": [
+      { "type": "speech" },
+      { "type": "wb_open" },
+      { "type": "wb_draw_text" },
+      { "type": "wb_refer" },
+      { "type": "wb_draw_latex" },
+      { "type": "speech" },
+      { "type": "wb_delete" },
+      { "type": "wb_transform" },
+      { "type": "speech" },
+      { "type": "wb_refer" },
+      { "type": "speech" },
+      { "type": "spotlight" },
+      { "type": "speech" },
+      { "type": "wb_draw_chart" },
+      { "type": "speech" },
+      { "type": "wb_draw_line" },
+      { "type": "wb_draw_shape" },
+      { "type": "wb_draw_table" },
+      { "type": "wb_clear" },
+      { "type": "wb_close" }
+    ],
+    "runs": [
+      { "name": "the first speech has no run", "speechIndex": 0, "start": 0, "end": 0 },
+      {
+        "name": "a reference does not break the run; the open does",
+        "speechIndex": 5,
+        "start": 2,
+        "end": 5
+      },
+      { "name": "a delete is not part of a run", "speechIndex": 8, "start": 7, "end": 8 },
+      { "name": "a reference alone is a run", "speechIndex": 10, "start": 9, "end": 10 },
+      { "name": "a slide cue is not a board entry", "speechIndex": 12, "start": 12, "end": 12 },
+      { "name": "a chart is dispatched on its own", "speechIndex": 14, "start": 14, "end": 14 },
+      {
+        "name": "an index that holds no speech has no run",
+        "speechIndex": 16,
+        "start": 16,
+        "end": 16
+      },
+      { "name": "an index past the list has no run", "speechIndex": 40, "start": 40, "end": 40 }
+    ]
+  },
+  "formats": [
+    {
+      "name": "a board stored before the group field: legacy",
+      "phase": [
+        { "type": "wb_open" },
+        { "type": "wb_draw_text", "elementId": "wb_1" },
+        { "type": "wb_draw_line", "elementId": "wb_2" },
+        { "type": "wb_delete", "elementId": "wb_1" },
+        { "type": "wb_close" }
+      ],
+      "format": "legacy"
+    },
+    {
+      "name": "no board action at all: legacy",
+      "phase": [{ "type": "speech" }, { "type": "spotlight", "groupId": "wbg_1" }],
+      "format": "legacy"
+    },
+    {
+      "name": "every drawing carries a valid group id: expandable",
+      "phase": [
+        { "type": "wb_open" },
+        { "type": "wb_draw_text", "elementId": "wb_1", "groupId": "wbg_1" },
+        { "type": "wb_draw_line", "elementId": "wb_2", "groupId": "wbg_2" },
+        { "type": "wb_refer", "elementIds": ["wb_1"] },
+        { "type": "wb_draw_chart", "elementId": "wb_3" },
+        { "type": "wb_transform", "elementId": "wb_2" },
+        { "type": "wb_close" }
+      ],
+      "format": "expandable"
+    },
+    {
+      "name": "one drawing without a group id: mixed",
+      "phase": [
+        { "type": "wb_draw_text", "elementId": "wb_1", "groupId": "wbg_1" },
+        { "type": "wb_draw_latex", "elementId": "wb_2" }
+      ],
+      "format": "mixed"
+    },
+    {
+      "name": "a group id that does not match the pattern: mixed",
+      "phase": [
+        { "type": "wb_draw_text", "elementId": "wb_1", "groupId": "wbg_1" },
+        { "type": "wb_draw_latex", "elementId": "wb_2", "groupId": "graph1" }
+      ],
+      "format": "mixed"
+    },
+    {
+      "name": "a null group id is present and invalid: mixed",
+      "phase": [{ "type": "wb_draw_text", "elementId": "wb_1", "groupId": null }],
+      "format": "mixed"
+    },
+    {
+      "name": "a group id on an operation that is not a drawing: mixed",
+      "phase": [
+        { "type": "wb_draw_text", "elementId": "wb_1", "groupId": "wbg_1" },
+        { "type": "wb_transform", "elementId": "wb_1", "groupId": "wbg_1" }
+      ],
+      "format": "mixed"
+    },
+    {
+      "name": "a reference in a phase with no grouped drawing: mixed",
+      "phase": [
+        { "type": "wb_draw_text", "elementId": "wb_1" },
+        { "type": "wb_refer", "elementIds": ["wb_1"] }
+      ],
+      "format": "mixed"
+    },
+    {
+      "name": "a reference with no drawing at all: mixed",
+      "phase": [{ "type": "wb_open" }, { "type": "wb_refer", "elementIds": ["wb_1"] }],
+      "format": "mixed"
+    }
+  ],
+  "groupsOf": {
+    "operations": [
+      { "type": "wb_open" },
+      { "type": "wb_draw_line", "elementId": "wb_1", "groupId": "wbg_1" },
+      { "type": "wb_draw_text", "elementId": "wb_2", "groupId": "wbg_2" },
+      { "type": "wb_draw_shape", "elementId": "wb_3", "groupId": "wbg_1" },
+      { "type": "wb_draw_latex", "elementId": "wb_4" },
+      { "type": "wb_draw_table", "elementId": "wb_5", "groupId": "table" },
+      { "type": "wb_delete", "elementId": "wb_1" },
+      { "type": "wb_transform", "elementId": "wb_3", "groupId": "wbg_2" },
+      { "type": "wb_draw_chart", "elementId": "wb_6", "groupId": "wbg_2" },
+      { "type": "wb_draw_latex", "elementId": "wb_7", "groupId": "wbg_2" }
+    ],
+    "cases": [
+      {
+        "name": "the whole list: groups in the order of their first drawing; a drawing without a valid id is a group of one; a delete changes nothing; a transform and a chart carry no membership",
+        "groups": [
+          { "groupId": "wbg_1", "members": [1, 3] },
+          { "groupId": "wbg_2", "members": [2, 9] },
+          { "groupId": null, "members": [4] },
+          { "groupId": null, "members": [5] }
+        ]
+      },
+      {
+        "name": "the drawings stored before position 3",
+        "uptoIndex": 3,
+        "groups": [
+          { "groupId": "wbg_1", "members": [1] },
+          { "groupId": "wbg_2", "members": [2] }
+        ]
+      },
+      { "name": "nothing before position 1", "uptoIndex": 1, "groups": [] }
+    ]
+  }
+}

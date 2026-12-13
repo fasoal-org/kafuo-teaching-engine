@@ -12,6 +12,7 @@ import {
   insertVersion,
   listVersionsByItem,
   readVersion,
+  recordVersionTeachingMode,
 } from '@/lib/persistence/teaching-package';
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
 import { approve, createSuccessor, submitForReview } from '@/lib/server/teaching-package/lifecycle';
@@ -297,6 +298,117 @@ describe('createSuccessor', () => {
       `SELECT COUNT(*)::int AS n FROM stage_meta WHERE deleted_at IS NULL`,
     );
     expect((live.rows[0] as { n: number }).n).toBe(1);
+  });
+
+  async function readStoredTeachingMode(versionId: string): Promise<string | null> {
+    const result = await pool.query(
+      `SELECT teaching_mode FROM teaching_package_versions WHERE id = $1`,
+      [versionId],
+    );
+    return (result.rows[0] as { teaching_mode?: string | null } | undefined)?.teaching_mode ?? null;
+  }
+
+  it('inherits teaching_mode from the approved source (slide and whiteboard) and keeps legacy NULL untouched (R1-04)', async () => {
+    const store = createOwnerBoundDocumentStore<AppScene, AppStage>({
+      pool,
+      ownerId: TEACHING_PACKAGE_STAGE_OWNER,
+      validateScene: validateAppScene,
+      validateStage: validateAppStage,
+      mutationFence: teachingPackageStageGuardFence(),
+    });
+
+    // Whiteboard source -> successor inherits 'whiteboard', and a v3 chained successor keeps it.
+    const wbItem = { type: 'lesson' as const, id: nextId('li-wb') };
+    const wbStageId = nextId('stage-wb');
+    const wbDoc = makeDocument(wbStageId, 'Whiteboard seed', [
+      makeSlideScene('scene-1', wbStageId, 1),
+    ]);
+    wbDoc.stage.teachingMode = 'whiteboard';
+    await store.saveDocument(wbDoc);
+    const wbV1 = nextId('tpv-wb');
+    await insertVersion(qp(), {
+      id: wbV1,
+      aggregate: { tenantId: 'tenant-test', learningItem: wbItem },
+      version: 1,
+      status: 'approved',
+      currentStageId: wbStageId,
+      teachingModel: { key: 'g5', version: 'g5.v1' },
+      now: 1,
+    });
+    await recordVersionTeachingMode(qp(), wbV1, 'whiteboard');
+
+    const wbV2 = await createSuccessor(txPool(), {
+      tenantId: 'tenant-test',
+      versionId: wbV1,
+      actorRef: 'actor-1',
+    });
+    expect(wbV2.teachingMode).toBe('whiteboard');
+    expect(await readStoredTeachingMode(wbV2.id)).toBe('whiteboard');
+    expect((await store.loadDocument(wbV2.currentStageId))?.stage.teachingMode).toBe('whiteboard');
+
+    // Approve v2 and chain v3: mode still inherits.
+    await submitForReview(txPool(), {
+      tenantId: 'tenant-test',
+      versionId: wbV2.id,
+      actorRef: 'actor-1',
+    });
+    await approve(txPool(), {
+      tenantId: 'tenant-test',
+      versionId: wbV2.id,
+      actorRef: 'reviewer-1',
+    });
+    const wbV3 = await createSuccessor(txPool(), {
+      tenantId: 'tenant-test',
+      versionId: wbV2.id,
+      actorRef: 'actor-1',
+    });
+    expect(wbV3.teachingMode).toBe('whiteboard');
+    expect(await readStoredTeachingMode(wbV3.id)).toBe('whiteboard');
+
+    // Slide source -> successor inherits 'slide'.
+    const slideItem = { type: 'lesson' as const, id: nextId('li-slide') };
+    const slideV1 = await seedApproved(slideItem);
+    await recordVersionTeachingMode(qp(), slideV1, 'slide');
+    const slideV2 = await createSuccessor(txPool(), {
+      tenantId: 'tenant-test',
+      versionId: slideV1,
+      actorRef: 'actor-1',
+    });
+    expect(slideV2.teachingMode).toBe('slide');
+    expect(await readStoredTeachingMode(slideV2.id)).toBe('slide');
+
+    // Legacy source (NULL teaching_mode, no stage.teachingMode) -> successor stays NULL, stage has no key.
+    const legacyItem = { type: 'lesson' as const, id: nextId('li-legacy') };
+    const legacyV1 = await seedApproved(legacyItem);
+    expect(await readStoredTeachingMode(legacyV1)).toBeNull();
+    const legacyV2 = await createSuccessor(txPool(), {
+      tenantId: 'tenant-test',
+      versionId: legacyV1,
+      actorRef: 'actor-1',
+    });
+    expect(legacyV2).not.toHaveProperty('teachingMode');
+    expect(await readStoredTeachingMode(legacyV2.id)).toBeNull();
+    expect(await readStoredTeachingMode(legacyV1)).toBeNull();
+    const legacyClonedStage = (await store.loadDocument(legacyV2.currentStageId))?.stage;
+    expect(legacyClonedStage).toBeDefined();
+    expect('teachingMode' in legacyClonedStage!).toBe(false);
+
+    await submitForReview(txPool(), {
+      tenantId: 'tenant-test',
+      versionId: legacyV2.id,
+      actorRef: 'actor-1',
+    });
+    const { rows } = await pool.query(
+      `SELECT payload FROM teaching_package_webhook_deliveries
+        WHERE event_type = 'teaching_package.status_changed'`,
+    );
+    const versions = rows.map((row) => (row as { payload: { version: unknown } }).payload.version);
+    expect(versions).toContainEqual(
+      expect.objectContaining({ id: wbV2.id, status: 'approved', teachingMode: 'whiteboard' }),
+    );
+    const legacyStatus = versions.find((version) => (version as { id: string }).id === legacyV2.id);
+    expect(legacyStatus).toMatchObject({ id: legacyV2.id, status: 'in_review' });
+    expect(legacyStatus).not.toHaveProperty('teachingMode');
   });
 
   it('uses the next version number after a discard, and chains v2 → v3', async () => {

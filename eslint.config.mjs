@@ -42,6 +42,7 @@ const eslintConfig = defineConfig([
     'packages/@openmaic/*/dist/**',
     'packages/@openmaic/*/node_modules/**',
     'packages/@openmaic/importer/src1/**',
+    'packages/@openmaic/whiteboard-runtime/vendor/upstream/**',
     // Generated importer bundle copied into public/ by the sync script (postinstall):
     'public/vendor/**',
     // Claude Code local files:

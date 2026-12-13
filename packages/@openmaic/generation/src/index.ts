@@ -4,6 +4,7 @@ export type {
   GeneratedSlideData,
   GenerationResult,
   SceneGenerationContext,
+  WhiteboardWriterBoardObject,
   TaughtPageNote,
 } from './pipeline-types.js';
 
@@ -50,6 +51,32 @@ export type {
   ScientificIssueCategory,
   ScientificIssueReportInput,
 } from './action-parser.js';
+export {
+  checkLectureBoardPhase,
+  isBoardTex,
+  normalizeLectureBoard,
+} from './whiteboard-phase-guard.js';
+export type {
+  LectureBoardGuardDetail,
+  LectureBoardGuardFindings,
+  LectureBoardGuardSummaryEntry,
+  NormalizeLectureBoardOptions,
+} from './whiteboard-phase-guard.js';
+export { isRoutineBoardGuardCode } from './whiteboard-guard-evidence.js';
+export {
+  BOARD_MIN_OVERLAP_AREA_PX,
+  LATEX_DEFAULT,
+  TEXT_DEFAULT,
+  boardBoxesOverlap,
+  boardContentBox,
+  boardOverlapArea,
+  boardPlainText,
+  boardTextLineWidth,
+  effectiveTextHeight,
+} from './board-metrics.js';
+export type { BoardContentBox, BoardContentKind } from './board-metrics.js';
+export { V16_ADDED_TEX_SYMBOLS, isBoardTexV16, normalizeBoardTexV16 } from './board-tex-v16.js';
+export type { BoardTexNormalization } from './board-tex-v16.js';
 export { postProcessInteractiveHtml } from './interactive-post-processor.js';
 export {
   KAFUO_DRAG_RUNTIME_MARKER,
@@ -116,6 +143,7 @@ export {
   OUTLINE_ANSWER_MALFORMED,
   OUTLINE_ANSWER_UNPARSABLE,
   MIN_REQUIRED_UNITS_FOR_SHORTFALL,
+  stampableSkillRefs,
   findBookUnitShortfall,
   findMalformedOutlineEntries,
 } from './outline-generator.js';
@@ -156,6 +184,7 @@ export {
 } from './slide-layout.js';
 export {
   OUTLINE_SLIDE_SEMANTICS_ERROR,
+  OUTLINE_EPISODE_SEMANTICS_ERROR,
   OUTLINE_SLIDE_TYPES,
   formatOutlineSemanticsIssues,
   slideSemanticsFromOutline,
@@ -231,6 +260,34 @@ export type {
 } from './source-unit-context.js';
 export { sacredTextVars } from './sacred-text-policy.js';
 export type { SacredQuotePromptEntry, SacredTextPromptContext } from './sacred-text-policy.js';
+export { DEVELOPMENT_MODEL_VERSIONS, isDevelopmentModelVersion } from './development-model.js';
+// GTP final review fix 3: the parse-time screen for non-development versions (parity test).
+export {
+  NON_DEVELOPMENT_DROPPED_ACTIONS,
+  NON_DEVELOPMENT_STRIPPED_FIELDS,
+  NON_DEVELOPMENT_STRIPPED_PROVENANCE_FIELDS,
+  screenNonDevelopmentActions,
+} from './development-action-screen.js';
+export { KAFUO_TEACHER_IDENTITY_VERSION, kafuoTeacherIdentityFor } from './teacher-identity.js';
+export {
+  TEACHING_INTENT_BEATS,
+  TEACHING_INTENT_LABEL_MAX,
+  hasIntentTags,
+  intentDiagnostics,
+  intentTagsOf,
+  liveIntentsFor,
+  parseIntentTags,
+  stripIntentTags,
+  withCarriedIntentTags,
+} from './teaching-intent.js';
+export type {
+  IntentDiagnostic,
+  IntentDiagnosticCode,
+  LiveIntents,
+  ParsedIntentTags,
+  TeachingIntentBeat,
+} from './teaching-intent.js';
+export type { KafuoTeacherIdentity } from './teacher-identity.js';
 export {
   SPOKEN_SCRIPT_ASSETS,
   buildSpokenScriptContext,
@@ -318,3 +375,15 @@ export type {
 } from './outline-types.js';
 
 export * from './prompts/index.js';
+export {
+  writeWhiteboardEpisode,
+  type WhiteboardWriterModelCall,
+  type WhiteboardWriterOptions,
+} from './whiteboard-writer.js';
+export {
+  parseWhiteboardEpisodeResponse,
+  WhiteboardWriterError,
+  type ParsedWhiteboardEpisode,
+  type WhiteboardEpisodeParseOptions,
+  type WhiteboardWriterFailureCode,
+} from './whiteboard-episode-parser.js';

@@ -191,6 +191,40 @@ describe('the server keeps the only page of a flow position (ED-3)', () => {
     expect(incrementalSave).toHaveBeenCalledOnce();
     unsubscribe();
   });
+
+  // GTP final closure (fix pass): the two assessment-authority refusals are terminal too.
+  it.each(['REQUIRED_ASSESSMENT_SCENE_REMOVED', 'BLOCKING_ISSUE_SCENE_REMOVED'])(
+    'a 422 %s re-reads the stage, notifies once and is never retried',
+    async (code) => {
+      const conflicts: StageSaveConflict[] = [];
+      const unsubscribe = onStageSaveConflict((conflict) => conflicts.push(conflict));
+      loadStageData.mockResolvedValue({
+        stage: stage(),
+        scenes: [scene('scene-1', 'one', 1), scene('scene-2', 'two', 2)],
+        currentSceneId: 'scene-1',
+        chats: [],
+        sceneRevs: { 'scene-1': 3, 'scene-2': 5 },
+      });
+      incrementalSave.mockRejectedValueOnce(
+        Object.assign(new Error('refused'), {
+          status: 422,
+          code,
+          details: { scenes: [{ id: 'scene-2' }] },
+        }),
+      );
+      useStageStore.getState().deleteScene('scene-2');
+      await flushStageSave();
+      // The slide the server kept is back on screen.
+      expect(useStageStore.getState().scenes.map((entry) => entry.id)).toEqual([
+        'scene-1',
+        'scene-2',
+      ]);
+      expect(conflicts).toEqual([{ stageId: STAGE, code, sceneIds: [] }]);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(incrementalSave).toHaveBeenCalledOnce();
+      unsubscribe();
+    },
+  );
 });
 
 describe('autosave holds: a drag and a restore window (ED-5, ED-9)', () => {

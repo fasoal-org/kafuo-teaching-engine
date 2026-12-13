@@ -19,6 +19,7 @@ import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
 import { readJsonObject } from '@/lib/server/teaching-package/route-helpers';
 import { withLearnerGrant } from '@/lib/server/tutor/guards';
 import { runHelpTurn } from '@/lib/server/tutor/help-service';
+import { declaresAttemptRelease } from '@/lib/server/teaching-package/attempt-release';
 import { resolveTutorRuntimeDeps } from '@/lib/server/tutor/runtime-deps';
 
 export const runtime = 'nodejs';
@@ -45,7 +46,10 @@ export async function POST(req: NextRequest) {
         versionId: body.versionId,
         stageId: body.stageId,
         sceneId: body.sceneId,
+        // GTP DG1-WP3 T6 (D7): a capable client's held scenes ground Help withheld.
+        attemptReleaseCapable: declaresAttemptRelease(request.headers),
         stepRef: body.stepRef,
+        whiteboardObservation: body.whiteboardObservation,
         clientMessageId: body.clientMessageId,
         text: body.text,
         intentHint: body.intentHint,

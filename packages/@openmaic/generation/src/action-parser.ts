@@ -34,6 +34,15 @@ export type ScientificIssueCategory = (typeof SCIENTIFIC_ISSUE_CATEGORIES)[numbe
 
 const SCIENTIFIC_ISSUE_CATEGORY_SET: ReadonlySet<string> = new Set(SCIENTIFIC_ISSUE_CATEGORIES);
 
+/**
+ * Action types a generation call gets only when it asks for them by name: in its
+ * `allowedActions`, or in its `admitByName` list, which admits them and filters no other
+ * type. One call asks for `wb_refer`: the checked board call of g5.v16, whose reply the
+ * board guard reads (expandable whiteboard plan v1.4 §4.1, §4.3). A teaching-target
+ * reference a model writes anywhere else never reaches a stored scene.
+ */
+const ASKED_BY_NAME_ONLY: ReadonlySet<string> = new Set(['wb_refer']);
+
 const REPORT_TEXT_MAX = 2_000;
 const REPORT_EVIDENCE_MAX = 1_200;
 const REPORT_ID_MAX = 200;
@@ -124,14 +133,21 @@ function stripCodeFences(text: string): string {
  * Scientific issue reports are extracted into a separate channel and NEVER
  * emitted into `Action[]`. Malformed report items are dropped safely without
  * affecting valid teaching actions.
+ *
+ * `admitByName` names the by-name types ({@link ASKED_BY_NAME_ONLY}) this call asks for. It
+ * only admits them: unlike a non-empty `allowedActions`, it never switches the type filter
+ * on, so the call keeps every other type it kept without it.
  */
 export function parseActionsAndReportsFromStructuredOutput(
   response: string,
   sceneType?: string,
   allowedActions?: string[],
   logger: GenerationLogger = noopGenerationLogger,
+  admitByName: readonly string[] = [],
 ): ParsedStructuredSceneActions {
   const log = logger;
+  const askedByName = (type: string): boolean =>
+    ASKED_BY_NAME_ONLY.has(type) && admitByName.includes(type);
   // Step 1: Strip markdown code fences if present
   const cleaned = stripCodeFences(response.trim());
 
@@ -161,8 +177,9 @@ export function parseActionsAndReportsFromStructuredOutput(
           jsonStr,
           Allow.ARR | Allow.OBJ | Allow.STR | Allow.NUM | Allow.BOOL | Allow.NULL,
         );
-      } catch (e) {
-        log.warn('Failed to parse JSON array:', (e as Error).message);
+      } catch {
+        // §5.11: the JSON error message can quote the model's text, so only a code is logged.
+        log.warn('ACTION_JSON_UNPARSEABLE');
         return { actions: [], scientificIssueReports: [] };
       }
     }
@@ -176,6 +193,20 @@ export function parseActionsAndReportsFromStructuredOutput(
   // Step 4: Convert items to Action[] and extract internal scientific_issue_report items
   const actions: Action[] = [];
   const scientificIssueReports: ScientificIssueReportInput[] = [];
+  // GTP V1.1 P6 (E1): local labels (`cue_id` / `action_id` on text or action items) let
+  // g5.v16 authoring bind `annotate`/`reveal` `until` to a later speech without sacrificing
+  // uniquely minted speech action ids (`action_${nanoid(8)}`).
+  const LOCAL_LABEL = /^[A-Za-z0-9_-]{1,64}$/;
+  const localLabels = new Map<string, string>();
+  const registerLocalLabel = (candidate: unknown, actionId: string): void => {
+    if (
+      typeof candidate === 'string' &&
+      LOCAL_LABEL.test(candidate) &&
+      !localLabels.has(candidate)
+    ) {
+      localLabels.set(candidate, actionId);
+    }
+  };
 
   for (const item of items) {
     if (!item || typeof item !== 'object' || !('type' in item)) continue;
@@ -191,8 +222,11 @@ export function parseActionsAndReportsFromStructuredOutput(
     if (typedItem.type === 'text') {
       const text = ((typedItem.content as string) || '').trim();
       if (text) {
+        const id = `action_${nanoid(8)}`;
+        registerLocalLabel(typedItem.cue_id, id);
+        registerLocalLabel(typedItem.action_id, id);
         actions.push({
-          id: `action_${nanoid(8)}`,
+          id,
           type: 'speech',
           text,
         });
@@ -214,9 +248,17 @@ export function parseActionsAndReportsFromStructuredOutput(
         // package generation fails (`/actions/N/type: unknown action type:
         // undefined`). One malformed item out of dozens must not cost the package,
         // so it is dropped here, at the boundary where model output first becomes
-        // an `Action`. Identity only in the log — never the action's content.
-        if (!isActionType(actionName)) {
-          log.warn(`Dropping action item with unknown type: ${JSON.stringify(actionName ?? null)}`);
+        // an `Action`. A stable code only in the log — never the model's type name or the
+        // action's content (lecture whiteboard plan rev 4 §5.11).
+        // A type a call gets only by name (`ASKED_BY_NAME_ONLY`) is dropped the same way
+        // when the model writes it unasked, as it was while the DSL did not know it.
+        if (
+          !isActionType(actionName) ||
+          (ASKED_BY_NAME_ONLY.has(actionName) &&
+            !allowedActions?.includes(actionName) &&
+            !askedByName(actionName))
+        ) {
+          log.warn('[Action parser] ACTION_TYPE_UNKNOWN: dropped one action item');
           continue;
         }
         // Params spread FIRST: `id` and `type` are the action's identity, and a
@@ -228,6 +270,10 @@ export function parseActionsAndReportsFromStructuredOutput(
           id: (typedItem.action_id || typedItem.tool_id || `action_${nanoid(8)}`) as string,
           type: actionName,
         } as Action;
+        // A by-name type takes no local label: the board guard gives the stored reference
+        // another id, so an `until` bound to it would name no action. The label stays free
+        // for the text or the action that carries it next.
+        if (!ASKED_BY_NAME_ONLY.has(actionName)) registerLocalLabel(typedItem.cue_id, action.id);
         // `widget_setState.state` is required by the type, but the LLM may omit it.
         // The former TeacherAction→Action converter always defaulted it to `{}`;
         // restore that guard so a missing `state` can't reach the iframe as
@@ -237,7 +283,25 @@ export function parseActionsAndReportsFromStructuredOutput(
         }
         actions.push(action);
       } catch (_e) {
-        log.warn('Invalid action item, skipping:', JSON.stringify(typedItem).slice(0, 100));
+        log.warn('[Action parser] ACTION_ITEM_INVALID: skipped one action item');
+      }
+    }
+  }
+
+  // Resolve local labels used in `annotate` / `reveal` `until` fields to their minted ids.
+  if (localLabels.size > 0) {
+    for (let i = 0; i < actions.length; i++) {
+      const action = actions[i]!;
+      if (action.type !== 'annotate' && action.type !== 'reveal') continue;
+      const until = (action as { until?: unknown }).until;
+      if (typeof until !== 'string') continue;
+      const resolved = localLabels.get(until);
+      if (!resolved) continue;
+      const targetIndex = actions.findIndex(
+        (candidate, idx) => idx > i && candidate.id === resolved,
+      );
+      if (targetIndex > i) {
+        (action as { until?: string }).until = resolved;
       }
     }
   }
@@ -263,7 +327,9 @@ export function parseActionsAndReportsFromStructuredOutput(
   // mimicking spotlight/laser after seeing widget actions in chat history.
   if (allowedActions && allowedActions.length > 0) {
     const before = result.length;
-    result = result.filter((a) => a.type === 'speech' || allowedActions.includes(a.type));
+    result = result.filter(
+      (a) => a.type === 'speech' || allowedActions.includes(a.type) || askedByName(a.type),
+    );
     if (result.length < before) {
       log.info(
         `Stripped ${before - result.length} disallowed action(s) by allowedActions whitelist`,
@@ -293,7 +359,13 @@ export function parseActionsFromStructuredOutput(
   sceneType?: string,
   allowedActions?: string[],
   logger: GenerationLogger = noopGenerationLogger,
+  admitByName: readonly string[] = [],
 ): Action[] {
-  return parseActionsAndReportsFromStructuredOutput(response, sceneType, allowedActions, logger)
-    .actions;
+  return parseActionsAndReportsFromStructuredOutput(
+    response,
+    sceneType,
+    allowedActions,
+    logger,
+    admitByName,
+  ).actions;
 }

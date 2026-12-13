@@ -34,6 +34,14 @@ function createActionEngine(): ActionEngine {
     execute: vi.fn(async () => {}),
     clearEffects: vi.fn(),
     resetPlaybackVisualState: vi.fn(),
+    pauseEffects: vi.fn(),
+    resumeEffects: vi.fn(),
+    releaseSpeechHeldEffects: vi.fn(),
+    releaseSpeechHoldsToFallback: vi.fn(),
+    setMediaClock: vi.fn(),
+    setEffectSpeed: vi.fn(),
+    rebaseEffectClocks: vi.fn(),
+    holdEffectClocks: vi.fn(),
   } as unknown as ActionEngine;
 }
 

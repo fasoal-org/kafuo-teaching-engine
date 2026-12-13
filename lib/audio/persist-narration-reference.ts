@@ -22,6 +22,7 @@
  */
 import { mutateDocument } from '@/lib/document-store';
 import { markStagePersistenceDirty, useStageStore } from '@/lib/store/stage';
+import { sanitizeAudioProvenance } from '@/lib/types/action';
 import type { Scene } from '@/lib/types/stage';
 import type { PendingChange } from '@/lib/utils/stage-storage';
 
@@ -37,6 +38,11 @@ export function sceneCarriesNarrationReference(scene: Scene, derivedRef: string)
 /**
  * Point every speech action holding `derivedRef` at `assetId`, in place.
  *
+ * GTP V1.1 P6 (RN-30): when `durationSeconds` is a known positive duration of the adopted
+ * clip AND the action already carries genuine `audioProvenance`, preserve that provenance
+ * and stamp `measuredDurationMs`. Never fabricate `audioProvenance` for model-less legacy
+ * clips.
+ *
  * Returns whether anything changed. A derived id is shared by no two actions in
  * practice -- it is built from the scene order and the action id -- but the
  * rewrite is written as a sweep anyway, because a duplicated id must not leave
@@ -46,17 +52,33 @@ export function rewriteSceneNarrationReference(
   scene: Scene,
   derivedRef: string,
   assetId: string,
+  durationSeconds?: number,
 ): boolean {
+  const measuredMs =
+    typeof durationSeconds === 'number' && Number.isFinite(durationSeconds) && durationSeconds > 0
+      ? Math.round(durationSeconds * 1000)
+      : undefined;
   let changed = false;
   for (const action of scene.actions ?? []) {
     if (action.type !== 'speech' || action.audioId !== derivedRef) continue;
     action.audioId = assetId;
+    if (measuredMs !== undefined) {
+      const provenance = sanitizeAudioProvenance(action.audioProvenance);
+      if (provenance) {
+        action.audioProvenance = { ...provenance, measuredDurationMs: measuredMs };
+      }
+    }
     changed = true;
   }
   return changed;
 }
 
-function applyToLiveStage(stageId: string, derivedRef: string, assetId: string): boolean {
+function applyToLiveStage(
+  stageId: string,
+  derivedRef: string,
+  assetId: string,
+  durationSeconds?: number,
+): boolean {
   const state = useStageStore.getState();
   if (state.stage?.id !== stageId) return false;
 
@@ -67,7 +89,7 @@ function applyToLiveStage(stageId: string, derivedRef: string, assetId: string):
     // clip would be a deck-sized deep copy per line of narration.
     if (!sceneCarriesNarrationReference(scene, derivedRef)) return scene;
     const next = structuredClone(scene);
-    if (!rewriteSceneNarrationReference(next, derivedRef, assetId)) return scene;
+    if (!rewriteSceneNarrationReference(next, derivedRef, assetId, durationSeconds)) return scene;
     dirty.push({ kind: 'scene', sceneId: next.id });
     return next;
   });
@@ -93,6 +115,7 @@ export async function persistNarrationReference(
   stageId: string,
   derivedRef: string,
   assetId: string,
+  durationSeconds?: number,
 ): Promise<boolean> {
   let documentMatched = false;
   // Recorded before the first write is issued, not after the round trip ends:
@@ -105,17 +128,17 @@ export async function persistNarrationReference(
       if (!document) return;
       const now = Date.now();
       for (const scene of document.scenes) {
-        if (!rewriteSceneNarrationReference(scene, derivedRef, assetId)) continue;
+        if (!rewriteSceneNarrationReference(scene, derivedRef, assetId, durationSeconds)) continue;
         await store.putScene(stageId, { ...scene, updatedAt: now });
         documentMatched = true;
       }
     });
   } catch (error) {
-    const placedLive = applyToLiveStage(stageId, derivedRef, assetId);
+    const placedLive = applyToLiveStage(stageId, derivedRef, assetId, durationSeconds);
     if (!placedLive) throw error;
     return true;
   }
 
-  const placedLive = applyToLiveStage(stageId, derivedRef, assetId);
+  const placedLive = applyToLiveStage(stageId, derivedRef, assetId, durationSeconds);
   return documentMatched || placedLive;
 }

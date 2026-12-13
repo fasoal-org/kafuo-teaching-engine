@@ -14,6 +14,7 @@
  * Agent Runtime: reliability comes from the durable rows + sweep, with a
  * known worst-case delivery latency of one sweep interval after a crash.
  */
+import { cleanRecovery, recoverySummary } from './whiteboard-episode/recovery';
 import { createHmac } from 'node:crypto';
 
 import {
@@ -199,8 +200,9 @@ export async function sweepWebhooksAndStaleAttempts(options?: {
     options?.pool ?? (await getServerPersistenceProvider(process.env.DATABASE_URL ?? '')).pool;
   const staleBefore = Date.now() - attemptStaleMs();
   const reclaimed = await reclaimStaleAttempts(pool, null, staleBefore);
+  await cleanRecovery(pool).catch(() => undefined);
   for (const attempt of reclaimed) {
-    // Reclaimed attempts were mid-flight; nothing about them is resumable.
+    const recovery = await recoverySummary(pool, attempt.id).catch(() => undefined);
     // Emit the failure event so Kafuo's projection stops waiting.
     const aggregate: TeachingPackageAggregateKey = {
       tenantId: attempt.tenantId,
@@ -216,6 +218,7 @@ export async function sweepWebhooksAndStaleAttempts(options?: {
           id: attempt.id,
           kind: attempt.kind,
           status: 'failed',
+          ...(recovery ? { recovery } : {}),
           versionId: attempt.versionId,
           producedStageId: attempt.producedStageId,
           startedAt: attempt.startedAt,

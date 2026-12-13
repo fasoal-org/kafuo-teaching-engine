@@ -3,6 +3,7 @@
  * Also contains outline fallback logic.
  */
 
+import { SLIDE_CONTENT_ROLES, type StageTeachingMode } from '@openmaic/dsl';
 import { nanoid } from 'nanoid';
 import { MAX_PDF_CONTENT_CHARS, MAX_VISION_IMAGES } from './constants.js';
 import { parseJsonResponseWithInfo, type JsonParseInfo } from './json-repair.js';
@@ -13,9 +14,11 @@ import {
   sortDocumentImagesForVision,
 } from './outline-formatters.js';
 import { uniquifyMediaElementIds } from './outline-media.js';
-import type { OutlineDiagnostic } from './outline-diagnostics.js';
+import { formatBlockingOutlineDiagnostics, type OutlineDiagnostic } from './outline-diagnostics.js';
 import {
+  OUTLINE_EPISODE_SEMANTICS_ERROR,
   formatOutlineSemanticsIssues,
+  outlineEpisodeDiagnostics,
   outlineSemanticsDiagnostics,
   repairOutlinesSlideSemantics,
   stripEmptyOutlineSemantics,
@@ -27,6 +30,7 @@ import {
   narrowDiagnosticsToPositionPolicy,
   dropStructuralSlideRoles,
   normalizeSourceGroundedVisuals,
+  scenePolicyFor,
   teachingFlowDiagnostics,
   type LearnerFirstVisualOptions,
 } from './teaching-flow-policy.js';
@@ -68,6 +72,10 @@ export const DEFAULT_LANGUAGE_DIRECTIVE =
 export const OUTLINE_TEACHING_FLOW_ERROR = 'OUTLINE_TEACHING_FLOW_INVALID';
 
 export interface OutlinePromptContext {
+  /** The resolved teaching mode. Only an explicit whiteboard selection uses the native Planner. */
+  teachingMode?: StageTeachingMode;
+  /** The scoped book/subject policy requires a single teaching episode per Mathematics check. */
+  oneEpisodeMathChecks?: boolean;
   /**
    * Which runtime scene families this generation can deliver. The planner is
    * told up front, so it does not plan an unavailable runtime; a plan that
@@ -151,6 +159,17 @@ export interface OutlinePromptContext {
    * prompt is byte-identical.
    */
   bookPartPlacement?: boolean;
+  /**
+   * GTP DG2 (owner DEC-09): the run's Teaching Model is a development version (g5.v16).
+   * Its planner edits apply; absent → every outline prompt is byte-identical.
+   */
+  developmentModel?: boolean;
+  /**
+   * Owner, 7 Dec 2026: the run teaches on the checked lecture whiteboard (a development
+   * version on a board subject). With `developmentModel`, the planner decides per slide
+   * whether the board is used (`[board: …]`). Absent → every outline prompt is byte-identical.
+   */
+  boardPlan?: boolean;
   /**
    * g5.v12 only (Wave 2, MI-3): the subject's Teaching Skill body (its SKILL.md), sent to
    * the planner ranked above the flow text, so each subject plans with its own Skill.
@@ -439,6 +458,8 @@ function stampTeachingSkills(
 
 /** What {@link analyzeOutlines} needs besides the outlines. */
 export interface OutlineAnalysisContext {
+  /** Resolved mode for checking episode semantics against the authoritative Flow. */
+  teachingMode?: StageTeachingMode;
   /** The authoritative ordered Teaching Model Flow, when the run has one. */
   teachingFlow?: readonly TeachingFlowEntry[];
   /** The source images offered to the planner (metadata is enough; bytes are not read). */
@@ -537,7 +558,14 @@ export function analyzeOutlines(
   outlines: readonly SceneOutline[],
   context: OutlineAnalysisContext = {},
 ): OutlineAnalysis {
-  const stripped = outlines.map((outline) => stripEmptyOutlineSemantics(outline));
+  const episodeDiagnostics = outlineEpisodeDiagnostics(
+    outlines,
+    context.teachingMode,
+    context.sourceImages,
+  );
+  const stripped = outlines.map((outline) =>
+    outline.type === 'whiteboard-episode' ? outline : stripEmptyOutlineSemantics(outline),
+  );
   const quizRepair = context.keyedQuizzesOnly
     ? keepKeyedQuizTypes(stripped)
     : { outlines: stripped, repairs: [] as OutlineDiagnostic[] };
@@ -564,7 +592,7 @@ export function analyzeOutlines(
   const narrationPointDiagnostics: OutlineDiagnostic[] = [];
   normalized.forEach((outline, index) => {
     const raw = (outline as { narrationPoints?: unknown }).narrationPoints;
-    if (raw === undefined) return;
+    if (outline.type === 'whiteboard-episode' || raw === undefined) return;
     if (context.allowNarrationPoints !== true) {
       narrationPointDiagnostics.push({
         code: 'NARRATION_POINTS_NOT_ALLOWED',
@@ -601,6 +629,7 @@ export function analyzeOutlines(
   const semantics = [
     ...(flow ? narrowDiagnosticsToPositionPolicy(semanticsRaw, normalized, flow) : semanticsRaw),
     ...narrationPointDiagnostics,
+    ...episodeDiagnostics,
   ];
   const sceneConfig: OutlineDiagnostic[] = validateOutlineSceneConfigs(normalized).map((issue) => ({
     code: 'SCENE_CONFIG_INVALID',
@@ -611,7 +640,10 @@ export function analyzeOutlines(
     message: issue.message,
   }));
   const flowDiagnostics = flow
-    ? teachingFlowDiagnostics(normalized, flow, context.sourceImages ?? [], visualOptions)
+    ? teachingFlowDiagnostics(normalized, flow, context.sourceImages ?? [], {
+        ...visualOptions,
+        teachingMode: context.teachingMode,
+      })
     : [];
 
   return {
@@ -636,6 +668,12 @@ export function analyzeOutlines(
  */
 function legacyRejectionMessage(analysis: OutlineAnalysis): string | null {
   if (analysis.semantics.length > 0) {
+    const episodeIssues = analysis.semantics.filter(
+      (d) => d.code === OUTLINE_EPISODE_SEMANTICS_ERROR,
+    );
+    if (episodeIssues.length) {
+      return formatBlockingOutlineDiagnostics(episodeIssues, OUTLINE_EPISODE_SEMANTICS_ERROR);
+    }
     const narrationIssue = analysis.semantics.find(
       (d) => d.code === 'NARRATION_POINTS_NOT_ALLOWED' || d.code === 'NARRATION_POINTS_INVALID',
     );
@@ -714,6 +752,7 @@ export function buildOutlinePrompt(
   context: OutlinePromptContext = {},
 ): { system: string; user: string } {
   const { pdfText, pdfImages } = context;
+  const whiteboardPlanner = context.teachingMode === 'whiteboard';
   const { availableImagesText } = buildAvailableImages(pdfImages, context);
 
   const userProfileText =
@@ -741,12 +780,12 @@ export function buildOutlinePrompt(
       : null;
   const teachingFlowText = hasTeachingFlow
     ? [
-        ...teachingFlow!.map(
-          (entry, index) =>
-            `${index}. stage="${entry.stage}" instructions="${shared?.lines[index] ?? entry.instructions}"${
-              entry.scenePolicy ? ` policy="${describeScenePolicy(entry.scenePolicy)}"` : ''
-            }`,
-        ),
+        ...teachingFlow!.map((entry, index) => {
+          const policy = whiteboardPlanner ? scenePolicyFor(entry) : entry.scenePolicy;
+          return `${index}. stage="${entry.stage}" instructions="${shared?.lines[index] ?? entry.instructions}"${
+            policy ? ` policy="${describeScenePolicy(policy, context.teachingMode)}"` : ''
+          }`;
+        }),
         ...(shared?.bodies ?? []),
       ].join('\n')
     : '';
@@ -823,6 +862,10 @@ export function buildOutlinePrompt(
   const prohibitedWidgetTypesText = describeProhibitedWidgetTypes(context.prohibitedWidgetTypes);
 
   const prompts = buildPrompt(PROMPT_IDS.REQUIREMENTS_TO_OUTLINES, {
+    whiteboardPlanner,
+    inferWhiteboardLanguage: !hasDirective,
+    oneEpisodeMathChecks: whiteboardPlanner && context.oneEpisodeMathChecks === true,
+    episodeTeachingRoles: SLIDE_CONTENT_ROLES.join(', '),
     requirement: requirements.requirement,
     pdfContent: pdfText ? pdfText.substring(0, MAX_PDF_CONTENT_CHARS) : 'None',
     availableImages: availableImagesText,
@@ -845,6 +888,17 @@ export function buildOutlinePrompt(
     // ones; every other caller keeps them (the loader's default).
     bookPartPlacement: context.bookPartPlacement === true,
     standardOpener: context.bookPartPlacement !== true,
+    // GTP DG2 C2 (g5.v16 only): the opener poses the book's own hook question, as the
+    // Flow says; every other book-part run keeps today's clause.
+    bookPartPlacementLegacyHook:
+      context.bookPartPlacement === true && context.developmentModel !== true,
+    bookPartPlacementV16Hook:
+      context.bookPartPlacement === true && context.developmentModel === true,
+    // GTP DG2-WP3 Option A (A2/A3, g5.v16 only): the planner writes teaching-intent tags.
+    v16TeachingIntent: context.developmentModel === true,
+    // Owner, 7 Dec 2026 (g5.v16 board subjects only): the planner decides which slides
+    // are taught on the lecture whiteboard, as a `[board: …]` tag.
+    v16BoardPlan: context.developmentModel === true && context.boardPlan === true,
     hasSubjectSkill: Boolean(context.subjectSkillText?.trim()),
     subjectSkillText: context.subjectSkillText?.trim() ?? '',
     hasSkillPolicy,
@@ -969,13 +1023,30 @@ export async function generateSceneOutlinesFromRequirements(
     }
 
     // The structural check (F-2) on the answer AS READ, before any analysis.
-    if (options?.rejectMalformedAnswer) {
-      const shortfall = findBookUnitShortfall(rawOutlines, options.requiredSourceUnitIds);
+    if (options?.rejectMalformedAnswer || context.teachingMode === 'whiteboard') {
+      const shortfall = findBookUnitShortfall(rawOutlines, options?.requiredSourceUnitIds);
       const reasons = [
         ...findMalformedOutlineEntries(rawOutlines),
         ...(shortfall ? [shortfall] : []),
       ];
       if (reasons.length > 0) return refuse(reasons);
+    }
+
+    // Whiteboard plans include assessments too. Shared review, label and guide
+    // helpers require text on every outline, even when the planner omitted it.
+    if (context.teachingMode === 'whiteboard') {
+      for (const [index, outline] of rawOutlines.entries()) {
+        const { description, keyPoints } = outline;
+        if (description !== undefined && typeof description !== 'string') {
+          return refuse([`entry #${index + 1} has a non-string description`]);
+        }
+        if (
+          keyPoints !== undefined &&
+          (!Array.isArray(keyPoints) || keyPoints.some((point) => typeof point !== 'string'))
+        ) {
+          return refuse([`entry #${index + 1} requires an array of strings for keyPoints`]);
+        }
+      }
     }
 
     // The server's register policy is authoritative: the model's directive is
@@ -992,13 +1063,20 @@ export async function generateSceneOutlinesFromRequirements(
     }
 
     const rawEnriched = rawOutlines.map((outline, index) => {
+      const episode = outline.type === 'whiteboard-episode';
       const enrichedOutline = {
-        ...stripEmptyOutlineSemantics(outline),
+        ...(episode ? outline : stripEmptyOutlineSemantics(outline)),
         // g5.v13 (experiment C5.5): the planner no longer sends ids, so a missing one is
         // the outline's 1-based position — stable and readable — instead of a random id.
-        id: outline.id || (context.lessonBudget === true ? `scene_${index + 1}` : nanoid()),
+        id: episode
+          ? outline.id
+          : outline.id || (context.lessonBudget === true ? `scene_${index + 1}` : nanoid()),
         order: index + 1,
       };
+      if (context.teachingMode === 'whiteboard') {
+        enrichedOutline.description ??= '';
+        enrichedOutline.keyPoints ??= [];
+      }
       if (!authoritative) return enrichedOutline;
       const { languageNote: _discarded, ...withoutNote } = enrichedOutline;
       return withoutNote;
@@ -1032,6 +1110,7 @@ export async function generateSceneOutlinesFromRequirements(
     // dropped and the contentRole KEPT — and everything else is reported. A
     // missing, unknown or disallowed classification is never guessed.
     const analysis = analyzeOutlines(stamped, {
+      teachingMode: context.teachingMode ?? 'slide',
       ...(hasFlow ? { teachingFlow: context.teachingFlow } : {}),
       sourceImages: pdfImages ?? [],
       ...(context.prohibitedWidgetTypes?.length

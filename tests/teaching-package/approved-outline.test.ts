@@ -11,8 +11,10 @@ import {
   readApprovedQuizzes,
 } from '@/lib/server/teaching-package/approved-outline';
 import type { AppScene } from '@/lib/types/stage';
+import type { AppDocumentOutline } from '@/lib/document-store/persistence-types';
 import type { TeachingPackageVersion } from '@/lib/types/teaching-package';
 import { makeSlideScene } from '../agent-runtime/_stage-fixtures';
+import { whiteboardEpisodeScene } from '../fixtures/whiteboard-episode/episode-scene';
 
 const mocks = vi.hoisted(() => ({
   readVersion: vi.fn(),
@@ -101,6 +103,56 @@ describe('projectOutlineScenes', () => {
     });
     expect(outline[3]).toMatchObject({ type: 'quiz', contentRole: null, hasNarration: false });
     expect(JSON.stringify(outline)).not.toContain('answer');
+  });
+
+  it('projects only explicit earlier quiz links on a qualified native revision', () => {
+    const quiz = {
+      ...scenes()[0]!,
+      type: 'quiz',
+      outlineId: 'quiz-outline',
+    } as AppScene;
+    const native = whiteboardEpisodeScene('native', 'stage-1', 5);
+    if (native.type !== 'whiteboard-episode') throw new Error('Expected native scene');
+    native.outlineId = native.content.program.episodeId;
+    const plan: AppDocumentOutline['outlines'] = [
+      {
+        id: 'quiz-outline',
+        type: 'quiz',
+        order: 4,
+        title: 'Check',
+        description: '',
+        keyPoints: [],
+      },
+      {
+        id: native.outlineId,
+        type: 'whiteboard-episode',
+        order: 5,
+        title: native.title,
+        description: '',
+        keyPoints: [],
+        prerequisiteQuizOutlineIds: ['quiz-outline'],
+      },
+    ];
+    const pin = { stageId: 'stage-1', stageRevision: 7, submittedStageRevision: 7 };
+
+    expect(projectOutlineScenes([quiz, native], pin, plan)[1]?.nativeEpisode).toMatchObject({
+      stageRevision: 7,
+      prerequisiteQuizSceneIds: [quiz.id],
+    });
+    expect(projectOutlineScenes([quiz, native], pin)[1]?.nativeEpisode).not.toHaveProperty(
+      'prerequisiteQuizSceneIds',
+    );
+    expect(
+      projectOutlineScenes([quiz, native], { ...pin, stageRevision: 8 }, plan)[1]?.nativeEpisode,
+    ).toBeUndefined();
+    expect(
+      projectOutlineScenes([{ ...quiz, stageId: 'other' }, native], pin, plan)[1]?.nativeEpisode,
+    ).toBeUndefined();
+    expect(
+      projectOutlineScenes([{ ...quiz, order: 6 }, native], pin, plan).find(
+        ({ sceneId }) => sceneId === native.id,
+      )?.nativeEpisode,
+    ).toBeUndefined();
   });
 });
 

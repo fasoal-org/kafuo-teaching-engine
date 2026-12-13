@@ -19,11 +19,16 @@ import type {
   AppDocumentOutline,
   AppStage,
 } from '@/lib/document-store/persistence-types';
+import type { OwnerScopedDocumentStore } from '@/lib/server/agent-runtime/owner-scoped-documents';
 import { validateAppScene, validateAppStage } from '@/lib/document-store/validators';
 import {
   createOwnerBoundDocumentStore,
   type TransactionSource,
 } from '@/lib/persistence/owner-bound-document-store';
+import {
+  recordBoardDiagnosticsSafely,
+  type BoardDiagnosticInput,
+} from '@/lib/persistence/board-diagnostics';
 import { recordNarrationRejectionCodes } from '@/lib/persistence/teaching-model-attempts';
 import {
   readAllContentUnitsForVersion,
@@ -34,9 +39,11 @@ import {
 } from '@/lib/persistence/teaching-package';
 import {
   isBookPartPlacementModel,
+  isDevelopmentTeachingModel,
   isGuideAnswerModel,
   isLearnerFirstModel,
   isLessonBudgetModel,
+  isOneSlideCheckLesson,
   isTeacherParityModel,
   resolveSacredExerciseUnitIds,
 } from '@/lib/server/teaching-package/book-coverage';
@@ -69,6 +76,7 @@ import {
   citedContentUnitIds,
   isTeachingSlide,
 } from '@/lib/server/teaching-package/content-unit-coverage';
+import { validateEpisodeEdit } from '@/lib/server/teaching-package/whiteboard-episode/edit';
 import { untrustedText } from '@/lib/server/teaching-package/plan-inserted-slide';
 import { resolveSpeechRegisterPolicy } from '@/lib/server/speech/register-policy';
 import {
@@ -99,6 +107,7 @@ import {
   recordSceneRegenerationRefusal,
   recordSceneRegenerationRoute,
   restoreSceneRegeneration,
+  type NativeReviewRegenerationLease,
   startSceneRegeneration,
   type SceneRegeneration,
 } from '@/lib/server/teaching-package/scene-regeneration-store';
@@ -442,6 +451,16 @@ export type SceneRegenerationResponse =
       body: { regenerationId: string; status: 'running'; replayed: true; sceneId: string };
     };
 
+/** Internal pre-commit seam for an in-memory academic review of a native draft edit. */
+export interface NativeReviewRegenerationCandidate {
+  scene: AppScene;
+  previous: AppScene;
+  scenes: readonly AppScene[];
+  dependentSceneIds: readonly string[];
+  scientificIssueReports: readonly ScientificIssueReportInput[];
+  unchanged: boolean;
+}
+
 export interface SceneRegenerationDeps {
   pool: ConnectableQueryable;
   now?: () => number;
@@ -479,11 +498,24 @@ export interface SceneRegenerationDeps {
    */
   originPath?: ScientificIssueOriginPath;
   /**
+   * GTP V1.1 D2-rereview minor 5: with `originPath: 'auto_fix'`, the fix loop regenerates
+   * this slide for the teaching intent's own finding (AP1/AP4, or the G1 of an intent mark):
+   * a narration that still drops an intent leaves the advisory after-fix note. Absent → a
+   * fix for anything else, which marks a drop as blocking (`regenerate-one-scene.ts`).
+   */
+  intentFix?: boolean;
+  /**
    * SCI-02: existing findings/review id during automatic correction so reports
    * matching an already-known finding link immediately and never loop.
    */
   existingFindings?: readonly StoredFinding[];
   existingReviewId?: string | null;
+  /** Native-only: a rejected pre-commit review never reaches the Stage write. */
+  nativeReview?: {
+    expectedStageRev: number;
+    lease: NativeReviewRegenerationLease;
+    verify: (candidate: NativeReviewRegenerationCandidate) => Promise<void>;
+  };
 }
 
 function documentStore(pool: ConnectableQueryable) {
@@ -547,11 +579,42 @@ export async function regenerateSlideScene(
   if (!version || version.tenantId !== grant.tenantId || version.currentStageId !== grant.stageId) {
     throw new TeachingPackageError('NOT_FOUND', 'teaching package not found');
   }
-  const stageDocument = (await documentStore(pool).loadDocument(
-    grant.stageId,
-  )) as AppDocument | null;
+  const store = documentStore(pool) as OwnerScopedDocumentStore;
+  let stageDocument = (await store.loadDocument(grant.stageId)) as AppDocument | null;
+  let nativeStageRev: number | undefined;
+  if (
+    stageDocument?.stage.teachingMode === 'whiteboard' &&
+    stageDocument.scenes.some(
+      (scene) => scene.id === sceneId && scene.type === 'whiteboard-episode',
+    )
+  ) {
+    const before = await store.readFreshnessManifest(grant.stageId);
+    stageDocument = await store.loadDocument(grant.stageId);
+    const after = await store.readFreshnessManifest(grant.stageId);
+    if (
+      !before ||
+      !after ||
+      before.rev !== after.rev ||
+      stageDocument?.stage.teachingMode !== 'whiteboard'
+    ) {
+      throw new TeachingPackageError(
+        'SCENE_CHANGED_DURING_REGENERATION',
+        'The whiteboard stage changed while preparing the edit',
+      );
+    }
+    nativeStageRev = after.rev;
+  }
   if (!stageDocument) {
     throw new TeachingPackageError('STAGE_NOT_LIVE', 'the package stage is not live');
+  }
+  if (
+    deps.nativeReview &&
+    (nativeStageRev !== deps.nativeReview.expectedStageRev || version.status !== 'draft')
+  ) {
+    throw new TeachingPackageError(
+      'SCENE_CHANGED_DURING_REGENERATION',
+      'The native repair no longer has the exact reviewed draft',
+    );
   }
   const stage = stageDocument.stage;
   const snapshot = retained?.inputSnapshot as
@@ -565,12 +628,24 @@ export async function regenerateSlideScene(
   const registerPolicy = resolveSpeechRegisterPolicy({
     language: stage.language,
     subjectCode: subjectCode ?? null,
+    // GTP DG2-WP2: register 4 on the development version only.
+    teachingModelVersion: version.teachingModel.version,
   });
 
   // A replay never re-runs: answer it before resolving any route.
   const prior = await readSceneRegenerationByKey(pool, grant.versionId, request.idempotencyKey);
   if (prior && prior.requestDigest === requestDigest && prior.status !== 'running') {
     return replayResponse(pool, prior, clock());
+  }
+
+  if (
+    nativeStageRev !== undefined &&
+    (request.mode || request.contentUnitChange || request.imageAddition)
+  ) {
+    throw new TeachingPackageError(
+      'SCENE_TYPE_NOT_REGENERABLE',
+      'The slide-only options are unavailable for a native episode',
+    );
   }
 
   // A moved lesson part (owner, 14 Nov 2026): the slide's new part list and the
@@ -661,6 +736,7 @@ export async function regenerateSlideScene(
       recorded: snapshot?.speechRegister ?? stage.speechRegister ?? null,
     },
     now: clock(),
+    ...(nativeStageRev !== undefined ? { nativeStageRev } : {}),
     ...(deps.leaseSeconds !== undefined ? { leaseSeconds: deps.leaseSeconds } : {}),
   });
   if (started.kind === 'refused') {
@@ -704,6 +780,8 @@ export async function regenerateSlideScene(
   // Generation — no transaction is open while the model runs.
   let candidate: AppScene;
   let candidateReports: ScientificIssueReportInput[] = [];
+  let unchangedNative = false;
+  let dependentSceneIds: readonly string[] = [];
   /** An added textbook image's serving path: the candidate must show it (F3.3). */
   let addedImagePath: string | null = null;
   /** Every image an added-image run must leave on the slide (old ones + the new one). */
@@ -801,7 +879,9 @@ export async function regenerateSlideScene(
     // - g5.v12 (fact coverage F-W4): supplies printed facts for check-quiz regeneration.
     const needsRetainedUnits =
       Boolean(retained) &&
-      (isGuideAnswerModel(version.teachingModel) || row.previousScene.type === 'slide');
+      (isGuideAnswerModel(version.teachingModel) ||
+        row.previousScene.type === 'slide' ||
+        nativeStageRev !== undefined);
     const retainedUnitsResult = needsRetainedUnits
       ? await readAllContentUnitsForVersion(pool, grant.versionId, {
           tenantId: grant.tenantId,
@@ -820,8 +900,12 @@ export async function regenerateSlideScene(
       retainedUnitsResult && retainedUnitsResult.lineageStatus !== 'unavailable'
         ? retainedUnitsResult.units
         : null;
+    // GT-07 (g5.v16 only): a regenerated quiz keeps its source boundary too (the cited
+    // units' book text, as full generation gives the quiz writer). Every other version:
+    // slides only, as before.
     const slideSourceUnits =
-      row.previousScene.type === 'slide' && retainedUnits
+      (row.previousScene.type === 'slide' || isDevelopmentTeachingModel(version.teachingModel)) &&
+      retainedUnits
         ? retainedUnits.map((unit) => {
             const text = sacredExerciseUnitIds?.includes(unit.unitId)
               ? withoutSacredItems(unit.normalizedText)
@@ -854,6 +938,14 @@ export async function regenerateSlideScene(
               .filter((unit) => keyConceptIds.has(String(unit.unitId)))
               .map((unit) => [String(unit.unitId), unit.normalizedText] as const),
           )
+        : null;
+    // GTP DG1-WP3 T4 (D-08), g5.v13/g5.v14 MATH only: the run's `try_it` units, so a
+    // regenerated one-slide check is never refused for the try line its design asks for.
+    const oneSlideCheckUnitIds =
+      retained && isOneSlideCheckLesson(version.teachingModel, subjectCode)
+        ? (retained.inputSnapshot.bookStructure?.units ?? [])
+            .filter((unit) => unit.element === 'try_it')
+            .map((unit) => String(unit.contentUnitId))
         : null;
     const guideAnswers =
       retained && retainedUnits && isGuideAnswerModel(version.teachingModel)
@@ -914,12 +1006,53 @@ export async function regenerateSlideScene(
             : undefined,
         )
       : null;
+    const nativeOutline = stageDocument.outline as AppDocumentOutline | undefined;
+    const approvedWhiteboardVisuals =
+      nativeStageRev !== undefined
+        ? await (async () => {
+            if (!nativeOutline?.sourceVisuals?.length) return [];
+            const { eligibleVisualsForUnits } =
+              await import('@/lib/server/teaching-package/scene-insertion');
+            const { visuals } = await (deps.imageVisuals ?? eligibleVisualsForUnits)(
+              pool,
+              nativeOutline,
+              citedContentUnitIds(row.previousScene, nativeOutline),
+            );
+            return visuals.map(({ entry }) => entry);
+          })()
+        : undefined;
+    // Owner, 7 Dec 2026: the checked board's evidence for this regeneration, written
+    // below on its own statements whether the regeneration succeeds or not.
+    const boardDiagnostics: BoardDiagnosticInput[] = [];
     const generated = await (deps.regenerate ?? regenerateOneScene)({
+      onBoardReport: (report) =>
+        boardDiagnostics.push({
+          tenantId: grant.tenantId,
+          operation: 'scene_regeneration',
+          attemptId: retained?.attemptId ?? version.currentAttemptId ?? null,
+          operationId: row.id,
+          learningItemType: version.learningItem.type,
+          learningItemId: version.learningItem.id,
+          stageId: grant.stageId,
+          outlineId: row.previousScene.outlineId ?? null,
+          sceneId: row.sceneId,
+          sceneOrder: row.previousScene.order,
+          sceneTitle: row.previousScene.title ?? null,
+          outcome: report.outcome,
+          codes: report.codes,
+          evidence: report.evidence,
+        }),
       scene: row.previousScene,
+      // L3 correction B3 (C-R / O-4): the bounded authority repair is one more paid model
+      // call. A request that carries the editor grant alone (no non-editor actor: the
+      // teacher's own "Regenerate slide") never makes it; an authorized run (the package
+      // reviewer, the Agent API) keeps it.
+      authorityRepair: deps.actor !== undefined,
       ...(sacredExerciseUnitIds ? { sacredExerciseUnitIds } : {}),
       ...(guideAnswers ? { guideAnswers } : {}),
       ...(checkQuizKeyReferences ? { checkQuizReferences: checkQuizKeyReferences } : {}),
       ...(definitionKeyConcepts && definitionKeyConcepts.size > 0 ? { definitionKeyConcepts } : {}),
+      ...(oneSlideCheckUnitIds && oneSlideCheckUnitIds.length > 0 ? { oneSlideCheckUnitIds } : {}),
       scenes,
       stage,
       ...(stageDocument.outline
@@ -933,6 +1066,7 @@ export async function regenerateSlideScene(
         ? { reviewEvidence: request.reviewEvidence, allowSummarySourceContext: true }
         : {}),
       ...(slideSourceUnits.length > 0 ? { sourceUnits: slideSourceUnits } : {}),
+      ...(approvedWhiteboardVisuals ? { approvedWhiteboardVisuals } : {}),
       ...(unitChange ? { sourceContentUnitIds: unitChange.unitIds } : {}),
       // An added image keeps the slide's own part list (the re-plan drops it otherwise).
       ...(request.imageAddition && row.previousScene.sourceContentUnitIds
@@ -940,14 +1074,19 @@ export async function regenerateSlideScene(
         : {}),
       ...(replannedOutline ? { replannedOutline } : {}),
       ...(request.mode === 'narration' ? { narrationOnly: true } : {}),
+      // GTP V1.1 D2-review B2 (narrowed, D2-rereview minor 5): the fix loop's regeneration for
+      // the intent's own finding is the intent's one regeneration.
+      ...(deps.originPath === 'auto_fix' && deps.intentFix === true
+        ? { intentAfterFix: true }
+        : {}),
       teachingModel: version.teachingModel,
       aiCallFor: route.aiCallFor,
       assertRouteAvailable: route.assertAvailable,
-      onNarrationIssues: async (codes) => {
+      onNarrationIssues: async (codes, diagnostic) => {
         const attemptId = route.lastAttemptIdFor?.('scene-actions');
         if (!attemptId || codes.length === 0) return;
         try {
-          await recordNarrationRejectionCodes(pool, attemptId, codes);
+          await recordNarrationRejectionCodes(pool, attemptId, codes, diagnostic);
         } catch (err) {
           log.warn(
             `Failed to record narration rejection codes on regeneration attempt ${attemptId}: ${
@@ -961,6 +1100,7 @@ export async function regenerateSlideScene(
       refuseFallbackActions: true,
       now: clock,
     });
+    await recordBoardDiagnosticsSafely(() => pool, boardDiagnostics);
     if (!generated.ok) {
       await fail(generated.code);
       throw new TeachingPackageError(generated.code, generated.message, {
@@ -970,6 +1110,39 @@ export async function regenerateSlideScene(
     }
     candidate = generated.scene;
     candidateReports = generated.scientificIssueReports ?? [];
+    if (nativeStageRev !== undefined) {
+      if (
+        candidate.type !== 'whiteboard-episode' ||
+        candidate.content.type !== 'whiteboard-episode' ||
+        !nativeOutline ||
+        candidate.outlineId !== row.previousScene.outlineId ||
+        candidate.id !== row.sceneId
+      ) {
+        throw new TeachingPackageError(
+          'SCENE_RUNTIME_UNAVAILABLE',
+          'The native Writer did not return the selected episode',
+        );
+      }
+      unchangedNative = generated.unchanged === true;
+      if (!unchangedNative) {
+        dependentSceneIds = await validateEpisodeEdit(
+          scenes.map((scene) => (scene.id === candidate.id ? candidate : scene)),
+          nativeOutline.outlines,
+          candidate.content.program.episodeId,
+          scenes,
+        );
+      }
+    }
+    if (deps.nativeReview) {
+      await deps.nativeReview.verify({
+        scene: candidate,
+        previous: row.previousScene,
+        scenes,
+        dependentSceneIds,
+        scientificIssueReports: candidateReports,
+        unchanged: unchangedNative,
+      });
+    }
     // The generator only guarantees SOME authorized visual: an added image that did not
     // reach the canvas is a failed op, never a "done" without the image.
     if (addedImagePath && !slideShowsVisual(candidate, addedImagePath)) {
@@ -998,11 +1171,14 @@ export async function regenerateSlideScene(
     // after every check that could still refuse it (no TTS paid for a refused slide).
     // A failed or late voice keeps the slide marked exactly as before; it stops two
     // minutes before the lease so T2 still commits.
-    candidate = await (deps.voice ?? voiceRegeneratedScene)(candidate, stage, {
-      ...(deps.signal ? { signal: deps.signal } : {}),
-      deadlineMs: row.leaseExpiresAt - VOICE_LEASE_MARGIN_MS,
-      now: clock,
-    });
+    if (nativeStageRev === undefined)
+      candidate = await (deps.voice ?? voiceRegeneratedScene)(candidate, stage, {
+        ...(deps.signal ? { signal: deps.signal } : {}),
+        deadlineMs: row.leaseExpiresAt - VOICE_LEASE_MARGIN_MS,
+        now: clock,
+        // GT-10: the package's model decides the measured durations, as in full generation.
+        teachingModel: version.teachingModel,
+      });
   } catch (error) {
     if (error instanceof TeachingPackageError) {
       if (!(error.details as { regenerationId?: string } | undefined)?.regenerationId) {
@@ -1035,6 +1211,16 @@ export async function regenerateSlideScene(
         stageId: grant.stageId,
         sceneId: row.sceneId,
         baseSceneRev: row.baseSceneRev,
+        ...(nativeStageRev !== undefined
+          ? {
+              native: {
+                stageRev: nativeStageRev,
+                unchanged: unchangedNative,
+                dependentSceneIds,
+                ...(deps.nativeReview ? { reviewLease: deps.nativeReview.lease } : {}),
+              },
+            }
+          : {}),
         actorRef,
         reason: request.reason,
         now: clock,
@@ -1045,13 +1231,14 @@ export async function regenerateSlideScene(
     // revisions and persist any new reports bound to the committed scene digest.
     const committedDigest = sceneEditDigest(committed.resultScene);
     try {
-      await markObsoleteScientificIssueReports(pool, {
-        tenantId: grant.tenantId,
-        versionId: grant.versionId,
-        sceneId: row.sceneId,
-        currentSceneDigest: committedDigest,
-        now: clock(),
-      });
+      if (!unchangedNative)
+        await markObsoleteScientificIssueReports(pool, {
+          tenantId: grant.tenantId,
+          versionId: grant.versionId,
+          sceneId: row.sceneId,
+          currentSceneDigest: committedDigest,
+          now: clock(),
+        });
       if (candidateReports.length > 0) {
         const originPath: ScientificIssueOriginPath =
           deps.originPath ??

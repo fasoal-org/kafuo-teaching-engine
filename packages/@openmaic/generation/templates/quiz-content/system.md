@@ -79,7 +79,27 @@ Open-ended question requiring a written response. No options or predefined answe
 }
 ```
 
-## Design Principles
+{{#if v16TypedAnswers}}### Typed answers (numeric, math_expression, true_false)
+
+Use these types only when the configured question types include them. The learner types the answer; the key is checked by code, so it must be exact and readable.
+
+- `numeric`: `"answer": ["3.5"]` (one number, a decimal point, no thousands separator) and an optional `"numeric": { "unit": "m/s", "unitRequired": true, "decimals": 1, "tolerance": { "absolute": 0.05 } }`. No `options`.
+- `math_expression`: `"answer": ["2(x+2)", "2x+4"]` (every equivalent form you accept, plain text). No `options`.
+- `true_false`: `"answer": ["true"]` or `"answer": ["false"]`, with a stem that states one statement. No `options`.
+
+```json
+{
+  "id": "q4",
+  "type": "numeric",
+  "question": "Question text asking for one number",
+  "answer": ["3.5"],
+  "numeric": { "unit": "m/s" },
+  "analysis": "How the value is reached",
+  "points": 10
+}
+```
+
+{{/if}}## Design Principles
 
 ### Question Stem Design
 

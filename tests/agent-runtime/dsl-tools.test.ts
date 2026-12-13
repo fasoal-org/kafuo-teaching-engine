@@ -475,6 +475,40 @@ describe('patch_stage', () => {
     expect(scene.actions?.[0]).toMatchObject({ text: 'New narration' });
   });
 
+  it('GT-07 challenge 2: on a development Teaching Model Stage the patched scene is marked ungoverned; a failed lineage read writes nothing', async () => {
+    const run = async (isDevelopmentModelStage: (stageId: string) => Promise<boolean>) => {
+      const current = state();
+      const patch = tool(
+        buildDslCourseTools({
+          store: current.store,
+          stageAccess: async () => OWNED,
+          onCheckpoint: () => undefined,
+          isDevelopmentModelStage,
+        }),
+        'patch_stage',
+      );
+      const result = await patch.execute('patch', {
+        target: '/scenes/scene_slide',
+        intent: 'Fix the narration',
+        ops: [{ op: 'set', path: '/actions/0/text', value: 'New narration' }],
+      } as never);
+      return { result, current };
+    };
+    const development = await run(async () => true);
+    expect(development.result.details).toMatchObject({ governance: 'ungoverned_workbench' });
+    expect(development.current.get().scenes[0]!.generationIssues).toEqual([
+      expect.objectContaining({ code: 'WORKBENCH_UNGOVERNED_OUTPUT' }),
+    ]);
+    const pinned = await run(async () => false);
+    expect(pinned.result.details).not.toHaveProperty('governance');
+    expect(pinned.current.get().scenes[0]!.generationIssues).toBeUndefined();
+    const failed = await run(async () => {
+      throw new Error('db down');
+    });
+    expect(failed.result).toMatchObject({ isError: true });
+    expect(failed.current.putScene).not.toHaveBeenCalled();
+  });
+
   it('emits the resolved course stageId on the patch_stage checkpoint', async () => {
     const current = state();
     const checkpoints: { tool: string; stageId?: string; sceneId?: string }[] = [];

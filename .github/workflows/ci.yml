@@ -205,6 +205,9 @@ jobs:
       - name: Unit Tests (storage)
         run: pnpm --filter @openmaic/storage test
 
+      - name: Unit Tests (whiteboard-runtime)
+        run: pnpm --filter @openmaic/whiteboard-runtime test
+
   render-service:
     name: Render Service (typecheck + tests)
     runs-on: ubuntu-latest

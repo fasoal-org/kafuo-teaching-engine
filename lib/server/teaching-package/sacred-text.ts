@@ -30,6 +30,7 @@
 import { createHash } from 'node:crypto';
 
 import type { SacredQuotePin } from '@/lib/types/teaching-package';
+import { annotationLabels } from '@/lib/whiteboard/lecture-board-text';
 
 export type SacredQuoteKind = 'quran' | 'hadith';
 export type SacredCanonicalStatus = 'matched' | 'mismatch' | 'unchecked';
@@ -746,7 +747,13 @@ function actionsOf(scene: SacredSceneLike): Array<Record<string, unknown>> {
 
 /** S-6: every whiteboard action that draws or edits learner-visible content. */
 function isWhiteboardContent(type: unknown): boolean {
-  return typeof type === 'string' && (type.startsWith('wb_draw_') || type.startsWith('wb_edit_'));
+  return (
+    typeof type === 'string' &&
+    (type.startsWith('wb_draw_') ||
+      type.startsWith('wb_edit_') ||
+      // GTP DG4-L6 T3 (G-8): a transform writes its result on the board.
+      type === 'wb_transform')
+  );
 }
 
 /** L-3: widget actions whose `content` the widget frame shows the learner. */
@@ -801,6 +808,9 @@ function sceneText(scene: SacredSceneLike): SceneText {
       }
     } else if (isWhiteboardContent(action.type)) {
       out.display.push(stringsOf(action).join(' '));
+    } else if (action.type === 'annotate') {
+      // GTP DG4 B.11 item 5: an annotate label is written on the slide (g5.v16 only).
+      out.display.push(...annotationLabels([action]));
     } else if (WIDGET_TEXT_ACTIONS.has(action.type as string)) {
       // L-3: the widget posts this `content` into its frame for the learner.
       if (typeof action.content === 'string' && action.content.trim() !== '') {
@@ -1663,6 +1673,34 @@ export function stripSacredSpeech(
 }
 
 /**
+ * GTP fix-plan V1.1 E-review B1 (owner rules: sacred text is never cut, and no audio of
+ * a quote is ever made). The E3 split cuts a speech in two before TTS, and the narration
+ * strip then reads each part on its own; a cut could leave half a quote spoken. So a cut
+ * is refused in a speech the strip's own check changes as a WHOLE (a verse bracket, an
+ * attributed hadith, a spoken intro, a run of a source quote's words, an explanation of
+ * the shown quote, an unbalanced bracket), and in the speech right after one that reads
+ * a quote (an intro's carry-over into the next line). Returns `(text, previous) =>
+ * refused`, where `previous` is the speech action just before, or `null`.
+ */
+export function sacredSpeechCutRefusal(
+  scene: SacredSceneLike,
+  quotes: readonly SacredQuote[],
+): (text: string, previous: string | null) => boolean {
+  const runs = quoteRuns(quotes, true);
+  const shownKind = shownQuoteKind(sceneText(scene), sourceSets(quotes));
+  const readsQuote = (text: string): boolean => {
+    const found = findSacredSpans(text);
+    return (
+      found.unbalanced ||
+      found.spans.length > 0 ||
+      spokenQuoteKind(text, runs) !== null ||
+      stripSacredSpeech(text, quotes, shownKind) !== text
+    );
+  };
+  return (text, previous) => readsQuote(text) || (previous !== null && readsQuote(previous));
+}
+
+/**
  * Q-7 / Q-11: every speech line and discussion prompt of the Scenes, with each
  * quote replaced by the owner's line. Runs BEFORE TTS, so no audio of a quote
  * is ever made. Mutates the actions; returns how many lines changed.
@@ -1694,6 +1732,40 @@ export function stripSacredNarration(
     }
   }
   return changed;
+}
+
+/**
+ * Lecture whiteboard plan rev 4 W4 (§5.9, R3-10): whether a Scene's board drawings show a
+ * verse or hadith, read as S-6 reads them (every `wb_draw_*` / `wb_edit_*` string). Each
+ * drawing's text, and all of them joined (a quote split across drawings), goes through
+ * the narration's one predicate (S-4): a verse bracket, an attributed hadith, a verse or
+ * hadith introduction, or a run of a source quote's words.
+ */
+export function lectureBoardShowsSacredText(
+  actions: unknown,
+  quotes: readonly SacredQuote[],
+): boolean {
+  const board = actionsOf({ id: '', actions }).filter((action) => isWhiteboardContent(action.type));
+  if (board.length === 0) return false;
+  const texts = board.map((action) => stringsOf(action).join(' '));
+  // Joined: only the words a learner reads in order (text lines, table cells), so a
+  // point, a line or a formula between two halves of a quote never breaks its run.
+  const words = board.flatMap(boardWords).join(' ');
+  const runs = quoteRuns(quotes, true);
+  return [...texts, words].some(
+    (text) =>
+      spokenQuoteKind(text, runs) !== null ||
+      // S-3 and the completion rule, before audio too: the board never explains a
+      // verse or hadith, nor asks to complete one.
+      explainedAnywhere(text) ||
+      VERSE_COMPLETION_ITEM.some((pattern) => pattern.test(stripMarks(text))),
+  );
+}
+
+function boardWords(action: Record<string, unknown>): string[] {
+  if (typeof action.content === 'string') return [htmlToText(action.content)];
+  if (Array.isArray(action.data)) return stringsOf(action.data);
+  return [];
 }
 
 // ---------------------------------------------------------------------------

@@ -30,6 +30,7 @@ import type { Queryable } from '@openmaic/storage/document/pg';
 
 import {
   isBookPartPlacementModel,
+  isDevelopmentTeachingModel,
   isLessonBudgetModel,
 } from '@/lib/server/teaching-package/book-coverage';
 import {
@@ -40,6 +41,7 @@ import {
 } from '@/lib/server/teaching-package/lesson-budget';
 import { readRetainedVersionContext } from '@/lib/persistence/teaching-package';
 import {
+  boardRenderScopeDigest,
   resolveGateWarnings,
   slideScopeDigest,
   warningAcceptanceRequired,
@@ -48,11 +50,35 @@ import {
   type WarningAcceptanceRef,
   type WarningGate,
 } from '@/lib/server/teaching-package/gate-warnings';
+import {
+  WB_PREFLIGHT_REFER_MISSING,
+  WB_PREFLIGHT_REPLAY_FAILED,
+  WB_PREFLIGHT_TARGET_KIND,
+  WB_PREFLIGHT_TARGET_MISSING,
+} from '@/lib/server/teaching-package/lecture-board-preflight';
+import {
+  boardDerivedValidation,
+  boardValidationInputDigest,
+  holdsExpandableBoard,
+} from '@/lib/server/teaching-package/lecture-board-validation-screen';
 import { readStageScenesOn } from '@/lib/server/teaching-package/package-review-freshness';
 import { scenePlayPositions } from '@/lib/server/teaching-package/scene-position';
 import { listInconclusiveScientificIssueReports } from '@/lib/server/teaching-package/scientific-issue-reports';
+import {
+  whiteboardPredecessorWarnings,
+  whiteboardRenderedEvidenceWarnings,
+} from '@/lib/server/teaching-package/whiteboard-episode/warning-source';
+import {
+  readPlanOutlines,
+  teachingIntentWarnings,
+} from '@/lib/server/teaching-package/teaching-intent-warnings';
 import type { TeachingPackageVersion } from '@/lib/types/teaching-package';
-import type { AppScene } from '@/lib/types/stage';
+import type {
+  AppScene,
+  SceneBoardEvidence,
+  SceneBoardPreflightFinding,
+  SceneVisualValidation,
+} from '@/lib/types/stage';
 
 /** What a source is given: the gate it serves, the version, the caller's queryable, and the version's live slides. */
 export interface WarningContext {
@@ -66,6 +92,12 @@ export interface WarningContext {
    * one). Read on the first call only, so a gate with no source never loads the document.
    */
   scenes(): Promise<readonly AppScene[]>;
+  /**
+   * The subject of the version's current Stage, read on the caller's own connection on the
+   * first call only (`null`: not known). Asked for only when a board in the expandable
+   * format has to be validated again, so no other gate reads it.
+   */
+  subjectCode?(): Promise<string | null>;
 }
 
 /** The current warnings of one gate for one version. Empty when it has none. */
@@ -136,39 +168,64 @@ export const lessonBudgetWarningSource: WarningSource = async (context) => {
   if (!isLessonBudgetModel(context.version.teachingModel)) return [];
   const scenes = await context.scenes();
   if (scenes.length === 0) return [];
-  const meterInput = scenes.map((scene, idx) => ({
-    id: scene.id,
-    outlineId: scene.outlineId,
-    order: typeof scene.order === 'number' ? scene.order : idx + 1,
-    type: scene.type,
-    title: scene.title,
-    contentRole: (scene.content as { contentRole?: string } | undefined)?.contentRole,
-    sourceContentUnitIds: scene.sourceContentUnitIds,
-    actions: (scene.actions ?? []).map((a) => ({
-      type: a.type,
-      text: (a as { text?: string }).text,
-    })),
-  }));
-  const { metrics: estimatedMetrics } = evaluateLessonNarrationBudget(meterInput);
-
   // F4 (g5.v13): prefer stored measured TTS minutes from the attempt snapshot when present.
   let storedMeasured: LessonBudgetSnapshotMetrics | undefined;
   // Experiment (owner, 1 Dec 2026): MATH maximum 30 / 30 from the attempt's subject.
   let storedSubjectCode: string | null = null;
+  let nativeOutlines: Awaited<ReturnType<typeof readPlanOutlines>> = [];
+  const unitRoles = new Map<string, string>();
   if (typeof (context.queryable as { query?: unknown })?.query === 'function') {
     try {
       const retained = await readRetainedVersionContext(context.queryable, context.version.id, {
         tenantId: context.version.tenantId,
       });
       const snapshot = retained?.inputSnapshot as
-        | { lessonBudgetMeasured?: LessonBudgetSnapshotMetrics; subjectCode?: unknown }
+        | (NonNullable<typeof retained>['inputSnapshot'] & {
+            lessonBudgetMeasured?: LessonBudgetSnapshotMetrics;
+          })
         | undefined;
       storedMeasured = snapshot?.lessonBudgetMeasured;
       storedSubjectCode = typeof snapshot?.subjectCode === 'string' ? snapshot.subjectCode : null;
+      if (scenes.some((scene) => scene.type === 'whiteboard-episode')) {
+        for (const unit of snapshot?.bookStructure?.units ?? []) {
+          unitRoles.set(String(unit.contentUnitId), unit.element ?? unit.kind ?? '');
+        }
+        nativeOutlines = await readPlanOutlines(context.queryable, context.version.currentStageId);
+      }
     } catch {
-      // Fall back to estimated duration if snapshot cannot be read.
+      // Fall back to information available on the live scenes.
     }
   }
+  const nativeOutlinesById = new Map(
+    nativeOutlines
+      .filter((outline) => outline.type === 'whiteboard-episode')
+      .map((outline) => [outline.id, outline]),
+  );
+  const meterInput = scenes.map((scene, idx) => {
+    const nativeOutline =
+      scene.type === 'whiteboard-episode' && scene.outlineId
+        ? nativeOutlinesById.get(scene.outlineId)
+        : undefined;
+    const unitIds = scene.sourceContentUnitIds ?? nativeOutline?.sourceContentUnitIds;
+    return {
+      id: scene.id,
+      outlineId: scene.outlineId,
+      order: typeof scene.order === 'number' ? scene.order : idx + 1,
+      type: scene.type,
+      title: scene.title,
+      contentRole: (scene.content as { contentRole?: string } | undefined)?.contentRole,
+      teachingRole: nativeOutline?.teachingRole,
+      sourceContentUnitIds: unitIds,
+      sourceContentUnitRoles: nativeOutline
+        ? unitIds?.map((id) => unitRoles.get(String(id)) ?? '')
+        : undefined,
+      actions: (scene.actions ?? []).map((a) => ({
+        type: a.type,
+        text: (a as { text?: string }).text,
+      })),
+    };
+  });
+  const { metrics: estimatedMetrics } = evaluateLessonNarrationBudget(meterInput);
 
   const measuredExplanation = storedMeasured?.measuredExplanationMinutes ?? null;
   const measuredSolution = storedMeasured?.measuredSolutionMinutes ?? null;
@@ -216,6 +273,239 @@ export const lessonBudgetWarningSource: WarningSource = async (context) => {
   ];
 };
 
+/** GTP DG4-L1: the checked board's warning codes. */
+export const LECTURE_BOARD_STRIPPED = 'LECTURE_BOARD_STRIPPED';
+export const LECTURE_BOARD_UNVERIFIED = 'LECTURE_BOARD_UNVERIFIED';
+export const SLIDE_LATEX_INVALID = 'SLIDE_LATEX_INVALID';
+/**
+ * The render pre-flight of a board in the expandable format found a defect. Always its own
+ * warning: it never rides on a board warning and a board warning never covers it.
+ */
+export const LECTURE_BOARD_RENDER_DEFECT = 'LECTURE_BOARD_RENDER_DEFECT';
+
+/**
+ * The pre-flight findings a render warning names: every finding but those the Whiteboard
+ * Checker's own stored findings of the same scene already hold, for the same drawing in
+ * the same defect class. Nothing else leaves a finding out. The unit is one pair of a
+ * pre-flight code and an id.
+ *
+ * | Defect class | Pre-flight finding, and the id it stores | Checker finding, and where it stores that id |
+ * |---|---|---|
+ * | A transform's target is not on the board | `WB_PREFLIGHT_TARGET_MISSING` raised by a `wb_transform`: the target | `WB_REF_UNKNOWN`: the entry is named by the transform's own id and keeps the transform, so the target is its `original.elementId` |
+ * | A transform does not fit the kind of its target | `WB_PREFLIGHT_TARGET_KIND`: the target | `WB_TRANSFORM_TARGET_KIND`: the target is the entry's `original.elementId` |
+ * | A reference names a drawing that is not on the board | `WB_PREFLIGHT_REFER_MISSING`: the named id | `WB_REFER_TARGET_INVALID`: the named id is the entry's `elementId` |
+ *
+ * No class, never left out: `WB_LATEX_RENDER_FAILED`, `WB_PREFLIGHT_REPLAY_FAILED`,
+ * `WB_PREFLIGHT_NON_FINITE`, `WB_PREFLIGHT_DRAWING_INVALID`, a
+ * `WB_PREFLIGHT_TARGET_MISSING` raised by a `wb_delete`, and any finding with no id. A
+ * stored finding does not say which operation raised it, so the target of a missing-target
+ * finding counts as a transform's only when no `wb_delete` of the scene names that id.
+ *
+ * "The checker's own stored findings" are the evidence entries with `source: 'validator'`.
+ * A guard entry never counts, nor does a code that is only listed in the board's codes, nor
+ * an entry the evidence limit left out: the rule errs towards asking.
+ */
+export function boardRenderFindings(
+  findings: readonly SceneBoardPreflightFinding[],
+  evidence: readonly SceneBoardEvidence[] | undefined,
+  actions: readonly unknown[] | undefined,
+): SceneBoardPreflightFinding[] {
+  const validator = (evidence ?? []).filter((entry) => entry.source === 'validator');
+  const transformTargets = (code: string): Set<string> =>
+    new Set(
+      validator.flatMap((entry) => {
+        const original = entry.original as { type?: unknown; elementId?: unknown } | undefined;
+        return entry.code === code &&
+          original?.type === 'wb_transform' &&
+          typeof original.elementId === 'string'
+          ? [original.elementId]
+          : [];
+      }),
+    );
+  const unknownTargets = transformTargets('WB_REF_UNKNOWN');
+  const wrongKindTargets = transformTargets('WB_TRANSFORM_TARGET_KIND');
+  const invalidReferences = new Set(
+    validator.flatMap((entry) =>
+      entry.code === 'WB_REFER_TARGET_INVALID' && entry.elementId ? [entry.elementId] : [],
+    ),
+  );
+  const deleteTargets = new Set(
+    (actions ?? []).flatMap((action) => {
+      const record = action as { type?: unknown; elementId?: unknown } | null;
+      return record?.type === 'wb_delete' && typeof record.elementId === 'string'
+        ? [record.elementId]
+        : [];
+    }),
+  );
+  const held = (code: string, id: string): boolean =>
+    code === WB_PREFLIGHT_TARGET_MISSING
+      ? !deleteTargets.has(id) && unknownTargets.has(id)
+      : code === WB_PREFLIGHT_TARGET_KIND
+        ? wrongKindTargets.has(id)
+        : code === WB_PREFLIGHT_REFER_MISSING && invalidReferences.has(id);
+  return findings.flatMap((finding) => {
+    if (finding.elementIds.length === 0) return [finding];
+    const left = finding.elementIds.filter((id) => !held(finding.code, id));
+    return left.length > 0 ? [{ code: finding.code, elementIds: left }] : [];
+  });
+}
+
+/** The admin's copy key of each board warning. */
+const BOARD_WARNING_COPY: Readonly<Record<string, string>> = {
+  [LECTURE_BOARD_STRIPPED]: 'lectureBoardStripped',
+  [LECTURE_BOARD_UNVERIFIED]: 'lectureBoardUnverified',
+  [SLIDE_LATEX_INVALID]: 'slideLatexInvalid',
+  [LECTURE_BOARD_RENDER_DEFECT]: 'lectureBoardRenderDefect',
+};
+
+/**
+ * The board validation in force for one stored scene, at the gate.
+ *
+ * A scene with no board in the expandable format: its stored record, exactly as before.
+ * A scene with one: its stored record while that record was computed from the scene as it
+ * is stored (the digest of the checked input is the scene's own). A record that is missing
+ * or stale is computed again here by the same validation, in memory: nothing is written,
+ * and the result is the one this attempt's warnings are collected from. A validation that
+ * cannot be completed is never read as "nothing found".
+ */
+async function boardValidationInForce(
+  scene: AppScene,
+  context: WarningContext,
+): Promise<{ record: SceneVisualValidation | undefined; inputDigest: string | null }> {
+  const stored = scene.visualValidation;
+  if (!holdsExpandableBoard(scene.actions)) return { record: stored, inputDigest: null };
+  const teachingModel = context.version.teachingModel;
+  let inputDigest: string | null = null;
+  try {
+    inputDigest = boardValidationInputDigest({
+      sceneId: scene.id,
+      teachingModel,
+      actions: scene.actions ?? [],
+    });
+    if (stored?.boardStandalone?.inputDigest === inputDigest) {
+      return { record: stored, inputDigest };
+    }
+    let subjectCode: string | null = null;
+    try {
+      subjectCode = (await context.subjectCode?.()) ?? null;
+    } catch {
+      // The subject narrows two graph rules only; the board is still validated without it.
+    }
+    const derived = boardDerivedValidation({ scene, previous: stored, teachingModel, subjectCode });
+    return {
+      record: { ...(stored?.slideLatex ? { slideLatex: stored.slideLatex } : {}), ...derived },
+      inputDigest,
+    };
+  } catch {
+    // The board could not be validated here at all. What the stored record says of the
+    // board and of the slide still stands, no state supports a `complete` claim, and one
+    // finding that names no drawing, which nothing leaves out, asks a person to look.
+    return {
+      record: {
+        ...(stored?.board ? { board: stored.board } : {}),
+        ...(stored?.slideLatex ? { slideLatex: stored.slideLatex } : {}),
+        boardPreflight: { findings: [{ code: WB_PREFLIGHT_REPLAY_FAILED, elementIds: [] }] },
+      },
+      inputDigest: inputDigest ?? '',
+    };
+  }
+}
+
+/**
+ * GTP DG4-L1 (g5.v16 only, d-14): a slide whose board the validators or the g5.v16 guard
+ * stripped, whose board could not be verified, or whose slide LaTeX the strict check
+ * flags raises a warning on Submit and Approve, so a person looks at it (or waives it).
+ * Every pinned version: none. Pure read of `context.scenes()`; names codes and the slide
+ * only, never board text.
+ *
+ * A third entry, for a board in the expandable format only: `LECTURE_BOARD_RENDER_DEFECT`,
+ * under its own key `<scene id>:board-render` and its own digest (the checked board input
+ * with the findings it names). It is raised when the render pre-flight left a finding
+ * ({@link boardRenderFindings}) and the standalone state of the checked input is not
+ * `complete`. An acceptance of a board warning never covers it: the code and the key
+ * differ. The two existing entries are raised exactly as before, with or without it.
+ */
+export const lectureBoardValidationSource: WarningSource = async (context) => {
+  if (!isDevelopmentTeachingModel(context.version.teachingModel)) return [];
+  const scenes = await context.scenes();
+  const positions = scenePlayPositions(scenes);
+  const warnings: GateWarning[] = [];
+  for (const scene of scenes) {
+    const { record, inputDigest } = await boardValidationInForce(scene, context);
+    if (!record) continue;
+    const position = positions.get(scene.id) ?? 1;
+    const title = scene.title ?? '';
+    // The pre-flight findings the render warning names. No warning while the narration of
+    // the checked input is complete without the board: the findings stay in the record.
+    const standalone = record.boardStandalone;
+    const complete = standalone?.state === 'complete' && standalone.inputDigest === inputDigest;
+    const renderFindings =
+      inputDigest === null || complete
+        ? []
+        : boardRenderFindings(
+            record.boardPreflight?.findings ?? [],
+            record.board?.evidence,
+            scene.actions,
+          );
+    const entries: Array<{ code: string; codes: string[]; key: string; digest?: string }> = [
+      ...(record.board
+        ? [
+            {
+              // 7 Dec 2026: `partial` (some elements removed) warns like a strip; a
+              // `corrected` or `flagged` board is one a person still has to look at.
+              code:
+                record.board.outcome === 'stripped' || record.board.outcome === 'partial'
+                  ? LECTURE_BOARD_STRIPPED
+                  : LECTURE_BOARD_UNVERIFIED,
+              codes: record.board.codes,
+              key: 'board',
+            },
+          ]
+        : []),
+      ...(record.slideLatex
+        ? [{ code: SLIDE_LATEX_INVALID, codes: record.slideLatex.codes, key: 'slide-latex' }]
+        : []),
+      ...(inputDigest !== null && renderFindings.length > 0
+        ? [
+            {
+              code: LECTURE_BOARD_RENDER_DEFECT,
+              codes: [...new Set(renderFindings.map((finding) => finding.code))],
+              key: 'board-render',
+              digest: boardRenderScopeDigest(inputDigest, renderFindings),
+            },
+          ]
+        : []),
+    ];
+    for (const entry of entries) {
+      warnings.push({
+        code: entry.code,
+        gate: context.gate,
+        scope: {
+          kind: 'slides',
+          sceneIds: [scene.id],
+          unitIds: [],
+          digest: entry.digest ?? slideScopeDigest([scene]),
+          key: `${scene.id}:${entry.key}`,
+        },
+        messageKey: `teachingPackage.warnings.${BOARD_WARNING_COPY[entry.code]}`,
+        message: `Slide ${position} ("${title}"): ${entry.code} (${entry.codes.join(', ')}).`,
+        params: { position, title, codes: entry.codes.join(',') },
+        scenes: [{ id: scene.id, position, title: scene.title ?? null }],
+        accepterRole: context.gate === 'approve' ? 'reviewer' : 'teacher',
+        reasonRequired: true,
+      });
+    }
+  }
+  return warnings;
+};
+
+/**
+ * GTP Fix Plan V1.1 D2 follow-up (g5.v16 only): teaching-intent concerns no automatic fix
+ * settles (`teaching-intent-warnings.ts`).
+ */
+export const teachingIntentWarningSource: WarningSource = (context) =>
+  teachingIntentWarnings(context);
+
 /**
  * Each gate's warning sources, in the order the gate reads them.
  * SCI-02 (29 Nov 2026): `inconclusiveScientificIssueReportsSource` is registered
@@ -224,9 +514,36 @@ export const lessonBudgetWarningSource: WarningSource = async (context) => {
  * `approve` (g5.v13 only).
  */
 export const WARNING_SOURCES: Record<WarningGate, WarningSource[]> = {
-  submit: [inconclusiveScientificIssueReportsSource, lessonBudgetWarningSource],
-  approve: [inconclusiveScientificIssueReportsSource, lessonBudgetWarningSource],
+  submit: [
+    inconclusiveScientificIssueReportsSource,
+    lessonBudgetWarningSource,
+    lectureBoardValidationSource,
+    teachingIntentWarningSource,
+    whiteboardRenderedEvidenceWarnings,
+    whiteboardPredecessorWarnings,
+  ],
+  approve: [
+    inconclusiveScientificIssueReportsSource,
+    lessonBudgetWarningSource,
+    lectureBoardValidationSource,
+    teachingIntentWarningSource,
+    whiteboardRenderedEvidenceWarnings,
+    whiteboardPredecessorWarnings,
+  ],
 };
+
+/** The subject of a Stage, read on the caller's own connection (`null`: none stored). */
+async function readStageSubjectOn(queryable: Queryable, stageId: string): Promise<string | null> {
+  const result = await queryable.query<{ data: unknown }>(
+    'SELECT data FROM document_stages WHERE id = $1',
+    [stageId],
+  );
+  const raw = result.rows[0]?.data;
+  const data = (typeof raw === 'string' ? JSON.parse(raw) : raw) as {
+    subjectCode?: unknown;
+  } | null;
+  return typeof data?.subjectCode === 'string' ? data.subjectCode : null;
+}
 
 async function resolveGate(
   queryable: Queryable,
@@ -243,6 +560,13 @@ async function resolveGate(
       let read: Promise<readonly AppScene[]> | null = null;
       return () => {
         read ??= readStageScenesOn(queryable, version.currentStageId);
+        return read;
+      };
+    })(),
+    subjectCode: (() => {
+      let read: Promise<string | null> | null = null;
+      return () => {
+        read ??= readStageSubjectOn(queryable, version.currentStageId);
         return read;
       };
     })(),

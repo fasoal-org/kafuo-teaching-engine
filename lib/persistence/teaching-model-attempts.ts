@@ -144,6 +144,7 @@ CREATE TABLE IF NOT EXISTS teaching_model_attempts (
   provider_request_id TEXT,
   provider_response_id TEXT,
   narration_rejection_codes JSONB,
+  whiteboard_writer_diagnostic JSONB,
   worker_id TEXT NOT NULL,
   late_completion BOOLEAN NOT NULL DEFAULT FALSE,
   created_at DOUBLE PRECISION NOT NULL,
@@ -278,6 +279,7 @@ ALTER TABLE teaching_model_attempts ADD COLUMN IF NOT EXISTS provider_response_i
 -- Natural narration W1: validator issue codes recorded on a rejected narration attempt
 -- (or warning-only signposting code under W2). Codes only; NULL on clean first-try success.
 ALTER TABLE teaching_model_attempts ADD COLUMN IF NOT EXISTS narration_rejection_codes JSONB;
+ALTER TABLE teaching_model_attempts ADD COLUMN IF NOT EXISTS whiteboard_writer_diagnostic JSONB;
 `;
 
 export const TEACHING_MODEL_ATTEMPTS_SCHEMA = `${TEACHING_MODEL_ATTEMPT_TABLES}
@@ -683,6 +685,7 @@ export async function recordNarrationRejectionCodes(
   queryable: Queryable,
   attemptId: string,
   codes: readonly string[],
+  diagnostic?: import('@/lib/server/teaching-package/whiteboard-episode/writer-repair').WriterDiagnostic,
 ): Promise<void> {
   if (!attemptId) return;
   const sanitized = Array.from(
@@ -698,9 +701,10 @@ export async function recordNarrationRejectionCodes(
             FROM jsonb_array_elements_text(
               COALESCE(narration_rejection_codes, '[]'::jsonb) || $2::jsonb
             ) AS code
-        )
+        ),
+        whiteboard_writer_diagnostic = COALESCE($3::jsonb, whiteboard_writer_diagnostic)
       WHERE id = $1`,
-    [attemptId, JSON.stringify(sanitized)],
+    [attemptId, JSON.stringify(sanitized), diagnostic ? JSON.stringify(diagnostic) : null],
   );
 }
 

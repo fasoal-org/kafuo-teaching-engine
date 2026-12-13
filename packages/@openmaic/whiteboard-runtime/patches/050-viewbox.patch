@@ -1,0 +1,144 @@
+--- a/player/index.html
++++ b/player/index.html
+@@ -193,7 +193,8 @@
+
+ /* ───────── building board objects ───────── */
+ let clipN=0;
+-function samplePts(p,len){const n=Math.max(2,Math.ceil(len/6)),a=[];for(let i=0;i<=n;i++){const q=p.getPointAtLength(len*i/n);a.push({x:q.x,y:q.y});}return a;}
++const EXTENDED_PATH_SAMPLE_BUDGET=2048;
++function samplePts(p,len,budget=Infinity){const n=Math.min(budget,Math.max(2,Math.ceil(len/6))),a=[];for(let i=0;i<=n;i++){const q=p.getPointAtLength(len*i/n);a.push({x:q.x,y:q.y});}return a;}
+ function mkHead(g,p,len,end,col,w,hide){
+   const a=end==='end'?p.getPointAtLength(len):p.getPointAtLength(0);
+   const b=end==='end'?p.getPointAtLength(Math.max(0,len-5)):p.getPointAtLength(Math.min(len,5));
+@@ -211,7 +212,10 @@
+   if(opts.dash){p.setAttribute('stroke-dasharray','12 10');if(hide)p.style.opacity=0;}
+   else if(hide){p.setAttribute('stroke-dasharray',len+2);p.setAttribute('stroke-dashoffset',len+2);}
+   if(opts.arrow&&len>0){(opts.arrow==='both'?['end','start']:['end']).forEach(e=>s.heads.push(mkHead(g,p,len,e,col,w,hide)));}
+-  s.pts=len>0?samplePts(p,len):[];
++  // Limit diagnostic samples, independent of how far the original SVG path reaches.
++  const extended=isExpandableBoard()&&len>6*EXTENDED_PATH_SAMPLE_BUDGET;
++  s.bounds=extended?p.getBBox():null;
++  s.pts=len>0?samplePts(p,len,extended?EXTENDED_PATH_SAMPLE_BUDGET:Infinity):[];
+   o.strokes.push(s);
+   return s;
+ }
+@@ -290,11 +294,15 @@
+     addStroke(o,d,col,w,{fill:op.fill,dash:op.dash,arrow:op.arrow},hide);
+   }
+   // bounding box: measured box for text, sampled points for strokes
+-  let x0=1e9,y0=1e9,x1=-1e9,y1=-1e9;
++  let x0=Infinity,y0=Infinity,x1=-Infinity,y1=-Infinity;
+   const add=(x,y)=>{x0=Math.min(x0,x);y0=Math.min(y0,y);x1=Math.max(x1,x);y1=Math.max(y1,y);};
+   o.texts.forEach(t=>{const b=t._bb;add(b.x,b.y);add(b.x+b.width,b.y+b.height);});
+-  o.strokes.forEach(s=>s.pts.forEach(p=>add(p.x,p.y)));
++  o.strokes.forEach(s=>{
++    if(s.bounds){add(s.bounds.x,s.bounds.y);add(s.bounds.x+s.bounds.width,s.bounds.y+s.bounds.height);}
++    else s.pts.forEach(p=>add(p.x,p.y));
++  });
+   o.bb=x0>x1?{x:0,y:0,w:0,h:0}:{x:x0,y:y0,w:x1-x0,h:y1-y0};
++  if(parent===layer&&isExpandableBoard())growBoard(o);
+   return o;
+ }
+ function eraseTargets(op,map){
+@@ -467,7 +475,24 @@
+ /* ───────── loading scripts ───────── */
+ let INDEX=[],S=null,cursor=0;
+ const HOST_SCRIPTS=new Map();
+-let HOST_EPISODES=[],REDUCED_MOTION=false,BOARD_HEIGHT=900,VIEW_BAND={top:0,height:900};
++const BASE_BOARD_HEIGHT=900;
++let HOST_EPISODES=[],REDUCED_MOTION=false,BOARD_HEIGHT=BASE_BOARD_HEIGHT,VIEW_BAND={top:0,height:BASE_BOARD_HEIGHT};
++function isExpandableBoard(){return HOST_EPISODES.length>0&&!CAP;}
++function growBoard(o){
++  // Include painted arrowheads and the reach of rounded stroke caps and joins.
++  const bounds=o.g.getBBox();
++  const strokeRadius=o.strokes.reduce((radius,s)=>Math.max(radius,s.w/2),0);
++  const bottom=bounds.y+bounds.height+strokeRadius+(o.dy||0);
++  if(!Number.isFinite(bottom))return;
++  if(RECONSTRUCTING)RECONSTRUCTING.height=Math.max(RECONSTRUCTING.height,bottom);
++  else BOARD_HEIGHT=Math.max(BOARD_HEIGHT,bottom);
++}
++function setView(top,height){
++  VIEW_BAND={top,height};
++  // The root SVG clips the original ink to the exact requested window. Keep the
++  // viewport independent of total board extent and retain original paths and order.
++  $('#board').setAttribute('viewBox',`0 ${top} 1600 ${height}`);
++}
+ let DRAWN_STEP=-1;
+ const DRAWN_OPS=new Set();
+ async function fetchJSON(){throw new Error('Network fetches are disabled in the whiteboard runtime');}
+@@ -575,7 +600,7 @@
+ };
+
+ /* ───────── linter (deterministic rules, no model self-assessment) ───────── */
+-function lintSim(steps){
++function lintSim(steps,expandable=false){
+   const hold=$('#meas');hold.innerHTML='';
+   const present=new Map(),out={hard:[],soft:[]},seen=new Set();
+   const add=(lvl,code,si,msg,ids,src)=>{if(src==='base')return;out[lvl].push({code,step:si+1,msg,ids:(ids||[]).filter(Boolean)});};
+@@ -612,7 +637,7 @@
+       if(op.op==='write'&&(op.size||40)<24)add('soft','SMALL_TEXT',si,`${op.id}: font size ${op.size} is small (< 24)`,[op.id],src);
+       if(o.strokes.some(s=>s.len<=0))add('hard','EMPTY_PATH',si,`${op.id} draws nothing (invalid path)`,[op.id],src);
+       const b=o.bb;
+-      if(b.w>0&&(b.x<8||b.y<8||b.x+b.w>1592||b.y+b.h>892))
++      if(b.w>0&&(b.x<8||b.y<8||b.x+b.w>1592||(!expandable&&b.y+b.h>892)))
+         add('hard','OUT_OF_BOARD',si,`${op.id} leaves the board (x ${Math.round(b.x)}–${Math.round(b.x+b.w)}, y ${Math.round(b.y)}–${Math.round(b.y+b.h)})`,[op.id],src);
+       for(const p of present.values()){
+         if(p===o)continue;
+@@ -690,7 +715,8 @@
+ function boardSVG(cap){
+   // cap = {w, title, say}: adds a caption bar under the board (used for the README animations)
+   const pen=$('#pen'),penS=(pen.style.display==='none')?'':'<g transform="'+pen.getAttribute('transform')+'">'+pen.innerHTML+'</g>';
+-  const H=cap?1050:900,W=cap?cap.w:1280;
++  const view=!cap&&isExpandableBoard()?VIEW_BAND:{top:0,height:cap?1050:BASE_BOARD_HEIGHT};
++  const H=view.height,W=cap?cap.w:1280;
+   let extra='';
+   if(cap){
+     const lines=wrapText(cap.say,104).slice(0,2);
+@@ -698,7 +724,8 @@
+       '<text x="36" y="944" font-family="Segoe UI,Arial,sans-serif" font-size="27" font-weight="700" fill="#9fd9b6">'+xmlEsc(cap.title)+'</text>'+
+       lines.map((ln,i)=>'<text x="36" y="'+(986+i*38)+'" font-family="Segoe UI,Arial,sans-serif" font-size="28" fill="#f2f4f3">'+xmlEsc(ln)+'</text>').join('');
+   }
+-  return '<svg xmlns="'+NS+'" viewBox="0 0 1600 '+H+'" width="'+W+'" height="'+Math.round(W*H/1600)+'"><defs>'+defs.innerHTML+'</defs><rect width="1600" height="'+H+'" fill="#fbfbfa"/>'+layer.innerHTML+penS+extra+'</svg>';
++  const top=view.top,backgroundTop=top?' y="'+top+'"':'';
++  return '<svg xmlns="'+NS+'" viewBox="0 '+top+' 1600 '+H+'" width="'+W+'" height="'+Math.round(W*H/1600)+'"><defs>'+defs.innerHTML+'</defs><rect'+backgroundTop+' width="1600" height="'+H+'" fill="#fbfbfa"/>'+layer.innerHTML+penS+extra+'</svg>';
+ }
+ async function svgToPNG(svg,w,h){
+   const img=new Image();
+@@ -847,8 +874,8 @@
+   const hitVisibility=hit.getAttribute('visibility');
+   const previousInstant=INSTANT;
+   RECONSTRUCTING=keepPrevious
+-    ? {state:getState(),svg:boardSVG(),objs}
+-    : {state:{script:null,atStep:0,midStep:false,objects:[]},svg:'',objs:new Map()};
++    ? {state:getState(),svg:boardSVG(),objs,height:BOARD_HEIGHT}
++    : {state:{script:null,atStep:0,midStep:false,objects:[]},svg:'',objs:new Map(),height:BASE_BOARD_HEIGHT};
+   if(!keepPrevious)previousLayer.setAttribute('visibility','hidden');
+   hit.setAttribute('visibility','hidden');
+   layer=mk('g',{visibility:'hidden','aria-hidden':'true'},null);
+@@ -878,6 +905,8 @@
+     previousLayer.remove();previousDefs.remove();
+     layer.id='layer';defs.id='defs';
+     layer.removeAttribute('visibility');layer.removeAttribute('aria-hidden');
++    BOARD_HEIGHT=RECONSTRUCTING.height;
++    if(!keepPrevious)setView(0,BASE_BOARD_HEIGHT);
+     committed=true;
+   }finally{
+     if(!committed){
+@@ -968,7 +997,7 @@
+       allSteps.push({...st,episodeId:ep.episodeId,src:isPred?'base':(delivered.length>1?'cont':'main')});
+     }
+   }
+-  const lint=lintSim(allSteps);
++  const lint=lintSim(allSteps,true);
+   const hold=$('#meas');hold.innerHTML='';
+   const present=new Map(),simWidgets=new Map(),snapshots=[];
+   try{
+@@ -1052,7 +1081,7 @@
+   setPaused:(flag)=>{paused=!!flag;HOST_CLOCK?.clock.setPaused(paused);syncBtn();},
+   setSpeed:(rate)=>{speed=rate;HOST_CLOCK?.clock.setRate(rate);},
+   setReducedMotion:(flag)=>{REDUCED_MOTION=!!flag;},
+-  setView:(top,height)=>{VIEW_BAND={top,height};},
++  setView,
+   getBoardHeight:()=>BOARD_HEIGHT,
+   onWidgetEvent:(cb)=>{_widgetEventListener=cb;},
+   get S(){return S;},get objs(){return RECONSTRUCTING?RECONSTRUCTING.objs:objs;},finishNow:()=>$('#finish').click(),

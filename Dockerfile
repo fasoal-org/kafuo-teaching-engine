@@ -78,7 +78,7 @@ COPY --from=deps /app/packages ./packages
 COPY . .
 COPY --from=deps /app/public/vendor ./public/vendor
 
-RUN pnpm build
+RUN pnpm build && cp -RL node_modules/playwright-core /tmp/whiteboard-playwright
 
 # ---- Stage 4: Runner ----
 FROM node:22-alpine AS runner
@@ -90,12 +90,13 @@ WORKDIR /app
 ENV NODE_ENV=production
 ENV HOSTNAME=0.0.0.0
 ENV PORT=3000
+ENV WHITEBOARD_CHROMIUM_PATH=/usr/bin/chromium
 
 RUN if [ -n "$ALPINE_MIRROR" ]; then \
   cp /etc/apk/repositories /tmp/apk.repositories; \
   sed -i "s|dl-cdn.alpinelinux.org|$ALPINE_MIRROR|g" /etc/apk/repositories; \
   fi && \
-  apk add --no-cache libc6-compat cairo pango jpeg giflib librsvg && \
+  apk add --no-cache libc6-compat cairo pango jpeg giflib librsvg chromium font-noto font-noto-arabic && \
   if [ -n "$ALPINE_MIRROR" ]; then \
   mv /tmp/apk.repositories /etc/apk/repositories; \
   fi
@@ -107,7 +108,23 @@ COPY --from=builder /app/public ./public
 COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
 COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
 
+# Playwright loads drivers dynamically. Copy the resolved pnpm package and the
+# verified runtime inputs read dynamically by the standalone player.
+COPY --from=builder /tmp/whiteboard-playwright ./node_modules/playwright-core
+COPY --from=builder /app/packages/@openmaic/whiteboard-runtime/assets/ ./packages/@openmaic/whiteboard-runtime/assets/
+COPY --from=builder /app/packages/@openmaic/whiteboard-runtime/vendor/upstream/ ./packages/@openmaic/whiteboard-runtime/vendor/upstream/
+COPY --from=builder /app/packages/@openmaic/whiteboard-runtime/src/ ./packages/@openmaic/whiteboard-runtime/src/
+COPY --from=builder /app/packages/@openmaic/whiteboard-runtime/scripts/ ./packages/@openmaic/whiteboard-runtime/scripts/
+COPY --from=builder /app/packages/@openmaic/whiteboard-runtime/patches/ ./packages/@openmaic/whiteboard-runtime/patches/
+COPY --from=builder /app/packages/@openmaic/whiteboard-runtime/UPSTREAM.md ./packages/@openmaic/whiteboard-runtime/UPSTREAM.md
+COPY --from=builder /app/packages/@openmaic/whiteboard-runtime/package.json ./packages/@openmaic/whiteboard-runtime/package.json
 USER nextjs
+
+# Verify that the complete Arabic runtime can be built from the shipped files.
+RUN node --input-type=module -e "import {getRuntimeDocument} from './packages/@openmaic/whiteboard-runtime/scripts/build-document.mjs'; getRuntimeDocument('native-rasters', true)"
+
+# Exercise the installed browser as the runtime user before shipping the image.
+RUN node --input-type=module -e "import {chromium} from 'playwright-core'; const browser = await chromium.launch({executablePath:process.env.WHITEBOARD_CHROMIUM_PATH}); await browser.close()"
 
 EXPOSE 3005
 

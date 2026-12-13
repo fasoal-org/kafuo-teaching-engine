@@ -16,8 +16,10 @@ import { randomUUID } from 'node:crypto';
 import { startGenerationUsage, finishGenerationUsage } from '@/lib/persistence/generation-usage';
 import { createHash } from 'node:crypto';
 
+import type { WhiteboardAudioRun } from '@openmaic/dsl';
 import { getEncoding, type Tiktoken } from 'js-tiktoken';
 
+import { isQwenCloneVoice, QWEN_INTL_BASE_URL, TTS_PROVIDERS } from '@/lib/audio/constants';
 import {
   generateTTS,
   TTSInvalidResponseError,
@@ -25,6 +27,7 @@ import {
   TTSRequestTimeoutError,
 } from '@/lib/audio/tts-providers';
 import type { TTSModelConfig, TTSProviderId } from '@/lib/audio/types';
+import { TTS_MAX_TEXT_LENGTH } from '@/lib/audio/tts-utils';
 import { createLogger } from '@/lib/logger';
 import { renderScientificSpeech } from '@/lib/speech/scientific';
 import type { SpeechContext } from '@/lib/speech/scientific/context';
@@ -37,12 +40,25 @@ import {
   type SpeechAudioProvenance,
 } from '@/lib/types/action';
 import { persistClassroomMediaBytes } from '@/lib/server/classroom-media-bytes';
+import {
+  evaluationSpendGuardRequired,
+  reserveEvaluationDispatch,
+  type EvaluationDispatchPermit,
+  type EvaluationSpendRoute,
+} from '@/lib/server/teaching-package/evaluation-spend';
 import { recordGenerationUsage } from '@/lib/server/usage-storage';
-import { joinAudio, AudioConcatError } from './audio-concat';
+import { joinAudio, audioDurationSeconds, AudioConcatError } from './audio-concat';
 import type { SpeechConfig } from './config';
 import { deliveryDigest, sha256Hex } from './delivery-instructions';
-import { computeFingerprint, fingerprintPrefix } from './fingerprint';
-import { writeNarrationAudio } from './narration-audio-store';
+import { matchesEpisodeAudioDuration, probeEpisodeAudioRun } from './episode-alignment';
+import type { PreparedEpisodeSentence } from './episode-narration';
+import { computeFingerprint, episodeRunFingerprint, fingerprintPrefix } from './fingerprint';
+import {
+  readEpisodeSentenceAudio,
+  writeEpisodeSentenceAudio,
+  writeNarrationAudio,
+  type EpisodeSentenceAudio,
+} from './narration-audio-store';
 import { TOKEN_CAP_MARGIN } from './provider-capabilities';
 import { segmentPrepared, type PreparedSegment } from './segment-prepared';
 import type { SpeechProfile } from './speech-profile';
@@ -121,6 +137,32 @@ export interface NarrationPlan {
   responseFormat: string;
   /** Shadow mode only: what the scientific path would have sent. */
   shadowPrepared?: string;
+}
+
+function segmentNarration(
+  text: string,
+  spans: NarrationPlan['spans'],
+  profile: SpeechProfile,
+  maxProviderChars?: number,
+) {
+  const cap = profile.capability;
+  return segmentPrepared(
+    text,
+    spans,
+    {
+      maxChars: Math.min(
+        maxProviderChars ?? Number.POSITIVE_INFINITY,
+        cap?.maxInputChars ?? Number.POSITIVE_INFINITY,
+        cap?.maxReliableSegmentChars ?? Number.POSITIVE_INFINITY,
+      ),
+      maxTokens: cap?.maxReliableSegmentTokens,
+      kappa: cap?.tokenKappa ?? 1,
+      instructionsTokens: profile.instructions ? countTokens(profile.instructions) : 0,
+      hardTokenCap:
+        cap?.maxInputTokens !== undefined ? cap.maxInputTokens - TOKEN_CAP_MARGIN : undefined,
+    },
+    countTokens,
+  );
 }
 
 export function planNarration(input: {
@@ -203,22 +245,7 @@ export function planNarration(input: {
   let segments: PreparedSegment[] = [{ text: sentText, start: 0, end: sentText.length }];
   const capability = profile.capability;
   if (!blocking && config.mode === 'on' && capability) {
-    const instructionsTokens = profile.instructions ? countTokens(profile.instructions) : 0;
-    const result = segmentPrepared(
-      sentText,
-      spans,
-      {
-        maxChars: Math.min(capability.maxReliableSegmentChars, capability.maxInputChars),
-        maxTokens: capability.maxReliableSegmentTokens,
-        kappa: capability.tokenKappa,
-        instructionsTokens,
-        hardTokenCap:
-          capability.maxInputTokens !== undefined
-            ? capability.maxInputTokens - TOKEN_CAP_MARGIN
-            : undefined,
-      },
-      countTokens,
-    );
+    const result = segmentNarration(sentText, spans, profile);
     if (result.ok) segments = result.segments;
     else
       blocking = {
@@ -263,6 +290,28 @@ export function planNarration(input: {
     deliveryDigest: delivery,
     responseFormat,
     ...(shadowPrepared !== undefined ? { shadowPrepared } : {}),
+  };
+}
+
+/** Bound provider requests inside an authored sentence while retaining its identity. */
+export function planEpisodeSentenceSegments(
+  sentence: PreparedEpisodeSentence,
+): PreparedEpisodeSentence {
+  const { plan, profile } = sentence;
+  const maxProviderChars = TTS_MAX_TEXT_LENGTH[profile.providerId as TTSProviderId];
+  if (plan.blocking || (!profile.capability && !maxProviderChars)) return sentence;
+  const result = segmentNarration(plan.sentText, plan.spans, profile, maxProviderChars);
+  return {
+    ...sentence,
+    plan: result.ok
+      ? { ...plan, segments: result.segments }
+      : {
+          ...plan,
+          blocking: {
+            code: result.code,
+            message: `a prepared sentence exceeds the segment budget at ${result.at}`,
+          },
+        },
   };
 }
 
@@ -342,13 +391,20 @@ export interface SynthesisRequest {
   routeId?: string | null;
   /** Optional observer invoked when a provider call raises `TTSRateLimitError` (HTTP 429). */
   onRateLimit?: (error: TTSRateLimitError) => void;
+  /** Episode narration needs measured duration for each provider part. */
+  measureSegments?: boolean;
 }
 
 export interface SynthesisOutcome {
   outcome: 'generated' | 'regenerated' | 'failed';
   reason: SynthesisReason;
   path: 'general' | 'scientific';
-  audio?: { bytes: Uint8Array; format: string; durationSeconds: number | null };
+  audio?: {
+    bytes: Uint8Array;
+    format: string;
+    durationSeconds: number | null;
+    segmentDurationsSeconds?: number[];
+  };
   /** Persisted reference (relative serving path). */
   audioRef?: string;
   provenance?: SpeechAudioProvenance;
@@ -417,6 +473,54 @@ function outcomeEvent(req: SynthesisRequest, outcome: SynthesisOutcome, startedA
   );
 }
 
+function narrationProvenance(
+  plan: NarrationPlan,
+  profile: SpeechProfile,
+  action: SpeechAction,
+  reason: SynthesisReason,
+  preparedChars: number,
+): SpeechAudioProvenance {
+  return {
+    fingerprint: plan.fingerprint,
+    policyVersion: plan.policyVersion,
+    ...(plan.path === 'scientific' ? { policyStatus: plan.policyStatus } : {}),
+    originalDigest: plan.originalDigest,
+    responseFormat: plan.responseFormat,
+    deliveryDigest: plan.deliveryDigest,
+    subjectCode: plan.subjectCode,
+    stageSubjectCode: plan.stageSubjectCode,
+    language: plan.language,
+    readingMode: plan.readingMode,
+    providerId: profile.providerId,
+    modelId: profile.modelId,
+    voice: profile.voice,
+    speed: profile.speed,
+    deliveryProfile: profile.deliveryProfile,
+    preparedDigest: plan.preparedDigest,
+    segments: plan.segments.length,
+    preparedChars,
+    originalChars: action.text.length,
+    warningCount: plan.warnings.length,
+    generatedAt: new Date().toISOString(),
+    reason: reason === 'dynamic' || reason === 'preview' ? 'initial' : reason,
+  };
+}
+
+function boundedSpeechRoute(config: TTSModelConfig): EvaluationSpendRoute | undefined {
+  if (!config.modelId) return;
+  const base = config.baseUrl?.trim().replace(/\/+$/, '');
+  if (
+    (config.providerId === 'openai-tts' &&
+      (!base || base === TTS_PROVIDERS['openai-tts'].defaultBaseUrl)) ||
+    (config.providerId === 'qwen-tts' &&
+      config.modelId === 'qwen-audio-3.0-tts-plus' &&
+      !isQwenCloneVoice(config.voice) &&
+      (!base || base === QWEN_INTL_BASE_URL || base === TTS_PROVIDERS['qwen-tts'].defaultBaseUrl))
+  ) {
+    return ['tts', config.providerId, config.modelId, config.voice];
+  }
+}
+
 export async function synthesizeNarration(req: SynthesisRequest): Promise<SynthesisOutcome> {
   const startedAt = Date.now();
   const { plan, profile } = req;
@@ -470,6 +574,8 @@ export async function synthesizeNarration(req: SynthesisRequest): Promise<Synthe
   };
 
   const parts: Uint8Array[] = [];
+  const segmentDurationsSeconds: number[] | undefined = req.measureSegments ? [] : undefined;
+  const measurePaidNarration = req.recordUsage && req.entry === 'batch';
   let format: string = profile.responseFormat ?? 'mp3';
   let inputTokens = 0;
   let outputTokens = 0;
@@ -477,11 +583,29 @@ export async function synthesizeNarration(req: SynthesisRequest): Promise<Synthe
   let preparedChars = 0;
 
   const usageRequestId = randomUUID();
+  const evaluation = evaluationSpendGuardRequired();
+  const evaluationRoute = evaluation ? boundedSpeechRoute(config) : undefined;
+  const evaluationScope = req.usageScope?.generationAttemptId
+    ? { tenantId: req.usageScope.tenantId, attemptId: req.usageScope.generationAttemptId }
+    : undefined;
   for (const segment of plan.segments) {
     let usageAttempt = 0;
     let completionRetry = true;
     let transientLeft = attempts - 1;
     for (;;) {
+      let dispatch: EvaluationDispatchPermit | undefined;
+      // The international Plus endpoint bills 20 USD micros per input character.
+      // UTF-8 bytes bound Unicode character counting even for Arabic text.
+      if (evaluation) {
+        const qwenInputMicros =
+          evaluationRoute?.[1] === 'qwen-tts' ? Buffer.byteLength(segment.text, 'utf8') * 20 : 0;
+        dispatch = await reserveEvaluationDispatch(
+          evaluationScope,
+          `tts-${randomUUID()}`,
+          evaluationRoute,
+          qwenInputMicros,
+        );
+      }
       const usageEvent = req.recordUsage
         ? await startGenerationUsage({
             scope: req.usageScope,
@@ -496,29 +620,46 @@ export async function synthesizeNarration(req: SynthesisRequest): Promise<Synthe
           })
         : null;
       let providerCompleted = false;
-      let reportedUsage: { inputTokens: number; outputTokens: number } | undefined;
+      let observedUsage: Parameters<typeof finishGenerationUsage>[2];
+      const providerStartedAt = performance.now();
       try {
-        const result = await generateTTS(config, segment.text);
+        const result = evaluation
+          ? await generateTTS(config, segment.text, dispatch)
+          : await generateTTS(config, segment.text);
         providerCompleted = true;
-        reportedUsage = result.usage;
+        observedUsage = {
+          ...result.usage,
+          providerWorkMs: Math.round(performance.now() - providerStartedAt),
+        };
         format = result.format || format;
+        const measuredSeconds =
+          profile.governed || req.measureSegments || measurePaidNarration
+            ? audioDurationSeconds(result.audio, format)
+            : null;
+        const measurable =
+          measuredSeconds !== null && Number.isFinite(measuredSeconds) && measuredSeconds > 0;
+        if (measurePaidNarration && measurable) {
+          observedUsage = { ...observedUsage, seconds: measuredSeconds };
+        }
         if (governedStream && result.completed === false) {
           throw new NarrationSynthesisError(
             'SATTS_E_PROVIDER_INCOMPLETE',
             'stream ended without speech.audio.done',
           );
         }
-        if (profile.governed) {
-          const { durationSeconds } = joinAudio([result.audio], format);
-          if (durationSeconds !== null && durationSeconds < spokenLetters(segment.text) / 16) {
-            throw new NarrationSynthesisError(
-              'SATTS_E_PROVIDER_TRUNCATED',
-              `audio ${durationSeconds.toFixed(1)}s is implausibly short for the segment`,
-            );
-          }
+        if (
+          profile.governed &&
+          measuredSeconds !== null &&
+          measuredSeconds < spokenLetters(segment.text) / 16
+        ) {
+          throw new NarrationSynthesisError(
+            'SATTS_E_PROVIDER_TRUNCATED',
+            `audio ${measuredSeconds.toFixed(1)}s is implausibly short for the segment`,
+          );
         }
-        await finishGenerationUsage(usageEvent, 'succeeded', reportedUsage);
+        await finishGenerationUsage(usageEvent, 'succeeded', observedUsage);
         parts.push(result.audio);
+        if (measurable) segmentDurationsSeconds?.push(measuredSeconds);
         preparedChars += segment.text.length;
         if (result.usage) {
           inputTokens += result.usage.inputTokens;
@@ -561,7 +702,7 @@ export async function synthesizeNarration(req: SynthesisRequest): Promise<Synthe
         await finishGenerationUsage(
           usageEvent,
           providerCompleted ? 'unusable_output' : 'provider_error',
-          reportedUsage,
+          observedUsage ?? { providerWorkMs: Math.round(performance.now() - providerStartedAt) },
         );
         if (req.signal?.aborted) throw error;
         if (error instanceof TTSRateLimitError) req.onRateLimit?.(error);
@@ -596,33 +737,10 @@ export async function synthesizeNarration(req: SynthesisRequest): Promise<Synthe
     throw error;
   }
 
-  const provenance: SpeechAudioProvenance = {
-    fingerprint: plan.fingerprint,
-    policyVersion: plan.policyVersion,
-    ...(plan.path === 'scientific' ? { policyStatus: plan.policyStatus } : {}),
-    originalDigest: plan.originalDigest,
-    responseFormat: plan.responseFormat,
-    deliveryDigest: plan.deliveryDigest,
-    subjectCode: plan.subjectCode,
-    stageSubjectCode: plan.stageSubjectCode,
-    language: plan.language,
-    readingMode: plan.readingMode,
-    providerId: profile.providerId,
-    modelId: profile.modelId,
-    voice: profile.voice,
-    speed: profile.speed,
-    deliveryProfile: profile.deliveryProfile,
-    preparedDigest: plan.preparedDigest,
-    segments: plan.segments.length,
-    preparedChars,
-    originalChars: req.action.text.length,
-    warningCount: plan.warnings.length,
-    generatedAt: new Date().toISOString(),
-    reason:
-      req.reason === 'dynamic' || req.reason === 'preview' || req.reason === 'initial'
-        ? 'initial'
-        : req.reason,
-  };
+  if (segmentDurationsSeconds && segmentDurationsSeconds.length !== parts.length) {
+    return fail('SATTS_E_JOIN_FAILED', 'a narration segment has no measurable duration');
+  }
+  const provenance = narrationProvenance(plan, profile, req.action, req.reason, preparedChars);
 
   let audioRef: string | undefined;
   if (req.persist.kind === 'audio-dir' && req.stageId) {
@@ -653,7 +771,12 @@ export async function synthesizeNarration(req: SynthesisRequest): Promise<Synthe
   const outcome: SynthesisOutcome = {
     ...base,
     outcome: req.action.audioId ? 'regenerated' : 'generated',
-    audio: { bytes: joined.bytes, format, durationSeconds: joined.durationSeconds },
+    audio: {
+      bytes: joined.bytes,
+      format,
+      durationSeconds: joined.durationSeconds,
+      ...(segmentDurationsSeconds ? { segmentDurationsSeconds } : {}),
+    },
     ...(audioRef ? { audioRef } : {}),
     provenance,
     usage: {
@@ -664,6 +787,182 @@ export async function synthesizeNarration(req: SynthesisRequest): Promise<Synthe
   };
   outcomeEvent(req, outcome, startedAt);
   return outcome;
+}
+
+/**
+ * Build the audio for one authorized run. Cached sentence bytes are private to
+ * the server. Only the joined run is eligible for a classroom media reference.
+ */
+export async function synthesizeEpisodeNarrationRun(input: {
+  stageId: string;
+  action: SpeechAction;
+  sentences: readonly PreparedEpisodeSentence[];
+  config: SpeechConfig;
+  usageScope?: import('@/lib/persistence/generation-usage').UsageScope;
+  recovery?: import('../teaching-package/whiteboard-episode/recovery').WhiteboardRecovery;
+  synthesizeSentence: (request: SynthesisRequest) => Promise<SynthesisOutcome>;
+}): Promise<{
+  bytes: Uint8Array;
+  format: string;
+  provenance: SpeechAudioProvenance;
+  reused: boolean;
+  timeMapRun: WhiteboardAudioRun;
+}> {
+  const first = input.sentences[0];
+  if (!first) throw new AudioConcatError('empty episode narration run');
+  const reason = input.action.audioId ? 'stale' : 'initial';
+  const sentenceAudio: EpisodeSentenceAudio[] = [];
+  let reused = true;
+  for (const sentence of input.sentences) {
+    const { plan, profile, sentenceId } = sentence;
+    if (plan.blocking) throw new NarrationSynthesisError(plan.blocking.code, plan.blocking.message);
+    const part = 'audio:sentence:' + plan.fingerprint;
+    let cached = await readEpisodeSentenceAudio(input.stageId, plan.fingerprint);
+    if (!cached && input.recovery) {
+      const stored = await input.recovery.read(part).catch(() => {
+        log.warn('Sentence checkpoint unavailable, synthesizing the missing clip');
+        return null;
+      });
+      if (stored) {
+        const { format, bytes, segmentDurationsSeconds: durations } = JSON.parse(stored);
+        const audio = {
+          format,
+          bytes: Buffer.from(bytes, 'base64'),
+          segmentDurationsSeconds: durations,
+        };
+        if (
+          (format === 'wav' || format === 'mp3') &&
+          Array.isArray(durations) &&
+          durations.length === plan.segments.length &&
+          durations.every((n) => Number.isFinite(n) && n > 0) &&
+          matchesEpisodeAudioDuration(
+            audio,
+            durations.reduce((sum, n) => sum + n, 0),
+          )
+        ) {
+          cached = audio;
+          await writeEpisodeSentenceAudio(input.stageId, plan.fingerprint, cached);
+        }
+      }
+    }
+    if (cached && cached.segmentDurationsSeconds.length === plan.segments.length) {
+      recordReuse('batch', { id: sentenceId }, plan, 'current');
+      sentenceAudio.push(cached);
+      continue;
+    }
+    const outcome = await input.synthesizeSentence({
+      action: { id: sentenceId, type: 'speech', text: sentence.context.originalText },
+      stageId: input.stageId,
+      plan,
+      profile,
+      config: input.config,
+      reason,
+      entry: 'batch',
+      persist: { kind: 'none' },
+      recordUsage: true,
+      usageScope: input.usageScope,
+      transientAttempts: 2,
+      routeId: sentence.route?.routeId,
+      measureSegments: true,
+    });
+    const audio = outcome.audio;
+    if (outcome.error) throw new NarrationSynthesisError(outcome.error.code, outcome.error.message);
+    if (!audio?.segmentDurationsSeconds || (audio.format !== 'mp3' && audio.format !== 'wav')) {
+      throw new AudioConcatError('episode narration requires measurable MP3 or WAV audio');
+    }
+    const durations = audio.segmentDurationsSeconds;
+    if (
+      durations.length !== plan.segments.length ||
+      !durations.every((seconds) => Number.isFinite(seconds) && seconds > 0) ||
+      !matchesEpisodeAudioDuration(
+        audio,
+        durations.reduce((total, seconds) => total + seconds, 0),
+      )
+    ) {
+      throw new AudioConcatError('episode sentence duration does not match the audio');
+    }
+    const entry: EpisodeSentenceAudio = {
+      bytes: audio.bytes,
+      format: audio.format,
+      segmentDurationsSeconds: durations,
+    };
+    await input.recovery
+      ?.save(part, JSON.stringify({ ...entry, bytes: Buffer.from(entry.bytes).toString('base64') }))
+      .catch(() => log.warn('Could not checkpoint sentence audio'));
+    await writeEpisodeSentenceAudio(input.stageId, plan.fingerprint, entry);
+    sentenceAudio.push(entry);
+    reused = false;
+  }
+
+  const format = sentenceAudio[0]!.format;
+  if (sentenceAudio.some((audio) => audio.format !== format)) {
+    throw new AudioConcatError('episode sentences differ in audio format');
+  }
+  const joined = joinAudio(
+    sentenceAudio.map(({ bytes }) => bytes),
+    format,
+  );
+  if (joined.durationSeconds === null || !Number.isFinite(joined.durationSeconds)) {
+    throw new AudioConcatError('episode narration has no measurable duration');
+  }
+  const durationMs = joined.durationSeconds * 1000;
+  const sourceSegments = sentenceAudio.flatMap(({ segmentDurationsSeconds }, index) =>
+    segmentDurationsSeconds.map((seconds) => ({
+      seconds,
+      sentenceIds: [input.sentences[index]!.sentenceId],
+    })),
+  );
+  let elapsedSeconds = 0;
+  let endMs = 0;
+  const segments = sourceSegments.map(({ seconds, sentenceIds }, index) => {
+    const startMs = endMs;
+    elapsedSeconds += seconds;
+    endMs = index === sourceSegments.length - 1 ? durationMs : elapsedSeconds * 1000;
+    if (endMs <= startMs) throw new AudioConcatError('episode narration segment offsets disagree');
+    return { startMs, endMs, sentenceIds };
+  });
+  const episodeSegmentMap = { durationMs, segments };
+  const timeMapRun = probeEpisodeAudioRun({
+    bytes: joined.bytes,
+    format,
+    segmentMap: episodeSegmentMap,
+  });
+  if (!timeMapRun) throw new AudioConcatError('episode sentence windows do not match the audio');
+  const plans = input.sentences.map(({ plan }) => plan);
+  const preparedText = plans.map((plan) => plan.sentText).join(' ');
+  const provenance = narrationProvenance(
+    first.plan,
+    first.profile,
+    input.action,
+    reason,
+    plans.reduce(
+      (sum, plan) => sum + plan.segments.reduce((chars, segment) => chars + segment.text.length, 0),
+      0,
+    ),
+  );
+  return {
+    bytes: joined.bytes,
+    format,
+    provenance: {
+      ...provenance,
+      fingerprint: episodeRunFingerprint(
+        input.sentences.map(({ plan, sentenceId }, index) => ({
+          sentenceId,
+          fingerprint: plan.fingerprint,
+          audioDigest: digestOf(sentenceAudio[index]!.bytes),
+        })),
+      ),
+      originalDigest: sha256Hex(input.action.text),
+      responseFormat: format,
+      preparedDigest: sha256Hex(preparedText),
+      segments: segments.length,
+      warningCount: plans.reduce((sum, plan) => sum + plan.warnings.length, 0),
+      measuredDurationMs: durationMs,
+      episodeSegmentMap,
+    },
+    reused,
+    timeMapRun,
+  };
 }
 
 /** A reuse outcome event (no provider call) — FR-037. */

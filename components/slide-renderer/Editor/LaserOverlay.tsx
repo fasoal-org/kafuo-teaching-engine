@@ -2,6 +2,7 @@
 
 import { motion } from 'motion/react';
 import { laserV1 } from '@/lib/choreography';
+import { useCanvasStore } from '@/lib/store/canvas';
 import type { PercentageGeometry } from '@/lib/types/action';
 import { resolveMotionLayer } from './motion-descriptor-adapter';
 
@@ -20,10 +21,12 @@ interface LaserOverlayProps {
  * - Uses percentage positioning (0-100)
  */
 export function LaserOverlay({ geometry, color, duration: _duration = 3000 }: LaserOverlayProps) {
+  const effectPlaybackRate = useCanvasStore.use.effectPlaybackRate();
   const { centerX, centerY } = geometry;
   const layerOptions = {
     geometry,
     units: { left: '%', top: '%' },
+    exitRate: effectPlaybackRate,
     ...(color !== undefined ? { params: { color } } : {}),
   };
   const dot = resolveMotionLayer(laserV1, 'dot', layerOptions);

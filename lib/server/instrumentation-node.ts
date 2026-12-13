@@ -2,20 +2,16 @@
  * Node-only process startup, split out of `instrumentation.ts`.
  *
  * WHY A SEPARATE MODULE: Next compiles `instrumentation.ts` for BOTH runtimes and
- * statically analyses the Edge copy for Node-only APIs. `register()`'s
- * `process.env.NEXT_RUNTIME !== 'nodejs'` guard is a RUNTIME check, so it cannot
- * stop a BUILD-time scan: the analyser still saw `process.once('SIGTERM', ...)`
- * sitting in the module and emitted
+ * statically analyses the Edge copy for Node-only APIs. When the Node-only code
+ * sat in that shared module, the analyser still saw `process.once('SIGTERM', ...)`
+ * and emitted
  *
  *   A Node.js API is used (process.once at line: 145) which is not supported in
  *   the Edge Runtime.
  *
- * Moving the whole Node-only body behind a dynamic `import()` that only the
- * nodejs branch evaluates means the Edge copy of `instrumentation.ts` contains
- * no `process.once` to find — the reference lives in a module the Edge bundle
- * never pulls in. This is the boundary Next documents for runtime-specific
- * instrumentation, and the same one the dynamic imports below already relied on
- * to keep `pg` out of the Edge bundle.
+ * `instrumentation.ts` imports this module inside the positive `NEXT_RUNTIME`
+ * branch. This lets the bundler exclude the Node import and its dependencies
+ * when it builds the Edge entry point.
  *
  * Nothing here is suppressed or hidden from the analyser: `process.once` is still
  * written plainly, in a module that is only ever loaded on Node.

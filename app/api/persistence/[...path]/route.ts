@@ -7,6 +7,13 @@ import {
   type AssetIndirectByteEgress,
 } from '@openmaic/storage/server';
 
+import { readStageFreshnessManifest } from '@openmaic/storage';
+import type { PauseAction, WhiteboardOp } from '@openmaic/dsl';
+import {
+  WHITEBOARD_EPISODE_CAPABILITY,
+  WHITEBOARD_SENTENCE_HOLD_CAPABILITY,
+  whiteboardRuntimeCapability,
+} from '@/lib/delivery/whiteboard-episode-capability';
 import { validateAppScene, validateAppStage } from '@/lib/document-store/validators';
 import { resolveAssetCollectionGraceMs } from '@/lib/persistence/asset-collection-grace';
 import {
@@ -24,27 +31,87 @@ import {
   type PersistencePoolFactory,
 } from '@/lib/persistence/server-provider';
 import { readStageMeta } from '@/lib/persistence/stage-meta';
+import {
+  readVersion,
+  stageIsArchivedComparisonCandidate,
+} from '@/lib/persistence/teaching-package';
 import { APP_RUNTIME_PAYLOAD_VALIDATORS } from '@/lib/runtime/payload-validators';
 import { withRequestOwnerId } from '@/lib/server/agent-runtime/with-owner';
+import {
+  assessmentAuthorityFence,
+  type AssessmentAuthorityState,
+} from '@/lib/server/teaching-package/assessment-authority-fence';
+import { lectureBoardValidationFence } from '@/lib/server/teaching-package/lecture-board-validation-fence';
+import { allowsDevelopmentVisualActions } from '@/lib/server/teaching-package/development-visual-actions';
 import {
   assertStageWritable,
   teachingPackageStageGuardFence,
 } from '@/lib/server/teaching-package/stage-guard';
-import { isTeachingPackageStageLockedError } from '@/lib/server/teaching-package/errors';
+import {
+  isTeachingPackageStageLockedError,
+  TeachingPackageError,
+} from '@/lib/server/teaching-package/errors';
+import {
+  isStaffPreviewGrant,
+  learnerAudienceAdmits,
+  learnerAudienceRefusal,
+  learnerDeliveryCapabilities,
+  learnerGrantTeachingModel,
+  lectureBoardDeliveryFor,
+} from '@/lib/server/teaching-package/learner-audience';
 import {
   deriveDocumentStageId,
   deriveRuntimeScope,
+  LEARNER_HANDOFF_STATUSES,
+  readEditorGrant,
   readEditorGrants,
   type VerifiedEditorGrant,
 } from '@/lib/server/teaching-package/editor-grant';
 import { signLearnerMediaUrls } from '@/lib/server/teaching-package/classroom-media-signature';
+import { editorGrantCoversStage } from '@/lib/server/teaching-package/comparison-candidate';
 import { hasAccessCookieOrNoGate } from '@/lib/server/teaching-package/editor-grant-tenant-access';
 import {
   evaluateLearnerGrantAccess,
   learnerDeliveryError,
+  readLearnerNativeSentenceCheckpoint,
+  readLearnerNativeStepCheckpoint,
+  readLearnerSceneCheckpoint,
   type LearnerAccessScope,
 } from '@/lib/server/tutor/learner-access';
-import { sanitizeLearnerDelivery } from '@/lib/server/teaching-package/learner-quiz-delivery';
+import {
+  EXPANDABLE_LECTURE_BOARD_RUNTIME,
+  LECTURE_BOARD_RUNTIME_HEADER,
+  withoutLectureBoardDelivery,
+  withoutVisualValidationDelivery,
+} from '@/lib/server/teaching-package/lecture-board-delivery';
+import {
+  isRecord,
+  sanitizeLearnerDelivery,
+} from '@/lib/server/teaching-package/learner-quiz-delivery';
+import { readStageScenesOn } from '@/lib/server/teaching-package/package-review-freshness';
+import {
+  CLIENT_CAPABILITIES_HEADER,
+  declaresAttemptRelease,
+} from '@/lib/server/teaching-package/attempt-release';
+import {
+  parseClientCapabilities,
+  projectDeliveryFor,
+} from '@/lib/delivery/visual-action-compatibility';
+import {
+  applyLearnerAttemptHold,
+  AttemptHoldUnavailable,
+  cachedStageReleaseContext,
+  type LearnerAttemptHoldDeps,
+  type LearnerAttemptHoldInput,
+} from '@/lib/server/teaching-package/learner-attempt-hold';
+import {
+  isMarkedProtectedStage,
+  markProtectedStage,
+} from '@/lib/server/teaching-package/protected-stage-marker';
+import {
+  getKafuoIntegrationClient,
+  isKafuoIntegrationConfigured,
+} from '@/lib/server/tutor/kafuo-integration-client';
 import { getVerdictStore } from '@/lib/server/visual-compliance';
 import { applyComplianceOverlay } from '@/lib/server/visual-compliance/delivery-hold';
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
@@ -59,6 +126,52 @@ import {
   SCENE_REVS_RESULT_HEADER,
   type RevisionPreconditionState,
 } from '@/lib/server/teaching-package/revision-precondition-fence';
+import { teachingPackageErrorResponse } from '@/lib/server/teaching-package/route-helpers';
+import { isActivityAction, learnerActivityAction } from '@/lib/delivery/interactive-compatibility';
+import { readNativeWhiteboardAuthorPreview } from '@/lib/server/teaching-package/whiteboard-episode/comparison-preview';
+import {
+  currentWhiteboardRenderedEvidence,
+  readWhiteboardEvidenceCapture,
+  saveWhiteboardRenderedEvidence,
+  whiteboardEvidenceRuntimeHash,
+} from '@/lib/server/teaching-package/whiteboard-episode/rendered-evidence';
+import {
+  authorizedWhiteboardSceneProjections,
+  type WhiteboardLearnerPosition,
+} from '@/lib/server/teaching-package/whiteboard-episode/learner-projection';
+import {
+  deriveNativeEpisodeProgressMetadata,
+  hasNativeParticipation,
+  verifyNativeSentenceCursor,
+} from '@/lib/server/teaching-package/whiteboard-episode/progress-metadata';
+import {
+  readLearnerRasters,
+  type WhiteboardLearnerRaster,
+} from '@/lib/server/teaching-package/whiteboard-episode/learner-rasters';
+import type { WhiteboardBridgeEpisode } from '@/packages/@openmaic/whiteboard-runtime/src/host-protocol';
+import {
+  authorizedWhiteboardPdfExport,
+  authorizedWhiteboardStateExport,
+} from '@/lib/server/teaching-package/whiteboard-episode/export';
+import { WHITEBOARD_PDF_QUERY } from '@/lib/whiteboard/whiteboard-pdf-contract';
+import { WHITEBOARD_FALLBACK_QUERY } from '@/lib/whiteboard/whiteboard-fallback-contract';
+import {
+  authorizedLearnerRendition,
+  readWhiteboardCompletionHeader,
+} from '@/lib/server/teaching-package/whiteboard-episode/learner-rendition';
+import {
+  nativeSentencePrefixOpIndices,
+  signNativeStepAudio,
+  stepNarrationPlaybackFor,
+  type VerifiedNativeSentenceCursor,
+} from '@/lib/server/teaching-package/whiteboard-episode/step-narration';
+import { prepareStepNarration } from '@/lib/server/speech/step-audio-file';
+import { whiteboardEvidenceAuthoringFence } from '@/lib/server/teaching-package/whiteboard-episode/authoring-evidence-fence';
+import {
+  whiteboardDraftEditFence,
+  type WhiteboardEditState,
+} from '@/lib/server/teaching-package/whiteboard-episode/edit-guards';
+import { WHITEBOARD_EVIDENCE_CONTENT_TYPE } from '@/lib/whiteboard/whiteboard-evidence-capture';
 import type { Queryable } from '@openmaic/storage/document/pg';
 
 export const runtime = 'nodejs';
@@ -158,12 +271,16 @@ async function createPersistenceHandler(
   poolFactory?: PersistencePoolFactory,
   grantRuntimeLearnerKey?: string,
   revisionFence?: DocumentMutationFence,
+  authorityFence?: DocumentMutationFence,
+  boardFence?: DocumentMutationFence,
+  whiteboardEditFence?: DocumentMutationFence,
 ): Promise<RequestListener> {
   const { pool, runtimeStore, assetStore } = await getServerPersistenceProvider(
     connectionString,
     poolFactory,
   );
   const stageGuard = teachingPackageStageGuardFence();
+  const evidenceFence = access === 'allow' ? whiteboardEvidenceAuthoringFence() : undefined;
   const documentStore = createOwnerBoundDocumentStore({
     pool,
     ownerId,
@@ -173,12 +290,34 @@ async function createPersistenceHandler(
     // grant-delegated Scene write composes its revision precondition FIRST
     // (single-slide-regeneration-plan §11.4): it takes `stage_meta` before the
     // guard reads the versions.
-    mutationFence: revisionFence
-      ? async (queryable, operation, phase) => {
-          await revisionFence(queryable, operation, phase);
-          await stageGuard(queryable, operation, phase);
-        }
-      : stageGuard,
+    //
+    // GTP final closure (fix pass): the assessment-authority fence of a g5.v16 package
+    // stage (`assessment-authority-fence.ts`) reads the stored scenes LAST in `'before'`
+    // (a refused write is refused first, as before) and settles the written scenes FIRST
+    // in `'after'`, so the revisions reported and the `scene_changed` events are those of
+    // the bytes finally stored. It does nothing on every other stage.
+    //
+    // The board validation fence of such a stage (`lecture-board-validation-fence.ts`)
+    // follows the authority fence in both phases: it reads its preimage after every
+    // refusing fence, and it settles the board-derived record of a written scene after the
+    // assessment normalization and before the revisions and the scene events are read. It
+    // does nothing for a board in the legacy format.
+    mutationFence: async (queryable, operation, phase) => {
+      if (phase === 'after') {
+        await authorityFence?.(queryable, operation, phase);
+        await boardFence?.(queryable, operation, phase);
+        await evidenceFence?.(queryable, operation, phase);
+        await whiteboardEditFence?.(queryable, operation, phase);
+      }
+      await revisionFence?.(queryable, operation, phase);
+      await stageGuard(queryable, operation, phase);
+      if (phase === 'before') {
+        await whiteboardEditFence?.(queryable, operation, phase);
+        await authorityFence?.(queryable, operation, phase);
+        await boardFence?.(queryable, operation, phase);
+        await evidenceFence?.(queryable, operation, phase);
+      }
+    },
   });
   // The asset posture, precisely.
   //
@@ -430,6 +569,11 @@ type GrantEvaluation =
       runtimeLearnerKey?: string;
       /** The re-validated learner scope a learner read signs into its media links. */
       learnerScope?: LearnerAccessScope | null;
+      /**
+       * GTP fix-plan V1.1 F7-followup: the learner grant's resolved Teaching Model version
+       * (A1a), which scopes the development-only delivery capabilities. Absent → unresolved.
+       */
+      teachingModel?: string | null;
     };
 
 async function evaluateEditorGrant(
@@ -449,12 +593,22 @@ async function evaluateEditorGrant(
     // The grant must belong to the Stage's tenant (plan §4.4.5): a Stage A
     // grant never authorizes Stage B documents, and a cross-tenant grant
     // behaves exactly like an absent one.
-    const { stageBelongsToTenant } = await import('@/lib/persistence/teaching-package');
     const { pool } = await getServerPersistenceProvider(connectionString, deps.poolFactory);
-    const belongs = await stageBelongsToTenant(pool, grant.stageId, grant.tenantId).catch(
-      () => false,
-    );
-    if (!belongs) return { covered: false };
+    const belongs = await editorGrantCoversStage(pool, grant).catch(() => false);
+    if (!belongs) {
+      return grant.comparisonRevision === undefined
+        ? { covered: false }
+        : {
+            covered: true,
+            mode: 'documents',
+            grant,
+            refusal: {
+              status: 404,
+              code: 'DOCUMENT_NOT_FOUND',
+              message: '@openmaic/storage: document not found',
+            },
+          };
+    }
     const method = request.method.toUpperCase();
     const mutating = method !== 'GET' && method !== 'HEAD';
     if (mutating && grant.capability === 'read') {
@@ -470,7 +624,39 @@ async function evaluateEditorGrant(
       };
     }
     if (grant.purpose === 'learner') {
-      const outcome = await evaluateLearnerGrantAccess(grant, { pool });
+      // GTP fix-plan V1.1 A1a: a g5.v16 Stage opens only for a staff-preview learner grant;
+      // any other learner grant reads it like an absent anchor (404). A Teaching Model that
+      // cannot be resolved is a retryable 503, never an admission.
+      let teachingModel: string | null;
+      try {
+        teachingModel = await learnerGrantTeachingModel(pool, grant);
+      } catch (error) {
+        if (!(error instanceof TeachingPackageError)) throw error;
+        return {
+          covered: true,
+          mode: 'documents',
+          grant,
+          refusal: {
+            status: error.status,
+            code: error.code,
+            message: error.message,
+            retryAfterS: 5,
+          },
+        };
+      }
+      if (!learnerAudienceAdmits(grant, teachingModel)) {
+        const refusal = learnerAudienceRefusal();
+        return {
+          covered: true,
+          mode: 'documents',
+          grant,
+          refusal: { status: refusal.status, code: refusal.code, message: refusal.message },
+        };
+      }
+      const outcome = await evaluateLearnerGrantAccess(grant, {
+        pool,
+        teachingModelVersion: teachingModel,
+      });
       const error = learnerDeliveryError(outcome);
       if (error) {
         const retryAfter = (error.details as { retryAfterS?: unknown } | undefined)?.retryAfterS;
@@ -495,6 +681,7 @@ async function evaluateEditorGrant(
         mode: 'documents',
         grant,
         learnerScope: outcome.kind === 'allowed' ? outcome.scope : null,
+        teachingModel,
       };
     }
     return { covered: true, mode: 'documents', grant };
@@ -529,11 +716,8 @@ async function evaluateEditorGrant(
     }
     const grant = grants.find((candidate) => candidate.stageId === scope.stageId);
     if (grant) {
-      const { stageBelongsToTenant } = await import('@/lib/persistence/teaching-package');
       const { pool } = await getServerPersistenceProvider(connectionString, deps.poolFactory);
-      const belongs = await stageBelongsToTenant(pool, grant.stageId, grant.tenantId).catch(
-        () => false,
-      );
+      const belongs = await editorGrantCoversStage(pool, grant).catch(() => false);
       if (!belongs) {
         return {
           covered: true,
@@ -570,7 +754,9 @@ async function evaluateEditorGrant(
     // access cookie, allocation needs a WRITE editing grant (not learner, not
     // preview) and a read needs a non-learner grant; a learner grant keeps the
     // middleware's answer.
-    const teacher = grants.find((candidate) => candidate.purpose !== 'learner');
+    const teacher = grants.find(
+      (candidate) => candidate.purpose !== 'learner' && candidate.comparisonRevision === undefined,
+    );
     const writer = grants.find(
       (candidate) =>
         candidate.capability === 'write' &&
@@ -604,13 +790,98 @@ export async function handlePersistenceRequest(
   request: Request,
   deps: PersistenceRequestDeps = {},
 ): Promise<Response> {
+  const path = routeRelativePath(request);
+  const query = new URL(request.url).searchParams;
+  const stateExport = query.getAll('whiteboardState');
+  const pdfExport = query.getAll(WHITEBOARD_PDF_QUERY);
+  const fallbackExport = query.getAll(WHITEBOARD_FALLBACK_QUERY);
+  const whiteboardExport = fallbackExport.length
+    ? 'fallback'
+    : stateExport.length
+      ? 'state'
+      : pdfExport.length
+        ? 'pdf'
+        : null;
+  const completion =
+    whiteboardExport === 'fallback' ? readWhiteboardCompletionHeader(request.headers) : null;
+  const exportValues = [...stateExport, ...pdfExport, ...fallbackExport];
   const connectionString = process.env.DATABASE_URL;
+  const staffPreview = query.has('whiteboardStaffPreview');
+  if (staffPreview || query.has('whiteboardAuthorPreview')) {
+    const headers = { 'Cache-Control': 'private, no-store' };
+    const unavailable = () => new Response(null, { status: 404, headers });
+    const preview = query.getAll(
+      staffPreview ? 'whiteboardStaffPreview' : 'whiteboardAuthorPreview',
+    );
+    const revisions = query.getAll('revision');
+    const revision = Number(revisions[0]);
+    const runs = query.getAll('run');
+    const runIndex = runs.length === 1 ? Number(runs[0]) : undefined;
+    const action = parseDocumentAction(request.method, path);
+    if (
+      preview.length !== 1 ||
+      preview[0] !== '1' ||
+      revisions.length !== 1 ||
+      !/^\d+$/.test(revisions[0]!) ||
+      !Number.isSafeInteger(revision) ||
+      query.size !== 2 + runs.length ||
+      runs.length > 1 ||
+      (runIndex !== undefined && (!/^\d+$/.test(runs[0]!) || !Number.isSafeInteger(runIndex))) ||
+      whiteboardExport ||
+      !connectionString ||
+      action.kind !== 'read' ||
+      !/^\/documents\/[^/]+\/scenes\/[^/]+$/.test(path)
+    )
+      return unavailable();
+
+    const grant = readEditorGrant(request.headers, action.stageId);
+    if (!grant) return unavailable();
+
+    try {
+      const { pool } = await getServerPersistenceProvider(connectionString, deps.poolFactory);
+      const sceneId = decodeURIComponent(path.split('/')[4]!);
+      const result = await readNativeWhiteboardAuthorPreview(
+        pool,
+        grant,
+        sceneId,
+        revision,
+        runIndex,
+        staffPreview ? 'staff' : 'author',
+      );
+      return result ? Response.json(result, { headers }) : unavailable();
+    } catch {
+      return new Response(null, { status: 503, headers });
+    }
+  }
+  if (
+    whiteboardExport &&
+    (exportValues.length !== 1 ||
+      exportValues[0] !== '1' ||
+      (whiteboardExport === 'fallback' && !completion) ||
+      request.method !== 'GET' ||
+      !/^\/documents\/[^/]+\/scenes\/[^/]+$/.test(path) ||
+      process.env.TEACHING_ENGINE_WHITEBOARD_STAFF_PREVIEW_QUALIFIED !== 'true' ||
+      !connectionString)
+  )
+    return whiteboardExportRefusal(whiteboardExport);
   if (!connectionString) {
     return jsonError(404, 'PERSISTENCE_NOT_CONFIGURED', 'server persistence not configured');
   }
 
-  const path = routeRelativePath(request);
-  const grantEvaluation = await evaluateEditorGrant(request, path, deps, connectionString);
+  const grantEvaluation = await evaluateEditorGrant(request, path, deps, connectionString).catch(
+    (error: unknown) => {
+      if (whiteboardExport === 'fallback') return { covered: false } as const;
+      throw error;
+    },
+  );
+  if (
+    whiteboardExport &&
+    (!grantEvaluation.covered ||
+      grantEvaluation.refusal ||
+      grantEvaluation.mode !== 'documents' ||
+      !isStaffPreviewGrant(grantEvaluation.grant))
+  )
+    return whiteboardExportRefusal(whiteboardExport);
 
   if (!process.env.PERSISTENCE_DEV_TOKEN && !grantEvaluation.covered) {
     return jsonError(
@@ -622,6 +893,59 @@ export async function handlePersistenceRequest(
 
   return withRequestOwnerId(request, async (ownerId, responseHeaders) => {
     try {
+      const mediaType = request.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase();
+      if (mediaType === WHITEBOARD_EVIDENCE_CONTENT_TYPE) {
+        const target = revisionPreconditionTarget(request.method, path);
+        if (
+          target?.kind !== 'scene' ||
+          target.method !== 'PUT' ||
+          !grantEvaluation.covered ||
+          grantEvaluation.mode !== 'documents'
+        ) {
+          return new Response('Not found', { status: 404 });
+        }
+        let response: Response;
+        if (grantEvaluation.grant.stageId !== target.stageId) {
+          return new Response('Not found', { status: 404 });
+        }
+        if (grantEvaluation.refusal) {
+          response = refusalResponse(grantEvaluation.refusal);
+        } else {
+          try {
+            const { grant } = grantEvaluation;
+            if (
+              grant.capability !== 'write' ||
+              grant.purpose === 'preview' ||
+              grant.purpose === 'learner'
+            ) {
+              throw new TeachingPackageError(
+                'READ_ONLY_GRANT',
+                'An authoring write grant is required',
+              );
+            }
+            const { pool } = await getServerPersistenceProvider(connectionString, deps.poolFactory);
+            const evidence = await readWhiteboardEvidenceCapture(request);
+            const result = await saveWhiteboardRenderedEvidence(
+              pool,
+              grant,
+              target.sceneId,
+              evidence,
+            );
+            response = Response.json(result, {
+              headers: {
+                'Cache-Control': 'private, no-store',
+                [SCENE_REVS_RESULT_HEADER]: encodeSceneRevs({ [target.sceneId]: result.sceneRev }),
+              },
+            });
+          } catch (error) {
+            const refusal = teachingPackageErrorResponse(error);
+            if (!refusal) throw error;
+            response = refusal;
+          }
+        }
+        for (const [name, value] of responseHeaders.entries()) response.headers.append(name, value);
+        return response;
+      }
       const action = parseDocumentAction(request.method, path);
       // Delegation to the service owner exists only inside this request, and
       // only when a grant covered it; the service owner is never persisted in
@@ -749,8 +1073,35 @@ export async function handlePersistenceRequest(
         }
         revisionFence = revisionPreconditionFence(preconditionTarget, expected, preconditionState);
       }
+      // GTP final closure (fix pass): assessment authority on every document write that
+      // replaces or removes a scene (grant-delegated or not), inside the write transaction.
+      const authorityState: AssessmentAuthorityState = {};
+      const authorityFence: DocumentMutationFence | undefined =
+        access === 'allow' &&
+        (action.kind === 'create' || action.kind === 'write' || action.kind === 'delete')
+          ? assessmentAuthorityFence(authorityState)
+          : undefined;
+      // The board validation of an authorized edit, on every document write that replaces
+      // a scene (whole document or one scene), inside the same write transaction.
+      const boardFence: DocumentMutationFence | undefined =
+        access === 'allow' && (action.kind === 'create' || action.kind === 'write')
+          ? lectureBoardValidationFence()
+          : undefined;
+      const whiteboardEditState: WhiteboardEditState = {};
+      const whiteboardEditFence =
+        access === 'allow' &&
+        delegated &&
+        grantEvaluation.covered &&
+        grantEvaluation.mode === 'documents' &&
+        (action.kind === 'create' || action.kind === 'write')
+          ? whiteboardDraftEditFence(
+              grantEvaluation.grant,
+              Boolean(revisionFence),
+              whiteboardEditState,
+            )
+          : undefined;
 
-      const response =
+      let response =
         access === 'not-found'
           ? jsonError(404, 'DOCUMENT_NOT_FOUND', '@openmaic/storage: document not found')
           : await runNodeHandler(
@@ -765,9 +1116,61 @@ export async function handlePersistenceRequest(
                   ? grantEvaluation.runtimeLearnerKey
                   : undefined,
                 revisionFence,
+                authorityFence,
+                boardFence,
+                whiteboardEditFence,
               ),
               request,
             );
+      if (response.ok && action.kind === 'read') {
+        const { pool } = await getServerPersistenceProvider(connectionString, deps.poolFactory);
+        const comparisonGrant =
+          delegated &&
+          grantEvaluation.covered &&
+          grantEvaluation.mode === 'documents' &&
+          grantEvaluation.grant.comparisonRevision !== undefined
+            ? grantEvaluation.grant
+            : null;
+        // Recheck after reading the bytes. A revision can change while a current
+        // comparison is loading, and an ordinary read cannot follow a relink
+        // onto a newly archived Stage even with the development token.
+        const allowed = comparisonGrant
+          ? await editorGrantCoversStage(pool, comparisonGrant)
+          : !(await stageIsArchivedComparisonCandidate(pool, action.stageId));
+        if (!allowed) {
+          response = jsonError(404, 'DOCUMENT_NOT_FOUND', '@openmaic/storage: document not found');
+        }
+      }
+      if (whiteboardEditState.refusal) {
+        const { status, code, message, sceneId } = whiteboardEditState.refusal;
+        const refused = Response.json(
+          { error: { code, message, ...(sceneId && { details: { sceneId } }) } },
+          { status },
+        );
+        for (const [name, value] of responseHeaders.entries()) {
+          refused.headers.append(name, value);
+        }
+        return refused;
+      }
+      if (authorityState.refusal) {
+        // As the precondition below: the fence recorded its refusal before throwing (the
+        // write was rolled back); the storage handler's generic answer is replaced.
+        const refusal = authorityState.refusal;
+        const refused = Response.json(
+          {
+            error: {
+              code: refusal.code,
+              message: refusal.message,
+              details: { scenes: refusal.scenes },
+            },
+          },
+          { status: refusal.status },
+        );
+        for (const [name, value] of responseHeaders.entries()) {
+          refused.headers.append(name, value);
+        }
+        return refused;
+      }
       if (preconditionState.refusal) {
         // The fence recorded its refusal before throwing; the storage handler
         // answered it as a generic failure. Replace that answer, whatever its
@@ -813,6 +1216,44 @@ export async function handlePersistenceRequest(
               grantEvaluation.grant.purpose === 'learner',
               grantEvaluation.grant.exp,
               grantEvaluation.learnerScope ?? null,
+              grantEvaluation.grant.purpose === 'learner'
+                ? attemptHoldFor(
+                    request,
+                    grantEvaluation.grant,
+                    grantEvaluation.learnerScope ?? null,
+                    grantEvaluation.teachingModel ??
+                      grantEvaluation.grant.teachingModelVersion ??
+                      null,
+                    {
+                      connectionString,
+                      deps,
+                    },
+                  )
+                : null,
+              // GTP fix-plan V1.1 F7-followup (owner ruling): `reveal_v1` / `annotate_v1` are
+              // honoured only under a g5.v16 grant; any other or unresolved version drops them
+              // (fail closed), so pinned g5.v1–g5.v15 projection is unchanged. One rule for the
+              // document read and the per-scene read (both served here).
+              learnerDeliveryCapabilities(
+                parseClientCapabilities(request.headers.get(CLIENT_CAPABILITIES_HEADER)),
+                grantEvaluation.teachingModel ?? null,
+              ),
+              // Expandable whiteboard (plan §4.10): what the lecture board predicate reads of
+              // this read, given only here, inside the branch of a successful evaluation of a
+              // learner grant. The model is the one the admission resolved; the grant's own
+              // claim is never a fallback for it.
+              grantEvaluation.grant.purpose === 'learner'
+                ? {
+                    grant: grantEvaluation.grant,
+                    teachingModelVersion: grantEvaluation.teachingModel ?? null,
+                  }
+                : null,
+              () =>
+                getServerPersistenceProvider(connectionString, deps.poolFactory).then(
+                  ({ pool }) => pool,
+                ),
+              whiteboardExport,
+              completion,
             )
           : response;
       for (const [name, value] of responseHeaders.entries()) overlaid.headers.append(name, value);
@@ -830,6 +1271,7 @@ export async function handlePersistenceRequest(
       return overlaid;
     } catch (error) {
       console.error('Embedded persistence route initialization failed', error);
+      if (whiteboardExport === 'fallback') return whiteboardExportRefusal('fallback');
       const response = jsonError(
         500,
         'PERSISTENCE_INIT_FAILED',
@@ -853,40 +1295,808 @@ export async function handlePersistenceRequest(
  * `scenes` are otherwise returned as stored. A re-validated learner `scope`
  * (ET-16 c) is signed into every link, so the media route repeats the check.
  */
+/**
+ * GTP DG1-WP3 T6: the withholding step's inputs for a learner read (whole document or the
+ * gated per-scene read). The capability is read from the request; it never authorizes.
+ */
+function attemptHoldFor(
+  request: Request,
+  grant: VerifiedEditorGrant,
+  scope: LearnerAccessScope | null,
+  teachingModelVersion: string | null,
+  persistence: { connectionString: string; deps: PersistenceRequestDeps },
+): AttemptHold {
+  const pool = async () =>
+    (await getServerPersistenceProvider(persistence.connectionString, persistence.deps.poolFactory))
+      .pool;
+  return {
+    input: {
+      stageId: grant.stageId,
+      versionId: grant.versionId,
+      tenantId: grant.tenantId,
+      scope,
+      capable: declaresAttemptRelease(request.headers),
+      teachingModelVersion,
+    },
+    deps: {
+      context: async (versionId, tenantId) =>
+        cachedStageReleaseContext(await pool(), versionId, tenantId),
+      releases: isKafuoIntegrationConfigured()
+        ? (body) => getKafuoIntegrationClient().activityReleases(body)
+        : null,
+      loadScenes: async (stageId) => {
+        const { getOwnerScopedDocumentStore } =
+          await import('@/lib/server/agent-runtime/owner-scoped-documents');
+        const store = await getOwnerScopedDocumentStore(TEACHING_PACKAGE_STAGE_OWNER);
+        const document = (await store.loadDocument(stageId)) as {
+          stage?: { subjectCode?: unknown };
+          scenes?: unknown[];
+        } | null;
+        if (!document?.scenes) return null;
+        // Review N3: the per-scene body carries no Stage; its subject comes from here.
+        const subject = document.stage?.subjectCode;
+        return {
+          scenes: document.scenes as never,
+          stageSubjectCode: typeof subject === 'string' ? subject : null,
+        };
+      },
+      // GTP remediation GT-02: the durable new-content marker decides a Stage-load failure
+      // (fail closed); a new-content read records it for the media route's cold failures.
+      knownNewContent: isMarkedProtectedStage,
+      markNewContent: markProtectedStage,
+    },
+  };
+}
+
+interface AttemptHold {
+  input: Omit<LearnerAttemptHoldInput, 'body'>;
+  deps: LearnerAttemptHoldDeps;
+}
+
+interface AuthorizedLearnerRead {
+  grant: VerifiedEditorGrant;
+  teachingModelVersion: string | null;
+}
+
+interface AuthorizedWhiteboardNarration {
+  stageId: string;
+  sceneId: string;
+  episodeId: string;
+  predecessors: WhiteboardBridgeEpisode[];
+  value: Pick<
+    NonNullable<ReturnType<typeof stepNarrationPlaybackFor>>['plan'],
+    'stepId' | 'durationMs' | 'sentences'
+  > & {
+    audioUrl: string;
+    timeline: NonNullable<ReturnType<typeof stepNarrationPlaybackFor>>['timeline'];
+    lastVisibleSentenceId?: string;
+    cursorVersion?: number;
+    versionId?: string;
+    activeHold?: {
+      kind: 'activity' | 'pause';
+      action: Record<string, unknown>;
+      widgetInput?: { stepId: string; widgetId: string; opIndex: number };
+      autoPauseRemainingMs?: number | null;
+    };
+  };
+}
+
+interface AuthorizedLeadingWhiteboardPause {
+  stageId: string;
+  sceneId: string;
+  value: {
+    versionId: string;
+    cursorVersion: number;
+    action: Pick<PauseAction, 'id' | 'type' | 'purpose' | 'resume'>;
+    autoPauseRemainingMs?: number | null;
+  };
+}
+
+type WhiteboardExportKind = 'state' | 'pdf' | 'fallback';
+
+function whiteboardExportRefusal(kind: WhiteboardExportKind): Response {
+  return Response.json(
+    {
+      error:
+        kind === 'fallback'
+          ? { code: 'WHITEBOARD_FALLBACK_NOT_AVAILABLE', message: 'Board still unavailable' }
+          : kind === 'state'
+            ? { code: 'WHITEBOARD_STATE_NOT_AVAILABLE', message: 'Board state unavailable' }
+            : { code: 'WHITEBOARD_PDF_NOT_AVAILABLE', message: 'Board PDF unavailable' },
+    },
+    { status: 404, headers: { 'Cache-Control': 'private, no-store' } },
+  );
+}
+
+async function staffPreviewWhiteboardDelivery(
+  body: unknown,
+  authorization: AuthorizedLearnerRead | null,
+  scope: LearnerAccessScope | null,
+  heldSceneIds: readonly string[],
+  capabilities: ReadonlySet<string>,
+  getPool: () => Promise<Queryable>,
+  whiteboardExport: WhiteboardExportKind | null,
+  completion: object | null,
+): Promise<
+  | {
+      programs: ReturnType<typeof authorizedWhiteboardSceneProjections>;
+      rasters?: ReadonlyMap<string, readonly WhiteboardLearnerRaster[]>;
+      narration?: AuthorizedWhiteboardNarration;
+      leadingPause?: AuthorizedLeadingWhiteboardPause;
+      state?: ReturnType<typeof authorizedWhiteboardStateExport>;
+      pdf?: ReturnType<typeof authorizedWhiteboardPdfExport>;
+      fallback?: Awaited<ReturnType<typeof authorizedLearnerRendition>>;
+    }
+  | undefined
+> {
+  // B12/Wave 2 G2. Leave off until the signed Stage and player pass release qualification.
+  if (
+    process.env.TEACHING_ENGINE_WHITEBOARD_STAFF_PREVIEW_QUALIFIED !== 'true' ||
+    !authorization ||
+    authorization.grant.purpose !== 'learner' ||
+    authorization.grant.capability !== 'read' ||
+    !scope ||
+    !isStaffPreviewGrant(authorization.grant) ||
+    !allowsDevelopmentVisualActions({ version: authorization.teachingModelVersion }) ||
+    !capabilities.has(WHITEBOARD_EPISODE_CAPABILITY) ||
+    !isRecord(body)
+  )
+    return undefined;
+  const responseScenes: unknown[] = Array.isArray(body.scenes) ? body.scenes : [body];
+  if (!responseScenes.some((scene) => isRecord(scene) && scene.type === 'whiteboard-episode')) {
+    return undefined;
+  }
+  const { grant } = authorization;
+  try {
+    const pool = await getPool();
+    const version = await readVersion(pool, grant.versionId, { tenantId: grant.tenantId });
+    if (
+      !version ||
+      version.currentStageId !== grant.stageId ||
+      version.teachingMode !== 'whiteboard' ||
+      !LEARNER_HANDOFF_STATUSES.some((status) => status === version.status) ||
+      version.teachingModel.version !== authorization.teachingModelVersion ||
+      version.submittedStageRev === null
+    )
+      return undefined;
+
+    const checkpoint = await readLearnerSceneCheckpoint(grant, scope);
+    if (!checkpoint) return undefined;
+    const freshness = await readStageFreshnessManifest(grant.stageId, pool);
+    if (freshness.rev !== version.submittedStageRev) return undefined;
+    const scenes = await readStageScenesOn(pool, grant.stageId);
+    const runtime = await whiteboardEvidenceRuntimeHash(scenes);
+    const byId = new Map(scenes.map((scene) => [scene.id, scene] as const));
+    let currentProof:
+      | {
+          position: WhiteboardLearnerPosition;
+          programDigest: string;
+          sentenceCursor?: VerifiedNativeSentenceCursor;
+          cursorVersion?: number;
+          autoPauseRemainingMs?: number | null;
+        }
+      | undefined;
+    let leadingPause: AuthorizedLeadingWhiteboardPause | undefined;
+    const currentScene = byId.get(checkpoint.currentSceneId);
+    if (
+      currentScene?.type === 'whiteboard-episode' &&
+      responseScenes.some((scene) => isRecord(scene) && scene.id === currentScene.id)
+    ) {
+      const metadata = deriveNativeEpisodeProgressMetadata(currentScene, {
+        stageId: grant.stageId,
+        stageRevision: freshness.rev,
+        submittedStageRevision: version.submittedStageRev,
+        sentenceContinuation: hasNativeParticipation(scenes),
+      });
+      if (metadata) {
+        const sentences =
+          metadata.sentenceSpans && capabilities.has(WHITEBOARD_SENTENCE_HOLD_CAPABILITY)
+            ? await readLearnerNativeSentenceCheckpoint(grant, scope)
+            : null;
+        const proof = sentences ?? (await readLearnerNativeStepCheckpoint(grant, scope));
+        const position = proof?.nativeEpisode;
+        if (
+          proof &&
+          proof.currentSceneId === currentScene.id &&
+          proof.previousSceneIds.length === checkpoint.previousSceneIds.length &&
+          proof.previousSceneIds.every((id, index) => id === checkpoint.previousSceneIds[index]) &&
+          position?.episodeId === metadata.episodeId &&
+          position.stageRevision === metadata.stageRevision &&
+          position.programDigest === metadata.programDigest
+        ) {
+          if (position.lastVisibleStepId === null) {
+            const initial = sentences?.nativeEpisode;
+            const pending = metadata.sentenceHolds?.find(
+              ({ actionId, afterSentenceId }) =>
+                actionId === initial?.activeHoldActionId && afterSentenceId === null,
+            );
+            const action = currentScene.actions?.find(({ id }) => id === pending?.actionId);
+            if (
+              !whiteboardExport &&
+              initial?.lastVisibleSentenceId === null &&
+              initial.cursorVersion !== undefined &&
+              initial.cursorVersion > 0 &&
+              pending?.kind === 'pause' &&
+              pending.resume === initial.activePauseResume &&
+              action?.type === 'pause' &&
+              action.resume === pending.resume &&
+              !heldSceneIds.includes(currentScene.id) &&
+              capabilities.has(whiteboardRuntimeCapability(runtime)) &&
+              currentWhiteboardRenderedEvidence(grant.stageId, currentScene, scenes, runtime)
+            ) {
+              leadingPause = {
+                stageId: grant.stageId,
+                sceneId: currentScene.id,
+                value: {
+                  versionId: version.id,
+                  cursorVersion: initial.cursorVersion,
+                  action: {
+                    id: action.id,
+                    type: 'pause',
+                    purpose: action.purpose,
+                    resume: action.resume,
+                  },
+                  ...(action.resume === 'auto' && {
+                    autoPauseRemainingMs: initial.autoPauseRemainingMs ?? null,
+                  }),
+                },
+              };
+            }
+          } else if (metadata.stepIds.includes(position.lastVisibleStepId)) {
+            const sentenceCursor =
+              sentences && verifyNativeSentenceCursor(metadata, sentences.nativeEpisode);
+            const allowedOpIndices =
+              sentenceCursor &&
+              nativeSentencePrefixOpIndices(
+                currentScene,
+                position.lastVisibleStepId,
+                sentenceCursor,
+              );
+            if (!sentences || (sentenceCursor && allowedOpIndices)) {
+              currentProof = {
+                position: {
+                  episodeId: position.episodeId,
+                  lastVisibleStepId: position.lastVisibleStepId,
+                  firstHeldStepId: sentenceCursor ? null : metadata.firstUnverifiedStepId,
+                  ...(sentenceCursor &&
+                    allowedOpIndices && {
+                      sentenceBoundary: {
+                        lastVisibleSentenceId: sentenceCursor.lastVisibleSentenceId,
+                        allowedOpIndices,
+                      },
+                    }),
+                },
+                programDigest: metadata.programDigest,
+                ...(sentenceCursor && {
+                  sentenceCursor,
+                  cursorVersion: sentences?.nativeEpisode.cursorVersion,
+                  ...(sentences?.nativeEpisode.activePauseResume === 'auto' && {
+                    autoPauseRemainingMs: sentences.nativeEpisode.autoPauseRemainingMs ?? null,
+                  }),
+                }),
+              };
+            }
+          }
+        }
+      }
+    }
+    let sourceStepOpIndices: readonly number[] | undefined;
+    const projectionBody = whiteboardExport
+      ? { scenes: scenes.map((scene) => (scene.id === body.id ? body : scene)) }
+      : body;
+    const verifiedNativePredecessors = new Set<string>();
+    if (currentProof?.sentenceCursor) {
+      for (const previousId of checkpoint.previousSceneIds) {
+        const previous = byId.get(previousId);
+        if (!previous) continue;
+        const metadata = deriveNativeEpisodeProgressMetadata(previous, {
+          stageId: grant.stageId,
+          stageRevision: freshness.rev,
+          submittedStageRevision: version.submittedStageRev,
+        });
+        if (metadata?.sentenceHolds?.length && metadata.firstUnverifiedSentenceId === null) {
+          verifiedNativePredecessors.add(previousId);
+        }
+      }
+    }
+    const projection = {
+      stageId: grant.stageId,
+      versionId: version.id,
+      checkpoint,
+      scenes,
+      heldSceneIds,
+      currentPosition: currentProof?.position,
+      verifiedNativePredecessors,
+      includePredecessors: !whiteboardExport,
+      includeCurrentCues: !whiteboardExport,
+      capabilities,
+      runtimeDigestFor: (sceneId: string) => {
+        const scene = byId.get(sceneId);
+        return scene && currentWhiteboardRenderedEvidence(grant.stageId, scene, scenes, runtime)
+          ? runtime
+          : null;
+      },
+    };
+    const rememberIndices = (indices: readonly number[]) => {
+      sourceStepOpIndices = indices;
+    };
+    const sourceOps = new Map<string, readonly WhiteboardOp[]>();
+    let programs = authorizedWhiteboardSceneProjections(
+      projectionBody,
+      whiteboardExport
+        ? projection
+        : { ...projection, onSourceOps: (id, ops) => sourceOps.set(id, ops) },
+      rememberIndices,
+    );
+    const rasters = new Map<string, readonly WhiteboardLearnerRaster[]>();
+    if (!whiteboardExport && currentScene && programs.size) {
+      const sources = await readLearnerRasters(pool, grant.stageId, runtime, scenes, programs, {
+        currentSceneId: currentScene.id,
+        sourceOps,
+      });
+      if (
+        sources.size &&
+        (await readStageFreshnessManifest(grant.stageId, pool)).rev === freshness.rev
+      ) {
+        sourceStepOpIndices = undefined;
+        programs = authorizedWhiteboardSceneProjections(
+          projectionBody,
+          {
+            ...projection,
+            imageRefsFor: (sceneId) =>
+              new Map(
+                [...(sources.get(sceneId) ?? [])].map(([path, raster]) => [path, raster.ref]),
+              ),
+          },
+          rememberIndices,
+        );
+        for (const [sceneId, program] of programs) {
+          const used = new Set(
+            program.steps.flatMap(({ ops }) =>
+              ops.flatMap((op) => (op.op === 'image' ? [op.src] : [])),
+            ),
+          );
+          const assets = [...(sources.get(sceneId)?.values() ?? [])].filter(({ ref }) =>
+            used.has(ref),
+          );
+          if (assets.length) rasters.set(sceneId, assets);
+        }
+      }
+    }
+    const delivery = {
+      programs,
+      ...(rasters.size ? { rasters } : {}),
+      ...(leadingPause && { leadingPause }),
+    };
+    if (!currentScene || !currentProof) return delivery;
+    const program = programs.get(currentScene.id);
+
+    // Existing fallback and state captures are reviewed at authored step ends.
+    const endsAtSentence = currentProof.sentenceCursor?.lastVisibleSentenceId;
+    if (
+      whiteboardExport &&
+      endsAtSentence &&
+      currentScene.type === 'whiteboard-episode' &&
+      currentScene.content.program.steps
+        .find(({ id }) => id === currentProof.position.lastVisibleStepId)
+        ?.sentences.at(-1)?.id !== endsAtSentence
+    )
+      return delivery;
+
+    if (whiteboardExport === 'fallback') {
+      const fallback =
+        completion &&
+        (await authorizedLearnerRendition({
+          pool,
+          grant,
+          scope,
+          version,
+          stageRevision: freshness.rev,
+          scene: currentScene,
+          scenes,
+          runtimeSha256: runtime,
+          programs,
+          projectImageRefs: (refs) =>
+            authorizedWhiteboardSceneProjections(projectionBody, {
+              ...projection,
+              imageRefsFor: (sceneId) => refs.get(sceneId),
+            }),
+          position: currentProof.position,
+          programDigest: currentProof.programDigest,
+          previousSceneIds: checkpoint.previousSceneIds,
+          observation: completion,
+          ...(currentProof.sentenceCursor && {
+            sentenceCheckpoint: {
+              cursor: currentProof.sentenceCursor,
+              version: currentProof.cursorVersion,
+            },
+          }),
+        }));
+      return { programs, fallback };
+    }
+
+    if (whiteboardExport) {
+      const exportInput = {
+        stageId: grant.stageId,
+        stageRevision: freshness.rev,
+        sceneId: currentScene.id,
+        scenes,
+        runtimeSha256: runtime,
+        programs,
+      };
+      return {
+        programs,
+        ...(whiteboardExport === 'state'
+          ? { state: authorizedWhiteboardStateExport(exportInput) }
+          : { pdf: authorizedWhiteboardPdfExport(exportInput) }),
+      };
+    }
+
+    const stepId = currentProof.position.lastVisibleStepId;
+    if (program?.steps.at(-1)?.id !== stepId || !sourceStepOpIndices) return delivery;
+
+    try {
+      const playback = stepNarrationPlaybackFor(
+        currentScene,
+        stepId,
+        sourceStepOpIndices,
+        currentProof.sentenceCursor,
+      );
+      if (!playback || !(await prepareStepNarration(grant.stageId, playback.plan))) {
+        return delivery;
+      }
+      const { plan, timeline, hold } = playback;
+      const audioUrl = signNativeStepAudio(
+        grant,
+        {
+          sceneId: currentScene.id,
+          stepId,
+          stageRevision: freshness.rev,
+          programDigest: currentProof.programDigest,
+          ...(currentProof.sentenceCursor && { sentenceCursor: currentProof.sentenceCursor }),
+        },
+        plan.fileName,
+      );
+      if (!audioUrl) return delivery;
+      const holdAction = hold && currentScene.actions?.find(({ id }) => id === hold.actionId);
+      let activeHold: AuthorizedWhiteboardNarration['value']['activeHold'];
+      if (holdAction?.type === 'pause') {
+        const { id, purpose, resume, durationMs } = holdAction;
+        activeHold = {
+          kind: 'pause',
+          action: { id, type: 'pause', purpose, resume, durationMs },
+          ...(resume === 'auto' && {
+            autoPauseRemainingMs: currentProof.autoPauseRemainingMs ?? null,
+          }),
+        };
+      } else if (isActivityAction(holdAction)) {
+        const {
+          help: _withheldHelp,
+          title: _withheldTitle,
+          ...action
+        } = learnerActivityAction(holdAction);
+        const input = hold?.widgetInput;
+        const widgetStep = input && program.steps.find(({ id }) => id === input.stepId);
+        const opIndex =
+          input &&
+          widgetStep?.ops.findIndex((op) => op.op === 'widget' && op.id === input.widgetId);
+        if (input && (opIndex === undefined || opIndex < 0)) return delivery;
+        activeHold = {
+          kind: 'activity',
+          action,
+          ...(input &&
+            opIndex !== undefined &&
+            opIndex >= 0 && {
+              widgetInput: { stepId: input.stepId, widgetId: input.widgetId, opIndex },
+            }),
+        };
+      }
+      if (hold && !activeHold) return delivery;
+      const predecessors = checkpoint.previousSceneIds.flatMap((id) => {
+        const previous = programs.get(id);
+        if (!previous) return [];
+        const assets = rasters.get(id);
+        return [
+          {
+            episodeId: previous.episodeId,
+            program: previous,
+            ...(assets && { rasters: [...assets] }),
+          },
+        ];
+      });
+      return {
+        ...delivery,
+        narration: {
+          stageId: grant.stageId,
+          sceneId: currentScene.id,
+          episodeId: currentProof.position.episodeId,
+          predecessors,
+          value: {
+            stepId,
+            audioUrl,
+            durationMs: plan.durationMs,
+            sentences: plan.sentences,
+            timeline,
+            ...(endsAtSentence && { lastVisibleSentenceId: endsAtSentence }),
+            ...(endsAtSentence && { versionId: version.id }),
+            ...(currentProof.cursorVersion !== undefined && {
+              cursorVersion: currentProof.cursorVersion,
+            }),
+            ...(activeHold && { activeHold }),
+          },
+        },
+      };
+    } catch {
+      // The approved board remains available when its audio cannot be issued.
+      return delivery;
+    }
+  } catch {
+    // An unavailable checkpoint, revision, or pinned runtime leaves WB-C04 in force.
+    return undefined;
+  }
+}
+
+function withWhiteboardRasters(
+  body: unknown,
+  rasters: ReadonlyMap<string, readonly WhiteboardLearnerRaster[]>,
+): unknown {
+  if (!isRecord(body)) return body;
+  function attach(scene: unknown): unknown {
+    if (
+      !isRecord(scene) ||
+      scene.type !== 'whiteboard-episode' ||
+      typeof scene.id !== 'string' ||
+      !isRecord(scene.content) ||
+      scene.content.type !== 'whiteboard-episode' ||
+      !isRecord(scene.content.program)
+    )
+      return scene;
+    const assets = rasters.get(scene.id);
+    return assets ? { ...scene, content: { ...scene.content, rasters: assets } } : scene;
+  }
+  return Array.isArray(body.scenes) ? { ...body, scenes: body.scenes.map(attach) } : attach(body);
+}
+
+/** Attach only to the same projected scene in the two persistence GET shapes. */
+function withWhiteboardStepNarration(
+  body: unknown,
+  narration: AuthorizedWhiteboardNarration,
+): unknown {
+  if (!isRecord(body)) return body;
+  function attach(scene: unknown): unknown {
+    if (
+      !isRecord(scene) ||
+      scene.id !== narration.sceneId ||
+      scene.stageId !== narration.stageId ||
+      scene.type !== 'whiteboard-episode' ||
+      !isRecord(scene.content) ||
+      scene.content.type !== 'whiteboard-episode' ||
+      scene.content.formatVersion !== 1 ||
+      !isRecord(scene.content.program) ||
+      scene.content.program.episodeId !== narration.episodeId ||
+      !Array.isArray(scene.content.program.steps)
+    )
+      return scene;
+    const lastStep: unknown = scene.content.program.steps.at(-1);
+    if (!isRecord(lastStep) || lastStep.id !== narration.value.stepId) return scene;
+    return {
+      ...scene,
+      content: {
+        ...scene.content,
+        narration: narration.value,
+        ...(narration.predecessors.length && { predecessors: narration.predecessors }),
+      },
+    };
+  }
+  return Array.isArray(body.scenes) ? { ...body, scenes: body.scenes.map(attach) } : attach(body);
+}
+
+/** A leading pause authorizes only its controls, before the first sentence. */
+function withLeadingWhiteboardPause(
+  body: unknown,
+  pause: AuthorizedLeadingWhiteboardPause,
+): unknown {
+  if (!isRecord(body)) return body;
+  function attach(scene: unknown): unknown {
+    if (
+      !isRecord(scene) ||
+      scene.id !== pause.sceneId ||
+      scene.stageId !== pause.stageId ||
+      scene.type !== 'whiteboard-episode' ||
+      !isRecord(scene.content) ||
+      scene.content.type !== 'whiteboard-episode' ||
+      scene.content.unavailable !== 'not_yet_supported'
+    )
+      return scene;
+    return { ...scene, content: { ...scene.content, pauseHold: pause.value } };
+  }
+  return Array.isArray(body.scenes) ? { ...body, scenes: body.scenes.map(attach) } : attach(body);
+}
+
 async function withLearnerDelivery(
   response: Response,
   learner: boolean,
   grantExpMs: number,
-  scope: LearnerAccessScope | null = null,
+  scope: LearnerAccessScope | null,
+  hold: AttemptHold | null,
+  capabilities: ReadonlySet<string>,
+  /**
+   * Expandable whiteboard (plan §4.10): the grant and the resolved Teaching Model of a
+   * LEARNER read whose evaluation succeeded; `null` for every other read.
+   */
+  learnerRead: AuthorizedLearnerRead | null,
+  getPool: () => Promise<Queryable>,
+  whiteboardExport: WhiteboardExportKind | null,
+  completion: object | null,
 ): Promise<Response> {
   if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) {
-    return response;
+    return whiteboardExport ? whiteboardExportRefusal(whiteboardExport) : response;
   }
   const body: unknown = await response
     .clone()
     .json()
     .catch(() => undefined);
-  if (body === undefined) return response;
+  if (body === undefined)
+    return whiteboardExport ? whiteboardExportRefusal(whiteboardExport) : response;
   let delivered = body;
   if (learner && typeof body === 'object' && body !== null && 'outline' in body) {
     const { outline: _planner, ...learnerDocument } = body as Record<string, unknown>;
     delivered = learnerDocument;
   }
+  // (1a) GTP DG1-WP3 T6: held activities withheld (before any link is signed), then the
+  // quiz keys stripped from whatever is delivered.
+  let signLinks = false;
+  let heldSceneIds: readonly string[] = [];
+  if (learner && hold) {
+    try {
+      const stageSubjectCode = (delivered as { stage?: { subjectCode?: unknown } } | null)?.stage
+        ?.subjectCode;
+      const held = await applyLearnerAttemptHold(
+        {
+          ...hold.input,
+          body: delivered,
+          ...(typeof stageSubjectCode === 'string' ? { stageSubjectCode } : {}),
+        },
+        hold.deps,
+      );
+      delivered = held.body as typeof delivered;
+      signLinks = held.signLinks;
+      heldSceneIds = held.heldSceneIds;
+    } catch (error) {
+      // Review M1: the held set could not be computed; never deliver what it might hold.
+      if (error instanceof AttemptHoldUnavailable) {
+        if (whiteboardExport) return whiteboardExportRefusal(whiteboardExport);
+        return Response.json(
+          {
+            success: false,
+            error: {
+              code: 'ATTEMPT_HOLD_UNAVAILABLE',
+              message: 'the lesson cannot be delivered right now; retry',
+            },
+          },
+          { status: 503, headers: { 'Cache-Control': 'no-store', 'Retry-After': '5' } },
+        );
+      }
+      throw error;
+    }
+  }
+  const whiteboardDelivery =
+    learner && hold
+      ? await staffPreviewWhiteboardDelivery(
+          delivered,
+          learnerRead,
+          scope,
+          heldSceneIds,
+          capabilities,
+          getPool,
+          whiteboardExport,
+          completion,
+        )
+      : undefined;
+  if (whiteboardExport === 'fallback') {
+    return whiteboardDelivery?.fallback
+      ? Response.json(whiteboardDelivery.fallback, {
+          headers: { 'Cache-Control': 'private, no-store' },
+        })
+      : whiteboardExportRefusal('fallback');
+  }
+  if (whiteboardExport === 'pdf') {
+    return whiteboardDelivery?.pdf
+      ? Response.json(whiteboardDelivery.pdf, { headers: { 'Cache-Control': 'private, no-store' } })
+      : whiteboardExportRefusal('pdf');
+  }
+  if (whiteboardExport === 'state') {
+    if (!whiteboardDelivery?.state) return whiteboardExportRefusal('state');
+    return Response.json(whiteboardDelivery.state, {
+      headers: {
+        'Cache-Control': 'private, no-store',
+        'Content-Disposition': 'attachment; filename="whiteboard-state.json"',
+      },
+    });
+  }
+  // (1a') GTP DG4 delivery compatibility (AD-6): the DG4 visual additions (`annotate`,
+  // `reveal`, `target`, `anchor`, measured durations) reach a LEARNER only when the client
+  // declares their capability; everyone else gets today's delivery. The identity for a
+  // document without them. Preview and edit grants read the Stage unchanged (DEC-03 c).
+  if (learner) delivered = projectDeliveryFor(delivered, capabilities) as typeof delivered;
   // (1b) A LEARNER grant never receives quiz grading secrets: answer keys,
   // explanations, rubrics. Every quiz payload is rebuilt through an allowlist
   // (always a new object, so the identity check below cannot short-circuit to
   // the unsanitized bytes); grading happens server-side via
   // `POST /api/teaching-packages/{versionId}/quiz-grades`.
-  if (learner) delivered = sanitizeLearnerDelivery(delivered) as typeof delivered;
-  let overlaid = await applyComplianceOverlay(delivered, await getVerdictStore());
-  if (learner && process.env.ACCESS_CODE) {
-    overlaid = signLearnerMediaUrls(overlaid, Math.floor(grantExpMs / 1000), scope);
+  if (learner)
+    delivered = sanitizeLearnerDelivery(
+      delivered,
+      whiteboardDelivery?.programs,
+    ) as typeof delivered;
+  // (1c) Owner D-5 (lecture whiteboard plan §5.8): a LEARNER grant reads every scene
+  // without its `wb_*` Actions; the speech stands alone. Editor grants read it unchanged.
+  // Expandable whiteboard (plan §4.10): the reviewer's verdict (`visualValidation`) is
+  // removed for EVERY learner, and the `wb_*` Actions are kept for exactly one read: a staff
+  // preview grant, the g5.v16 model the admission resolved, and a client that declared
+  // `lecture_board_v1` (the set after the version filter). The hold above has already decided
+  // which actions of a held scene are in the body; nothing is added back here.
+  const boardRead =
+    learner &&
+    learnerRead !== null &&
+    lectureBoardDeliveryFor({
+      grant: learnerRead.grant,
+      teachingModelVersion: learnerRead.teachingModelVersion,
+      capabilities,
+    });
+  if (learner) {
+    delivered = (
+      boardRead
+        ? withoutVisualValidationDelivery(delivered)
+        : withoutLectureBoardDelivery(delivered)
+    ) as typeof delivered;
   }
-  if (overlaid === body) return response;
+  let overlaid: unknown = await applyComplianceOverlay(delivered, await getVerdictStore());
+  // D6 (c): a protected file needs a signed link even without ACCESS_CODE. Review N2
+  // (R-292): the media route enforces only on a Stage with new content, so exactly those
+  // reads sign every link (`signLinks`); a Stage with no new content keeps today's links.
+  // Review m9: a pinned-delivery change in open mode, to verify on mobile.
+  // GTP fix-plan V1.1 A3 rule 1: on a new-content Stage (`signLinks`) a scoped link also
+  // binds the signing version (v3); every other read signs exactly as before.
+  if (learner && (process.env.ACCESS_CODE || signLinks)) {
+    overlaid = signLearnerMediaUrls(
+      overlaid,
+      Math.floor(grantExpMs / 1000),
+      scope,
+      signLinks && hold ? hold.input.versionId : null,
+    );
+  }
+  // Native step links use their own proof and signature envelope.
+  if (whiteboardDelivery?.narration) {
+    overlaid = withWhiteboardStepNarration(overlaid, whiteboardDelivery.narration);
+  }
+  if (whiteboardDelivery?.leadingPause) {
+    overlaid = withLeadingWhiteboardPause(overlaid, whiteboardDelivery.leadingPause);
+  }
+  if (whiteboardDelivery?.rasters) {
+    overlaid = withWhiteboardRasters(overlaid, whiteboardDelivery.rasters);
+  }
+  // Expandable whiteboard (plan §4.10, §4.14): the decision that kept the board also names
+  // the session's player runtime, on this same response. Set only here, on a projected 2xx
+  // body: a refusal, a hold that could not be computed and every other read carry no such
+  // header. A held scene may carry it with no board action in its body.
+  if (overlaid === body) {
+    setLectureBoardRuntime(response.headers, boardRead);
+    return response;
+  }
   const headers = new Headers(response.headers);
   headers.delete('content-length');
   headers.delete('etag');
+  if (whiteboardDelivery?.rasters || whiteboardDelivery?.leadingPause)
+    headers.set('cache-control', 'private, no-store');
+  setLectureBoardRuntime(headers, boardRead);
   return new Response(JSON.stringify(overlaid), { status: response.status, headers });
+}
+
+/** The runtime header is on a projected read exactly when the lecture board predicate held. */
+function setLectureBoardRuntime(headers: Headers, boardRead: boolean): void {
+  if (boardRead) headers.set(LECTURE_BOARD_RUNTIME_HEADER, EXPANDABLE_LECTURE_BOARD_RUNTIME);
+  else headers.delete(LECTURE_BOARD_RUNTIME_HEADER);
 }
 
 export const GET = (request: Request) => handlePersistenceRequest(request);

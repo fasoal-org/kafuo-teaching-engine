@@ -69,6 +69,13 @@ export function Stage({
   const { mode, setMode, scenes, currentSceneId, generatingOutlines, stage } = useStageStore();
   const router = useRouter();
   const searchParams = useSearchParams();
+  const comparisonWhiteboard =
+    searchParams.get('comparisonPreview') === '1'
+      ? {
+          version: searchParams.get('comparisonVersion') ?? '',
+          revision: searchParams.get('comparisonRevision') ?? '',
+        }
+      : undefined;
   const enteringWorkbench = useRef(false);
   const editHandoffHandled = useRef(false);
   const proWorkbenchFlag = isProWorkbenchEnabled();
@@ -383,6 +390,7 @@ export function Stage({
         >
           <PlaybackChromeRoot
             ref={playbackRef}
+            comparisonWhiteboard={comparisonWhiteboard}
             onInteractivePickerChange={setPlaybackInteractivePicker}
             onRetryOutline={onRetryOutline}
             canEnterProMode={workbenchPlayback || isEditable}

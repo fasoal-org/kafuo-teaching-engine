@@ -25,9 +25,13 @@ import {
 } from '@/lib/persistence/tutor-runtime';
 import { resetLedgerRetryQueueForTests } from '@/lib/server/teaching-model/ledger-retry-queue';
 import { BASE_RATE_CARD } from '@/lib/server/teaching-model/rate-card';
-import { buildEditorGrantPayload } from '@/lib/server/teaching-package/editor-grant';
+import {
+  buildEditorGrantPayload,
+  STAFF_PREVIEW_AUDIENCE,
+} from '@/lib/server/teaching-package/editor-grant';
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
 import { SAFETY_BOUNDARY_MESSAGE_AR } from '@/lib/server/tutor/experiment-guard';
+import { HELD_ANSWER_REPLY_AR } from '@/lib/server/tutor/held-answer-guard';
 import { resetTurnRateLimitForTests } from '@/lib/server/tutor/rate-limit';
 import { setTutorRuntimeDepsForTests } from '@/lib/server/tutor/runtime-deps';
 import type { LearnerStudentContext } from '@/lib/server/tutor/student-context';
@@ -42,6 +46,10 @@ import type { AppScene, Stage, StageMode } from '@/lib/types/stage';
 import type { TeachingPackageStatus } from '@/lib/types/teaching-package';
 
 import { makeDocument, makeOutline, makeSlideScene } from '../agent-runtime/_stage-fixtures';
+import {
+  EPISODE_PRIVATE_STRINGS,
+  whiteboardEpisodeScene,
+} from '../fixtures/whiteboard-episode/episode-scene';
 import {
   asConnectable,
   createTutorPool,
@@ -68,6 +76,8 @@ import {
 const mocks = vi.hoisted(() => ({
   callLLM: vi.fn(),
   streamLLM: vi.fn(),
+  resolveModel: vi.fn(),
+  runPiDirectorLoop: vi.fn(),
   events: [] as string[],
   assembled: [] as Array<{
     messages: unknown[];
@@ -76,10 +86,12 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('@/lib/ai/llm', () => ({ callLLM: mocks.callLLM, streamLLM: mocks.streamLLM }));
+vi.mock('@/lib/chat/pi/director-loop', () => ({ runPiDirectorLoop: mocks.runPiDirectorLoop }));
 vi.mock('@/lib/server/resolve-model', async () => {
   const providers = await import('@/lib/ai/providers');
   return {
     resolveModel: async ({ modelString }: { modelString: string }) => {
+      mocks.resolveModel(modelString);
       const { providerId, modelId } = providers.parseModelString(modelString);
       return {
         model: { provider: providerId, modelId },
@@ -319,6 +331,46 @@ describe('Stage Help routes', () => {
     return { agg, attemptId, stageId, versionId, cookie: learnerCookie({ versionId, stageId }) };
   }
 
+  async function seedNativeHelp() {
+    vi.stubEnv('KAFUO_INTEGRATION_BASE_URL', 'http://kafuo.test');
+    vi.stubEnv('TEACHING_ENGINE_WEBHOOK_SECRET', 'fixture-webhook-secret');
+    const checkLearnerAccess = vi.fn(
+      async (): Promise<{ allowed: true } | { allowed: false; reason: 'staff_preview_only' }> => ({
+        allowed: true,
+      }),
+    );
+    Object.assign(kafuo.client, { checkLearnerAccess });
+    const stageId = await stage('عنوان محجوب عن المساعدة', (sid) => [
+      whiteboardEpisodeScene('native-episode', sid, 1),
+      scene('slide-beside-native', sid, 2),
+    ]);
+    const versionId = unique('native-help');
+    const teachingModel = { key: 'g5', version: 'g5.v16' };
+    await insertVersion(qp(), {
+      id: versionId,
+      aggregate: aggregate(),
+      version: 1,
+      status: 'approved',
+      currentStageId: stageId,
+      currentAttemptId: null,
+      teachingModel,
+      now: 1,
+    });
+    const { token } = buildEditorGrantPayload({
+      tenantId: TENANT,
+      versionId,
+      stageId,
+      capability: 'read',
+      purpose: 'learner',
+      audience: STAFF_PREVIEW_AUDIENCE,
+      teachingModelVersion: teachingModel.version,
+      learnerRef: 'staff-preview-0123456789abcdef',
+      student: STUDENT,
+      now: T0_MS,
+    });
+    return { stageId, versionId, cookie: cookieFor(token), checkLearnerAccess };
+  }
+
   async function turn(
     body: Record<string, unknown>,
     cookie: string | null,
@@ -395,6 +447,8 @@ describe('Stage Help routes', () => {
     vi.stubEnv('TUTOR_COMPACTION_ENABLED', 'false');
     mocks.callLLM.mockReset();
     mocks.streamLLM.mockReset();
+    mocks.resolveModel.mockReset();
+    mocks.runPiDirectorLoop.mockReset();
     mocks.events.length = 0;
     mocks.assembled.length = 0;
     resetLedgerRetryQueueForTests();
@@ -419,6 +473,84 @@ describe('Stage Help routes', () => {
       heartbeatMs: 0,
       completionTxRetryDelaysMs: [0, 0],
       loadStageDocument: (stageId) => store.loadDocument(stageId),
+    });
+  });
+
+  describe('WB-AS03 when the native renderer has no proven completed frame', () => {
+    it('direct Help streams an answer-free reply without grounding, model, or meter writes', async () => {
+      const seed = await seedNativeHelp();
+      const response = await turn(
+        anchorBody(seed, 'native-episode', { stepRef: 'forged-later-sentence' }),
+        seed.cookie,
+      );
+      expect(response.status).toBe(200);
+      const frames = await readSse(response);
+      expect(frames.map(({ event }) => event)).toEqual([
+        'turn_start',
+        'grounding',
+        'text_delta',
+        'done',
+      ]);
+      expect(frames[1]?.data).toEqual({ mode: 'insufficient' });
+      expect(frames[2]?.data).toEqual({ delta: HELD_ANSWER_REPLY_AR });
+      const assembled = JSON.stringify(mocks.assembled);
+      for (const hidden of EPISODE_PRIVATE_STRINGS) expect(assembled).not.toContain(hidden);
+      expect(assembled).not.toContain('عنوان محجوب عن المساعدة');
+      expect(assembled).not.toContain('forged-later-sentence');
+      expect(mocks.streamLLM).not.toHaveBeenCalled();
+      expect(mocks.callLLM).not.toHaveBeenCalled();
+      expect(kafuo.reserve).not.toHaveBeenCalled();
+      expect(await ledgerCount()).toBe(0);
+      seed.checkLearnerAccess.mockResolvedValueOnce({
+        allowed: false,
+        reason: 'staff_preview_only',
+      });
+      expect((await turn(anchorBody(seed, 'native-episode'), seed.cookie)).status).toBe(404);
+      expect(seed.checkLearnerAccess).toHaveBeenCalledTimes(2);
+    });
+
+    it('Pi checks the stored Stage even when the client names a different scene', async () => {
+      vi.stubEnv('NEXT_PUBLIC_PI_CHAT_ENABLED', 'true');
+      const seed = await seedNativeHelp();
+      const { POST } = await import('@/app/api/chat/pi/route');
+      const run = () =>
+        POST(
+          new NextRequest('http://localhost/api/chat/pi', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', cookie: seed.cookie },
+            body: JSON.stringify({
+              messages: [{ id: 'u1', role: 'user', parts: [{ type: 'text', text: 'اشرح لي' }] }],
+              storeState: {
+                stage: { id: seed.stageId, language: 'ar' },
+                scenes: [],
+                currentSceneId: 'slide-beside-native',
+              },
+              config: { agentIds: ['default-1'] },
+            }),
+          }),
+        );
+      const response = await run();
+      expect(response.status).toBe(200);
+      const events = (await response.text())
+        .trim()
+        .split('\n\n')
+        .map((line) => JSON.parse(line.slice(6)));
+      expect(events.map(({ type }) => type)).toEqual([
+        'agent_start',
+        'text_delta',
+        'agent_end',
+        'done',
+      ]);
+      expect(events[1].data.content).toBe(HELD_ANSWER_REPLY_AR);
+      expect(events[3].data.totalActions).toBe(0);
+      expect(mocks.resolveModel).not.toHaveBeenCalled();
+      expect(mocks.runPiDirectorLoop).not.toHaveBeenCalled();
+      seed.checkLearnerAccess.mockResolvedValueOnce({
+        allowed: false,
+        reason: 'staff_preview_only',
+      });
+      expect((await run()).status).toBe(404);
+      expect(seed.checkLearnerAccess).toHaveBeenCalledTimes(2);
     });
   });
 

@@ -1,0 +1,264 @@
+{
+  "_comment": [
+    "The canonical stored form of the two lecture board additions, case by case (implementation plan 4.1,",
+    "'Cases, through both write paths'). Each case is ONE stored action. A test puts it into a slide scene",
+    "and sends that scene through every write path: the full-document write and the per-scene write, on the",
+    "storage layer and on its HTTP layer, and through the generation gate.",
+    "`path` is the hand-stated place of the refusal below the action. An accepted action is read back equal."
+  ],
+  "rejected": [
+    {
+      "name": "wb_refer with no elementIds",
+      "action": { "id": "case", "type": "wb_refer" },
+      "path": "/elementIds"
+    },
+    {
+      "name": "wb_refer with elementIds: \"wb_1\"",
+      "action": { "id": "case", "type": "wb_refer", "elementIds": "wb_1" },
+      "path": "/elementIds"
+    },
+    {
+      "name": "wb_refer with []",
+      "action": { "id": "case", "type": "wb_refer", "elementIds": [] },
+      "path": "/elementIds"
+    },
+    {
+      "name": "wb_refer with [\"\"]",
+      "action": { "id": "case", "type": "wb_refer", "elementIds": [""] },
+      "path": "/elementIds/0"
+    },
+    {
+      "name": "wb_refer with [\"graph\"]",
+      "action": { "id": "case", "type": "wb_refer", "elementIds": ["graph"] },
+      "path": "/elementIds/0"
+    },
+    {
+      "name": "wb_refer with [\"wb_1\", 7]",
+      "action": { "id": "case", "type": "wb_refer", "elementIds": ["wb_1", 7] },
+      "path": "/elementIds/1"
+    },
+    {
+      "name": "wb_refer with [\"wb_1\", \"wbg_1\"]",
+      "action": { "id": "case", "type": "wb_refer", "elementIds": ["wb_1", "wbg_1"] },
+      "path": "/elementIds/1"
+    },
+
+    {
+      "name": "groupId \"\" on a wb_draw_text",
+      "action": {
+        "id": "case",
+        "type": "wb_draw_text",
+        "elementId": "wb_2",
+        "content": "x",
+        "x": 60,
+        "y": 200,
+        "groupId": ""
+      },
+      "path": "/groupId"
+    },
+    {
+      "name": "groupId \"graph\" on a wb_draw_text",
+      "action": {
+        "id": "case",
+        "type": "wb_draw_text",
+        "elementId": "wb_2",
+        "content": "x",
+        "x": 60,
+        "y": 200,
+        "groupId": "graph"
+      },
+      "path": "/groupId"
+    },
+    {
+      "name": "groupId \"wbg_\" on a wb_draw_text",
+      "action": {
+        "id": "case",
+        "type": "wb_draw_text",
+        "elementId": "wb_2",
+        "content": "x",
+        "x": 60,
+        "y": 200,
+        "groupId": "wbg_"
+      },
+      "path": "/groupId"
+    },
+    {
+      "name": "groupId \"wbg_1a\" on a wb_draw_text",
+      "action": {
+        "id": "case",
+        "type": "wb_draw_text",
+        "elementId": "wb_2",
+        "content": "x",
+        "x": 60,
+        "y": 200,
+        "groupId": "wbg_1a"
+      },
+      "path": "/groupId"
+    },
+    {
+      "name": "groupId 7 on a wb_draw_text",
+      "action": {
+        "id": "case",
+        "type": "wb_draw_text",
+        "elementId": "wb_2",
+        "content": "x",
+        "x": 60,
+        "y": 200,
+        "groupId": 7
+      },
+      "path": "/groupId"
+    },
+    {
+      "name": "groupId null on a wb_draw_text",
+      "action": {
+        "id": "case",
+        "type": "wb_draw_text",
+        "elementId": "wb_2",
+        "content": "x",
+        "x": 60,
+        "y": 200,
+        "groupId": null
+      },
+      "path": "/groupId"
+    },
+
+    {
+      "name": "groupId \"wbg_1\" on a speech",
+      "action": { "id": "case", "type": "speech", "text": "نص", "groupId": "wbg_1" },
+      "path": "/groupId"
+    },
+    {
+      "name": "groupId \"wbg_1\" on a wb_open",
+      "action": { "id": "case", "type": "wb_open", "groupId": "wbg_1" },
+      "path": "/groupId"
+    },
+    {
+      "name": "groupId \"wbg_1\" on a wb_transform",
+      "action": {
+        "id": "case",
+        "type": "wb_transform",
+        "elementId": "wb_1",
+        "kind": "geometric",
+        "dx": 0,
+        "dy": 20,
+        "groupId": "wbg_1"
+      },
+      "path": "/groupId"
+    },
+    {
+      "name": "groupId \"wbg_1\" on a wb_delete",
+      "action": { "id": "case", "type": "wb_delete", "elementId": "wb_1", "groupId": "wbg_1" },
+      "path": "/groupId"
+    },
+    {
+      "name": "groupId \"wbg_1\" on a wb_refer",
+      "action": { "id": "case", "type": "wb_refer", "elementIds": ["wb_1"], "groupId": "wbg_1" },
+      "path": "/groupId"
+    },
+    {
+      "name": "groupId \"wbg_1\" on a wb_draw_chart",
+      "action": {
+        "id": "case",
+        "type": "wb_draw_chart",
+        "elementId": "wb_2",
+        "chartType": "bar",
+        "x": 500,
+        "y": 100,
+        "width": 300,
+        "height": 200,
+        "data": { "labels": ["أ"], "legends": ["ب"], "series": [[1]] },
+        "groupId": "wbg_1"
+      },
+      "path": "/groupId"
+    }
+  ],
+  "accepted": [
+    {
+      "name": "wb_refer with [\"wb_3\"]",
+      "action": { "id": "case", "type": "wb_refer", "elementIds": ["wb_3"] }
+    },
+    {
+      "name": "wb_refer with [\"wb_1\", \"wb_2\"]",
+      "action": { "id": "case", "type": "wb_refer", "elementIds": ["wb_1", "wb_2"] }
+    },
+    {
+      "name": "wb_draw_text with groupId \"wbg_1\"",
+      "action": {
+        "id": "case",
+        "type": "wb_draw_text",
+        "elementId": "wb_2",
+        "content": "x",
+        "x": 60,
+        "y": 200,
+        "groupId": "wbg_1"
+      }
+    },
+    {
+      "name": "wb_draw_shape with groupId \"wbg_1\"",
+      "action": {
+        "id": "case",
+        "type": "wb_draw_shape",
+        "elementId": "wb_2",
+        "shape": "circle",
+        "x": 700,
+        "y": 240,
+        "width": 12,
+        "height": 12,
+        "groupId": "wbg_1"
+      }
+    },
+    {
+      "name": "wb_draw_latex with groupId \"wbg_1\"",
+      "action": {
+        "id": "case",
+        "type": "wb_draw_latex",
+        "elementId": "wb_2",
+        "latex": "x = 2",
+        "x": 60,
+        "y": 200,
+        "groupId": "wbg_1"
+      }
+    },
+    {
+      "name": "wb_draw_table with groupId \"wbg_1\"",
+      "action": {
+        "id": "case",
+        "type": "wb_draw_table",
+        "elementId": "wb_2",
+        "x": 500,
+        "y": 60,
+        "width": 300,
+        "height": 120,
+        "data": [
+          ["س", "ص"],
+          ["1", "2"]
+        ],
+        "groupId": "wbg_1"
+      }
+    },
+    {
+      "name": "wb_draw_line with groupId \"wbg_1\"",
+      "action": {
+        "id": "case",
+        "type": "wb_draw_line",
+        "elementId": "wb_2",
+        "startX": 560,
+        "startY": 300,
+        "endX": 940,
+        "endY": 300,
+        "groupId": "wbg_1"
+      }
+    },
+    {
+      "name": "a drawing with no groupId",
+      "action": {
+        "id": "case",
+        "type": "wb_draw_text",
+        "elementId": "wb_2",
+        "content": "x",
+        "x": 60,
+        "y": 200
+      }
+    }
+  ]
+}

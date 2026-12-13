@@ -253,13 +253,21 @@ function validateAlignmentBaseline(
   }
 }
 
-/** Validate the app's four-way scene union at the document write boundary. */
+/**
+ * Validate the app's five-way scene union at the document write boundary.
+ *
+ * A `whiteboard-episode` scene (WB-C04, TC-01 route A) is checked by the DSL
+ * exactly as a slide or a quiz is: `validateScene` applies the board program
+ * contract (`@openmaic/dsl` `whiteboard-episode.ts`) to its content. A learner
+ * read refuses the type until the per-episode projection exists
+ * (`learner-quiz-delivery.ts`).
+ */
 export const validateAppScene: SceneValidator = (scene) => {
   const value = objectValue(scene);
   if (!value) {
     return { valid: false, errors: [{ path: '/', message: 'scene must be an object' }] };
   }
-  if (value.type === 'slide' || value.type === 'quiz') {
+  if (value.type === 'slide' || value.type === 'quiz' || value.type === 'whiteboard-episode') {
     // The DSL result is preserved exactly; the app-layer objective annotation
     // is validated additionally, for every scene type.
     const dsl = validateScene(scene);
@@ -432,6 +440,20 @@ export const validateAppStage: StageValidator = (stage) => {
     issues.push({
       path: '/subjectCode',
       message: '`subjectCode` must match /^[A-Z_]{2,32}$/',
+    });
+  }
+  const teachingModeReported =
+    !base.valid && base.errors.some((error) => error.path === '/teachingMode');
+  if (
+    value &&
+    !teachingModeReported &&
+    value.teachingMode !== undefined &&
+    value.teachingMode !== 'slide' &&
+    value.teachingMode !== 'whiteboard'
+  ) {
+    issues.push({
+      path: '/teachingMode',
+      message: `unknown teaching mode: ${JSON.stringify(value.teachingMode)} (expected "slide" or "whiteboard")`,
     });
   }
   if (issues.length === 0) return base;

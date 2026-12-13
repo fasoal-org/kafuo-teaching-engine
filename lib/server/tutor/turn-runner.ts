@@ -164,6 +164,7 @@ import {
   type SafetyRecord,
 } from '@/lib/server/tutor/experiment-guard';
 import { identityReply, namesProvider } from '@/lib/server/tutor/identity-guard';
+import { answerFreeReplyGuard, heldAnswerReply } from '@/lib/server/tutor/held-answer-guard';
 import {
   moderateTurn,
   moderationReply,
@@ -319,6 +320,17 @@ export interface PreparedTurn {
   groundingEvent?: { itemType?: string | null; reason?: string | null };
   /** When set, the turn answers with this template: no assembly, no reservation, no model. */
   clarification?: PreparedClarification;
+  /**
+   * GTP DG5 T4 (R-286): set by Help only for a held anchor. `true` → the reply states a
+   * held answer and is replaced with the fixed "try first" reply (reason `held_answer`).
+   * Free Chat never sets it.
+   */
+  replyGuard?: (reply: string) => boolean;
+  /**
+   * GTP remediation GT-12: set by Help only for a Stage whose server-resolved Teaching Model
+   * has its own live teacher (g5.v16). Free Chat never sets it (DEC-13).
+   */
+  teacherIdentity?: { livePersona: string };
   /** Runs INSIDE the completion transaction (snapshot, lesson association). */
   commit?(
     q: Queryable,
@@ -687,12 +699,22 @@ export async function runTutorTurn(plan: TurnPlan, deps: TurnRunnerDeps): Promis
         intentHint: plan.intentHint ?? null,
       },
       helpMode: prepared.helpMode === true,
+      ...(prepared.teacherIdentity ? { teacherIdentity: prepared.teacherIdentity } : {}),
     });
   } catch (error) {
     if (error instanceof TeachingPackageError && error.code === 'REQUEST_TOO_LARGE') {
       await failBeforeReservation('REQUEST_TOO_LARGE');
     }
     throw error;
+  }
+
+  // --- 4b. answer-free Help: no reservation, no model call --------------------
+  // GTP fix-plan V1.1 F4-review (owner ruling A2-Q): the answer-free guard (an empty held set,
+  // or the A2-Q fault view) replaces every reply, so the model is never asked: the same fixed
+  // reply as the post-check would write, no meter reservation, no ledger row (as the backend
+  // card's fault path and clarification). Only Help sets this guard.
+  if (prepared.replyGuard === answerFreeReplyGuard) {
+    return answerFreeWithoutModel(plan, deps, studentMessage, prepared, assembled, safety);
   }
 
   // --- 5. meter reserve (before any ledger row / model call) ------------------
@@ -1181,6 +1203,148 @@ async function clarifyWithoutModel(
   return sse.response;
 }
 
+/** The `grounding` SSE event of an assembled turn (streamed and answer-free turns alike). */
+function groundingEventOf(prepared: PreparedTurn, assembled: AssembledTutorPrompt) {
+  const eventItemType =
+    (assembled.groundingMode === 'reuse' || assembled.groundingMode === 'retrieved') &&
+    prepared.groundingEvent?.itemType
+      ? prepared.groundingEvent.itemType
+      : null;
+  const eventReason =
+    assembled.groundingMode === 'insufficient' &&
+    prepared.grounding.mode === 'insufficient' &&
+    prepared.groundingEvent?.reason
+      ? prepared.groundingEvent.reason
+      : null;
+  return {
+    mode: assembled.groundingMode,
+    ...(prepared.lessonTitle ? { lessonTitle: prepared.lessonTitle } : {}),
+    ...(eventItemType ? { itemType: eventItemType } : {}),
+    ...(eventReason ? { reason: eventReason } : {}),
+  };
+}
+
+/**
+ * GTP fix-plan V1.1 F4-review (owner ruling A2-Q): a Help turn in the answer-free mode (an
+ * empty held set, or the A2-Q fault view). `answerFreeReplyGuard` replaces every reply, so
+ * the reply is the one the post-check would write (`heldAnswerReply`, reason `held_answer`)
+ * without asking the model. Persisted like any reply (tutor message, turn grounding row with
+ * a zero budget, `prepared.commit`) and streamed as turn_start → grounding → text_delta →
+ * done. No meter reservation, no ledger row, no finalize row: no model call was made. A
+ * replay of the completed turn re-sends the stored text, free (no reservation).
+ */
+async function answerFreeWithoutModel(
+  plan: TurnPlan,
+  deps: TurnRunnerDeps,
+  studentMessage: TutorMessage,
+  prepared: PreparedTurn,
+  assembled: AssembledTutorPrompt,
+  pre: GuardPreCheck,
+): Promise<Response> {
+  const now = deps.now ?? Date.now;
+  const nowS = now() / 1000;
+  const newId = deps.idFactory ?? (() => randomUUID());
+  const withTransaction = nodePostgresTransaction(deps.pool);
+  const { store, parent } = plan;
+  const { turnId, turnAttempt } = studentMessage;
+  const text = heldAnswerReply(
+    replyLanguage(
+      detectScript(plan.text),
+      plan.localeHint,
+      plan.academicLanguage ?? prepared.academic?.academicLanguage ?? null,
+    ),
+  );
+  const safety = safetyRecord(pre, { applied: true, reason: 'held_answer' });
+  const groundingMode = assembled.groundingMode;
+  let tutorMessage: TutorMessage;
+  try {
+    tutorMessage = await withTransaction(async (q) => {
+      const seq = await store.nextSeq(q, parent.id);
+      const inserted = await store.insertTutor(q, {
+        id: `msg-${newId()}`,
+        parentId: parent.id,
+        seq,
+        turnId,
+        turnAttempt,
+        text,
+        servedBy: null,
+        groundingMode,
+        safety: safety as unknown as Record<string, unknown>,
+        accountingComplete: true,
+        stepRef: plan.stepRef ?? null,
+        firstDeltaAt: nowS,
+        now: nowS,
+      });
+      await store.markCompleted(q, studentMessage.id, { now: nowS, accountingComplete: true });
+      await store.recordActivity?.(q, parent.id, { messageCountDelta: 1, lastMessageAt: nowS });
+      await insertTurnGrounding(q, {
+        turnId,
+        ...(store.kind === 'conversation'
+          ? { conversationId: parent.id }
+          : { helpSessionId: parent.id }),
+        mode: groundingMode,
+        assessment: { ...prepared.audit.assessment, reductions: assembled.reductions, turnAttempt },
+        units: prepared.audit.units,
+        totalChars: Math.min(prepared.audit.totalChars, assembled.grounding.totalChars),
+        truncated: prepared.audit.truncated ?? assembled.grounding.truncated,
+        inputTokenEstimate: 0,
+        lineageStatus: prepared.audit.lineageStatus ?? null,
+        resolvedAttemptId: prepared.audit.resolvedAttemptId ?? null,
+        budgetEstimateTokens: 0,
+        budgetCounterKind: assembled.budget.counterKind,
+        retrieval: prepared.audit.retrieval ?? null,
+        now: nowS,
+      });
+      await prepared.commit?.(q, { succeeded: true, groundingMode, tutorMessageSeq: seq });
+      return inserted;
+    });
+  } catch (error) {
+    await store
+      .markFailed(deps.pool, studentMessage.id, { now: now() / 1000, errorCode: 'INTERNAL_ERROR' })
+      .catch(() => {});
+    throw error;
+  }
+  const sse = createTutorSseWriter({
+    requestSignal: plan.requestSignal,
+    ...(deps.heartbeatMs !== undefined ? { heartbeatMs: deps.heartbeatMs } : {}),
+  });
+  sse.turnStart({ turnId, turnAttempt });
+  sse.grounding(groundingEventOf(prepared, assembled));
+  sse.textDelta(text);
+  sse.done({
+    messageId: tutorMessage.id,
+    servedBy: null,
+    safety: safety as unknown as Record<string, unknown>,
+    accountingComplete: true,
+  });
+  log.info(
+    JSON.stringify({
+      event: 'tutor.safety_triggered',
+      turnId,
+      boundary: true,
+      reason: safety.reason,
+      modelCall: false,
+    }),
+  );
+  log.info(
+    JSON.stringify({
+      event: 'tutor.turn',
+      turnId,
+      turnAttempt,
+      capability: plan.capability,
+      stage: plan.stage,
+      decision: prepared.audit.assessment.rule ?? prepared.audit.assessment.decision ?? null,
+      groundingMode,
+      servedBy: null,
+      outcome: 'SAFETY_BOUNDARY',
+      meterOutcome: null,
+      modelCall: false,
+    }),
+  );
+  await sse.close();
+  return sse.response;
+}
+
 // ---------------------------------------------------------------------------
 // The streamed part: executor → post-check → completion transaction → done
 // ---------------------------------------------------------------------------
@@ -1221,25 +1385,16 @@ async function streamTurn(args: StreamTurnArgs): Promise<void> {
   const nowS = () => now() / 1000;
 
   sse.turnStart({ turnId, turnAttempt });
-  const eventItemType =
-    (assembled.groundingMode === 'reuse' || assembled.groundingMode === 'retrieved') &&
-    prepared.groundingEvent?.itemType
-      ? prepared.groundingEvent.itemType
-      : null;
-  const eventReason =
-    assembled.groundingMode === 'insufficient' &&
-    prepared.grounding.mode === 'insufficient' &&
-    prepared.groundingEvent?.reason
-      ? prepared.groundingEvent.reason
-      : null;
-  sse.grounding({
-    mode: assembled.groundingMode,
-    ...(prepared.lessonTitle ? { lessonTitle: prepared.lessonTitle } : {}),
-    ...(eventItemType ? { itemType: eventItemType } : {}),
-    ...(eventReason ? { reason: eventReason } : {}),
-  });
+  sse.grounding(groundingEventOf(prepared, assembled));
   // Student-perceived time to first streamed content (epoch seconds, P7).
   let firstDeltaAt: number | null = null;
+  // GTP final review fix 2 (R-286): a held anchor's reply is checked BEFORE any of it is
+  // streamed. With a reply guard no delta is written: the executor's own buffer is the
+  // reply (`result.text`, the final route's deltas; a model fallback starts it again, and as
+  // nothing was sent no restart is written), and the post-check emits the text, or its fixed
+  // replacement, once. Without one (Free Chat, every legacy Help turn) the stream is exactly
+  // today's.
+  const guarded = prepared.replyGuard !== undefined;
 
   // Ledger completions are collected here and written in the turn transaction (§7.7 step 2).
   const pendingCompletions: Array<{ attemptId: string; completion: AttemptCompletionInput }> = [];
@@ -1276,11 +1431,13 @@ async function streamTurn(args: StreamTurnArgs): Promise<void> {
       },
       { messages: assembled.messages },
       {
-        onDelta: (delta) => {
-          if (firstDeltaAt === null && delta.length > 0) firstDeltaAt = nowS();
-          sse.textDelta(delta);
-        },
-        onRestart: () => sse.restart('fallback'),
+        onDelta: guarded
+          ? () => {}
+          : (delta) => {
+              if (firstDeltaAt === null && delta.length > 0) firstDeltaAt = nowS();
+              sse.textDelta(delta);
+            },
+        onRestart: guarded ? () => {} : () => sse.restart('fallback'),
         onFinish: () => {},
       },
       {
@@ -1316,23 +1473,30 @@ async function streamTurn(args: StreamTurnArgs): Promise<void> {
     const violated = !post.ok || post.value.violation;
     // Layer 3 (guardrails review 28 Oct 2026): a reply naming the model or provider.
     const disclosed = !violated && namesProvider(text);
-    if (violated || disclosed) {
+    // GTP DG5 T4 (R-286): a held scene's reply stating its answer (Help only; never re-asked).
+    const heldAnswer =
+      !violated && !disclosed && prepared.replyGuard !== undefined && prepared.replyGuard(text);
+    if (violated || disclosed || heldAnswer) {
+      const language = () =>
+        replyLanguage(
+          detectScript(plan.text),
+          plan.localeHint,
+          plan.academicLanguage ?? prepared.academic?.academicLanguage ?? null,
+        );
       text = violated
         ? boundary
-        : identityReply(
-            replyLanguage(
-              detectScript(plan.text),
-              plan.localeHint,
-              plan.academicLanguage ?? prepared.academic?.academicLanguage ?? null,
-            ),
-          );
+        : disclosed
+          ? identityReply(language())
+          : heldAnswerReply(language());
       safety = safetyRecord(args.safety, {
         applied: true,
         reason: disclosed
           ? 'identity_disclosure'
-          : post.ok
-            ? (post.value.rule ?? 'operational_sequence')
-            : 'guard_error',
+          : heldAnswer
+            ? 'held_answer'
+            : post.ok
+              ? (post.value.rule ?? 'operational_sequence')
+              : 'guard_error',
       });
       finalizeReason = 'safety_boundary';
       if (firstDeltaAt === null) firstDeltaAt = nowS();
@@ -1344,8 +1508,13 @@ async function streamTurn(args: StreamTurnArgs): Promise<void> {
           reason: safety.reason,
         }),
       );
-      // The client discards the partial model text and shows the boundary.
-      sse.restart('fallback', 'safety_boundary');
+      // The client discards the partial model text and shows the boundary. Fix 2: a guarded
+      // turn streamed nothing yet, so there is nothing to discard.
+      if (!guarded) sse.restart('fallback', 'safety_boundary');
+      sse.textDelta(text);
+    } else if (guarded && text.length > 0) {
+      // Fix 2: the checked reply, once (the buffered deltas are exactly `text`).
+      if (firstDeltaAt === null) firstDeltaAt = nowS();
       sse.textDelta(text);
     }
   }

@@ -17,8 +17,9 @@
  * Budget assertion (contracts §0 H1): ONLY for the conversational
  * capabilities (`free_chat`, `help`), the final messages are re-counted with
  * the target's counter; over the effective cap → `budget_assertion_failed`
- * on the started row and `BudgetAssertionError`, no provider call. Generation
- * calls are never budget-asserted and their budget columns stay NULL.
+ * on the started row and `BudgetAssertionError`, no provider call. Ordinary
+ * generation keeps those columns NULL. Lesson 214 checks the request's
+ * maximum charge separately before reserving spend.
  *
  * Accounting: the started row failing to insert (after one retry) means NO
  * provider call and `AccountingUnavailableError`. The completion goes through
@@ -59,6 +60,7 @@ import {
   type Classification,
   type FinishReason,
 } from '@/lib/server/teaching-model/classify-failure';
+import { evaluationModelRequestMicros } from '@/lib/server/teaching-model/evaluation-request-cost';
 import { enqueueLedgerCompletion } from '@/lib/server/teaching-model/ledger-retry-queue';
 import { loadRateCard, type RateCard } from '@/lib/server/teaching-model/rate-card';
 import { checkStructuredOutput, isRenderableText } from '@/lib/server/teaching-model/renderability';
@@ -67,6 +69,12 @@ import type {
   ResolvedTarget,
 } from '@/lib/server/teaching-model/resolve-policy';
 import { currentWorkerId } from '@/lib/server/teaching-model/worker-id';
+import {
+  assertEvaluationSpendNotStopped,
+  evaluationSpendGuardRequired,
+  reserveEvaluationDispatch,
+  withReservedEvaluationModel,
+} from '@/lib/server/teaching-package/evaluation-spend';
 import {
   budgetMessagesOf,
   countExactTokens,
@@ -105,6 +113,8 @@ export interface TeachingCallContext {
 }
 
 export type StructuredOutputSpec = {
+  /** Request JSON object mode for the native board writer only. */
+  nativeJson?: boolean;
   kind: 'json';
   validate(text: string): unknown;
   /**
@@ -359,6 +369,7 @@ function sleep(ms: number): Promise<void> {
 /** Step 1: the started row. One immediate retry, then refuse — no row, no call. */
 async function startRow(
   deps: Deps,
+  id: string,
   ctx: TeachingCallContext,
   policy: ResolvedSubjectPolicy,
   target: ResolvedTarget,
@@ -366,8 +377,7 @@ async function startRow(
   budget: AttemptBudgetColumns | null,
   fallbackReason: string | null,
   startedAtMs: number,
-): Promise<string> {
-  const id = deps.newId();
+): Promise<void> {
   const row = {
     id,
     tenantId: ctx.tenantId,
@@ -392,7 +402,7 @@ async function startRow(
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       await insertStartedAttempt(deps.queryable, row);
-      return id;
+      return;
     } catch (error) {
       lastError = error;
     }
@@ -578,6 +588,12 @@ function nativeStructuredOutput(
   target: ResolvedTarget,
 ): Record<string, unknown> {
   const structured = params.output && params.output !== 'text' ? params.output : null;
+  if (
+    structured?.nativeJson &&
+    (target.providerId === 'openai' || target.modelString === 'qwen:qwen3.7-flash')
+  ) {
+    return { output: Output.json() };
+  }
   if (!structured?.jsonSchema || target.providerId !== 'anthropic') return {};
   const thinkingOptions = resolveThinkingProviderOptions(target.model, target.thinking) ?? {};
   const anthropic = (thinkingOptions as { anthropic?: Record<string, JSONValue | undefined> })
@@ -599,6 +615,19 @@ function nativeStructuredOutput(
  */
 function providerParams(plan: CallPlan, abortSignal: AbortSignal): ProviderCallParams {
   const { params, target } = plan;
+  // The evaluation prices Standard processing. Do not inherit an OpenAI
+  // project's automatic service tier for the isolated run.
+  const standardEvaluationTier =
+    target.providerId === 'openai' && evaluationSpendGuardRequired()
+      ? {
+          providerOptions: {
+            openai: {
+              ...resolveThinkingProviderOptions(target.model, target.thinking)?.openai,
+              serviceTier: 'default',
+            },
+          },
+        }
+      : {};
   const settings = {
     model: target.model,
     ...systemParam(params.system, plan),
@@ -606,6 +635,7 @@ function providerParams(plan: CallPlan, abortSignal: AbortSignal): ProviderCallP
     maxRetries: 0,
     abortSignal,
     ...nativeStructuredOutput(params, target),
+    ...standardEvaluationTier,
   };
   return params.messages
     ? { ...settings, messages: params.messages }
@@ -970,8 +1000,22 @@ async function execute(
     // Budget assertion first (conversational only): a refused request still
     // proves the attempt happened, so it gets a started row and a completion.
     const budget = await assertBudget(deps, ctx, target, params);
-    const attemptId = await startRow(
+    const attemptId = deps.newId();
+    const scope =
+      ctx.association.kind === 'generation'
+        ? { tenantId: ctx.tenantId, attemptId: ctx.association.generationAttemptId }
+        : undefined;
+    const evaluation = evaluationSpendGuardRequired();
+    const minimumMicros = evaluation ? evaluationModelRequestMicros(target, params) : 0;
+    const dispatch = await reserveEvaluationDispatch(
+      scope,
+      attemptId,
+      minimumMicros === null ? undefined : ['model', target.providerId, target.modelString],
+      minimumMicros ?? 0,
+    );
+    await startRow(
       deps,
+      attemptId,
       ctx,
       policy,
       target,
@@ -1016,14 +1060,17 @@ async function execute(
       });
     }
 
-    const record = await run({
-      target,
-      params,
-      timeoutMs,
-      callerSignal,
-      stage: ctx.stage,
-      associationKind: ctx.association.kind,
-    });
+    const record = await withReservedEvaluationModel(dispatch, () =>
+      run({
+        target,
+        params,
+        timeoutMs,
+        callerSignal,
+        stage: ctx.stage,
+        associationKind: ctx.association.kind,
+      }),
+    );
+    await assertEvaluationSpendNotStopped();
     const succeeded = record.classification.outcome === 'succeeded';
     const refusalFallsBack =
       opts.fallbackOnRefusal === true && record.classification.outcome === 'safety_refused';

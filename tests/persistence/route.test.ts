@@ -30,6 +30,10 @@ describe('embedded persistence route', () => {
     vi.doMock('@/lib/persistence/generation-usage', () => ({
       ensureGenerationUsageSchema: vi.fn().mockResolvedValue(undefined),
     }));
+    // Lecture board diagnostics (7 Dec 2026), created by the same bootstrap.
+    vi.doMock('@/lib/persistence/board-diagnostics', () => ({
+      ensureBoardDiagnosticsSchemaSafely: vi.fn().mockResolvedValue(true),
+    }));
     vi.doMock('@/lib/persistence/tutor-runtime', () => ({
       ensureTutorRuntimeSchema: vi.fn().mockResolvedValue(undefined),
     }));

@@ -6,6 +6,7 @@ import { FIXED_NOW, makeDocument, makeSlideScene } from './_stage-fixtures';
 
 const mocks = vi.hoisted(() => ({
   runtimeConfigured: true,
+  archived: false,
   resolveRequestOwnerId: vi.fn(),
   fakeStore: null as ReturnType<typeof createFakeDocumentStore> | null,
 }));
@@ -18,6 +19,9 @@ vi.mock('@/lib/server/agent-runtime/owner', () => ({
 }));
 vi.mock('@/lib/server/agent-runtime/owner-scoped-documents', () => ({
   getOwnerScopedDocumentStore: async () => mocks.fakeStore!.store,
+}));
+vi.mock('@/lib/server/teaching-package/comparison-candidate', () => ({
+  isArchivedComparisonStage: async () => mocks.archived,
 }));
 
 import { GET, STAGE_FRESHNESS_POLL_INTERVAL_MS } from '@/app/api/stages/[id]/freshness/route';
@@ -51,6 +55,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.clearAllMocks();
   mocks.runtimeConfigured = true;
+  mocks.archived = false;
   mocks.resolveRequestOwnerId.mockReturnValue('owner-1');
   mocks.fakeStore = createFakeDocumentStore();
   mocks.fakeStore.docs.set(
@@ -65,6 +70,18 @@ afterEach(() => {
 });
 
 describe('GET /api/stages/[id]/freshness', () => {
+  it('stops serving revision frames if a Stage is archived and refuses a later connection', async () => {
+    const response = await call();
+    const reader = response.body!.getReader();
+    expect(await readUntilFreshness(reader)).toContain('stage_freshness');
+    mocks.archived = true;
+    mocks.fakeStore!.stageRevs.set(STAGE_ID, FIXED_NOW + 1);
+    const next = reader.read();
+    await vi.advanceTimersByTimeAsync(STAGE_FRESHNESS_POLL_INTERVAL_MS);
+    await expect(next).resolves.toMatchObject({ done: true });
+    expect((await call()).status).toBe(404);
+  });
+
   it('opens the stream with the retry hint and the current rev', async () => {
     const response = await call();
     const reader = response.body!.getReader();

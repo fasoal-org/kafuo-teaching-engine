@@ -169,6 +169,8 @@ describe('teaching package service auth', () => {
       INTRODUCTION_INCOMPLETE: 422,
       QUIZ_SCENE_NOT_FOUND: 404,
       QUIZ_QUESTION_NOT_IN_SCENE: 422,
+      // GTP DG5-WP4: the activity grader's refusal (unknown or possibly held activity).
+      ACTIVITY_NOT_FOUND: 404,
       QUESTION_GENERATION_MODEL_UNAVAILABLE: 503,
       QUESTION_GENERATION_OUTPUT_INVALID: 502,
       // Module 2 Teaching Skills vocabulary (W1/W5/W10/W12, plan §J).
@@ -279,6 +281,8 @@ describe('teaching package service auth', () => {
       PACKAGE_REVIEW_IN_PROGRESS: 409,
       // A-34: a verdict on another revision of the Stage.
       PACKAGE_REVIEW_STALE: 409,
+      // GTP V1.1 D2: an open AP1/AP4 on a fresh g5.v16 verdict.
+      PACKAGE_REVIEW_INTENT_OPEN: 409,
       NO_REGENERABLE_SLIDES: 409,
       // Kafuo Agent API E3: delete a duplicate slide (delete-duplicate-scene.ts).
       SCENE_NOT_DUPLICATE: 422,

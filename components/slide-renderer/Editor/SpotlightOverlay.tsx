@@ -38,6 +38,7 @@ export function SpotlightOverlay({
 }: SpotlightOverlayProps = {}) {
   const spotlightElementId = useCanvasStore.use.spotlightElementId();
   const spotlightOptions = useCanvasStore.use.spotlightOptions();
+  const effectPlaybackRate = useCanvasStore.use.effectPlaybackRate();
   const containerRef = useRef<HTMLDivElement>(null);
   const [rect, setRect] = useState<SpotlightRect | null>(null);
 
@@ -90,6 +91,7 @@ export function SpotlightOverlay({
         dim: resolveMotionLayer(spotlightV1, 'dim', {
           geometry: rect,
           params: { dimness: spotlightOptions?.dimness },
+          exitRate: effectPlaybackRate,
         }),
         cutout: resolveMotionLayer(spotlightV1, 'cutout', { geometry: rect }),
         border: resolveMotionLayer(spotlightV1, 'border', { geometry: rect }),

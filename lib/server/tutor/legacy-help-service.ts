@@ -17,8 +17,8 @@
  *     two-write ledger protocol as the Free Chat path with
  *     `capability='help'`, `origin='kafuo_backend'`, stage `help-turn` or
  *     `help-card` by `helpScope.kind`,
- *   - NEVER calls Kafuo (no reserve, no finalize, no grounding search): the
- *     Backend meters in-process. Nothing here imports the integration client.
+ *   - leaves metering and grounding search to the Backend. A native Whiteboard
+ *     observation requires a read-only check of the current learner checkpoint.
  */
 import { createLogger } from '@/lib/logger';
 import {
@@ -30,6 +30,7 @@ import {
   type LegacyHelpTurnRow,
 } from '@/lib/persistence/legacy-help-turns';
 import { readCalibration } from '@/lib/persistence/teaching-model-attempts';
+import { readVersion } from '@/lib/persistence/teaching-package';
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
 import { describeErrorSafely } from '@/lib/server/teaching-package/safe-error';
 import {
@@ -52,7 +53,24 @@ import {
   type SafetyRecord,
 } from '@/lib/server/tutor/experiment-guard';
 import { identityReply, namesProvider } from '@/lib/server/tutor/identity-guard';
+import { isPinnedLegacyHelpVersion } from '@/lib/server/tutor/pinned-legacy-help-version';
 import {
+  cachedStageReleaseContext,
+  helpSceneHold,
+} from '@/lib/server/teaching-package/learner-attempt-hold';
+import { isMarkedProtectedStage } from '@/lib/server/teaching-package/protected-stage-marker';
+import {
+  isLearnerSessionRef,
+  STAFF_PREVIEW_AUDIENCE,
+} from '@/lib/server/teaching-package/editor-grant';
+import { readObservedWhiteboardSentence } from '@/lib/server/tutor/whiteboard-observed-sentence';
+import type { AppScene } from '@/lib/types/stage';
+import {
+  getKafuoIntegrationClient,
+  isKafuoIntegrationConfigured,
+} from '@/lib/server/tutor/kafuo-integration-client';
+import {
+  isNativeWhiteboardScene,
   readVersionScene,
   type LearnerSceneDeps,
 } from '@/lib/server/teaching-package/learner-scene';
@@ -71,6 +89,12 @@ import {
   parseLocaleHint,
   parseStudentRef,
 } from '@/lib/server/tutor/student-context';
+import {
+  answerFreeReplyGuard,
+  heldAnswerReply,
+  heldAnswerReplyGuard,
+  type HeldAnswer,
+} from '@/lib/server/tutor/held-answer-guard';
 import { resolveProxyRatio, UNIT_CHAR_CAP } from '@/lib/server/tutor/token-budget';
 import { TURN_IN_PROGRESS_WINDOW_S, classifyTurnFailure } from '@/lib/server/tutor/turn-runner';
 
@@ -121,6 +145,7 @@ export interface LegacyHelpTurnRequest {
     intent: string | null;
     /** The runner's committed slide (slides mode): the pinned version and its Scene id. */
     slide: { versionId: string; sceneId: string } | null;
+    whiteboardObservation?: { audioUrl: string; sentenceId: string; learnerRef: string };
     intentHint: HelpIntentHint | null;
     /** The question the student is on (C-5): stem + choice strings only, never the answer. */
     question: HelpQuestionInput | null;
@@ -237,6 +262,20 @@ export function parseLegacyHelpTurnRequest(body: Record<string, unknown>): Legac
   if (intentHint !== undefined && intentHint !== null && !isHelpIntentHint(intentHint)) {
     throw invalid('helpScope.intentHint must be one of explain, simplify, hint, check_answer');
   }
+  const observation = body.helpScope.whiteboardObservation;
+  const validObservation =
+    isRecord(observation) &&
+    typeof observation.audioUrl === 'string' &&
+    observation.audioUrl.length <= 4600 &&
+    typeof observation.sentenceId === 'string' &&
+    observation.sentenceId.length <= 200 &&
+    isLearnerSessionRef(observation.learnerRef)
+      ? {
+          audioUrl: observation.audioUrl,
+          sentenceId: observation.sentenceId,
+          learnerRef: observation.learnerRef,
+        }
+      : undefined;
   const helpScope: LegacyHelpTurnRequest['helpScope'] = {
     kind,
     label: optionalString(body.helpScope.label, 'helpScope.label'),
@@ -244,6 +283,7 @@ export function parseLegacyHelpTurnRequest(body: Record<string, unknown>): Legac
     stepNumber: typeof stepNumber === 'number' ? stepNumber : null,
     intent: optionalString(body.helpScope.intent, 'helpScope.intent'),
     slide,
+    ...(validObservation ? { whiteboardObservation: validObservation } : {}),
     intentHint: isHelpIntentHint(intentHint) ? intentHint : null,
     question: parseHelpQuestion(body.helpScope.question),
   };
@@ -360,27 +400,254 @@ export interface LegacyHelpDeps {
     tenantId: string;
     versionId: string;
     sceneId: string;
-  }) => Promise<{ sceneTitle: string; sceneText: string } | null>;
+  }) => Promise<LegacyHelpSlide | null>;
+  /** Test seam (B-review Major 5); defaults to the durable new-content marker. */
+  knownNewContent?: (stageId: string) => Promise<boolean>;
+}
+
+/** The runner slide's grounding view. */
+export interface LegacyHelpSlide {
+  sceneTitle: string;
+  sceneText: string;
+  /**
+   * GTP DG5 T4 (R-286): only when the slide came back held (new content): its guide
+   * answers, server-side only, for the reply guard. Absent on every legacy read.
+   */
+  heldAnswers?: HeldAnswer[];
+  /**
+   * GTP fix-plan V1.1 B-review Major 5: a new-content slide that could not be read (the
+   * fault path). The reply is the answer-free one, with no model call.
+   */
+  unreadable?: true;
+  observedWhiteboard?: true;
+}
+
+function unreadableSlide(): LegacyHelpSlide {
+  return { sceneTitle: '', sceneText: '', heldAnswers: [], unreadable: true };
+}
+
+/**
+ * B-review Major 5: the Stage each pinned version was last read with (process memo, bounded).
+ * A fault-surviving signal: when a later read of the version or its document faults, the
+ * durable new-content marker of THAT Stage decides (`protected-stage-marker.ts`). A version
+ * never read in this process has no entry: its fault is answer-free (F4-review, A2-Q).
+ */
+interface RememberedSlideVersion {
+  stageId: string | null;
+  teachingModelVersion: string | null;
+}
+
+const SLIDE_STAGE_MEMO_MAX = 1024;
+const slideVersionMemo = new Map<string, RememberedSlideVersion>();
+
+function rememberSlideVersion(
+  versionId: string,
+  stageId: string | null | undefined,
+  teachingModelVersion: string | null | undefined,
+): void {
+  slideVersionMemo.delete(versionId);
+  slideVersionMemo.set(versionId, {
+    stageId: stageId ?? null,
+    teachingModelVersion:
+      typeof teachingModelVersion === 'string' && teachingModelVersion
+        ? teachingModelVersion
+        : null,
+  });
+  if (slideVersionMemo.size > SLIDE_STAGE_MEMO_MAX) {
+    const oldest = slideVersionMemo.keys().next().value;
+    if (oldest !== undefined) slideVersionMemo.delete(oldest);
+  }
+}
+
+/** Test seam: forget remembered Legacy Help version metadata. */
+export function clearLegacyHelpSlideMemoForTests(): void {
+  slideVersionMemo.clear();
+}
+
+/**
+ * The runner slide's grounding view through the real reader (`readVersionScene`). Throws on
+ * any miss; `resolveLegacyHelpSlide` turns that into "no slide grounding" (A-review M2: the
+ * answer-free reply for a held-set fault on new content). Exported for the R-291
+ * invariant test.
+ */
+export async function readLegacyHelpSlide(
+  request: Pick<LegacyHelpTurnRequest, 'tenantId' | 'studentRef' | 'lesson' | 'helpScope'> &
+    Partial<Pick<LegacyHelpTurnRequest, 'academic' | 'subject'>>,
+  pool: LearnerSceneDeps['pool'],
+): Promise<LegacyHelpSlide> {
+  const slide = request.helpScope.slide;
+  if (!slide) throw new TeachingPackageError('NOT_FOUND', 'no runner slide');
+  const lesson = request.lesson;
+  // Review M4 + N1: the backend-originated Help card (no client capability) grounds on the
+  // held set's view only on a Stage with new content; elsewhere the stored slide, as before
+  // (R-291). On new content a failure gives the answer-free reply (`resolveLegacyHelpSlide`).
+  let heldAnswers: HeldAnswer[] | null = null;
+  const hold = helpSceneHold({
+    stageId: '',
+    versionId: slide.versionId,
+    tenantId: request.tenantId,
+    capable: false,
+    scope: async () =>
+      lesson
+        ? {
+            tenantId: request.tenantId,
+            studentRef: request.studentRef,
+            learningItemId: lesson.learningItemId,
+            learningItemType: lesson.learningItemType,
+          }
+        : null,
+    deps: {
+      context: (version, tenant) => cachedStageReleaseContext(pool, version, tenant),
+      releases: isKafuoIntegrationConfigured()
+        ? (body) => getKafuoIntegrationClient().activityReleases(body)
+        : null,
+    },
+    // GTP DG5 T4 (R-286): the held slide's guide answers, server-side only (new content).
+    onHeldAnswers: (answers) => {
+      heldAnswers = answers;
+    },
+  }) as NonNullable<LearnerSceneDeps['hold']>;
+  const scene = await readVersionScene(
+    {
+      pool,
+      hold,
+      // B-review Major 5 + P2 GT-01b: remember Stage AND Teaching Model before loading the
+      // document (a fault-surviving signal for a later fault or miss).
+      admit: (version) =>
+        rememberSlideVersion(
+          version.id,
+          version.currentStageId,
+          version.teachingModel?.version ?? null,
+        ),
+    },
+    { tenantId: request.tenantId, versionId: slide.versionId, sceneId: slide.sceneId },
+  );
+  if (isNativeWhiteboardScene(scene.scene)) {
+    const observation = request.helpScope.whiteboardObservation;
+    const original = (scene.document.scenes as AppScene[]).find(({ id }) => id === slide.sceneId);
+    if (
+      !observation ||
+      !original ||
+      !lesson ||
+      !request.academic ||
+      !request.subject ||
+      scene.version.learningItem.id !== lesson.learningItemId ||
+      scene.version.learningItem.type !== lesson.learningItemType
+    )
+      return unreadableSlide();
+    const observed = await readObservedWhiteboardSentence(
+      observation,
+      original,
+      scene.version.submittedStageRev,
+      {
+        // Only the service-authenticated Backend supplies this active session ref.
+        purpose: 'learner',
+        capability: 'read',
+        audience: STAFF_PREVIEW_AUDIENCE,
+        tenantId: request.tenantId,
+        stageId: scene.version.currentStageId,
+        versionId: scene.version.id,
+        learnerKey: observation.learnerRef,
+        learnerRef: observation.learnerRef,
+        exp: Number.MAX_SAFE_INTEGER,
+        student: {
+          studentRef: request.studentRef,
+          academic: request.academic,
+          subject: request.subject,
+          entitlements: { help: true },
+        },
+      },
+      {
+        tenantId: request.tenantId,
+        versionId: scene.version.id,
+        studentRef: request.studentRef,
+        learningItemId: lesson.learningItemId,
+        learningItemType: lesson.learningItemType,
+      },
+    ).catch(() => null);
+    return observed?.text
+      ? {
+          sceneTitle: '',
+          sceneText: observed.text,
+          observedWhiteboard: true,
+          ...(observed.heldAnswers && { heldAnswers: observed.heldAnswers }),
+        }
+      : unreadableSlide();
+  }
+  const held = heldAnswers as HeldAnswer[] | null;
+  return {
+    sceneTitle: scene.sceneTitle,
+    sceneText: scene.sceneText,
+    // GTP fix-plan V1.1 A-review M2 (A2-Q): an EMPTY list is kept: the slide is held with
+    // nothing to compare, so every reply gets the answer-free one (never no guard).
+    ...(held ? { heldAnswers: held } : {}),
+  };
 }
 
 /**
  * The slide the student is on, as scene grounding. A miss never fails the card: the card
- * is still answered from the request's own units, exactly as before the slide was sent.
+ * is still answered from the request's own units, exactly as before the slide was sent,
+ * except (A-review M2) a new-content slide whose held set cannot be computed, which gets the
+ * answer-free reply. Exported for tests.
  */
-async function resolveSlide(
-  request: LegacyHelpTurnRequest,
-  deps: LegacyHelpDeps,
-): Promise<{ sceneTitle: string; sceneText: string } | null> {
+/**
+ * GTP V1.1 P2 (GT-01b): whether `versionId` is positively confirmed as a pinned legacy
+ * version (g5.v1–g5.v15) on an unmarked Stage. Only then may a slide miss or read fault
+ * fall back to the book-unit card (`null`); any unknown version, g5.v16 version, missing
+ * teachingModel, marked Stage, or fault returns `false` (fail closed → answer-free).
+ */
+async function isConfirmedPinnedLegacySlide(
+  tenantId: string,
+  versionId: string,
+  deps: Pick<LegacyHelpDeps, 'queryable' | 'knownNewContent'>,
+  allowVersionLookup: boolean,
+): Promise<boolean> {
+  let info = slideVersionMemo.get(versionId);
+  if (!info && allowVersionLookup && deps.queryable) {
+    try {
+      const version = await readVersion(
+        deps.queryable as unknown as LearnerSceneDeps['pool'],
+        versionId,
+        { tenantId },
+      );
+      if (version) {
+        rememberSlideVersion(
+          version.id,
+          version.currentStageId,
+          version.teachingModel?.version ?? null,
+        );
+        info = slideVersionMemo.get(versionId);
+      }
+    } catch {
+      return false;
+    }
+  }
+  if (!info?.stageId || !isPinnedLegacyHelpVersion(info.teachingModelVersion)) return false;
+  const known = deps.knownNewContent ?? isMarkedProtectedStage;
+  if (await known(info.stageId).catch(() => true)) return false;
+  return true;
+}
+
+export async function resolveLegacyHelpSlide(
+  request: Pick<
+    LegacyHelpTurnRequest,
+    'tenantId' | 'studentRef' | 'lesson' | 'helpScope' | 'turnId'
+  >,
+  deps: Pick<LegacyHelpDeps, 'loadSlide' | 'queryable' | 'knownNewContent'>,
+): Promise<LegacyHelpSlide | null> {
   const slide = request.helpScope.slide;
   if (!slide) return null;
   const input = { tenantId: request.tenantId, versionId: slide.versionId, sceneId: slide.sceneId };
   try {
-    if (deps.loadSlide) return await deps.loadSlide(input);
-    const scene = await readVersionScene(
-      { pool: deps.queryable as unknown as LearnerSceneDeps['pool'] },
-      input,
-    );
-    return { sceneTitle: scene.sceneTitle, sceneText: scene.sceneText };
+    const loaded = deps.loadSlide
+      ? await deps.loadSlide(input)
+      : await readLegacyHelpSlide(request, deps.queryable as unknown as LearnerSceneDeps['pool']);
+    if (loaded) return loaded;
+    // GTP V1.1 P2 (GT-01b): a null slide result never falls back unguarded unless the version
+    // is positively confirmed pinned legacy on an unmarked Stage.
+    return (await isConfirmedPinnedLegacySlide(request.tenantId, slide.versionId, deps, true))
+      ? null
+      : unreadableSlide();
   } catch (error) {
     log.warn(
       JSON.stringify({
@@ -390,7 +657,24 @@ async function resolveSlide(
       }),
       describeErrorSafely(error),
     );
-    return null;
+    // GTP fix-plan V1.1 A-review M2 (A2-Q): the held set of a NEW-CONTENT slide could not be
+    // computed (only the enforcing path throws this). Never answered from the book units.
+    if (error instanceof TeachingPackageError && error.code === 'SCENE_RUNTIME_UNAVAILABLE') {
+      return unreadableSlide();
+    }
+    // GTP V1.1 P2 (GT-01b, owner ruling A2-Q): missing authority, NOT_FOUND miss, or raw read
+    // fault falls back to the book-unit card (`null`) ONLY when the version is positively
+    // confirmed pinned legacy (g5.v1–g5.v15) on an unmarked Stage. Every unknown, g5.v16, or
+    // unreadable authority returns `unreadableSlide()` (answer-free, no model call).
+    const allowLookup = error instanceof TeachingPackageError;
+    return (await isConfirmedPinnedLegacySlide(
+      request.tenantId,
+      slide.versionId,
+      deps,
+      allowLookup,
+    ))
+      ? null
+      : unreadableSlide();
   }
 }
 
@@ -507,8 +791,51 @@ export async function runLegacyHelpTurn(
     academicLanguage: request.subject.academicLanguage,
   };
   const sceneTitle = request.lesson?.title || request.helpScope.label || null;
-  const slide = await resolveSlide(request, deps);
-  const units = request.grounding.units.map((unit) => ({
+  const slide = await resolveLegacyHelpSlide(request, deps);
+  if (slide?.unreadable || (slide?.heldAnswers && slide.heldAnswers.length === 0)) {
+    // GTP fix-plan V1.1 B-review Major 5 (lead ruling): the fault path of a new-content slide
+    // is answered answer-free WITHOUT a model call (the guard would replace any reply; no
+    // book-unit grounding, no metered call).
+    const heldText = heldAnswerReply(
+      replyLanguage(
+        detectScript(request.message),
+        request.localeHint,
+        request.subject.academicLanguage,
+      ),
+    );
+    const heldSafety = safetyRecord(safetyPre, { applied: true, reason: 'held_answer' });
+    const noCallBudget = { estimate: 0, counterKind: policy.primary.counterKind };
+    log.info(
+      JSON.stringify({
+        event: 'tutor.safety_triggered',
+        turnId: request.turnId,
+        boundary: true,
+        reason: heldSafety.reason,
+        modelCall: false,
+      }),
+    );
+    const storedHeld = await completeLegacyHelpTurn(queryable, request.turnId, {
+      text: heldText,
+      servedBy: 'primary',
+      safety: heldSafety as unknown as Record<string, unknown>,
+      groundingMode: 'insufficient',
+      attemptIds: [],
+      budget: noCallBudget,
+      now: nowS(),
+    });
+    return storedHeld
+      ? responseOf(storedHeld)
+      : {
+          text: heldText,
+          servedBy: 'primary',
+          safety: heldSafety,
+          groundingMode: 'insufficient',
+          attemptIds: [],
+          accountingComplete: true,
+          budget: noCallBudget,
+        };
+  }
+  const units = (slide?.observedWhiteboard ? [] : request.grounding.units).map((unit) => ({
     title: unit.title,
     text: unit.text,
     ...(request.grounding.truncated ? { truncated: true } : {}),
@@ -519,7 +846,9 @@ export async function runLegacyHelpTurn(
           // The runner's committed slide is what the student is looking at: its visible text
           // anchors the card, and the request's units (if any) stay the fact source behind it.
           mode: 'scene',
-          sceneTitle: slide.sceneTitle || request.helpScope.label || sceneTitle,
+          sceneTitle: slide.observedWhiteboard
+            ? null
+            : slide.sceneTitle || request.helpScope.label || sceneTitle,
           sceneText: slide.sceneText,
           units,
         }
@@ -548,7 +877,7 @@ export async function runLegacyHelpTurn(
     assembled = assembleTutorPrompt({
       academic,
       grounding,
-      history: { turns: request.history },
+      history: { turns: slide?.observedWhiteboard ? [] : request.history },
       message: request.message,
       policy,
       counters: { proxyRatio },
@@ -559,7 +888,7 @@ export async function runLegacyHelpTurn(
         intentHint: request.helpScope.intentHint,
       },
       helpMode: true,
-      helpQuestion: request.helpScope.question,
+      helpQuestion: slide?.observedWhiteboard ? null : request.helpScope.question,
     });
   } catch (error) {
     if (error instanceof TeachingPackageError) await fail(error.code);
@@ -644,6 +973,31 @@ export async function runLegacyHelpTurn(
       ),
     );
     safety = safetyRecord(safetyPre, { applied: true, reason: 'identity_disclosure' });
+    log.info(
+      JSON.stringify({
+        event: 'tutor.safety_triggered',
+        turnId: request.turnId,
+        boundary: true,
+        reason: safety.reason,
+      }),
+    );
+  } else if (
+    slide?.heldAnswers &&
+    // A-review M2 (A2-Q): an empty guard set replaces every reply (answer-free help).
+    (slide.heldAnswers.length === 0
+      ? answerFreeReplyGuard
+      : heldAnswerReplyGuard(slide.heldAnswers, [slide.sceneText]))(text)
+  ) {
+    // GTP DG5 T4 (R-286): the held slide's reply states its answer: the fixed "try first"
+    // reply (never re-asked). Only a held slide (new content) carries answers.
+    text = heldAnswerReply(
+      replyLanguage(
+        detectScript(request.message),
+        request.localeHint,
+        request.subject.academicLanguage,
+      ),
+    );
+    safety = safetyRecord(safetyPre, { applied: true, reason: 'held_answer' });
     log.info(
       JSON.stringify({
         event: 'tutor.safety_triggered',

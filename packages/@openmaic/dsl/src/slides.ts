@@ -179,6 +179,15 @@ export type TextType =
   | 'itemNumber';
 
 /**
+ * GTP DG4-WP2: a lecture board element written part by part. `frames[k]` is the
+ * cumulative prefix shown at `k · partMs`; the element's own final value follows.
+ */
+export interface PPTElementFormation {
+  frames: string[];
+  partMs: number;
+}
+
+/**
  * 文本元素
  *
  * type: 元素类型（text）
@@ -231,6 +240,13 @@ export interface PPTTextElement extends PPTBaseElement {
    * vertically center / bottom-align the content inside the box.
    */
   vAlign?: 'top' | 'middle' | 'bottom';
+  /**
+   * GTP DG4-WP2 (lecture board, animated play only): the pre-rendered cumulative HTML
+   * prefixes, shown one every `partMs`; the element then shows `content`.
+   */
+  formation?: PPTElementFormation;
+  /** GTP DG4-WP5 T3 (lecture board, animated play only): the value a transform replaced. */
+  transformFrom?: string;
 }
 
 /**
@@ -718,6 +734,13 @@ export interface PPTLatexElement extends PPTBaseElement {
   viewBox?: [number, number];
   fixedRatio?: boolean;
   align?: 'left' | 'center' | 'right';
+  /**
+   * GTP DG4-WP2 (lecture board, animated play only): the pre-rendered cumulative KaTeX
+   * prefixes, shown one every `partMs`; the element then shows `html`.
+   */
+  formation?: PPTElementFormation;
+  /** GTP DG4-WP5 T3 (lecture board, animated play only): the html a transform replaced. */
+  transformFrom?: string;
 }
 
 /**

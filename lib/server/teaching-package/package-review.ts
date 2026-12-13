@@ -41,6 +41,11 @@ import {
   type TransactionSource,
 } from '@/lib/persistence/owner-bound-document-store';
 import { getServerPersistenceProvider } from '@/lib/persistence/server-provider';
+import { isLesson214EvaluationLane } from '@/lib/server/teaching-package/evaluation-admission';
+import {
+  assertEvaluationSpendNotStopped,
+  withEvaluationSpendAttempt,
+} from '@/lib/server/teaching-package/evaluation-spend';
 import {
   readAttemptById,
   readContentUnitsForAttempt,
@@ -53,6 +58,7 @@ import {
 import { guideLeakIssueItems } from '@/lib/server/teaching-package/guide-answer-guard';
 import {
   isBookPartPlacementModel,
+  isDevelopmentTeachingModel,
   isGuideAnswerModel,
   isLearnerFirstModel,
 } from '@/lib/server/teaching-package/book-coverage';
@@ -72,13 +78,20 @@ import {
 } from '@/lib/server/teaching-model/reviewer-policy';
 import { currentWorkerId } from '@/lib/server/teaching-model/worker-id';
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
+import {
+  whiteboardAcademicReviewContext,
+  type WhiteboardAcademicReviewContext,
+} from '@/lib/server/teaching-package/whiteboard-episode/review-projection';
 import { scenePlayPositions } from '@/lib/server/teaching-package/scene-position';
 import {
   judgedUnitIds,
+  estimateImageTokens,
   loadReviewBookUnits,
   loadReviewFigures,
   figureRoomFor,
   pickReviewFigures,
+  REVIEW_CALL_MAX_FIGURE_BASE64_CHARS,
+  REVIEW_CALL_MAX_FIGURES,
   REVIEW_FIRST_CALL_IMAGE_SHARE,
   REVIEW_IMAGE_ATTEMPTS_PER_CALL,
   REVIEW_IMAGE_BUDGET_USD,
@@ -96,6 +109,9 @@ import {
   type ReviewFigureSet,
   type ReviewSlide,
 } from '@/lib/server/teaching-package/package-review-input';
+import { whiteboardDerivedRenditionDigest } from '@/lib/server/teaching-package/whiteboard-episode/derived-rendition';
+import { readReviewRenditionCapture } from '@/lib/server/teaching-package/whiteboard-episode/rendered-evidence';
+import { createNativePackageReviewFixLoop } from '@/lib/server/teaching-package/whiteboard-episode/review-repair';
 import {
   createPackageReviewFixLoop,
   teacherOnlyReason,
@@ -112,14 +128,17 @@ import {
   PACKAGE_REVIEW_SCHEMA,
   PACKAGE_REVIEW_SCHEMA_V2,
   PACKAGE_REVIEW_SCHEMA_V12,
+  PACKAGE_REVIEW_SCHEMA_V16,
   PACKAGE_REVIEW_SYSTEM,
   PACKAGE_REVIEW_SYSTEM_V2,
   PACKAGE_REVIEW_SYSTEM_V11,
   PACKAGE_REVIEW_SYSTEM_V12,
+  PACKAGE_REVIEW_SYSTEM_V16,
   parseReviewerAnswer,
   renderBookBlock,
   renderCandidateReports,
   renderFactCheck,
+  renderPlannedIntents,
   renderSlidesBlock,
   type ReviewerAnswer,
   type ReviewFactCheck,
@@ -158,7 +177,9 @@ import {
 import { describeErrorSafely } from '@/lib/server/teaching-package/safe-error';
 import { enqueueWebhookEvent } from '@/lib/server/teaching-package/webhook-events';
 import type { SceneOutline } from '@/lib/types/generation';
+import { withLiveIntentMarks } from '@/lib/server/teaching-package/intent-preservation';
 import type { AppScene } from '@/lib/types/stage';
+import { parseIntentTags } from '@openmaic/generation';
 import { isAdvisorySceneIssue } from '@/lib/server/teaching-package/definition-verbatim-guard';
 
 const log = createLogger('PackageReview');
@@ -177,6 +198,11 @@ export const MAX_PACKAGE_REVIEWS_IN_FLIGHT = 2;
 /** Ledger stage of the package reviewer's calls (the consumption report's `feature`). */
 export const PACKAGE_REVIEW_STAGE = 'package-review';
 
+interface ReviewRenditionPack {
+  digest: string;
+  images: Array<{ label: string; data: string; mediaType: 'image/png' }>;
+}
+
 export interface ReviewCallRequest {
   review: PackageReview;
   units: readonly ReviewBookUnit[];
@@ -194,6 +220,8 @@ export interface ReviewCallRequest {
   figures?: readonly ReviewFigure[];
   /** RV-1: a figure this call wanted is not sent (the figures' heading says so). */
   figuresIncomplete?: boolean;
+  /** Complete, verified step-end images for a first review of this saved native Stage. */
+  renditionPacks?: readonly ReviewRenditionPack[];
   /**
    * g5.v12 (fact coverage F-W3, a first review only): what the server's word-for-word
    * check of the written slides already states and what it only hints, after the slides.
@@ -211,6 +239,11 @@ export interface ReviewCallRequest {
    * Absent or empty → reviewer prompt renders byte-identically.
    */
   candidateReports?: readonly CandidateScientificIssueReport[];
+  /**
+   * GTP DG2-WP5 (g5.v16 only): the rendered PLANNED QUESTIONS AND THREADS block
+   * (`plannedIntentsBlock`), placed after the slides block. Absent on every other package.
+   */
+  plannedIntents?: string;
 }
 
 export interface ReviewCallAnswer {
@@ -229,6 +262,8 @@ export interface ReviewCallAnswer {
    * findings they concern open. Absent on every other package.
    */
   figureEvidence?: ReviewFigureEvidence;
+  /** Recorded only by a successful call that included every band of each pack. */
+  reviewedRenditionDigests?: readonly string[];
 }
 
 /** The fix loop's view of one claimed review (Phase 3 fills it). */
@@ -277,6 +312,8 @@ export interface FixLoopContext {
    * An inserted slide never goes after one. Absent on every other package.
    */
   structuralSceneIds?: ReadonlySet<string>;
+  /** Exact native inputs and actor lease of the claimed review. */
+  native?: { stageRev: number; input: WhiteboardAcademicReviewContext; workerId: string };
 }
 
 /**
@@ -295,6 +332,8 @@ export interface FixLoopResult {
    * scenes the run started from.
    */
   seenScenes?: readonly AppScene[];
+  /** A native draft repair needs new browser evidence and a review of that evidence. */
+  requiresFreshReview?: true;
 }
 
 export type FixLoop = (context: FixLoopContext) => Promise<FixLoopResult>;
@@ -309,7 +348,10 @@ export interface PackageReviewDeps {
   ) => Promise<ReviewCallAnswer>;
   /** Phase 3: regenerate and re-review. Absent → every finding goes to the teacher. */
   fixLoop?: FixLoop;
+  nativeFixLoop?: FixLoop;
   loadScenes?: (pool: ConnectableQueryable, stageId: string) => Promise<AppScene[] | null>;
+  /** Native review reads the owner-bound document and plan under one verified revision. */
+  loadNativeReviewSnapshot?: typeof loadWhiteboardAcademicReviewSnapshot;
   /** g5.v12 fact coverage test seam: the Stage's plan (production: `loadLiveOutlines`). */
   loadOutlines?: (pool: ConnectableQueryable, stageId: string) => Promise<SceneOutline[]>;
   /** A-34 test seam: the Stage's revision now (production: `readStageFreshnessManifest`). */
@@ -343,6 +385,35 @@ export async function loadLiveScenes(
   return document ? (document.scenes as AppScene[]) : null;
 }
 
+export interface WhiteboardAcademicReviewSnapshot {
+  rev: number;
+  scenes: readonly AppScene[];
+  context: WhiteboardAcademicReviewContext;
+}
+
+/** Authoritative input for a native review. Keep both scope and scenes from the same revision. */
+export async function loadWhiteboardAcademicReviewSnapshot(
+  pool: ConnectableQueryable,
+  stageId: string,
+): Promise<WhiteboardAcademicReviewSnapshot | null> {
+  const store = documentStore(pool);
+  const before = await readStageRevision(pool, stageId);
+  const document = (await store.loadDocument(stageId)) as AppDocument | null;
+  const after = await readStageRevision(pool, stageId);
+  if (
+    !document ||
+    before !== after ||
+    document.stage.teachingMode !== 'whiteboard' ||
+    !document.scenes.some((scene) => scene.type === 'whiteboard-episode')
+  )
+    return null;
+  return {
+    rev: after,
+    scenes: document.scenes,
+    context: await whiteboardAcademicReviewContext(stageId, document.outline, document.scenes),
+  };
+}
+
 /**
  * The Stage's plan entries. g5.v12 fact coverage reads them to know which written slides
  * are structural (a cover, a transition): no fact is taught by one of those.
@@ -353,6 +424,39 @@ export async function loadLiveOutlines(
 ): Promise<SceneOutline[]> {
   const document = (await documentStore(pool).loadDocument(stageId)) as AppDocument | null;
   return (document?.outline as { outlines?: SceneOutline[] } | null | undefined)?.outlines ?? [];
+}
+
+/**
+ * GTP DG2-WP5: the plan's teaching-intent questions and threads as the reviewer reads
+ * them: each id, the slide (Scene id) that opens it and the one that resolves it, and its
+ * label. `''` when the plan carries no tags (every plan but a g5.v16 one).
+ */
+export function plannedIntentsBlock(
+  outlines: readonly SceneOutline[],
+  scenes: readonly AppScene[],
+): string {
+  const sceneOf = new Map(
+    scenes.filter((scene) => scene.outlineId).map((scene) => [scene.outlineId!, scene.id]),
+  );
+  const entries = new Map<
+    string,
+    { id: string; label: string; openedOn: string; resolvedOn: string | null }
+  >();
+  for (const outline of outlines) {
+    const slide = sceneOf.get(outline.id);
+    if (!slide) continue;
+    const tags = parseIntentTags(outline.description);
+    for (const opened of [...tags.opens, ...tags.threads]) {
+      if (!entries.has(opened.id)) {
+        entries.set(opened.id, { ...opened, openedOn: slide, resolvedOn: null });
+      }
+    }
+    for (const id of tags.resolves) {
+      const entry = entries.get(id);
+      if (entry && entry.resolvedOn === null) entry.resolvedOn = slide;
+    }
+  }
+  return renderPlannedIntents([...entries.values()]);
 }
 
 /**
@@ -450,6 +554,60 @@ function figureImages(figures: readonly ReviewFigure[], incomplete: boolean) {
   }));
 }
 
+function renditionForReview(slide: ReviewSlide, stageId: string, revision: number) {
+  const episode = slide.whiteboardEpisode;
+  const rendered = episode?.rendered;
+  if (!episode || rendered?.state !== 'current' || !rendered.artifact.rendition) return null;
+  const rendition = rendered.artifact.rendition;
+  const { scope } = rendition;
+  const digest = whiteboardDerivedRenditionDigest(rendition);
+  return digest &&
+    scope.stageId === stageId &&
+    scope.sceneId === slide.id &&
+    scope.episodeId === episode.episodeId &&
+    scope.stageRev < revision
+    ? { digest, rendition }
+    : null;
+}
+
+async function fitRenditionPacks(
+  pool: Queryable,
+  slides: readonly ReviewSlide[],
+  scenes: readonly AppScene[],
+  stageId: string,
+  revision: number,
+  budgets: { count: number; chars: number; tokens: number },
+) {
+  const packs: ReviewRenditionPack[] = [];
+  let usedTokens = 0;
+  for (const slide of slides) {
+    if (budgets.count <= 0 || budgets.chars <= 0 || usedTokens >= budgets.tokens) break;
+    const candidate = renditionForReview(slide, stageId, revision);
+    if (!candidate) continue;
+    const { digest, rendition } = candidate;
+    const bands = rendition.steps.flatMap((step) => step.bands);
+    if (bands.length > budgets.count) continue;
+    const tokens = bands.reduce((sum, { height }) => sum + estimateImageTokens(1600, height), 0);
+    if (usedTokens + tokens > budgets.tokens) continue;
+    const capture = await readReviewRenditionCapture(pool, rendition, scenes);
+    if (!capture) continue;
+    const images = capture.flatMap(({ stepId, bands: captured }) =>
+      captured.map((band) => ({
+        label: `Rendered board at the end of scene ${slide.id}, step ${stepId}. Band starts at ${band.top}px.`,
+        data: band.pngBase64,
+        mediaType: 'image/png' as const,
+      })),
+    );
+    const chars = images.reduce((sum, image) => sum + image.data.length, 0);
+    if (chars > budgets.chars) continue;
+    packs.push({ digest, images });
+    budgets.count -= images.length;
+    budgets.chars -= chars;
+    usedTokens += tokens;
+  }
+  return { packs, usedTokens };
+}
+
 /** The production reviewer call for one package (or a re-review of some slides). */
 export async function callPackageReviewer(
   request: ReviewCallRequest & { pool: ConnectableQueryable },
@@ -501,12 +659,45 @@ export async function callPackageReviewer(
     request.candidateReports && request.candidateReports.length > 0
       ? renderCandidateReports(request.candidateReports)
       : '';
+  // GTP DG2-WP5 (g5.v16 only): the authored-performance rubric (AP1–AP5, the v16 S4 line)
+  // comes FIRST: g5.v16 is also a book-part version. Every other package is unchanged.
+  const developmentRubric = isDevelopmentTeachingModel(attempt?.teachingModel);
+  const renditionPacks = developmentRubric && !focusIds ? (request.renditionPacks ?? []) : [];
+  const images = [
+    ...figureImages(figures, request.figuresIncomplete === true),
+    ...renditionPacks.flatMap((pack) => pack.images),
+  ];
   const promptParts = [
     slidesBlock,
+    ...(renditionPacks.length > 0
+      ? [
+          'The attached board stills are labelled with the scene, step and vertical band. Compare them with the authored board and narration for that step. Flag any missing material or content from later steps, including answers withheld at a hold.',
+        ]
+      : []),
+    ...(developmentRubric && request.plannedIntents ? [request.plannedIntents] : []),
     ...(bookFigures && request.factCheck ? [renderFactCheck(request.factCheck)] : []),
     ...(candidateBlock ? [candidateBlock] : []),
   ];
   const prompt = promptParts.join('\n\n');
+  const native = reviewed.some((slide) => slide.whiteboardEpisode);
+  const stablePrompt = renderBookBlock(units, {
+    truncated: request.bookTruncated === true,
+    compactNative: native,
+  });
+  if (native)
+    log.info(
+      'whiteboard.review.input',
+      JSON.stringify({
+        reviewId: review.id,
+        attemptId: sourceAttemptId,
+        bookChars: stablePrompt.length,
+        slidesChars: slidesBlock.length,
+        otherChars: prompt.length - slidesBlock.length,
+        figureImages:
+          images.length - renditionPacks.reduce((sum, pack) => sum + pack.images.length, 0),
+        boardImages: renditionPacks.reduce((sum, pack) => sum + pack.images.length, 0),
+      }),
+    );
   const call = await runReviewerCall({
     pool: request.pool,
     tenantId: review.tenantId,
@@ -522,17 +713,17 @@ export async function callPackageReviewer(
       reviewId: review.id,
     },
     aggregate: { tenantId: review.tenantId, learningItem: review.learningItem },
-    system: bookFigures
-      ? PACKAGE_REVIEW_SYSTEM_V12
-      : guideAnswers
-        ? PACKAGE_REVIEW_SYSTEM_V11
-        : learnerFirst
-          ? PACKAGE_REVIEW_SYSTEM_V2
-          : PACKAGE_REVIEW_SYSTEM,
-    stablePrompt: renderBookBlock(units, { truncated: request.bookTruncated === true }),
-    ...(figures.length > 0
-      ? { images: figureImages(figures, request.figuresIncomplete === true) }
-      : {}),
+    system: developmentRubric
+      ? PACKAGE_REVIEW_SYSTEM_V16
+      : bookFigures
+        ? PACKAGE_REVIEW_SYSTEM_V12
+        : guideAnswers
+          ? PACKAGE_REVIEW_SYSTEM_V11
+          : learnerFirst
+            ? PACKAGE_REVIEW_SYSTEM_V2
+            : PACKAGE_REVIEW_SYSTEM,
+    stablePrompt,
+    ...(images.length > 0 ? { images } : {}),
     // g5.v12 (fact coverage F-W3): its rubric and codes carry S8 (`PACKAGE_REVIEW_SYSTEM_V12`).
     prompt,
     output: {
@@ -544,17 +735,23 @@ export async function callPackageReviewer(
           ...(focusIds ? { focusIds } : {}),
           ...(learnerFirst ? { learnerFirst } : {}),
           ...(bookFigures ? { bookFacts: true } : {}),
+          ...(developmentRubric ? { developmentRubric: true } : {}),
         }),
-      jsonSchema: bookFigures
-        ? PACKAGE_REVIEW_SCHEMA_V12
-        : learnerFirst
-          ? PACKAGE_REVIEW_SCHEMA_V2
-          : PACKAGE_REVIEW_SCHEMA,
+      jsonSchema: developmentRubric
+        ? PACKAGE_REVIEW_SCHEMA_V16
+        : bookFigures
+          ? PACKAGE_REVIEW_SCHEMA_V12
+          : learnerFirst
+            ? PACKAGE_REVIEW_SCHEMA_V2
+            : PACKAGE_REVIEW_SCHEMA,
     },
     ...(request.signal ? { signal: request.signal } : {}),
   });
   return {
     answer: call.parsed as ReviewerAnswer,
+    ...(renditionPacks.length > 0 && {
+      reviewedRenditionDigests: renditionPacks.map(({ digest }) => digest),
+    }),
     call: {
       provider: call.provider,
       modelString: call.modelString,
@@ -679,6 +876,13 @@ export function guideLeakFindings(
 }
 
 /**
+ * The staff workbench mark (`UNGOVERNED_WORKBENCH_ISSUE.code`, agent-runtime
+ * `generation-tools.ts`), restated so this module does not load the agent runtime; a test
+ * keeps the two equal.
+ */
+export const WORKBENCH_UNGOVERNED_ISSUE_CODE = 'WORKBENCH_UNGOVERNED_OUTPUT';
+
+/**
  * 21 Nov 2026 (clear slide findings): each scene the run kept with a generation issue —
  * a placeholder slide, `NARRATION_MISSING`, `NARRATION_AUDIO_FAILED` or any other kept
  * code — is one must-fix `G1` finding, so the fix loop regenerates that slide once and
@@ -687,9 +891,12 @@ export function guideLeakFindings(
  * issue codes; no book text. Ids `i<n>`, after the reviewer's `f<n>` and the leaks' `g<n>`.
  */
 export function generationIssueFindings(
-  scenes: readonly AppScene[],
+  stored: readonly AppScene[],
   slides: readonly ReviewSlide[],
+  outlines: readonly SceneOutline[] = [],
 ): StoredFinding[] {
+  // GTP V1.1 D2-review B2: a narration a person fixed is no G1 for `INTENT_DROPPED`.
+  const scenes = withLiveIntentMarks(stored, outlines);
   const byId = new Map(scenes.map((scene) => [scene.id, scene]));
   // The same play position the submit/approve gate names (review 21 Nov 2026).
   const positions = scenePlayPositions(scenes);
@@ -698,8 +905,14 @@ export function generationIssueFindings(
     const scene = byId.get(slide.id);
     if (!scene) continue;
     // Owner decision (2 Dec 2026, experiment C5.11): a note-only issue is never a G1.
+    // GT-07 challenge 2: nor the staff workbench mark — a G1 would send the fix loop to
+    // regenerate staff output with a paid call; the mark still refuses Submit
+    // (`slidesNeedingRegeneration`) until a governed regeneration replaces the slide.
     const issues = (scene.generationIssues ?? []).filter(
-      (issue) => issue.code !== GUIDE_LEAK_ISSUE_CODE && !isAdvisorySceneIssue(issue),
+      (issue) =>
+        issue.code !== GUIDE_LEAK_ISSUE_CODE &&
+        issue.code !== WORKBENCH_UNGOVERNED_ISSUE_CODE &&
+        !isAdvisorySceneIssue(issue),
     );
     if (issues.length === 0) continue;
     const codes = issues.map((issue) => issue.code).join(', ');
@@ -907,10 +1120,19 @@ export async function runPackageReview(
    * own fixes included: `reviewInputDigest`). Then that revision and that digest;
    * otherwise -- or on any failed read -- none (stale: fail closed).
    */
+  const loadNativeReview = deps.loadNativeReviewSnapshot ?? loadWhiteboardAcademicReviewSnapshot;
   const revisionReviewed = async (
     seen: readonly AppScene[],
+    context?: WhiteboardAcademicReviewContext,
   ): Promise<{ rev: number; digest: string } | null> => {
     try {
+      if (context) {
+        const live = await loadNativeReview(pool, claimed.stageId);
+        const digest = reviewInputDigest(seen, context);
+        return live && reviewInputDigest(live.scenes, live.context) === digest
+          ? { rev: live.rev, digest }
+          : null;
+      }
       const rev = await (deps.readStageRev ?? readStageRevision)(pool, claimed.stageId);
       const live = await (deps.loadScenes ?? loadLiveScenes)(pool, claimed.stageId);
       const digest = reviewInputDigest(seen);
@@ -973,7 +1195,7 @@ export async function runPackageReview(
     return end({ status: 'unavailable', errorCode });
   };
 
-  try {
+  const runClaimedReview = async () => {
     if (claimed.runAttempts > MAX_REVIEW_RUN_ATTEMPTS) {
       return await unavailable('REVIEW_ATTEMPTS_EXHAUSTED');
     }
@@ -987,9 +1209,17 @@ export async function runPackageReview(
       attemptId: sourceAttemptId,
     });
     if (book.units.length === 0) return await unavailable('NO_BOOK_SOURCE');
-    const scenes = await (deps.loadScenes ?? loadLiveScenes)(pool, claimed.stageId);
-    if (!scenes) return await unavailable('STAGE_NOT_LIVE');
-    const slides = reviewSlidesOf(scenes);
+    const liveScenes = await (deps.loadScenes ?? loadLiveScenes)(pool, claimed.stageId);
+    if (!liveScenes) return await unavailable('STAGE_NOT_LIVE');
+    const native = liveScenes.some((scene) => scene.type === 'whiteboard-episode');
+    if (native && !isDevelopmentTeachingModel(version.teachingModel)) {
+      return await unavailable('SCENE_RUNTIME_UNAVAILABLE');
+    }
+    const nativeReview = native ? await loadNativeReview(pool, claimed.stageId) : null;
+    if (native && !nativeReview) return await unavailable('STAGE_NOT_LIVE');
+    const scenes = nativeReview?.scenes ?? liveScenes;
+    const nativeContext = nativeReview?.context;
+    const slides = reviewSlidesOf(scenes, nativeContext);
 
     // RV-1 (owner §2, 27 Nov 2026), g5.v12 only: the book figures of the units the slides
     // cite, read once per run through the existing crop reader. They are SENT only in a
@@ -1019,9 +1249,9 @@ export async function runPackageReview(
       try {
         // The plan tells a cover or a transition from a teaching slide; without it (an
         // unreadable Stage) every written slide counts as teaching.
-        const outlines = await (deps.loadOutlines ?? loadLiveOutlines)(pool, claimed.stageId).catch(
-          () => [],
-        );
+        const outlines = nativeContext
+          ? (nativeContext.outline?.outlines ?? [])
+          : await (deps.loadOutlines ?? loadLiveOutlines)(pool, claimed.stageId).catch(() => []);
         factCheck = await loadFactCheck(pool, claimed, attempt, sourceAttemptId, scenes, outlines);
       } catch (error) {
         log.warn(
@@ -1030,8 +1260,20 @@ export async function runPackageReview(
         );
       }
     }
+    // GTP DG2-WP5 (g5.v16 only): the plan's questions and threads, after the slides block
+    // of every call. A failed read states none -- never a new failure point.
+    let plannedIntents = '';
+    // D2-review B2: the plan the intent word check re-runs against (`generationIssueFindings`).
+    let intentOutlines: SceneOutline[] = [];
+    if (isDevelopmentTeachingModel(attempt?.teachingModel)) {
+      const outlines = nativeContext
+        ? (nativeContext.outline?.outlines ?? [])
+        : await (deps.loadOutlines ?? loadLiveOutlines)(pool, claimed.stageId).catch(() => []);
+      intentOutlines = outlines;
+      plannedIntents = plannedIntentsBlock(outlines, scenes ?? []);
+    }
     // What a fresh first run may send (a hold within it is curable), and this run's share.
-    const freshRunBudget = bookFigures ? reviewImageTokenBudget() : 0;
+    const freshRunBudget = bookFigures || nativeReview ? reviewImageTokenBudget() : 0;
     const figureBudget = claimed.runAttempts === 1 ? freshRunBudget : 0;
     let figureSet: ReviewFigureSet | null = null;
     if (bookFigures) {
@@ -1114,19 +1356,64 @@ export async function runPackageReview(
       if (deps.signal?.aborted) throw new TeachingCallAbortedError([]);
       // RV-1: counted against the run's cap before the call (a failed call may have paid).
       const picked = figureSet ? pickFigures(request) : null;
-      const send = (figures: readonly ReviewFigure[], evidence: ReviewFigureEvidence | null) =>
+      const figures = picked?.figures ?? [];
+      const renditionSelection =
+        nativeReview && !request.focusIds && claimed.reviewedAt === null
+          ? await fitRenditionPacks(
+              pool as unknown as Queryable,
+              request.slides,
+              nativeReview.scenes,
+              claimed.stageId,
+              nativeReview.rev,
+              {
+                count: REVIEW_CALL_MAX_FIGURES - figures.length,
+                chars:
+                  REVIEW_CALL_MAX_FIGURE_BASE64_CHARS -
+                  figures.reduce((sum, figure) => sum + figure.data.length, 0),
+                tokens: Math.min(
+                  figureTokensLeft,
+                  Math.floor(figureBudget * REVIEW_FIRST_CALL_IMAGE_SHARE) - (picked?.tokens ?? 0),
+                ),
+              },
+            )
+          : null;
+      const packs = renditionSelection?.packs ?? [];
+      figureTokensLeft -= renditionSelection?.usedTokens ?? 0;
+      if (deps.signal?.aborted) throw new TeachingCallAbortedError([]);
+      const {
+        figures: _figures,
+        figuresIncomplete: _figuresIncomplete,
+        renditionPacks: _packs,
+        ...scopedRequest
+      } = request;
+      const send = (
+        figures: readonly ReviewFigure[],
+        evidence: ReviewFigureEvidence | null,
+        renditionPacks: readonly ReviewRenditionPack[],
+      ) =>
         (deps.callReviewer ?? callPackageReviewer)({
-          ...request,
+          ...scopedRequest,
+          ...(plannedIntents ? { plannedIntents } : {}),
           bookTruncated: book.truncated,
           ...(figures.length > 0
             ? { figures, ...(evidence && incomplete(evidence) ? { figuresIncomplete: true } : {}) }
             : {}),
+          ...(renditionPacks.length > 0 ? { renditionPacks } : {}),
           ...(deps.signal ? { signal: deps.signal } : {}),
           pool,
         });
       try {
-        const answered = await send(picked?.figures ?? [], picked?.evidence ?? null);
-        return picked ? { ...answered, figureEvidence: picked.evidence } : answered;
+        const { reviewedRenditionDigests: attached, ...answered } = await send(
+          figures,
+          picked?.evidence ?? null,
+          packs,
+        );
+        const reviewed = attached?.filter((digest) => packs.some((pack) => pack.digest === digest));
+        return {
+          ...answered,
+          ...(picked ? { figureEvidence: picked.evidence } : {}),
+          ...(reviewed?.length && { reviewedRenditionDigests: reviewed }),
+        };
       } catch (error) {
         await recordFailedSpend(error);
         // RV-1 (review 27 Nov 2026): when every route refused the request with its figures
@@ -1135,18 +1422,32 @@ export async function runPackageReview(
         // request is not billed; a safety decline may be, and its spend is recorded above.
         // The refused figures count as unread: that re-check proves nothing about them,
         // and a retry would meet the same refusal, so nothing retries it automatically.
-        if (picked && picked.figures.length > 0 && refusedRequest(error) && !deps.signal?.aborted) {
+        if (
+          (figures.length > 0 || packs.length > 0) &&
+          refusedRequest(error) &&
+          !deps.signal?.aborted
+        ) {
           log.warn(
-            `package review ${claimed.id}: the reviewer refused the request with its ${picked.figures.length} book figure(s); asked again without them`,
+            `package review ${claimed.id}: the reviewer refused the request with attached images; asked again without them`,
           );
-          const evidence: ReviewFigureEvidence = {
-            // A refused figure is not curable by a retry: it joins the unread ones.
-            ...picked.evidence,
-            sent: [],
-            unreadable: [...picked.evidence.unreadable, ...picked.evidence.sent],
-          };
+          const evidence: ReviewFigureEvidence | null = picked
+            ? {
+                // A refused figure is not curable by a retry: it joins the unread ones.
+                ...picked.evidence,
+                sent: [],
+                unreadable: [...picked.evidence.unreadable, ...picked.evidence.sent],
+              }
+            : null;
           try {
-            return { ...(await send([], evidence)), figureEvidence: evidence };
+            const { reviewedRenditionDigests: _attached, ...answered } = await send(
+              [],
+              evidence,
+              [],
+            );
+            return {
+              ...answered,
+              ...(evidence ? { figureEvidence: evidence } : {}),
+            };
           } catch (retryError) {
             await recordFailedSpend(retryError);
             throw retryError;
@@ -1196,6 +1497,7 @@ export async function runPackageReview(
 
     let review = claimed;
     let findings: StoredFinding[];
+    let reviewedRenditionDigests = claimed.reviewBaseline?.renditionDigests ?? [];
     // SCI-02 (29 Nov 2026): load active pending candidate reports on EVERY run
     // (first, refix, flagged, and successor), not only when `reviewedAt === null`.
     // Wrapped best-effort so a read error never blocks the review itself.
@@ -1250,7 +1552,7 @@ export async function runPackageReview(
       // Every kept generation issue is a finding on any Teaching Model (a placeholder
       // or a silent slide is broken whatever generated it), stated before the paid call
       // so the reviewer's answer and the fix loop see it with the first answer.
-      const issueFindings = generationIssueFindings(scenes, slides);
+      const issueFindings = generationIssueFindings(scenes, slides, intentOutlines);
       // D2: never on earlier Teaching Models (owner D-9 B).
       const labelFindings = isLearnerFirstModel(attempt?.teachingModel)
         ? labelScriptFindings(slides, book.units)
@@ -1275,7 +1577,12 @@ export async function runPackageReview(
         }),
       );
       // The paid first review: the whole package in one call.
-      const { answer, call, figureEvidence } = await callReviewer({
+      const {
+        answer,
+        call,
+        figureEvidence,
+        reviewedRenditionDigests: renditionDigests,
+      } = await callReviewer({
         review: claimed,
         units: book.units,
         slides,
@@ -1284,6 +1591,7 @@ export async function runPackageReview(
       });
       // An answer that arrives after the eviction is the resumed run's to get.
       if (deps.signal?.aborted) return null;
+      reviewedRenditionDigests = [...new Set(renditionDigests ?? [])];
       // g5.v12 (fact coverage): the server states what no written slide carries (ids
       // `b<n>`), and the reviewer's own S8 is kept only for a fact it does not name again.
       const statedFacts = factCheck?.stated ?? [];
@@ -1349,7 +1657,12 @@ export async function runPackageReview(
         reviewedAt: now(),
         bookTruncated,
         // Review MEDIUM-2: what this first answer read, for a run that resumes it.
-        reviewBaseline: reviewBaselineOf(scenes),
+        reviewBaseline: {
+          ...reviewBaselineOf(scenes, nativeContext),
+          ...(reviewedRenditionDigests.length > 0 && {
+            renditionDigests: reviewedRenditionDigests,
+          }),
+        },
       });
       review = {
         ...claimed,
@@ -1385,12 +1698,20 @@ export async function runPackageReview(
         ]),
     );
     const startsFromReviewed =
-      claimed.reviewedAt === null || startsFromBaseline(claimed.reviewBaseline, scenes, rewritten);
+      claimed.reviewedAt === null ||
+      startsFromBaseline(claimed.reviewBaseline, scenes, rewritten, nativeContext);
 
     let fixes: StoredFix[] = claimed.fixes;
     /** A-34: the slides as this run last saw them (the fix loop's writes included). */
     let seenScenes: readonly AppScene[] = scenes;
-    if (deps.fixLoop && findings.length > 0) {
+    let requiresFreshReview =
+      native && claimed.fixes.some((fix) => fix.outcome === 'fixed' && Boolean(fix.regenerationId));
+    const fixLoop = native
+      ? startsFromReviewed && !requiresFreshReview && !isPressedFirstReview(claimed)
+        ? deps.nativeFixLoop
+        : undefined
+      : deps.fixLoop;
+    if (fixLoop && findings.length > 0) {
       // g5.v10 quality plan W2: the fix loop rolls back a fix that made a slide worse.
       // A failed read (the run's one read, above) keeps the v1 flow (review LOW: never a
       // new failure point).
@@ -1399,13 +1720,16 @@ export async function runPackageReview(
       const fixLoopSentReportIds = new Set<string>();
       const runStartCandidateIds = new Set(pendingCandidateReports.map((report) => report.id));
       const fixLoopFindings: StoredFinding[] = [];
-      const result = await deps.fixLoop({
+      const result = await fixLoop({
         pool,
         review,
         units: book.units,
         slides,
         scenes,
         findings,
+        ...(nativeReview
+          ? { native: { stageRev: nativeReview.rev, input: nativeReview.context, workerId } }
+          : {}),
         ...(learnerFirst ? { learnerFirst: true } : {}),
         ...(figureSet ? { figureRoom } : {}),
         ...(factCheck
@@ -1418,6 +1742,12 @@ export async function runPackageReview(
           : {}),
         heartbeat,
         callReviewer: async (request) => {
+          if (native) {
+            // A candidate is not the live episode. It cannot reconcile live SCI-02 reports.
+            const answered = await callReviewer(request);
+            await recordUsage(answered.call, {});
+            return answered;
+          }
           const focusIds = request.focusIds;
           let focusedCandidates: CandidateScientificIssueReport[] = [];
           if (focusIds && focusIds.size > 0) {
@@ -1473,6 +1803,7 @@ export async function runPackageReview(
       findings = result.findings;
       fixes = result.fixes;
       seenScenes = result.seenScenes ?? scenes;
+      requiresFreshReview ||= result.requiresFreshReview === true;
       // SCI-02 (29 Nov 2026): reconcile ONLY reports actually sent to the reviewer
       // in this run, plus run-start candidates on slides this run reviewed. Any
       // report emitted by auto-fix that no later focused check saw stays
@@ -1535,7 +1866,27 @@ export async function runPackageReview(
     // slides, so a write in between, or one after, leaves it behind the Stage: the gate
     // then compares the review input, never takes a teacher's edit as reviewed. Any doubt
     // (a changed or unreadable Stage, or a run that started on an unreviewed edit): none.
-    const reviewed = startsFromReviewed ? await revisionReviewed(seenScenes) : null;
+    const reviewed =
+      startsFromReviewed && !requiresFreshReview
+        ? await revisionReviewed(seenScenes, nativeContext)
+        : null;
+    const verifiedRenditionDigests: string[] = [];
+    if (reviewed && nativeContext && reviewedRenditionDigests.length > 0) {
+      for (const slide of reviewSlidesOf(seenScenes, nativeContext)) {
+        const candidate = renditionForReview(slide, claimed.stageId, reviewed.rev);
+        if (
+          candidate &&
+          reviewedRenditionDigests.includes(candidate.digest) &&
+          (await readReviewRenditionCapture(
+            pool as unknown as Queryable,
+            candidate.rendition,
+            seenScenes,
+          ))
+        )
+          verifiedRenditionDigests.push(candidate.digest);
+      }
+    }
+    await assertEvaluationSpendNotStopped();
     return await end({
       status: reviewStatusOf(findings),
       findings,
@@ -1543,8 +1894,24 @@ export async function runPackageReview(
       reviewedStageRev: reviewed?.rev ?? null,
       reviewedStageDigest: reviewed?.digest ?? null,
       // What this verdict read: the next flagged-slide run must start from it.
-      reviewBaseline: reviewed ? reviewBaselineOf(seenScenes) : null,
+      reviewBaseline: reviewed
+        ? {
+            ...reviewBaselineOf(seenScenes, nativeContext),
+            ...(verifiedRenditionDigests.length > 0 && {
+              renditionDigests: verifiedRenditionDigests,
+            }),
+          }
+        : null,
     });
+  };
+
+  try {
+    return await withEvaluationSpendAttempt(
+      pool,
+      { tenantId: claimed.tenantId, attemptId: sourceAttemptId },
+      runClaimedReview,
+      { requireMarker: isLesson214EvaluationLane() },
+    );
   } catch (error) {
     // L-1: an evicted run's aborted call is not the review's failure; the
     // eviction exists so the review is resumed.
@@ -1684,5 +2051,8 @@ export { packageReviewWire };
 /** Production wiring (Phase 3 adds the fix loop here). */
 export function defaultReviewDeps(): PackageReviewDeps {
   // D-1: the reviewer fixes what it can by itself, once per slide.
-  return { fixLoop: createPackageReviewFixLoop() };
+  return {
+    fixLoop: createPackageReviewFixLoop(),
+    nativeFixLoop: createNativePackageReviewFixLoop(),
+  };
 }

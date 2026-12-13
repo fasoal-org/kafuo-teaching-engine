@@ -17,6 +17,12 @@ import { NextResponse } from 'next/server';
 
 import { isTeachingPackageApiConfigured } from '@/lib/config/feature-flags';
 import { getServerPersistenceProvider } from '@/lib/persistence/server-provider';
+import { readComparisonCandidates } from '@/lib/persistence/teaching-package';
+import { matchesComparisonPreview } from '@/lib/server/teaching-package/comparison-candidate';
+import {
+  parseComparisonSelection,
+  readExactComparisonReviewOn,
+} from '@/lib/server/teaching-package/comparison-session';
 import {
   listReviewsForVersion,
   packageReviewWire,
@@ -42,6 +48,31 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
     const tenantId = parseTenantId(req.nextUrl.searchParams.get('tenantId'));
     const version = await getTeachingPackageVersion(id, { tenantId });
     const { pool } = await getServerPersistenceProvider(process.env.DATABASE_URL ?? '');
+    const query = req.nextUrl.searchParams;
+    if (query.has('comparisonStageId') || query.has('comparisonRevision')) {
+      const stages = query.getAll('comparisonStageId');
+      const revisions = query.getAll('comparisonRevision');
+      const selection =
+        stages.length === 1 && revisions.length === 1
+          ? parseComparisonSelection([version.id, stages[0], revisions[0]].join(':'))
+          : null;
+      if (!selection)
+        throw new TeachingPackageError('INVALID_REQUEST', 'invalid comparison snapshot');
+      const candidate = (await readComparisonCandidates(pool, version)).find(
+        (item) =>
+          item.versionId === selection.versionId &&
+          item.stageId === selection.stageId &&
+          item.revision === selection.revision,
+      );
+      if (!candidate || !(await matchesComparisonPreview(pool, tenantId, version.id, selection))) {
+        throw new TeachingPackageError('NOT_FOUND', 'comparison snapshot is unavailable');
+      }
+      const verdict = await readExactComparisonReviewOn(pool, tenantId, candidate);
+      return NextResponse.json(
+        { reviewVerdict: verdict?.status ?? null },
+        { headers: { 'Cache-Control': 'no-store' } },
+      );
+    }
     const reviews = await listReviewsForVersion(pool as never, version.id, { tenantId });
     return NextResponse.json(
       { reviews: reviews.map(packageReviewWire) },

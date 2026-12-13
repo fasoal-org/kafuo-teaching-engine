@@ -20,6 +20,10 @@ import {
   type VerifiedEditorGrant,
 } from '@/lib/server/teaching-package/editor-grant';
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
+import {
+  isRecord,
+  sanitizeLearnerDelivery,
+} from '@/lib/server/teaching-package/learner-quiz-delivery';
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
 import { renderSceneText } from '@/lib/server/teaching-package/question-generation';
 import type { AppScene } from '@/lib/types/stage';
@@ -29,6 +33,24 @@ export interface LearnerSceneDeps {
   pool: Queryable;
   /** Test seam; defaults to the owner-scoped teaching-package document store. */
   loadStageDocument?: (stageId: string) => Promise<AppDocument | null>;
+  /**
+   * GTP DG1-WP3 T6 (D7): the learner's view of a held scene (protected actions and elements
+   * withheld until the backend records its release). Help then grounds on what the learner
+   * may see. Absent → the stored scene, exactly as before. Review N3: it receives the
+   * Stage's own subject (`stage.subjectCode`) for a retained run that has none.
+   */
+  hold?: (
+    scenes: readonly AppScene[],
+    scene: AppScene,
+    stageSubjectCode?: string | null,
+    teachingModelVersion?: string | null,
+  ) => Promise<AppScene>;
+  /**
+   * GTP fix-plan V1.1 A1a: the learner audience decision on the pinned version, run before
+   * the Stage is loaded (throws the non-enumerating 404). Absent → no audience decision
+   * (the backend's Help card, which names the version itself).
+   */
+  admit?: (version: TeachingPackageVersion) => void;
 }
 
 export interface LearnerSceneInput {
@@ -52,6 +74,14 @@ export interface LearnerScene {
 
 function notFound(): TeachingPackageError {
   return new TeachingPackageError('NOT_FOUND', 'no Help anchor for this version and stage');
+}
+
+export function isNativeWhiteboardScene(scene: unknown): boolean {
+  return (
+    isRecord(scene) &&
+    (scene.type === 'whiteboard-episode' ||
+      (isRecord(scene.content) && scene.content.type === 'whiteboard-episode'))
+  );
 }
 
 async function loadDocument(deps: LearnerSceneDeps, stageId: string): Promise<AppDocument | null> {
@@ -79,16 +109,37 @@ export async function readLearnerScene(
       `Help requires an approved or superseded version, not ${version.status}`,
     );
   }
+  deps.admit?.(version);
   const document = await loadDocument(deps, input.stageId);
   if (!document) throw notFound();
   const scene = (document.scenes as AppScene[]).find((entry) => entry.id === input.sceneId);
   if (!scene) throw notFound();
+  // WB-AS03: the learner's authorized step does not prove what was painted. Until Help
+  // can verify a completed frame, return the learner refusal with no board text.
+  if (isNativeWhiteboardScene(scene)) {
+    return {
+      version,
+      document,
+      scene: sanitizeLearnerDelivery(scene) as AppScene,
+      sceneTitle: typeof scene.title === 'string' ? scene.title : '',
+      sceneText: '',
+    };
+  }
+  const stageSubjectCode = (document as { stage?: { subjectCode?: unknown } }).stage?.subjectCode;
+  const shown = deps.hold
+    ? await deps.hold(
+        document.scenes as AppScene[],
+        scene,
+        typeof stageSubjectCode === 'string' ? stageSubjectCode : null,
+        version.teachingModel?.version ?? null,
+      )
+    : scene;
   return {
     version,
     document,
     scene,
     sceneTitle: typeof scene.title === 'string' ? scene.title : '',
-    sceneText: renderSceneText(scene, { quizAnalysis: false }),
+    sceneText: renderSceneText(shown, { quizAnalysis: false }),
   };
 }
 

@@ -1,0 +1,944 @@
+{
+  "contract": "kafuo.math-evaluator-vectors.v1",
+  "specification": "GTP DG5-WP3 shared deterministic evaluator (DG4 prep §1.2.6 E-1…E-8). Byte-identical in OpenMAIC and zakrly-backend tests/fixtures. Groups: `dg4` = the prep's EV-01…EV-17 as written; `evaluator` = parse, compareExpressions, compareEquations and checkChain additions (syntax defaults to board_tex); `answers` = compareAnswer with the near-miss suite (response syntax is plain); `normalize` = the digit normalizer, a mirror of the backend `normalize_digits` + `parse_number` (teacher_guides/domain/normalization.py); `booleans` = the true/false words, a mirror of the backend `bool_from_word` (teacher_guides/domain/answer_value.py). Rules pinned here: identifiers are ONE letter (Latin in board_tex; Latin or Arabic letter U+0621–U+064A in plain) with an optional subscript (`x_1` = `x_{1}`); juxtaposed atoms multiply; implicit multiplication has the SAME precedence as explicit × and ÷, left to right (`1/2x` = (1/2)·x); Greek commands are variables spelled `\\name`; `\\pi`/`π` is the constant; `\\mathrm{U}` is a unit quantity of value 1; `\\%`/`%` divides by 100; `\\pm`, `\\circ`, `,` are unsupported (unverifiable). compareAnswer never returns `correct` for an `unverifiable` comparison; `blank` and `invalid` are their own outcomes; a Latin comma inside a numeric answer is `invalid` (AMBIGUOUS_NUMBER).",
+  "dg4": [
+    {
+      "id": "EV-01",
+      "fn": "compareEquations",
+      "a": "2x + 4 = 10",
+      "b": "2x = 6",
+      "verdict": "equivalent",
+      "code": "CONSTANT_MULTIPLE"
+    },
+    {
+      "id": "EV-02",
+      "fn": "compareEquations",
+      "a": "2x = 6",
+      "b": "x = 3",
+      "verdict": "equivalent",
+      "code": "CONSTANT_MULTIPLE"
+    },
+    {
+      "id": "EV-03",
+      "fn": "compareEquations",
+      "a": "2x + 4 = 10",
+      "b": "2x = 14",
+      "verdict": "not_equivalent",
+      "code": "DIFFERENT_ROOT"
+    },
+    {
+      "id": "EV-04",
+      "fn": "compareEquations",
+      "a": "2x = 6",
+      "b": "x = 4",
+      "verdict": "not_equivalent",
+      "code": "DIFFERENT_ROOT"
+    },
+    {
+      "id": "EV-05",
+      "fn": "compareEquations",
+      "a": "x^{2} = 9",
+      "b": "x = 3",
+      "verdict": "unverifiable",
+      "code": "SOLUTION_SUBSET"
+    },
+    {
+      "id": "EV-06",
+      "fn": "compareExpressions",
+      "a": "\\frac{y_2 - y_1}{x_2 - x_1}",
+      "b": "\\frac{x_2 - x_1}{y_2 - y_1}",
+      "verdict": "not_equivalent",
+      "code": "DIFFERENT_VALUE"
+    },
+    {
+      "id": "EV-07",
+      "fn": "compareEquations",
+      "a": "y - y_1 = m(x - x_1)",
+      "b": "y = mx - mx_1 + y_1",
+      "verdict": "equivalent",
+      "code": "CONSTANT_MULTIPLE"
+    },
+    {
+      "id": "EV-08",
+      "fn": "compareExpressions",
+      "a": "\\frac{3}{4}",
+      "b": "0.75",
+      "verdict": "equivalent",
+      "code": "SAME"
+    },
+    {
+      "id": "EV-09",
+      "fn": "checkChain",
+      "line": "y = 3(0) + 8 = 11",
+      "verdict": "fail",
+      "code": "VALUE"
+    },
+    {
+      "id": "EV-10",
+      "fn": "checkChain",
+      "line": "v = \\frac{100\\mathrm{m}}{20\\mathrm{s}} = 5\\mathrm{m}/\\mathrm{s}",
+      "verdict": "pass"
+    },
+    {
+      "id": "EV-11",
+      "fn": "checkChain",
+      "line": "v = \\frac{100\\mathrm{m}}{20\\mathrm{s}} = 5\\mathrm{m}",
+      "verdict": "fail",
+      "code": "UNITS"
+    },
+    { "id": "EV-12", "fn": "checkChain", "line": "\\pi \\approx 3.14", "verdict": "pass" },
+    {
+      "id": "EV-13",
+      "fn": "checkChain",
+      "line": "\\frac{22}{7} \\approx 3.5",
+      "verdict": "fail",
+      "code": "APPROX"
+    },
+    {
+      "id": "EV-14",
+      "fn": "compareEquations",
+      "a": "x < 3",
+      "b": "x + 1 < 4",
+      "verdict": "unverifiable",
+      "code": "RELATION"
+    },
+    {
+      "id": "EV-15",
+      "fn": "compareExpressions",
+      "a": "٣س",
+      "b": "3x",
+      "syntax": "plain",
+      "verdict": "unverifiable",
+      "code": "VARIABLES_DIFFER"
+    },
+    {
+      "id": "EV-16",
+      "fn": "checkChain",
+      "line": "y = 3(٠) + ٨ = ٨",
+      "syntax": "plain",
+      "verdict": "pass"
+    },
+    {
+      "id": "EV-17",
+      "fn": "compareExpressions",
+      "a": "a + b + c + d + e + f + g",
+      "b": "g + f + e + d + c + b + a",
+      "verdict": "unverifiable",
+      "code": "TOO_MANY_VARIABLES"
+    }
+  ],
+  "evaluator": [
+    { "id": "PV-01", "fn": "parseMath", "input": "", "ok": false, "code": "EMPTY" },
+    {
+      "id": "PV-02",
+      "fn": "parseMath",
+      "input": "x \\pm 1",
+      "ok": false,
+      "code": "UNSUPPORTED_TOKEN"
+    },
+    {
+      "id": "PV-03",
+      "fn": "parseMath",
+      "input": "(x + 1",
+      "syntax": "plain",
+      "ok": false,
+      "code": "UNBALANCED"
+    },
+    { "id": "PV-04", "fn": "parseMath", "input": "y = 3x +", "ok": false, "code": "SYNTAX" },
+    {
+      "id": "PV-05",
+      "fn": "parseMath",
+      "input": "\\text{slope} = 3",
+      "ok": false,
+      "code": "UNSUPPORTED_TOKEN"
+    },
+    {
+      "id": "PV-06",
+      "fn": "parseMath",
+      "input": "y = mx + b",
+      "ok": true,
+      "kind": "equation",
+      "variables": ["b", "m", "x", "y"]
+    },
+    {
+      "id": "PV-07",
+      "fn": "parseMath",
+      "input": "y - y_{1} = m(x - x_1)",
+      "ok": true,
+      "kind": "equation",
+      "variables": ["m", "x", "x_1", "y", "y_1"]
+    },
+    {
+      "id": "PV-08",
+      "fn": "parseMath",
+      "input": "2\\mathrm{H}_2 + \\mathrm{O}_2 \\rightarrow 2\\mathrm{H}_2\\mathrm{O}",
+      "ok": true,
+      "kind": "reaction",
+      "variables": []
+    },
+    {
+      "id": "PV-09",
+      "fn": "parseMath",
+      "input": "y = 3(0) + 8 = 8",
+      "ok": true,
+      "kind": "chain",
+      "variables": ["y"]
+    },
+    {
+      "id": "PV-10",
+      "fn": "parseMath",
+      "input": "a \\le b",
+      "ok": true,
+      "kind": "relation",
+      "variables": ["a", "b"]
+    },
+    {
+      "id": "PV-11",
+      "fn": "parseMath",
+      "input": "٢س + ص",
+      "syntax": "plain",
+      "ok": true,
+      "kind": "expression",
+      "variables": ["س", "ص"]
+    },
+    {
+      "id": "PV-12",
+      "fn": "parseMath",
+      "input": "xy",
+      "syntax": "plain",
+      "ok": true,
+      "kind": "expression",
+      "variables": ["x", "y"]
+    },
+    {
+      "id": "PV-13",
+      "fn": "parseMath",
+      "input": "\\Delta x",
+      "ok": true,
+      "kind": "expression",
+      "variables": ["\\Delta", "x"]
+    },
+    {
+      "id": "PV-14",
+      "fn": "parseMath",
+      "input": "٣، ٤",
+      "syntax": "plain",
+      "ok": false,
+      "code": "UNSUPPORTED_TOKEN"
+    },
+    {
+      "id": "CE-01",
+      "fn": "compareExpressions",
+      "a": "1/2x",
+      "b": "\\frac{1}{2}x",
+      "verdict": "equivalent",
+      "code": "SAME"
+    },
+    {
+      "id": "CE-02",
+      "fn": "compareExpressions",
+      "a": "1/2x",
+      "b": "\\frac{1}{2x}",
+      "verdict": "not_equivalent",
+      "code": "DIFFERENT_VALUE"
+    },
+    {
+      "id": "CE-03",
+      "fn": "compareExpressions",
+      "a": "x_{1} + 1",
+      "b": "1 + x_1",
+      "verdict": "equivalent",
+      "code": "SAME"
+    },
+    {
+      "id": "CE-04",
+      "fn": "compareExpressions",
+      "a": "x\\%",
+      "b": "\\frac{x}{100}",
+      "verdict": "equivalent",
+      "code": "SAME"
+    },
+    {
+      "id": "CE-05",
+      "fn": "compareExpressions",
+      "a": "x \\pm 1",
+      "b": "x + 1",
+      "verdict": "unverifiable",
+      "code": "PARSE"
+    },
+    {
+      "id": "CE-06",
+      "fn": "compareExpressions",
+      "a": "\\sqrt{x - 6}",
+      "b": "\\sqrt{x - 6}",
+      "verdict": "unverifiable",
+      "code": "TOO_FEW_POINTS"
+    },
+    {
+      "id": "CE-07",
+      "fn": "compareExpressions",
+      "a": "\\sqrt{x^{2}}",
+      "b": "x",
+      "verdict": "not_equivalent",
+      "code": "DIFFERENT_VALUE"
+    },
+    {
+      "id": "CE-08",
+      "fn": "compareExpressions",
+      "a": "x - x + 3",
+      "b": "3",
+      "verdict": "equivalent",
+      "code": "SAME"
+    },
+    {
+      "id": "CE-09",
+      "fn": "compareExpressions",
+      "a": "(x - 1)(x + 1)",
+      "b": "x^{2} - 1",
+      "verdict": "equivalent",
+      "code": "SAME"
+    },
+    {
+      "id": "CE-10",
+      "fn": "compareExpressions",
+      "a": "(x - 1)^{2}",
+      "b": "x^{2} - 1",
+      "verdict": "not_equivalent",
+      "code": "DIFFERENT_VALUE"
+    },
+    {
+      "id": "CE-11",
+      "fn": "compareExpressions",
+      "a": "\\pi r^{2}",
+      "b": "πr^2",
+      "syntax": "plain",
+      "verdict": "equivalent",
+      "code": "SAME"
+    },
+    {
+      "id": "CE-12",
+      "fn": "compareExpressions",
+      "a": "٢(س + ٣)",
+      "b": "٢س + ٦",
+      "syntax": "plain",
+      "verdict": "equivalent",
+      "code": "SAME"
+    },
+    {
+      "id": "CE-13",
+      "fn": "compareExpressions",
+      "a": "x = 3",
+      "b": "x",
+      "verdict": "unverifiable",
+      "code": "PARSE"
+    },
+    {
+      "id": "CQ-01",
+      "fn": "compareEquations",
+      "a": "2x + 3 = 7",
+      "b": "2x = 4",
+      "verdict": "equivalent",
+      "code": "CONSTANT_MULTIPLE"
+    },
+    {
+      "id": "CQ-02",
+      "fn": "compareEquations",
+      "a": "x + y = 5",
+      "b": "x = 5 - y",
+      "verdict": "equivalent",
+      "code": "CONSTANT_MULTIPLE"
+    },
+    {
+      "id": "CQ-03",
+      "fn": "compareEquations",
+      "a": "x^{2} = 4",
+      "b": "x = 3",
+      "verdict": "not_equivalent",
+      "code": "WRONG_SOLUTION"
+    },
+    {
+      "id": "CQ-04",
+      "fn": "compareEquations",
+      "a": "x^{2} = 4",
+      "b": "x^{2} = 2x",
+      "verdict": "unverifiable",
+      "code": "NONLINEAR_STEP"
+    },
+    {
+      "id": "CQ-05",
+      "fn": "compareEquations",
+      "a": "y = 2x + 1",
+      "b": "2x + 1 = y",
+      "verdict": "equivalent",
+      "code": "CONSTANT_MULTIPLE"
+    },
+    {
+      "id": "CQ-06",
+      "fn": "compareEquations",
+      "a": "3 = x",
+      "b": "x = 4",
+      "verdict": "not_equivalent",
+      "code": "DIFFERENT_ROOT"
+    },
+    {
+      "id": "CQ-07",
+      "fn": "compareEquations",
+      "a": "y = 3x + 8",
+      "b": "y = 3x + 8 = 8",
+      "verdict": "unverifiable",
+      "code": "PARSE"
+    },
+    {
+      "id": "CQ-08",
+      "fn": "compareEquations",
+      "a": "\\frac{x}{2} = 3",
+      "b": "x = 6",
+      "verdict": "equivalent",
+      "code": "CONSTANT_MULTIPLE"
+    },
+    { "id": "CH-01", "fn": "checkChain", "line": "\\frac{1}{3} = 0.33", "verdict": "pass" },
+    { "id": "CH-02", "fn": "checkChain", "line": "2 + 2 = 5", "verdict": "fail", "code": "VALUE" },
+    {
+      "id": "CH-03",
+      "fn": "checkChain",
+      "line": "x = 3",
+      "verdict": "unverifiable",
+      "code": "FREE_VARIABLE"
+    },
+    {
+      "id": "CH-04",
+      "fn": "checkChain",
+      "line": "a = 2\\mathrm{m}/\\mathrm{s}^{2}",
+      "verdict": "unverifiable",
+      "code": "FREE_VARIABLE"
+    },
+    {
+      "id": "CH-05",
+      "fn": "checkChain",
+      "line": "\\frac{1}{2} + \\frac{1}{4} = \\frac{3}{4} = 0.75",
+      "verdict": "pass"
+    },
+    {
+      "id": "CH-06",
+      "fn": "checkChain",
+      "line": "x < 3",
+      "verdict": "unverifiable",
+      "code": "PARSE"
+    },
+    {
+      "id": "CH-07",
+      "fn": "checkChain",
+      "line": "3 \\times 4 = 12 \\approx 10",
+      "verdict": "fail",
+      "code": "APPROX"
+    },
+    { "id": "CH-08", "fn": "checkChain", "line": "50\\% = 0.5", "verdict": "pass" }
+  ],
+  "answers": [
+    {
+      "id": "AN-01",
+      "key": { "type": "numeric", "value": "3.5" },
+      "response": "3.5",
+      "outcome": "correct",
+      "code": "MATCH"
+    },
+    {
+      "id": "AN-02",
+      "key": { "type": "numeric", "value": "3.5" },
+      "response": "٣٫٥",
+      "outcome": "correct",
+      "code": "MATCH"
+    },
+    {
+      "id": "AN-03",
+      "key": { "type": "numeric", "value": "3.5" },
+      "response": "٣،٥",
+      "outcome": "correct",
+      "code": "MATCH"
+    },
+    {
+      "id": "AN-04",
+      "key": { "type": "numeric", "value": "3.5" },
+      "response": "3.50",
+      "outcome": "correct",
+      "code": "MATCH"
+    },
+    {
+      "id": "AN-05",
+      "key": { "type": "numeric", "value": "3.5" },
+      "response": "7/2",
+      "outcome": "correct",
+      "code": "MATCH"
+    },
+    {
+      "id": "AN-06",
+      "key": { "type": "numeric", "value": "3.5" },
+      "response": "-3.5",
+      "outcome": "incorrect",
+      "code": "WRONG_VALUE"
+    },
+    {
+      "id": "AN-07",
+      "key": { "type": "numeric", "value": "3.5" },
+      "response": "35",
+      "outcome": "incorrect",
+      "code": "WRONG_VALUE"
+    },
+    {
+      "id": "AN-08",
+      "key": { "type": "numeric", "value": "3.5" },
+      "response": "3,5",
+      "outcome": "invalid",
+      "code": "AMBIGUOUS_NUMBER"
+    },
+    {
+      "id": "AN-09",
+      "key": { "type": "numeric", "value": "3.5" },
+      "response": "",
+      "outcome": "blank",
+      "code": "BLANK"
+    },
+    {
+      "id": "AN-10",
+      "key": { "type": "numeric", "value": "3.5" },
+      "response": "   ",
+      "outcome": "blank",
+      "code": "BLANK"
+    },
+    {
+      "id": "AN-11",
+      "key": { "type": "numeric", "value": "3.5" },
+      "response": "ثلاثة ونصف",
+      "outcome": "invalid",
+      "code": "NOT_A_NUMBER"
+    },
+    {
+      "id": "AN-12",
+      "key": { "type": "numeric", "value": "3.5" },
+      "response": "x = 3.5",
+      "outcome": "invalid",
+      "code": "NOT_A_NUMBER"
+    },
+    {
+      "id": "AN-13",
+      "key": { "type": "numeric", "value": "3.5" },
+      "response": "3.5.1",
+      "outcome": "invalid",
+      "code": "NOT_A_NUMBER"
+    },
+    {
+      "id": "AN-14",
+      "key": { "type": "numeric", "value": "2" },
+      "response": "2/0",
+      "outcome": "invalid",
+      "code": "NOT_A_NUMBER"
+    },
+    {
+      "id": "AN-15",
+      "key": { "type": "numeric", "value": "-2" },
+      "response": "−٢",
+      "outcome": "correct",
+      "code": "MATCH"
+    },
+    {
+      "id": "AN-16",
+      "key": { "type": "numeric", "value": "12500" },
+      "response": "١٢٬٥٠٠",
+      "outcome": "correct",
+      "code": "MATCH"
+    },
+    {
+      "id": "AN-17",
+      "key": { "type": "numeric", "value": "3.14159", "tolerance": { "absolute": 0.01 } },
+      "response": "3.14",
+      "outcome": "correct",
+      "code": "WITHIN_TOLERANCE"
+    },
+    {
+      "id": "AN-18",
+      "key": { "type": "numeric", "value": "3.14159", "tolerance": { "absolute": 0.01 } },
+      "response": "3.13",
+      "outcome": "incorrect",
+      "code": "WRONG_VALUE"
+    },
+    {
+      "id": "AN-19",
+      "key": { "type": "numeric", "value": "100", "tolerance": { "relative": 0.05 } },
+      "response": "104",
+      "outcome": "correct",
+      "code": "WITHIN_TOLERANCE"
+    },
+    {
+      "id": "AN-20",
+      "key": { "type": "numeric", "value": "100", "tolerance": { "relative": 0.05 } },
+      "response": "106",
+      "outcome": "incorrect",
+      "code": "WRONG_VALUE"
+    },
+    {
+      "id": "AN-21",
+      "key": { "type": "numeric", "value": "3.14159", "decimals": 2 },
+      "response": "3.14",
+      "outcome": "correct",
+      "code": "WITHIN_TOLERANCE"
+    },
+    {
+      "id": "AN-22",
+      "key": { "type": "numeric", "value": "3.14159", "decimals": 2 },
+      "response": "3.1",
+      "outcome": "incorrect",
+      "code": "PRECISION"
+    },
+    {
+      "id": "AN-23",
+      "key": { "type": "numeric", "value": "3.14159", "decimals": 2 },
+      "response": "3.15",
+      "outcome": "incorrect",
+      "code": "WRONG_VALUE"
+    },
+    {
+      "id": "AN-24",
+      "key": { "type": "numeric", "value": "3.14159", "decimals": 2 },
+      "response": "3.142",
+      "outcome": "correct",
+      "code": "WITHIN_TOLERANCE"
+    },
+    {
+      "id": "AN-25",
+      "key": { "type": "numeric", "value": "1/3", "tolerance": { "absolute": 0.01 } },
+      "response": "0.33",
+      "outcome": "correct",
+      "code": "WITHIN_TOLERANCE"
+    },
+    {
+      "id": "AN-26",
+      "key": { "type": "numeric", "value": "1/3", "tolerance": { "absolute": 0.01 } },
+      "response": "0.3",
+      "outcome": "incorrect",
+      "code": "WRONG_VALUE"
+    },
+    {
+      "id": "AN-27",
+      "key": { "type": "numeric", "value": "5", "unit": "m/s", "unitRequired": true },
+      "response": "5 m/s",
+      "outcome": "correct",
+      "code": "MATCH"
+    },
+    {
+      "id": "AN-28",
+      "key": { "type": "numeric", "value": "5", "unit": "m/s", "unitRequired": true },
+      "response": "5 m s^-1",
+      "outcome": "correct",
+      "code": "MATCH"
+    },
+    {
+      "id": "AN-29",
+      "key": { "type": "numeric", "value": "5", "unit": "m/s", "unitRequired": true },
+      "response": "5",
+      "outcome": "incorrect",
+      "code": "MISSING_UNIT"
+    },
+    {
+      "id": "AN-30",
+      "key": { "type": "numeric", "value": "5", "unit": "m/s" },
+      "response": "5",
+      "outcome": "correct",
+      "code": "MATCH"
+    },
+    {
+      "id": "AN-31",
+      "key": { "type": "numeric", "value": "5", "unit": "m/s" },
+      "response": "5 m",
+      "outcome": "incorrect",
+      "code": "WRONG_UNIT"
+    },
+    {
+      "id": "AN-32",
+      "key": { "type": "numeric", "value": "5", "unit": "m/s" },
+      "response": "5 km/h",
+      "outcome": "incorrect",
+      "code": "WRONG_UNIT"
+    },
+    {
+      "id": "AN-33",
+      "key": { "type": "numeric", "value": "50", "unit": "%" },
+      "response": "50%",
+      "outcome": "correct",
+      "code": "MATCH"
+    },
+    {
+      "id": "AN-34",
+      "key": { "type": "numeric", "value": "50", "unit": "%" },
+      "response": "0.5",
+      "outcome": "incorrect",
+      "code": "WRONG_VALUE"
+    },
+    {
+      "id": "AN-35",
+      "key": { "type": "numeric", "value": "4" },
+      "response": "4 سم",
+      "outcome": "correct",
+      "code": "MATCH"
+    },
+    {
+      "id": "AN-36",
+      "key": { "type": "numeric", "value": "abc" },
+      "response": "4",
+      "outcome": "unverifiable",
+      "code": "KEY_INVALID"
+    },
+    {
+      "id": "AM-01",
+      "key": { "type": "math_expression", "expression": "2x + 6" },
+      "response": "2(x + 3)",
+      "outcome": "correct",
+      "code": "EQUIVALENT"
+    },
+    {
+      "id": "AM-02",
+      "key": { "type": "math_expression", "expression": "2x + 6" },
+      "response": "6 + 2x",
+      "outcome": "correct",
+      "code": "EQUIVALENT"
+    },
+    {
+      "id": "AM-03",
+      "key": { "type": "math_expression", "expression": "2x + 6" },
+      "response": "2x + 3",
+      "outcome": "incorrect",
+      "code": "NOT_EQUIVALENT"
+    },
+    {
+      "id": "AM-04",
+      "key": { "type": "math_expression", "expression": "x^{2} - 1" },
+      "response": "(x-1)(x+1)",
+      "outcome": "correct",
+      "code": "EQUIVALENT"
+    },
+    {
+      "id": "AM-05",
+      "key": { "type": "math_expression", "expression": "x^{2} - 1" },
+      "response": "(x-1)^2",
+      "outcome": "incorrect",
+      "code": "NOT_EQUIVALENT"
+    },
+    {
+      "id": "AM-06",
+      "key": { "type": "math_expression", "expression": "\\frac{x}{2}" },
+      "response": "1/2x",
+      "outcome": "correct",
+      "code": "EQUIVALENT"
+    },
+    {
+      "id": "AM-07",
+      "key": { "type": "math_expression", "expression": "\\frac{x}{2}" },
+      "response": "\\frac{x}{2}",
+      "outcome": "correct",
+      "code": "EQUIVALENT"
+    },
+    {
+      "id": "AM-08",
+      "key": { "type": "math_expression", "expression": "٢س + ٦", "syntax": "plain" },
+      "response": "٢(س + ٣)",
+      "outcome": "correct",
+      "code": "EQUIVALENT"
+    },
+    {
+      "id": "AM-09",
+      "key": { "type": "math_expression", "expression": "2x + 6" },
+      "response": "2س + 6",
+      "outcome": "unverifiable",
+      "code": "CANNOT_DECIDE"
+    },
+    {
+      "id": "AM-10",
+      "key": { "type": "math_expression", "expression": "2x + 6" },
+      "response": "",
+      "outcome": "blank",
+      "code": "BLANK"
+    },
+    {
+      "id": "AM-11",
+      "key": { "type": "math_expression", "expression": "2x + 6" },
+      "response": "2x +",
+      "outcome": "invalid",
+      "code": "PARSE"
+    },
+    {
+      "id": "AM-12",
+      "key": { "type": "math_expression", "expression": "y = 2x + 1" },
+      "response": "y - 1 = 2x",
+      "outcome": "correct",
+      "code": "EQUIVALENT"
+    },
+    {
+      "id": "AM-13",
+      "key": { "type": "math_expression", "expression": "y = 2x + 1" },
+      "response": "2x + 1",
+      "outcome": "incorrect",
+      "code": "KIND_MISMATCH"
+    },
+    {
+      "id": "AM-14",
+      "key": { "type": "math_expression", "expression": "x = 3" },
+      "response": "2x = 6",
+      "outcome": "correct",
+      "code": "EQUIVALENT"
+    },
+    {
+      "id": "AM-15",
+      "key": { "type": "math_expression", "expression": "x = 3" },
+      "response": "x = 4",
+      "outcome": "incorrect",
+      "code": "NOT_EQUIVALENT"
+    },
+    {
+      "id": "AM-16",
+      "key": { "type": "math_expression", "expression": "x^{2} = 9" },
+      "response": "x = 3",
+      "outcome": "unverifiable",
+      "code": "CANNOT_DECIDE"
+    },
+    {
+      "id": "AM-17",
+      "key": { "type": "math_expression", "expression": "\\sqrt{x^{2}}" },
+      "response": "x",
+      "outcome": "incorrect",
+      "code": "NOT_EQUIVALENT"
+    },
+    {
+      "id": "AM-18",
+      "key": { "type": "math_expression", "expression": "x - x + 3" },
+      "response": "3",
+      "outcome": "correct",
+      "code": "EQUIVALENT"
+    },
+    {
+      "id": "AM-19",
+      "key": { "type": "math_expression", "expression": "\\frac{1}{x}" },
+      "response": "x^-1",
+      "outcome": "correct",
+      "code": "EQUIVALENT"
+    },
+    {
+      "id": "AM-20",
+      "key": { "type": "math_expression", "expression": "x + 1" },
+      "response": "x ± 1",
+      "outcome": "invalid",
+      "code": "PARSE"
+    },
+    {
+      "id": "AT-01",
+      "key": { "type": "true_false", "value": true },
+      "response": "صح",
+      "outcome": "correct",
+      "code": "MATCH"
+    },
+    {
+      "id": "AT-02",
+      "key": { "type": "true_false", "value": true },
+      "response": "صَحِيح",
+      "outcome": "correct",
+      "code": "MATCH"
+    },
+    {
+      "id": "AT-03",
+      "key": { "type": "true_false", "value": true },
+      "response": "خطأ",
+      "outcome": "incorrect",
+      "code": "WRONG_VALUE"
+    },
+    {
+      "id": "AT-04",
+      "key": { "type": "true_false", "value": false },
+      "response": "خطا.",
+      "outcome": "correct",
+      "code": "MATCH"
+    },
+    {
+      "id": "AT-05",
+      "key": { "type": "true_false", "value": false },
+      "response": "غير صائب",
+      "outcome": "correct",
+      "code": "MATCH"
+    },
+    {
+      "id": "AT-06",
+      "key": { "type": "true_false", "value": true },
+      "response": "T",
+      "outcome": "correct",
+      "code": "MATCH"
+    },
+    {
+      "id": "AT-07",
+      "key": { "type": "true_false", "value": true },
+      "response": "",
+      "outcome": "blank",
+      "code": "BLANK"
+    },
+    {
+      "id": "AT-08",
+      "key": { "type": "true_false", "value": true },
+      "response": "نعم",
+      "outcome": "invalid",
+      "code": "NOT_BOOLEAN"
+    },
+    {
+      "id": "AT-09",
+      "key": { "type": "true_false", "value": false },
+      "response": "FALSE",
+      "outcome": "correct",
+      "code": "MATCH"
+    }
+  ],
+  "normalize": [
+    { "id": "NZ-01", "input": "٣٫٥", "digits": "3.5", "number": 3.5 },
+    { "id": "NZ-02", "input": "١٢٬٥٠٠", "digits": "12500", "number": 12500 },
+    { "id": "NZ-03", "input": "12,500", "digits": "12500", "number": 12500 },
+    { "id": "NZ-04", "input": "1,250,000", "digits": "1250000", "number": 1250000 },
+    { "id": "NZ-05", "input": "12,5", "digits": "12.5", "number": 12.5 },
+    { "id": "NZ-06", "input": "١١،٢٥", "digits": "11.25", "number": 11.25 },
+    { "id": "NZ-07", "input": "−٤", "digits": "-4", "number": -4 },
+    { "id": "NZ-08", "input": "٠٫٧٥", "digits": "0.75", "number": 0.75 },
+    { "id": "NZ-09", "input": "۴۲", "digits": "42", "number": 42 },
+    { "id": "NZ-10", "input": "x = 5", "digits": "x = 5", "number": 5 },
+    { "id": "NZ-11", "input": "5 م/ث", "digits": "5 م/ث", "number": 5 },
+    { "id": "NZ-12", "input": "3 1/2", "digits": "3 1/2", "number": null },
+    { "id": "NZ-13", "input": "", "digits": "", "number": null },
+    { "id": "NZ-14", "input": "أربعة", "digits": "أربعة", "number": null },
+    { "id": "NZ-15", "input": "-0.5", "digits": "-0.5", "number": -0.5 },
+    { "id": "NZ-16", "input": "ص 48 و 49", "digits": "ص 48 و 49", "number": null },
+    { "id": "NZ-17", "input": "１２", "digits": "12", "number": 12 },
+    { "id": "NZ-18", "input": "٣، ٤", "digits": "3، 4", "number": null }
+  ],
+  "booleans": [
+    { "id": "BO-01", "input": "صح", "value": true },
+    { "id": "BO-02", "input": "صحيح", "value": true },
+    { "id": "BO-03", "input": "صَحِيحٌ", "value": true },
+    { "id": "BO-04", "input": "صحيحة", "value": true },
+    { "id": "BO-05", "input": "صائب", "value": true },
+    { "id": "BO-06", "input": "صايب", "value": true },
+    { "id": "BO-07", "input": "T", "value": true },
+    { "id": "BO-08", "input": "true", "value": true },
+    { "id": "BO-09", "input": "TRUE", "value": true },
+    { "id": "BO-10", "input": "  صح  ", "value": true },
+    { "id": "BO-11", "input": "خطأ", "value": false },
+    { "id": "BO-12", "input": "خطا", "value": false },
+    { "id": "BO-13", "input": "خاطئ", "value": false },
+    { "id": "BO-14", "input": "خاطئة", "value": false },
+    { "id": "BO-15", "input": "غير صائب", "value": false },
+    { "id": "BO-16", "input": "F", "value": false },
+    { "id": "BO-17", "input": "false", "value": false },
+    { "id": "BO-18", "input": "خطأ.", "value": false },
+    { "id": "BO-19", "input": "نعم", "value": null },
+    { "id": "BO-20", "input": "لا", "value": null },
+    { "id": "BO-21", "input": "", "value": null },
+    { "id": "BO-22", "input": "صح خطأ", "value": null }
+  ],
+  "divergences": [
+    "normalize: the backend reads «0,125» as 125 (a comma before exactly three digits is a thousands separator); the TE mirror does the same, so the vector is not listed. compareAnswer refuses every Latin comma in a numeric answer (AMBIGUOUS_NUMBER) instead of guessing.",
+    "normalize: Python `\\d`/`\\w` match digits and letters of every script; the TE mirror's `\\d` matches Latin digits after the Arabic-Indic and Extended Arabic-Indic map, so other scripts' digits (Devanagari, Bengali, …) can read differently. No vector uses them.",
+    "normalizeArithmetic (agent-review-arithmetic.ts) does not turn «،» between digits into a decimal point and does not drop Latin thousands commas; the evaluator's `plain` front end follows normalizeArithmetic, so «٣،٥» is UNSUPPORTED_TOKEN in parseMath (PV-14) while compareAnswer, which uses the normalize mirror, reads «٣،٥» as 3.5 (AN-03).",
+    "expression/equation/chain/answer groups: no backend implementation yet; the backend parity test for them is skipped with that reason (run log R-2xx)."
+  ]
+}

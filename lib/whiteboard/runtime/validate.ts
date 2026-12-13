@@ -53,7 +53,9 @@ type JsonSchema = {
 };
 
 type SchemaDocument = { definitions?: Record<string, JsonSchema> };
-const schemaDefinitions = (sceneSchemaJson as SchemaDocument).definitions ?? {};
+// The generated schema's inferred JSON type is not comparable to JsonSchema once
+// it holds unions with differing property sets (ActionTarget), so cast through unknown.
+const schemaDefinitions = (sceneSchemaJson as unknown as SchemaDocument).definitions ?? {};
 const ELEMENT_SCHEMA_DEFINITION_BY_TYPE = new Map<string, string>([
   ['text', 'PPTTextElement'],
   ['image', 'PPTImageElement'],

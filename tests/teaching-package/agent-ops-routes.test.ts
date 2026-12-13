@@ -11,6 +11,7 @@ import { NextRequest } from 'next/server';
 
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
 import type { AppScene } from '@/lib/types/stage';
+import { whiteboardEpisodeScene } from '../fixtures/whiteboard-episode/episode-scene';
 
 type Row = { status: 'running' | 'succeeded' | 'failed'; requestDigest: string; sceneId: string };
 
@@ -34,6 +35,7 @@ const mocks = vi.hoisted(() => ({
   regenerateSlideScene: vi.fn(),
   insertGeneratedSlide: vi.fn(),
   regenerateSceneNarrationAudio: vi.fn(),
+  claimNarration: vi.fn(),
   setSceneTeachingSkills: vi.fn(),
   readInsertionContext: vi.fn(),
   deleteScene: vi.fn(),
@@ -63,6 +65,7 @@ vi.mock('@/lib/server/teaching-package/agent-op-records', async (importOriginal)
         now: number;
       },
     ) => {
+      mocks.claimNarration();
       const at = id(input.versionId, 'narration-audio', input.idempotencyKey);
       const prior = mocks.records.get(at) as { status: string; leaseUntil: number } | undefined;
       if (prior && !(prior.status === 'running' && prior.leaseUntil <= input.now)) return false;
@@ -230,9 +233,14 @@ vi.mock('@/lib/server/teaching-package/scene-insertion-store', () => ({
 vi.mock('@/lib/server/teaching-package/stage-generation-mutex', () => ({
   runningSceneInsertionId: async () => null,
 }));
-vi.mock('@/lib/server/teaching-package/scene-narration-audio', () => ({
-  regenerateSceneNarrationAudio: mocks.regenerateSceneNarrationAudio,
-}));
+vi.mock('@/lib/server/teaching-package/scene-narration-audio', async (importOriginal) => {
+  const { assertNarrationAudioTarget } =
+    await importOriginal<typeof import('@/lib/server/teaching-package/scene-narration-audio')>();
+  return {
+    assertNarrationAudioTarget,
+    regenerateSceneNarrationAudio: mocks.regenerateSceneNarrationAudio,
+  };
+});
 vi.mock('@/lib/server/teaching-package/scene-skills', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/server/teaching-package/scene-skills')>()),
   setSceneTeachingSkills: mocks.setSceneTeachingSkills,
@@ -357,6 +365,7 @@ beforeEach(() => {
   mocks.regenerations.clear();
   mocks.insertions.clear();
   mocks.records.clear();
+  mocks.claimNarration.mockClear();
   vi.restoreAllMocks();
   mocks.generations = 0;
   mocks.stageRev = 12;
@@ -709,6 +718,30 @@ describe('agent-ops: generate, narration audio, skills', () => {
       actorRef: AGENT,
     });
   });
+
+  it.each([true, false])(
+    'refuses legacy audio repair on a native target with dryRun=%s before claim',
+    async (dryRun) => {
+      const native = whiteboardEpisodeScene('native', 'stage-1', 1);
+      setDocument([native]);
+      const state = structuredClone(mocks.liveScenes);
+      const response = await post(
+        'narration-audio',
+        base({
+          sceneId: native.id,
+          idempotencyKey: KEY,
+          dryRun,
+        }),
+      );
+      expect(response.status).toBe(422);
+      expect(await code(response)).toBe('SCENE_TYPE_NOT_EDITABLE');
+      expect(mocks.claimNarration).not.toHaveBeenCalled();
+      expect(mocks.regenerateSceneNarrationAudio).not.toHaveBeenCalled();
+      expect(mocks.records.size).toBe(0);
+      expect(mocks.stageRev).toBe(12);
+      expect(mocks.liveScenes).toEqual(state);
+    },
+  );
 
   it('narration audio by a key: a retry is "already applied", never a second synthesis', async () => {
     mocks.regenerateSceneNarrationAudio.mockResolvedValue({

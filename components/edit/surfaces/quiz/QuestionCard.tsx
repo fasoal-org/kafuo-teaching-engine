@@ -53,6 +53,20 @@ const TYPE_ACCENT: Record<QuizQuestionType, { badge: string; rail: string }> = {
     badge: 'bg-amber-100 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300',
     rail: 'from-amber-400 to-amber-600',
   },
+  // GTP DG5-WP3: typed questions (only a development Teaching Model version writes them;
+  // the editor's type switcher still offers the three classic types, `TYPES` above).
+  numeric: {
+    badge: 'bg-teal-100 text-teal-700 dark:bg-teal-500/15 dark:text-teal-300',
+    rail: 'from-teal-400 to-teal-600',
+  },
+  math_expression: {
+    badge: 'bg-sky-100 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300',
+    rail: 'from-sky-400 to-sky-600',
+  },
+  true_false: {
+    badge: 'bg-rose-100 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300',
+    rail: 'from-rose-400 to-rose-600',
+  },
 };
 
 /** Brand-violet focus treatment shared by every text input in the form. */

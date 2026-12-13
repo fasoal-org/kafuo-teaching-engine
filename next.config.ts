@@ -4,6 +4,7 @@ const nextConfig: NextConfig = {
   output: process.env.VERCEL ? undefined : 'standalone',
   outputFileTracingIncludes: {
     '/*': [
+      'packages/@openmaic/whiteboard-runtime/assets/fonts/*.ttf',
       'lib/server/agent-runtime/import-pptx-worker.mjs',
       'skills/openmaic/**',
       'skills/agent-runtime/**',
@@ -35,6 +36,7 @@ const nextConfig: NextConfig = {
   // Mark them server-external so Next loads them natively and the dynamic
   // import resolves as a real Node call.
   serverExternalPackages: [
+    'playwright-core',
     '@earendil-works/pi-ai',
     '@earendil-works/pi-agent-core',
     '@openmaic/generation',
@@ -48,6 +50,11 @@ const nextConfig: NextConfig = {
   ],
   experimental: {
     proxyClientMaxBodySize: '200mb',
+    // Turbopack's on-disk dev cache (.next/dev/cache) is on by default and
+    // never prunes itself: a long-running `pnpm dev` grew it by ~4-5 GB a day,
+    // to 48 GB, and filled the developer's disk. Keep the dev cache in memory
+    // only; the cost is a slower first compile after each dev-server restart.
+    turbopackFileSystemCacheForDev: false,
   },
   async headers() {
     const extraAncestors = process.env.ALLOWED_FRAME_ANCESTORS?.trim();

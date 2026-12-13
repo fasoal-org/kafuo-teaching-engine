@@ -195,6 +195,8 @@ describe('learner Stage document reads', () => {
         studentRef: STUDENT_REF,
         learningItemId: 'li-g2',
         learningItemType: 'lesson',
+        // GTP V1.1 P2: the access check names the package version the grant is for.
+        versionId: 'tpv-g2',
       },
     ]);
   });

@@ -14,6 +14,7 @@
  *
  * Routes never contain transition logic; they parse and call one command.
  */
+import type { SceneOutline } from '@openmaic/generation';
 import { readStageFreshnessManifest } from '@openmaic/storage';
 import type { Queryable } from '@openmaic/storage/document/pg';
 import {
@@ -29,10 +30,13 @@ import {
   nextVersionNumber,
   readActiveVersion,
   readApprovedVersion,
+  readStageReferences,
   readVersion,
   readVersionForUpdate,
+  recordComparisonCandidate,
   relinkVersionStage,
   updateVersionStatus,
+  type ComparisonCandidate,
 } from '@/lib/persistence/teaching-package';
 import { tombstoneStageMeta } from '@/lib/persistence/stage-meta';
 import { createLogger } from '@/lib/logger';
@@ -44,10 +48,16 @@ import {
 } from '@/lib/server/teaching-package/package-review-freshness';
 import { refuseUnacceptedGateWarnings } from '@/lib/server/teaching-package/gate-warning-sources';
 import type { WarningAcceptanceRef } from '@/lib/server/teaching-package/gate-warnings';
+import { refuseMissingWhiteboardRenderedEvidence } from '@/lib/server/teaching-package/whiteboard-episode/warning-source';
 import { describeErrorSafely } from '@/lib/server/teaching-package/safe-error';
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
 import { getOwnerScopedDocumentStore } from '@/lib/server/agent-runtime/owner-scoped-documents';
 import { cloneStageForSuccessor } from '@/lib/server/teaching-package/stage-clone';
+import { refuseReviewCopy } from '@/lib/server/teaching-package/review-copy-item';
+import {
+  allowsDevelopmentVisualActions,
+  assertWhiteboardModelForMode,
+} from '@/lib/server/teaching-package/development-visual-actions';
 import {
   droppedCheckQuizPositions,
   type ExactFlowViolation,
@@ -99,6 +109,15 @@ import type {
 } from '@/lib/types/teaching-package';
 import type { AppScene } from '@/lib/types/stage';
 import { isAdvisorySceneIssue } from '@/lib/server/teaching-package/definition-verbatim-guard';
+import {
+  lockedStageWithDerivedAuthorityIssues,
+  withDerivedAuthorityIssues,
+} from '@/lib/server/teaching-package/assessment-authority-fence';
+import {
+  INTENT_DROPPED,
+  intentMarkIds,
+  withLiveIntentMarks,
+} from '@/lib/server/teaching-package/intent-preservation';
 
 const log = createLogger('TeachingPackageLifecycle');
 
@@ -265,6 +284,7 @@ async function emitStatusChanged(
         status: version.status,
         currentStageId: version.currentStageId,
         teachingModel: version.teachingModel,
+        ...(version.teachingMode ? { teachingMode: version.teachingMode } : {}),
         updatedAt: version.updatedAt || now,
       },
       actorRef,
@@ -437,8 +457,22 @@ async function assertEssentialSectionsCovered(
  * Reject and discard are never gated, and published versions are untouched.
  */
 export function slidesNeedingRegeneration(
-  scenes: readonly AppScene[],
+  stored: readonly AppScene[],
+  outlines: readonly SceneOutline[] = [],
 ): Array<{ position: number; title: string; codes: string[] }> {
+  return slidesNeedingRegenerationNamed(stored, outlines).map(
+    ({ intentIds: _named, ...slide }) => slide,
+  );
+}
+
+/** {@link slidesNeedingRegeneration}, each with the intent ids its blocking mark still names. */
+function slidesNeedingRegenerationNamed(
+  stored: readonly AppScene[],
+  outlines: readonly SceneOutline[],
+): Array<{ position: number; title: string; codes: string[]; intentIds: string[] }> {
+  // GTP V1.1 D2-review B2: the intent word check re-runs on what is saved (the Stage's
+  // plan), so a person's own narration fix clears `INTENT_DROPPED`.
+  const scenes = withLiveIntentMarks(stored, outlines);
   // The same play position the review findings name (`scenePlayPositions`).
   const positions = scenePlayPositions(scenes);
   // Owner decision (2 Dec 2026, experiment C5.11): a note-only issue
@@ -451,8 +485,15 @@ export function slidesNeedingRegeneration(
       position: positions.get(scene.id)!,
       title: scene.title,
       codes: blocking(scene).map((issue) => issue.code),
+      intentIds: intentMarkIds(scene, INTENT_DROPPED),
     }))
     .sort((a, b) => a.position - b.position);
+}
+
+/** A loaded Stage document's plan entries (none when it has no readable plan). */
+export function planOutlinesOf(document: { outline?: unknown }): SceneOutline[] {
+  const outlines = (document.outline as { outlines?: unknown } | null | undefined)?.outlines;
+  return Array.isArray(outlines) ? (outlines as SceneOutline[]) : [];
 }
 
 /**
@@ -461,11 +502,24 @@ export function slidesNeedingRegeneration(
  * commands re-prove the stage revision under their lock: any scene edit (a generation
  * issue included) bumps the revision, and approve refuses with STAGE_CHANGED_SINCE_
  * SUBMISSION before promoting anything the gate did not see.
+ *
+ * GTP final closure (fix pass): on a development-model (g5.v16) version the assessment
+ * authority marks are DERIVED from the persisted draft first (`withDerivedAuthorityIssues`:
+ * a required assessment that is missing, unscored or keyed without authority; a checked
+ * optional activity without authority), so a draft a writer left without its mark is still
+ * refused, and a mark whose obligation is met again no longer refuses. Every pinned
+ * version reads the stored issues exactly as before.
  */
-async function refuseStageWithGenerationIssues(stageId: string): Promise<void> {
+async function refuseStageWithGenerationIssues(
+  pool: ConnectableQueryable,
+  version: Pick<TeachingPackageVersion, 'id' | 'tenantId' | 'teachingModel' | 'currentStageId'>,
+): Promise<void> {
   const store = await getOwnerScopedDocumentStore(TEACHING_PACKAGE_STAGE_OWNER);
-  const document = await store.loadDocument(stageId);
-  if (document) refuseSlidesNeedingRegeneration(document.scenes);
+  const document = await store.loadDocument(version.currentStageId);
+  if (!document) return;
+  refuseSlidesNeedingRegeneration(
+    await withDerivedAuthorityIssues(pool as unknown as Queryable, version, document),
+  );
 }
 
 /**
@@ -516,15 +570,28 @@ export async function refuseUnverifiedScientificIssueReports(
 }
 
 /** Throws the 409 `SLIDES_NEED_REGENERATION` refusal when any scene still carries one. */
-function refuseSlidesNeedingRegeneration(scenes: readonly AppScene[]): void {
-  const slides = slidesNeedingRegeneration(scenes);
-  if (slides.length === 0) return;
-  const named = slides
-    .map((slide) => `الشريحة ${slide.position}: «${slide.title}» (${slide.codes.join(', ')})`)
+function refuseSlidesNeedingRegeneration(document: {
+  scenes: readonly AppScene[];
+  outline?: unknown;
+}): void {
+  const named = slidesNeedingRegenerationNamed(document.scenes, planOutlinesOf(document));
+  if (named.length === 0) return;
+  // D2-rereview minor 1: an intent mark names the question/thread ids still missing.
+  const codesOf = (slide: (typeof named)[number]) =>
+    slide.codes
+      .map((code) =>
+        code === INTENT_DROPPED && slide.intentIds.length > 0
+          ? `${code}: ${slide.intentIds.join(', ')}`
+          : code,
+      )
+      .join(', ');
+  const listed = named
+    .map((slide) => `الشريحة ${slide.position}: «${slide.title}» (${codesOf(slide)})`)
     .join('؛ ');
+  const slides = named.map(({ intentIds: _named, ...slide }) => slide);
   throw new TeachingPackageError(
     'SLIDES_NEED_REGENERATION',
-    `لا يمكن إرسال الحزمة قبل إعادة توليد هذه الشرائح: ${named}`,
+    `لا يمكن إرسال الحزمة قبل إعادة توليد هذه الشرائح: ${listed}`,
     { slides },
   );
 }
@@ -572,7 +639,7 @@ async function prepareSubmitValidation(
   if (version.status !== 'draft' && version.status !== 'rejected') return null;
   // The generation-issue gate (21 Nov 2026), before any other: a slide kept with a
   // generation issue can no longer be submitted as is, whatever backs the version.
-  await refuseStageWithGenerationIssues(version.currentStageId);
+  await refuseStageWithGenerationIssues(pool, version);
   const flow = await readFlowForVersion(pool, version.id);
   const governance = await readTeachingSkillsGovernanceForVersion(pool, version.id);
   // Check 2 — the legacy/Module-2 discriminator (§M): the durable persisted
@@ -735,12 +802,15 @@ async function prepareSubmitValidation(
   // Owner, 28 Nov 2026 (the code does not have the last word): last of all, the warnings a
   // person may accept. Every refusal above is a hard one and comes first; only a package
   // with nothing else wrong reaches its warnings. The same point in `submitBlockers`.
-  await refuseUnacceptedGateWarnings(
-    pool as unknown as Queryable,
-    'submit',
-    version,
-    acceptedWarnings,
-  );
+  // Native warnings are resolved with the exact review inputs under the Stage lock.
+  if (version.teachingMode !== 'whiteboard') {
+    await refuseUnacceptedGateWarnings(
+      pool as unknown as Queryable,
+      'submit',
+      version,
+      acceptedWarnings,
+    );
+  }
   // The revision the proof is tied to. Read through the same store so the read
   // stays owner-scoped; the transaction re-reads it and refuses a mismatch.
   const manifest = await store.readFreshnessManifest(version.currentStageId);
@@ -752,6 +822,12 @@ async function prepareSubmitValidation(
     legacySuccessorChecked: legacySuccessor,
   };
 }
+
+/**
+ * Round 2 (review finding 8): the readiness blocker of a development-model draft whose
+ * retained guide could not be read (`submitBlockers` only; Submit itself fails on that read).
+ */
+export const ASSESSMENT_AUTHORITY_UNVERIFIED = 'ASSESSMENT_AUTHORITY_UNVERIFIED';
 
 /** One reason Submit would refuse, as the refusal's own code, message and details. */
 export interface SubmitBlocker {
@@ -843,7 +919,27 @@ export async function submitBlockers(
 
   const store = await getOwnerScopedDocumentStore(TEACHING_PACKAGE_STAGE_OWNER);
   const document = await store.loadDocument(version.currentStageId);
-  if (document) await collect(() => refuseSlidesNeedingRegeneration(document.scenes));
+  if (document) {
+    // Round 2 (review finding 8): this is a READ. When the retained guide cannot be read the
+    // assessments cannot be verified, which is a blocker to list (no detail of the fault in
+    // it), not a failed request. Submit and Approve still fail closed on the same read. The
+    // stored marks are listed either way.
+    let derived = document;
+    try {
+      derived = await withDerivedAuthorityIssues(pool as unknown as Queryable, version, document);
+    } catch (error) {
+      log.warn(
+        `version ${version.id}: the assessment authority of the draft could not be derived`,
+        JSON.stringify(describeErrorSafely(error)),
+      );
+      blockers.push({
+        code: ASSESSMENT_AUTHORITY_UNVERIFIED,
+        message:
+          'the in-slide assessments of this draft could not be verified against the teacher guide right now; try again',
+      });
+    }
+    await collect(() => refuseSlidesNeedingRegeneration(derived));
+  }
   const flow = await readFlowForVersion(pool, version.id);
   const governance = await readTeachingSkillsGovernanceForVersion(pool, version.id);
   const governed = !!governance?.contract;
@@ -993,16 +1089,20 @@ export async function submitBlockers(
     await collect(() => enforceGovernedSkillGate(document.scenes, flow, version, pool));
   }
   // The same point as Submit's `prepareSubmitValidation`, last of all.
-  await collect(() =>
+  const gateWarnings = () =>
     refuseUnacceptedGateWarnings(
       pool as unknown as Queryable,
       'submit',
       version,
       options.acceptedWarnings,
-    ),
-  );
+    );
+  if (version.teachingMode !== 'whiteboard') await collect(gateWarnings);
   await collect(stageMetaLive);
   await collect(reviewFresh);
+  if (version.teachingMode === 'whiteboard' && document) {
+    await collect(() => refuseMissingWhiteboardRenderedEvidence(version, document.scenes));
+    await collect(gateWarnings);
+  }
   return blockers;
 }
 
@@ -1117,9 +1217,12 @@ export async function submitForReview(
       pool,
       command,
       async (tx, locked, actorRef, now) => {
+        // GTP fix-plan V1.1 F9(a): an isolated review copy stays a draft forever.
+        refuseReviewCopy(locked, 'be submitted for review');
         if (locked.status !== 'draft' && locked.status !== 'rejected') {
           throw invalidTransition(locked.status, 'submit for review');
         }
+        assertWhiteboardModelForMode(locked.teachingMode, locked.teachingModel);
         await lockStageMetaLive(tx, locked.currentStageId);
         // Authoritative re-reads, all on `tx` — nothing below takes a second
         // connection while this transaction holds the aggregate lock.
@@ -1161,18 +1264,30 @@ export async function submitForReview(
             return { drifted: true };
           }
         }
+        // Round 2 (review finding 3): the issue gate above read the draft BEFORE the
+        // revision this submission pins, so a save landing in between could enter review
+        // with a blocking mark. On a development-model (g5.v16) version the gate runs again
+        // here, on `tx`, under the `stage_meta` lock: these are the scenes being submitted.
+        // Every pinned version is not re-read.
+        const lockedDraft = await lockedStageWithDerivedAuthorityIssues(tx, locked);
+        if (lockedDraft) refuseSlidesNeedingRegeneration(lockedDraft as never);
         // A-34: a finished AI review of another revision of this Stage (an edit after its
         // verdict, or a row from before A-34) is no verdict on what is submitted:
         // PACKAGE_REVIEW_STALE (409); Regenerate flagged asks a fresh review.
         await refuseStaleReview(tx, locked, currentRev);
         // SCI-02 (29 Nov 2026): after the stale-review check so the teacher sees
         // PACKAGE_REVIEW_STALE first when a fresh review can settle the report.
+        const scenes = await readStageScenesOn(tx, locked.currentStageId);
         await refuseUnverifiedScientificIssueReports(tx, {
           tenantId: locked.tenantId,
           versionId: locked.id,
           stageId: locked.currentStageId,
-          scenes: await readStageScenesOn(tx, locked.currentStageId),
+          scenes,
         });
+        if (locked.teachingMode === 'whiteboard') {
+          await refuseMissingWhiteboardRenderedEvidence(locked, scenes);
+          await refuseUnacceptedGateWarnings(tx, 'submit', locked, command.acceptedWarnings);
+        }
         const updated = await updateVersionStatus(tx, locked.id, {
           status: 'in_review',
           submittedAt: now,
@@ -1289,6 +1404,16 @@ export async function reject(
       actorRef,
       reason,
       comment: command.comment ?? null,
+      ...(locked.teachingMode && locked.submittedStageRev !== null
+        ? {
+            data: {
+              comparisonSnapshot: {
+                stageId: locked.currentStageId,
+                revision: locked.submittedStageRev,
+              },
+            },
+          }
+        : {}),
       createdAt: now,
     });
     await emitStatusChanged(tx, updated!, locked.status, actorRef, now);
@@ -1312,12 +1437,37 @@ export async function approve(
   // these are the submitted scenes. Any other status keeps its own refusal.
   const approving = await readVersion(pool, command.versionId, { tenantId: command.tenantId });
   if (approving && approving.status === 'in_review') {
-    await refuseStageWithGenerationIssues(approving.currentStageId);
+    assertWhiteboardModelForMode(approving.teachingMode, approving.teachingModel);
+    await refuseStageWithGenerationIssues(pool, approving);
   }
-  return runLifecycleCommand(pool, command, async (tx, locked, actorRef, now) => {
+  // GTP fix-plan V1.1 A3 rule 7 / P2 GT-02c: a new g5.v16 approval durably persists its
+  // attempt-protection classification (including proofActivityId) in the `approved` event
+  // (existing JSONB `data`, no migration). Strict on g5.v16: if classification fails, refuse
+  // approval rather than publishing an unclassified protected package.
+  const { attemptProtectionForApproval, invalidateProtectedMedia } =
+    await import('@/lib/server/teaching-package/protected-media');
+  const { markProtectedStage } =
+    await import('@/lib/server/teaching-package/protected-stage-marker');
+  const isDevApproval =
+    Boolean(approving) &&
+    approving!.status === 'in_review' &&
+    allowsDevelopmentVisualActions({ version: approving!.teachingModel?.version });
+  const attemptProtection = isDevApproval
+    ? await attemptProtectionForApproval(approving!, {
+        strict: true,
+        forceClassify: true,
+        context: async (versionId, tenantId) => {
+          const { cachedStageReleaseContext } =
+            await import('@/lib/server/teaching-package/learner-attempt-hold');
+          return cachedStageReleaseContext(pool, versionId, tenantId);
+        },
+      })
+    : null;
+  const approved = await runLifecycleCommand(pool, command, async (tx, locked, actorRef, now) => {
     if (locked.status !== 'in_review') {
       throw invalidTransition(locked.status, 'approve');
     }
+    assertWhiteboardModelForMode(locked.teachingMode, locked.teachingModel);
     await lockStageMetaLive(tx, locked.currentStageId);
     if (locked.submittedStageRev === null) {
       throw new TeachingPackageError(
@@ -1337,12 +1487,14 @@ export async function approve(
     // A-34, the defence on the TE side of Approve: the same stale-verdict rule as submit.
     await refuseStaleReview(tx, locked, currentRev);
     // SCI-02 (29 Nov 2026): after stale-review, reading slides on `tx` (never the document store).
+    const scenes = await readStageScenesOn(tx, locked.currentStageId);
     await refuseUnverifiedScientificIssueReports(tx, {
       tenantId: locked.tenantId,
       versionId: locked.id,
       stageId: locked.currentStageId,
-      scenes: await readStageScenesOn(tx, locked.currentStageId),
+      scenes,
     });
+    await refuseMissingWhiteboardRenderedEvidence(locked, scenes);
     // Owner, 28 Nov 2026: the warnings a person may accept, after every hard refusal, so
     // the approval never turns on them before the Stage is the submitted one and reviewed.
     await refuseUnacceptedGateWarnings(tx, 'approve', locked, command.acceptedWarnings);
@@ -1389,6 +1541,15 @@ export async function approve(
         approvedAt: now,
         now,
       });
+      const comparisonSnapshot = locked.teachingMode
+        ? { stageId: locked.currentStageId, revision: currentRev }
+        : null;
+      const protection =
+        attemptProtection?.stageId === locked.currentStageId ? attemptProtection : null;
+      const eventData = {
+        ...(protection ? { attemptProtection: protection } : {}),
+        ...(comparisonSnapshot ? { comparisonSnapshot } : {}),
+      };
       await appendEvent(tx, {
         versionId: locked.id,
         eventType: 'approved',
@@ -1397,6 +1558,7 @@ export async function approve(
         actorRef,
         comment: command.comment ?? null,
         relatedVersionId: predecessor && predecessor.id !== locked.id ? predecessor.id : null,
+        data: protection || comparisonSnapshot ? eventData : null,
         createdAt: now,
       });
       await emitStatusChanged(tx, updated!, 'in_review', actorRef, now);
@@ -1411,6 +1573,19 @@ export async function approve(
       throw error;
     }
   });
+  // A3 rule 6 / P2 GT-02c: durably mark the approved g5.v16 Stage (and any referenced
+  // predecessor Stages) and drop cached classifications so cold faults fail closed immediately.
+  if (isDevApproval && approved.currentStageId) {
+    await markProtectedStage(approved.currentStageId);
+    for (const file of attemptProtection?.protectedMedia ?? []) {
+      const refStage = file.split('/')[0];
+      if (refStage && refStage !== approved.currentStageId) {
+        await markProtectedStage(refStage);
+      }
+    }
+  }
+  invalidateProtectedMedia();
+  return approved;
 }
 
 /**
@@ -1423,6 +1598,9 @@ export async function discardSuccessor(
   command: LifecycleCommandContext,
 ): Promise<TeachingPackageVersion> {
   return runLifecycleCommand(pool, command, async (tx, locked, actorRef, now) => {
+    // GTP fix-plan V1.1 F9(a): a review copy is removed (`removeReviewCopy`), never discarded
+    // (a discard writes an append-only event and would keep the copy forever).
+    refuseReviewCopy(locked, 'be discarded; remove it instead');
     if (locked.status === 'in_review') {
       throw new TeachingPackageError(
         'INVALID_TRANSITION',
@@ -1541,6 +1719,7 @@ export async function createSuccessor(
           currentStageId: stageId,
           currentAttemptId: null,
           teachingModel: lockedSource.teachingModel,
+          teachingMode: lockedSource.teachingMode,
           predecessorVersionId: lockedSource.id,
           now,
         });
@@ -1627,43 +1806,35 @@ export async function createInitialVersion(
   return created;
 }
 
+/** Verify a candidate's mode and freeze the exact Stage revision on the caller's lock. */
+export async function comparisonStageRevision(
+  tx: Queryable,
+  stageId: string,
+  teachingMode: ComparisonCandidate['teachingMode'],
+): Promise<number> {
+  const { rows } = await tx.query<{ teaching_mode: string | null; has_native_scene: boolean }>(
+    `SELECT data->>'teachingMode' AS teaching_mode, EXISTS(
+       SELECT 1 FROM document_scenes WHERE stage_id = $1 AND data->>'type' = 'whiteboard-episode'
+     ) AS has_native_scene FROM document_stages WHERE id = $1`,
+    [stageId],
+  );
+  const stage = rows[0];
+  if (
+    !stage ||
+    (stage.teaching_mode !== null && stage.teaching_mode !== teachingMode) ||
+    (stage.has_native_scene && teachingMode !== 'whiteboard') ||
+    (teachingMode === 'whiteboard' && stage.teaching_mode === null && !stage.has_native_scene)
+  ) {
+    throw new TeachingPackageError('STALE_STATE', 'the Stage does not match its comparison mode');
+  }
+  return (await readStageFreshnessManifest(stageId, tx)).rev;
+}
+
 /**
- * Relink a draft/rejected version onto a completed regeneration's new Stage
- * (§5, internal): same version id, same version number (BR-051), and the
- * previous Stage is RETIRED.
- *
- * ## One version, one live Stage
- *
- * A draft version has exactly one live Stage. Regeneration replaces it: the
- * version keeps its identity and moves onto the new Stage, and the Stage it
- * came from is soft-deleted in the SAME transaction as the relink, so no
- * moment exists in which the version's old Stage is still readable,
- * previewable or editable. An earlier revision kept it as a guard-locked
- * "displaced" Stage; that left two live Stages per version and is what this
- * replaces.
- *
- * The soft delete is the repository's canonical one — `tombstoneStageMeta`,
- * exactly what `OwnerBoundDocumentStore.deleteDocument` performs. Scenes need
- * no separate cascade: the store's ownership fence refuses every non-delete
- * operation on a tombstoned Stage, and its read path maps that refusal to
- * `null`, so `loadDocument` and `getScene` both stop answering for the old
- * Stage and its scenes together.
- *
- * `releaseStageRetention` is what lets the tombstone stand: the stage guard
- * protects any Stage an attempt row still retains, so the retention claim is
- * lifted first. The attempt rows themselves are kept, `stage_id` and
- * `produced_stage_id` included — lineage and audit history are not rewritten,
- * they simply stop conferring liveness.
- *
- * Status: regeneration always yields an editable `draft`. A `rejected` version
- * that regenerates successfully returns to `draft`, and the `stage_replaced`
- * event records that transition in its own `fromStatus`/`toStatus` — no new
- * event type, so the event vocabulary and its CHECK constraint are unchanged.
- *
- * Returns the retired Stage id so the caller can remove its media directory
- * AFTER the commit. That deletion is deliberately not part of this
- * transaction: a filesystem removal inside a transaction that later rolls back
- * would destroy the media of a Stage that is still live.
+ * Relink the same draft/rejected version to its successful regeneration.
+ * The outgoing Stage can remain live only as the separately fenced comparison
+ * candidate. The displaced attempt keeps its lineage and releases its reachability.
+ * The caller may remove retired Stages' media only after this transaction commits.
  */
 export async function replaceStageAfterRegeneration(
   tx: Queryable,
@@ -1672,9 +1843,17 @@ export async function replaceStageAfterRegeneration(
     version: TeachingPackageVersion;
     stageId: string;
     now: number;
+    comparison?: {
+      teachingMode: ComparisonCandidate['teachingMode'];
+      existing: ComparisonCandidate[];
+    };
   },
-): Promise<{ previousStageId: string; retiredStageId: string | null }> {
-  const { attempt, version, stageId, now } = input;
+): Promise<{
+  previousStageId: string;
+  retiredStageId: string | null;
+  retiredComparisonStageId: string | null;
+}> {
+  const { attempt, version, stageId, now, comparison } = input;
   if (version.status !== 'draft' && version.status !== 'rejected') {
     throw new TeachingPackageError(
       'INVALID_TRANSITION',
@@ -1682,6 +1861,32 @@ export async function replaceStageAfterRegeneration(
     );
   }
   const previousStageId = version.currentStageId;
+  const displaced = new Set<string>();
+  if (previousStageId !== stageId) displaced.add(previousStageId);
+  if (comparison) {
+    const { teachingMode, existing } = comparison;
+    const previousMode = version.teachingMode ?? 'slide';
+    const previousRevision = await comparisonStageRevision(tx, previousStageId, previousMode);
+    const previousCandidate = existing.find((candidate) => candidate.teachingMode === previousMode);
+    if (
+      teachingMode !== previousMode &&
+      (!previousCandidate || previousCandidate.stageId === previousStageId)
+    ) {
+      // Save the outgoing Stage before relinking and keep it independently of any attempt.
+      await recordComparisonCandidate(tx, version, {
+        teachingMode: previousMode,
+        stageId: previousStageId,
+        revision: previousRevision,
+      });
+      displaced.delete(previousStageId);
+    }
+    const replacedCandidate = existing.find((candidate) => candidate.teachingMode === teachingMode);
+    if (replacedCandidate && replacedCandidate.stageId !== stageId) {
+      displaced.add(replacedCandidate.stageId);
+    }
+    const revision = await comparisonStageRevision(tx, stageId, teachingMode);
+    await recordComparisonCandidate(tx, version, { teachingMode, stageId, revision });
+  }
   await relinkVersionStage(tx, version.id, {
     stageId,
     attemptId: attempt.id,
@@ -1694,14 +1899,19 @@ export async function replaceStageAfterRegeneration(
   if (version.currentAttemptId) {
     await markAttemptDisplaced(tx, version.currentAttemptId, now);
   }
-  // Defensive: a regeneration that somehow produced the Stage the version is
-  // already on must not tombstone the Stage it just linked. Nothing in the
-  // current flow can reach this (the runner reserves a fresh Stage id), which
-  // is precisely why it is cheap to refuse rather than to reason about.
-  const retiredStageId = previousStageId === stageId ? null : previousStageId;
-  if (retiredStageId) {
-    await releaseStageRetention(tx, retiredStageId, now);
+  if (previousStageId !== stageId) await releaseStageRetention(tx, previousStageId, now);
+  const retiredStageIds: string[] = [];
+  for (const retiredStageId of displaced) {
+    // A replaced candidate referenced by another version may be pinned by learners.
+    // Retiring the comparison metadata has no effect on that version's assets.
+    if (comparison && (await readStageReferences(tx, retiredStageId)).versions.length > 0) {
+      continue;
+    }
+    if (retiredStageId !== previousStageId) {
+      await releaseStageRetention(tx, retiredStageId, now);
+    }
     await tombstoneStageMeta(tx, retiredStageId);
+    retiredStageIds.push(retiredStageId);
   }
   await appendEvent(tx, {
     versionId: version.id,
@@ -1712,7 +1922,11 @@ export async function replaceStageAfterRegeneration(
     data: { previousStageId, newStageId: stageId, attemptId: attempt.id },
     createdAt: now,
   });
-  return { previousStageId, retiredStageId };
+  return {
+    previousStageId,
+    retiredStageId: retiredStageIds.includes(previousStageId) ? previousStageId : null,
+    retiredComparisonStageId: retiredStageIds.find((id) => id !== previousStageId) ?? null,
+  };
 }
 
 // Re-exported for the generation module's completion transaction, which runs

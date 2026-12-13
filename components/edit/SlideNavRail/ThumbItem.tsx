@@ -360,8 +360,8 @@ function ThumbItemComponent({
             className="rounded border border-red-200 bg-red-50 px-1.5 py-1 text-[10px] leading-snug text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
           >
             <p className="font-semibold">{issueTitle}</p>
-            {scene.generationIssues!.map((issue) => (
-              <p key={issue.code} className="line-clamp-3" title={issue.message}>
+            {scene.generationIssues!.map((issue, index) => (
+              <p key={issue.code + index} className="line-clamp-3" title={issue.message}>
                 {t(`edit.nav.generationIssue.${issue.code}`, { defaultValue: issue.message })}
               </p>
             ))}

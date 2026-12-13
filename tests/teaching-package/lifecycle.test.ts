@@ -32,9 +32,9 @@ import {
   insertQueuedReview,
 } from '@/lib/server/teaching-package/package-review-store';
 import type { AppScene } from '@/lib/types/stage';
-import type { AppStage } from '@/lib/document-store/persistence-types';
+import type { AppDocumentOutline, AppStage } from '@/lib/document-store/persistence-types';
 import type { TeachingFlowEntry, TeachingPackageStatus } from '@/lib/types/teaching-package';
-import { makeDocument, makeSlideScene } from '../agent-runtime/_stage-fixtures';
+import { makeDocument, makeOutline, makeSlideScene } from '../agent-runtime/_stage-fixtures';
 import { insertAttempt } from '@/lib/persistence/teaching-package';
 
 class PGlitePool {
@@ -693,6 +693,27 @@ describe('teaching package lifecycle', () => {
   });
 
   describe('approve', () => {
+    it.each(['draft', 'in_review'] as const)(
+      'keeps an unsupported Whiteboard-Only version in %s',
+      async (status) => {
+        const { versionId } = await seedVersion({ status });
+        await pool.query('UPDATE teaching_package_versions SET teaching_mode = $1 WHERE id = $2', [
+          'whiteboard',
+          versionId,
+        ]);
+        const run = status === 'draft' ? submitForReview : approve;
+        await expect(
+          run(tx(), { tenantId: 'tenant-test', versionId, actorRef: 'actor-1' }),
+        ).rejects.toMatchObject({ code: 'SCENE_RUNTIME_UNAVAILABLE' });
+        await expect(
+          readVersion(qp(), versionId, { tenantId: 'tenant-test' }),
+        ).resolves.toMatchObject({
+          status,
+        });
+        expect(await listReviewEvents(qp(), versionId)).toEqual([]);
+      },
+    );
+
     it('approves an unchanged submitted version with no predecessor', async () => {
       const { versionId } = await seedVersion({ status: 'draft' });
       await submitForReview(tx(), { tenantId: 'tenant-test', versionId, actorRef: 'actor-1' });
@@ -710,6 +731,46 @@ describe('teaching package lifecycle', () => {
         fromStatus: 'in_review',
         toStatus: 'approved',
         relatedVersionId: null,
+      });
+      // GTP fix-plan V1.1 A3 rule 7: a pinned approval records nothing (DEC-04).
+      expect(events.at(-1)?.data).toBeNull();
+    });
+
+    it('A3 rule 7: a g5.v16 approval records its attempt-protection classification', async () => {
+      const { versionId, stageId } = await seedVersion({ status: 'draft' });
+      const store = createOwnerBoundDocumentStore<AppScene, AppStage>({
+        pool,
+        ownerId: TEACHING_PACKAGE_STAGE_OWNER,
+        validateScene: validateAppScene,
+        validateStage: validateAppStage,
+        mutationFence: teachingPackageStageGuardFence(),
+      });
+      // A `pause` action is content only a development version generates (new content).
+      const scene = {
+        ...makeSlideScene('scene-1', stageId, 1),
+        actions: [
+          { id: 'p1', type: 'pause', purpose: 'thinking', resume: 'auto', durationMs: 2000 },
+        ],
+      } as unknown as AppScene;
+      await store.saveDocument(makeDocument(stageId, 'Lifecycle', [scene]));
+      await submitForReview(tx(), { tenantId: 'tenant-test', versionId, actorRef: 'actor-1' });
+      await pool.query(
+        `UPDATE teaching_package_versions SET teaching_model_version = 'g5.v16' WHERE id = $1`,
+        [versionId],
+      );
+      await approve(tx(), { tenantId: 'tenant-test', versionId, actorRef: 'reviewer-1' });
+      const events = await listReviewEvents(qp(), versionId);
+      expect(events.at(-1)).toMatchObject({
+        eventType: 'approved',
+        data: {
+          attemptProtection: {
+            v: 1,
+            stageId,
+            protectedMedia: [],
+            heldSceneIds: [],
+            activities: [],
+          },
+        },
       });
     });
 
@@ -1058,6 +1119,69 @@ describe('teaching package lifecycle', () => {
       });
       expect(submitted.status).toBe('in_review');
       expect(approved.status).toBe('approved');
+    });
+
+    it('GTP V1.1 D2-review B2: a teacher’s own narration fix clears INTENT_DROPPED (the word check re-runs on what is saved)', async () => {
+      const stageId = unique('stage-intent');
+      const store = createOwnerBoundDocumentStore<AppScene, AppStage>({
+        pool,
+        ownerId: TEACHING_PACKAGE_STAGE_OWNER,
+        validateScene: validateAppScene,
+        validateStage: validateAppStage,
+        mutationFence: teachingPackageStageGuardFence(),
+      });
+      const outline = {
+        ...makeOutline('Intent'),
+        outlines: [
+          {
+            id: 'p1',
+            type: 'slide',
+            title: 'Friction',
+            description: 'Explain friction. [thread T1: the rolling ball]',
+            keyPoints: [],
+            order: 1,
+          },
+        ],
+      } as unknown as AppDocumentOutline;
+      const marked = (text: string) =>
+        ({
+          ...makeSlideScene('s1', stageId, 1, 'Friction'),
+          outlineId: 'p1',
+          actions: [{ id: 'a1', type: 'speech', text }],
+          generationIssues: [{ code: 'INTENT_DROPPED', message: 'T1' }],
+        }) as unknown as AppScene;
+      await store.saveDocument(
+        makeDocument(stageId, 'Intent', [marked('Friction is a force.')], outline),
+      );
+      const versionId = unique('tpv');
+      await insertVersion(qp(), {
+        id: versionId,
+        aggregate: { tenantId: 'tenant-test', learningItem: { type: 'lesson', id: unique('li') } },
+        version: 1,
+        status: 'draft',
+        currentStageId: stageId,
+        teachingModel: { key: 'g5', version: 'g5.v1' },
+        now: 1,
+      });
+      // Still not voiced: the mark refuses Submit, naming the missing id (D2-rereview minor 1).
+      await expect(
+        submitForReview(tx(), { tenantId: 'tenant-test', versionId, actorRef: 'teacher-1' }),
+      ).rejects.toMatchObject({
+        code: 'SLIDES_NEED_REGENERATION',
+        status: 409,
+        message: expect.stringContaining('INTENT_DROPPED: T1'),
+      });
+      // The teacher's narration edit voices the thread (the client re-sends the cached
+      // mark): Submit passes, no regeneration and no AI call.
+      await store.saveDocument(
+        makeDocument(stageId, 'Intent', [marked('Watch the rolling ball slow down.')], outline),
+      );
+      const submitted = await submitForReview(tx(), {
+        tenantId: 'tenant-test',
+        versionId,
+        actorRef: 'teacher-1',
+      });
+      expect(submitted.status).toBe('in_review');
     });
   });
 

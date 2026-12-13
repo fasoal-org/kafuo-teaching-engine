@@ -54,13 +54,19 @@ import {
 } from '@/lib/server/teaching-package/book-fact-coverage';
 import type { SceneOutline } from '@/lib/types/generation';
 import type { KafuoBookStructure, KafuoTeacherGuideAnswer } from '@/lib/types/teaching-package';
-import type { QuizQuestion } from '@/lib/types/stage';
+import type { QuizQuestion, SceneType } from '@/lib/types/stage';
+import { isTypedQuestionType } from '@/lib/delivery/interactive-compatibility';
+import {
+  answerKeysOfQuestion,
+  gradeTypedResponse,
+  typedKeyProblem,
+} from '@/lib/interaction/typed-answers';
+import { equal, readExactNumber, type AnswerKey } from '@/lib/math-evaluator';
 
 /** Why a single-scene regeneration of a check quiz with no verifiable key is refused. */
 export const CHECK_QUIZ_KEY_UNVERIFIED = 'CHECK_QUIZ_KEY_UNVERIFIED';
 
-/** g5.v12 (fact coverage F-W4): a check quiz tests no printed fact of this unit. */
-export const QUIZ_UNIT_NOT_TESTED = 'QUIZ_UNIT_NOT_TESTED';
+export { QUIZ_UNIT_NOT_TESTED } from '@/lib/server/teaching-package/quiz-unit-check-id';
 
 /** The flow stage whose quiz the question bank imports. */
 const CHECK_QUIZ_STAGE = 'outcome_check_understanding';
@@ -223,14 +229,18 @@ export function keyedQuestionCount(
   return Math.min(planned, references.length);
 }
 
-/** A check quiz the question bank imports: a quiz at the check stage, never an attempt. */
+/**
+ * A check quiz the question bank imports: a quiz at the check stage, never an attempt.
+ * WB-C04: also called with a stored Scene, whose type may be `whiteboard-episode` (never a
+ * check quiz); the answer for every other type is unchanged.
+ */
 export function isBankedCheckQuiz(
-  outline: Pick<SceneOutline, 'id' | 'type' | 'teachingStage'>,
+  outline: Pick<SceneOutline, 'id' | 'teachingStage'> & { type: SceneOutline['type'] | SceneType },
 ): boolean {
   return (
     outline.type === 'quiz' &&
     outline.teachingStage?.key === CHECK_QUIZ_STAGE &&
-    !isAttemptOutline(outline)
+    !isAttemptOutline({ id: outline.id, type: outline.type })
   );
 }
 
@@ -423,10 +433,151 @@ export function quizUnitsNotTestedOf(
     .map(({ unit }) => String(unit.contentUnitId));
 }
 
+/**
+ * A true/false key is only as good as its stem: the stem must state the book's own
+ * statement, with no added or dropped negation (review H1).
+ */
+function stemStatesBookStatement(question: QuizQuestion, reference: CheckQuizReference): boolean {
+  return restatesBookItem(question.question ?? '', reference.question, reference.item.number);
+}
+
+/**
+ * The check-quiz statement rule (review H1), shared with the in-slide activity binding
+ * (GTP fix-plan V1.1 C2): a stem restates a book item when it contains the item's own
+ * question text, with no added or dropped negation.
+ */
+export function restatesBookItem(
+  stemText: string,
+  itemQuestion: string | null,
+  itemNumber: number | null,
+): boolean {
+  const stem = normalizeGuideText(stemText);
+  return bookStatementsOf(itemQuestion, itemNumber).some(
+    (book) => stem.includes(book) && negations(stem) === negations(book),
+  );
+}
+
+/**
+ * The normalized book statements a stem may restate: the item's text; for a one-item check
+ * only (read whole: no item number), also its statement — every line after the box title
+ * that is not an instruction ending in «:», joined, so a statement wrapped over lines is
+ * matched whole (re-review N1; follow-on review: never another item's line, never one
+ * line of a wrapped one).
+ */
+function bookStatementsOf(itemQuestion: string | null, itemNumber: number | null): string[] {
+  const lines = (itemQuestion ?? '')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line !== '');
+  const statementLines = lines.slice(1).filter((line) => !/[:：]$/.test(line));
+  return [itemQuestion ?? '', ...(itemNumber === null ? [statementLines.join(' ')] : [])]
+    .map((text) => normalizeGuideText(text))
+    .filter((text) => text.length >= 8);
+}
+
+/**
+ * GTP fix-plan V1.1 C1, lead ruling 5 (g5.v16 only; the in-slide activity gate is its one
+ * caller): a bound true/false prompt with the book's OWN statement taken out, for the
+ * guide-answer guard to read. The statement is the question («كل عدد صحيح …» states no
+ * truth value); every other word of the prompt — an added «العبارة صحيحة» — is still read.
+ * Per sentence (the guard's own split, its end punctuation kept so a question still asks):
+ * a sentence that holds a whole statement loses that statement; nothing else changes.
+ */
+export function withoutBookStatement(
+  stemText: string,
+  itemQuestion: string | null,
+  itemNumber: number | null,
+): string {
+  const statements = bookStatementsOf(itemQuestion, itemNumber);
+  if (statements.length === 0) return stemText;
+  const parts: string[] = [];
+  for (const match of stemText.matchAll(/([^.!؟?؛;\n]+)([.!؟?؛;\n]*)/gu)) {
+    const body = match[1]!;
+    const normalized = normalizeGuideText(body);
+    const book = statements.find((statement) => normalized.includes(statement));
+    parts.push(`${book ? normalized.split(book).join(' ').trim() : body}${match[2] ?? ''}`);
+  }
+  return parts.join(' ');
+}
+
+/**
+ * GT-05 (challenge 2): a number key states the approved number itself — the same value,
+ * exactly (never the 1 % / 5 % closeness `compareGuideAnswer` allows a printed final line),
+ * and the key itself grades the approved value correct. Shared by the typed check-quiz
+ * branch (g5.v16) and the in-slide activity key authority; the pinned single-choice path
+ * never calls it.
+ */
+export function numberKeyIsApproved(
+  approved: Extract<KafuoTeacherGuideAnswer, { type: 'number' }>,
+  key: Extract<AnswerKey, { type: 'numeric' }>,
+): boolean {
+  // GTP fix-plan V1.1 C4 (R3-07): both read EXACTLY from their written forms (never within
+  // a width that grows with the value: 1000000001.33 is not 1000000000.33).
+  const value = readExactNumber(String(key.value));
+  const target = readExactNumber(String(approved.value));
+  if (value === null || target === null) return false;
+  const exact = equal(value.value, target.value);
+  // A key that asks for its unit is offered the approved value with that unit.
+  const response =
+    key.unitRequired && key.unit ? `${approved.value} ${key.unit}` : String(approved.value);
+  return exact && gradeTypedResponse(response, [key]).outcome === 'correct';
+}
+
+/**
+ * GTP DG5-WP3 T6: key verification of a typed check-quiz question (numeric, math
+ * expression, true/false) against its reference's approved answer. Reached only when the
+ * caller passes `typedAnswers` (a development Teaching Model version; none on staging), so
+ * every pinned version keeps today's rule: such a question "cannot be checked" and is
+ * dropped. Returns the failure reason, or `null` when verified.
+ */
+function typedKeyFailure(question: QuizQuestion, reference: CheckQuizReference): string | null {
+  // C-review m10: reached only with `typedAnswers` (g5.v16): the key reads as g5.v16 grades.
+  const problem = typedKeyProblem(question, { gtp11: true });
+  if (problem) return problem;
+  const approved = reference.item.answer;
+  const keys = answerKeysOfQuestion(question, { gtp11: true });
+  if (question.type === 'numeric') {
+    if (approved.type !== 'number') return 'a numeric key needs a numeric book answer';
+    const key = keys[0];
+    if (!key || key.type !== 'numeric') return 'typed question has no usable answer key';
+    const stated = `${key.value}${key.unit ? ` ${key.unit}` : ''}`;
+    const comparison = compareGuideAnswer(approved, stated);
+    if (!comparison.match) {
+      return comparison.undecided
+        ? 'its key cannot be read one way'
+        : 'its key is not the approved answer';
+    }
+    // GT-05 (challenge 2, P14): the guide reading's 1 % / 5 % closeness is for a printed
+    // final line, never for a key: the key IS the approved value and accepts it.
+    if (!numberKeyIsApproved(approved, key)) return 'its key is not the approved answer';
+    return null;
+  }
+  if (question.type === 'true_false') {
+    if (approved.type !== 'bool') return 'a true/false key needs a true/false book answer';
+    const key = keys[0];
+    if (!key || key.type !== 'true_false' || key.value !== approved.value) {
+      return 'its key is not the approved answer';
+    }
+    return stemStatesBookStatement(question, reference)
+      ? null
+      : 'its statement is not the book’s own';
+  }
+  // math_expression: the book's answer must be accepted by the key (the evaluator, any-of).
+  if (approved.type !== 'text' && approved.type !== 'number') {
+    return 'a math-expression key needs a written book answer';
+  }
+  const verdict = gradeTypedResponse(String(approved.value), keys);
+  if (verdict.outcome === 'correct') return null;
+  return verdict.outcome === 'unverifiable' || verdict.outcome === 'invalid'
+    ? 'its key cannot be read one way'
+    : 'its key is not the approved answer';
+}
+
 /** Each question's key against its reference; only a verified question is kept. */
 export function verifyCheckQuizKeys(
   questions: readonly QuizQuestion[],
   references: readonly CheckQuizReference[],
+  verification: { typedAnswers?: boolean } = {},
 ): CheckQuizVerification {
   const byTag = new Map(references.map((reference) => [reference.tag, reference] as const));
   const used = new Set<string>();
@@ -440,6 +591,22 @@ export function verifyCheckQuizKeys(
     const reference = tag ? byTag.get(tag) : undefined;
     if (!reference) return fail(tag ? 'names an unknown book item' : 'names no book item');
     if (used.has(reference.tag)) return fail('a second question on the same book item');
+    if (verification.typedAnswers && isTypedQuestionType(question.type)) {
+      const shownText = [question.question, question.analysis ?? ''];
+      if (shownText.some((text) => INTERNAL_TAG.test(text ?? ''))) {
+        return fail('it shows an internal item tag');
+      }
+      const failure = typedKeyFailure(question, reference);
+      if (failure) return fail(failure);
+      used.add(reference.tag);
+      const { [REFERENCE_FIELD]: _typedTag, ...typedRest } = question as unknown as Record<
+        string,
+        unknown
+      >;
+      verified.push(typedRest as unknown as QuizQuestion);
+      verifiedTags.push(reference.tag);
+      return;
+    }
     if (question.type !== 'single') return fail(`a ${question.type} question cannot be checked`);
     const approved = reference.item.answer;
     // A book choice names the book's OWN options by letter: code cannot tie the model's
@@ -465,26 +632,11 @@ export function verifyCheckQuizKeys(
     // A true/false key is only as good as its stem: the stem must state the book's own
     // statement, with no added or dropped negation (review H1).
     if (approved.type === 'bool') {
-      const stem = normalizeGuideText(question.question ?? '');
-      // The item's text; for a one-item check only (read whole: no item number), also its
-      // statement — every line after the box title that is not an instruction ending in
-      // «:», joined, so a statement wrapped over lines is matched whole (re-review N1;
-      // follow-on review: never another item's line, never one line of a wrapped one).
-      const lines = (reference.question ?? '')
-        .split('\n')
-        .map((line) => line.trim())
-        .filter((line) => line !== '');
-      const statementLines = lines.slice(1).filter((line) => !/[:：]$/.test(line));
-      const statements = [
-        reference.question ?? '',
-        ...(reference.item.number === null ? [statementLines.join(' ')] : []),
-      ]
-        .map((text) => normalizeGuideText(text))
-        .filter((text) => text.length >= 8);
-      const stated = statements.some(
-        (book) => stem.includes(book) && negations(stem) === negations(book),
-      );
-      if (!stated) return fail('its statement is not the book’s own');
+      // GTP DG5-WP3 T6: the stem rule moved verbatim into `stemStatesBookStatement` so the
+      // typed true/false branch applies the same rule.
+      if (!stemStatesBookStatement(question, reference)) {
+        return fail('its statement is not the book’s own');
+      }
     }
     const comparison = statesApproved(approved, option.label);
     if (!comparison.match) {
@@ -520,12 +672,22 @@ function negations(text: string): number {
 }
 
 /**
+ * L3 correction B1 (GT-05): the statement rule's negation reading, for the in-slide
+ * activity task binding (`activity-key-authority.ts`): two texts carry the same number of
+ * negation words (after `normalizeGuideText`). Additive; the check-quiz rule is unchanged.
+ */
+export function sameNegationCount(a: string, b: string): boolean {
+  return negations(normalizeGuideText(a)) === negations(normalizeGuideText(b));
+}
+
+/**
  * Whether an option label states the approved answer AS A KEY: the shared comparator for
  * numbers (tolerance and unit) and truth values; for text, the same words after
  * normalization — never mere containment, and never with a negation the answer does not
- * carry («ليس الكلوروفيل» is not «الكلوروفيل»: review M1).
+ * carry («ليس الكلوروفيل» is not «الكلوروفيل»: review M1). Exported unchanged for the
+ * in-slide activity key authority (GT-05, `activity-key-authority.ts`).
  */
-function statesApproved(
+export function statesApproved(
   approved: KafuoTeacherGuideAnswer,
   label: string,
 ): { match: boolean; undecided?: true } {

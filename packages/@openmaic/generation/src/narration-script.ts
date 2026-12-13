@@ -259,7 +259,42 @@ const TRANSITION_INSTRUCTIONS: Readonly<
 };
 
 /** The one-line instruction for this scene's opening (also reused by corrective prompts). */
-export function describeSceneTransition(transition: SceneTransition): string {
+/**
+ * GTP DG2 C-DEC05 (owner d-8, DEC-05 rows D-1 and D-3; R-6, R-7), the development Teaching
+ * Model only: the opening and new-topic instructions with the approved context allowance.
+ * Built from today's text by exact replacement, so the pinned wording cannot drift.
+ */
+function withOneAllowance(text: string, from: string, to: string): string {
+  if (text.split(from).length !== 2) {
+    throw new Error('narration transition (g5.v16): the replaced clause is no longer present');
+  }
+  return text.replace(from, () => to);
+}
+
+const TRANSITION_INSTRUCTIONS_V16: Readonly<
+  Partial<Record<SceneTransitionKind, (t: SceneTransition) => string>>
+> = {
+  opening: (t) =>
+    withOneAllowance(
+      TRANSITION_INSTRUCTIONS.opening(t),
+      'Keep it scientifically correct and add no fact, value or story the source does not give.',
+      'Keep it scientifically correct and add no fact, value or story the source does not give, except the one everyday use the opener rule allows.',
+    ),
+  'new-topic': (t) =>
+    withOneAllowance(
+      TRANSITION_INSTRUCTIONS['new-topic'](t),
+      'never invent motivation',
+      'never invent motivation beyond one qualitative real use the context rules allow',
+    ),
+};
+
+export function describeSceneTransition(
+  transition: SceneTransition,
+  /** GTP DG2 (g5.v16 only): the development Teaching Model's wording. Absent → today's. */
+  options: { developmentModel?: boolean } = {},
+): string {
+  const v16 = options.developmentModel ? TRANSITION_INSTRUCTIONS_V16[transition.kind] : undefined;
+  if (v16) return v16(transition);
   return TRANSITION_INSTRUCTIONS[transition.kind](transition);
 }
 
@@ -321,6 +356,8 @@ export function buildSpokenScriptContext(
   options: SpokenScriptOptions | undefined,
   transition: SceneTransition | null,
   previousOpening?: string,
+  /** GTP DG2 C-DEC05 (g5.v16 only): the transition wording with the approved allowance. */
+  developmentModel?: boolean,
 ): SpokenScriptContext {
   if (!options) return NO_SPOKEN_SCRIPT;
   const parts = [
@@ -349,7 +386,7 @@ export function buildSpokenScriptContext(
   }
   const scene = transition
     ? [
-        `**This Scene:** ${describeSceneTransition(transition)}`,
+        `**This Scene:** ${describeSceneTransition(transition, developmentModel ? { developmentModel } : {})}`,
         // Experiment C5.6: with fixed openers the line suggests this page's own opener
         // (never on page 1, which has no previous scene) and quotes no narration.
         ...(options.pageOpeners === true

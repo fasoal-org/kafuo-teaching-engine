@@ -1,0 +1,3597 @@
+{
+  "schema": "dg4-board-seeded-faults.v1",
+  "ref": "TE-J 8b9496b7 (guarded = the real default-profile guard output, ids removed)",
+  "actionShape": "parsed Action (after action-parser.ts); a string entry is a key of `speech`; the loader adds ids a<index>",
+  "speech": {
+    "S0": { "type": "speech", "text": "نحل المثال خطوة خطوة." },
+    "S1": { "type": "speech", "text": "المعادلة واي تساوي ثلاثة إكس زائد ثمانية." },
+    "S2": { "type": "speech", "text": "نعوّض إكس بصفر فنجد واي يساوي ثمانية." },
+    "S3": { "type": "speech", "text": "ونعوّض إكس بواحد فنجد واي يساوي أحد عشر." },
+    "S4": { "type": "speech", "text": "الميل يساوي ثلاثة." },
+    "T": { "type": "speech", "text": "نكمل." }
+  },
+  "fixtures": [
+    {
+      "wp": "WP1",
+      "version": "g5.v16",
+      "id": "F-TEX-01",
+      "subject": "MATH",
+      "slideElements": [{ "id": "latex_rule", "type": "latex", "latex": "\\frac{a}{b" }],
+      "expect": { "verdict": "flag", "codes": ["TEX_PARSE_ERROR"], "elementIds": ["latex_rule"] },
+      "today": "[run] renders red error text"
+    },
+    {
+      "wp": "WP1",
+      "version": "g5.v16",
+      "id": "F-TEX-02",
+      "subject": "MATH",
+      "slideElements": [{ "id": "latex_rule", "type": "latex", "latex": "م = \\frac{3}{4}" }],
+      "expect": { "verdict": "flag", "codes": ["TEX_STRICT"], "elementIds": ["latex_rule"] },
+      "today": "[run] renders silently"
+    },
+    {
+      "wp": "WP1",
+      "version": "g5.v16",
+      "id": "F-TEX-03",
+      "subject": "MATH",
+      "slideElements": [{ "id": "latex_rule", "type": "latex", "latex": "\\slope = 3" }],
+      "expect": { "verdict": "flag", "codes": ["TEX_PARSE_ERROR"], "elementIds": ["latex_rule"] },
+      "today": "[run] renders silently"
+    },
+    {
+      "wp": "WP1",
+      "version": "g5.v16",
+      "id": "N-TEX-01",
+      "subject": "MATH",
+      "slideElements": [{ "id": "latex_rule", "type": "latex", "latex": "y = \\frac{3}{4}x + 2" }],
+      "expect": { "verdict": "pass" }
+    },
+    {
+      "wp": "WP1",
+      "version": "g5.v16",
+      "id": "F-TEX-04",
+      "subject": "MATH",
+      "source": ["m = \\frac{y_2 - y_1}{x_2 - x_1}"],
+      "actions": [
+        "S0",
+        { "type": "wb_draw_latex", "latex": "m = \\frac{}{4}", "x": 60, "y": 40 },
+        "S4"
+      ],
+      "expect": { "verdict": "fail", "codes": ["WB_TEX_INCOMPLETE"] },
+      "guarded": [
+        "S0",
+        { "type": "wb_open" },
+        {
+          "latex": "m = \\frac{}{4}",
+          "x": 60,
+          "y": 40,
+          "width": 400,
+          "height": 80,
+          "elementId": "wb_1",
+          "type": "wb_draw_latex"
+        },
+        "S4",
+        { "type": "wb_clear" },
+        { "type": "wb_close" }
+      ],
+      "today": "[run] guard: drawings 1->1, speech 2->2, check []"
+    },
+    {
+      "wp": "WP1",
+      "version": "g5.v16",
+      "id": "F-TEX-05",
+      "subject": "MATH",
+      "source": ["y = 3x + 8"],
+      "actions": ["S0", { "type": "wb_draw_latex", "latex": "y = 3x +", "x": 60, "y": 40 }, "S1"],
+      "expect": { "verdict": "fail", "codes": ["WB_TEX_INCOMPLETE"] },
+      "guarded": [
+        "S0",
+        { "type": "wb_open" },
+        {
+          "latex": "y = 3x +",
+          "x": 60,
+          "y": 40,
+          "width": 400,
+          "height": 80,
+          "elementId": "wb_1",
+          "type": "wb_draw_latex"
+        },
+        "S1",
+        { "type": "wb_clear" },
+        { "type": "wb_close" }
+      ],
+      "today": "[run] guard: drawings 1->1, speech 2->2, check []"
+    },
+    {
+      "wp": "WP1",
+      "version": "g5.v16",
+      "id": "F-NOT-01",
+      "subject": "MATH",
+      "source": ["y = mx + b", "m = \\frac{y_2 - y_1}{x_2 - x_1}"],
+      "actions": ["S0", { "type": "wb_draw_latex", "latex": "y = kx + b", "x": 60, "y": 40 }, "S1"],
+      "expect": { "verdict": "fail", "codes": ["WB_NOTATION_SYMBOL_NOT_IN_SOURCE"] },
+      "guarded": [
+        "S0",
+        { "type": "wb_open" },
+        {
+          "latex": "y = kx + b",
+          "x": 60,
+          "y": 40,
+          "width": 400,
+          "height": 80,
+          "elementId": "wb_1",
+          "type": "wb_draw_latex"
+        },
+        "S1",
+        { "type": "wb_clear" },
+        { "type": "wb_close" }
+      ],
+      "today": "[run] guard: drawings 1->1, speech 2->2, check []"
+    },
+    {
+      "wp": "WP1",
+      "version": "g5.v16",
+      "id": "F-NOT-02",
+      "subject": "MATH",
+      "source": ["y = 3x + 8"],
+      "actions": [
+        "S0",
+        { "type": "wb_draw_text", "content": "ص = 3س + 8", "x": 60, "y": 40, "fontSize": 24 },
+        "S1"
+      ],
+      "expect": { "verdict": "fail", "codes": ["WB_NOTATION_ARABIC_VARIABLE"] },
+      "guarded": [
+        "S0",
+        { "type": "wb_open" },
+        {
+          "content": "ص = 3س + 8",
+          "x": 60,
+          "y": 40,
+          "width": 400,
+          "height": 100,
+          "fontSize": 24,
+          "elementId": "wb_1",
+          "type": "wb_draw_text"
+        },
+        "S1",
+        { "type": "wb_clear" },
+        { "type": "wb_close" }
+      ],
+      "today": "[run] guard: drawings 1->1, speech 2->2, check []"
+    },
+    {
+      "wp": "WP1",
+      "version": "g5.v16",
+      "id": "N-NOT-01",
+      "subject": "MATH",
+      "source": ["y = mx + b"],
+      "actions": ["S0", { "type": "wb_draw_latex", "latex": "y = mx + b", "x": 60, "y": 40 }, "S1"],
+      "expect": { "verdict": "pass" },
+      "guarded": [
+        "S0",
+        { "type": "wb_open" },
+        {
+          "latex": "y = mx + b",
+          "x": 60,
+          "y": 40,
+          "width": 400,
+          "height": 80,
+          "elementId": "wb_1",
+          "type": "wb_draw_latex"
+        },
+        "S1",
+        { "type": "wb_clear" },
+        { "type": "wb_close" }
+      ],
+      "today": "[run] guard: drawings 1->1, speech 2->2, check []"
+    },
+    {
+      "wp": "WP1",
+      "version": "g5.v16",
+      "id": "N-NOT-02",
+      "subject": "MATH",
+      "source": ["ص = 3س + 8"],
+      "actions": [
+        "S0",
+        { "type": "wb_draw_text", "content": "ص = 3س + 8", "x": 60, "y": 40, "fontSize": 24 },
+        "S1"
+      ],
+      "expect": { "verdict": "pass" },
+      "guarded": [
+        "S0",
+        { "type": "wb_open" },
+        {
+          "content": "ص = 3س + 8",
+          "x": 60,
+          "y": 40,
+          "width": 400,
+          "height": 100,
+          "fontSize": 24,
+          "elementId": "wb_1",
+          "type": "wb_draw_text"
+        },
+        "S1",
+        { "type": "wb_clear" },
+        { "type": "wb_close" }
+      ],
+      "today": "[run] guard: drawings 1->1, speech 2->2, check []"
+    },
+    {
+      "wp": "WP1",
+      "version": "g5.v16",
+      "id": "F-CHAIN-01",
+      "subject": "MATH",
+      "source": ["y = 3x + 8"],
+      "actions": [
+        "S0",
+        { "type": "wb_draw_latex", "latex": "x = 0", "x": 60, "y": 40 },
+        { "type": "wb_draw_latex", "latex": "y = 3(0) + 8 = 11", "x": 60, "y": 120 },
+        "S2"
+      ],
+      "expect": { "verdict": "fail", "codes": ["WB_CHAIN_VALUE"] },
+      "guarded": [
+        "S0",
+        { "type": "wb_open" },
+        {
+          "latex": "x = 0",
+          "x": 60,
+          "y": 40,
+          "width": 400,
+          "height": 80,
+          "elementId": "wb_1",
+          "type": "wb_draw_latex"
+        },
+        {
+          "latex": "y = 3(0) + 8 = 11",
+          "x": 60,
+          "y": 120,
+          "width": 400,
+          "height": 80,
+          "elementId": "wb_2",
+          "type": "wb_draw_latex"
+        },
+        "S2",
+        { "type": "wb_clear" },
+        { "type": "wb_close" }
+      ],
+      "today": "[run] guard: drawings 2->2, speech 2->2, check []"
+    },
+    {
+      "wp": "WP1",
+      "version": "g5.v16",
+      "id": "N-CHAIN-01",
+      "subject": "MATH",
+      "source": ["y = 3x + 8"],
+      "actions": [
+        "S0",
+        { "type": "wb_draw_latex", "latex": "x = 0", "x": 60, "y": 40 },
+        { "type": "wb_draw_latex", "latex": "y = 3(0) + 8 = 8", "x": 60, "y": 120 },
+        "S2"
+      ],
+      "expect": { "verdict": "pass" },
+      "guarded": [
+        "S0",
+        { "type": "wb_open" },
+        {
+          "latex": "x = 0",
+          "x": 60,
+          "y": 40,
+          "width": 400,
+          "height": 80,
+          "elementId": "wb_1",
+          "type": "wb_draw_latex"
+        },
+        {
+          "latex": "y = 3(0) + 8 = 8",
+          "x": 60,
+          "y": 120,
+          "width": 400,
+          "height": 80,
+          "elementId": "wb_2",
+          "type": "wb_draw_latex"
+        },
+        "S2",
+        { "type": "wb_clear" },
+        { "type": "wb_close" }
+      ],
+      "today": "[run] guard: drawings 2->2, speech 2->2, check []"
+    },
+    {
+      "wp": "WP1",
+      "version": "g5.v16",
+      "id": "F-UNIT-01",
+      "subject": "PHYSICS",
+      "source": [
+        "v = \\frac{d}{t}",
+        "d = 100\\mathrm{m}",
+        "t = 20\\mathrm{s}",
+        "\\mathrm{m}/\\mathrm{s}"
+      ],
+      "actions": [
+        { "type": "speech", "text": "نحسب السرعة المتوسطة." },
+        { "type": "wb_draw_latex", "latex": "v = 90\\mathrm{km}/\\mathrm{h}", "x": 60, "y": 40 },
+        { "type": "speech", "text": "السرعة تسعون." }
+      ],
+      "expect": { "verdict": "fail", "codes": ["WB_UNIT_NOT_IN_SOURCE"] },
+      "guarded": [
+        { "type": "speech", "text": "نحسب السرعة المتوسطة." },
+        { "type": "wb_open" },
+        {
+          "latex": "v = 90\\mathrm{km}/\\mathrm{h}",
+          "x": 60,
+          "y": 40,
+          "width": 400,
+          "height": 80,
+          "elementId": "wb_1",
+          "type": "wb_draw_latex"
+        },
+        { "type": "speech", "text": "السرعة تسعون." },
+        { "type": "wb_clear" },
+        { "type": "wb_close" }
+      ],
+      "today": "[run] guard: drawings 1->1, speech 2->2, check []"
+    },
+    {
+      "wp": "WP1",
+      "version": "g5.v16",
+      "id": "F-UNIT-02",
+      "subject": "PHYSICS",
+      "source": [
+        "v = \\frac{d}{t}",
+        "d = 100\\mathrm{m}",
+        "t = 20\\mathrm{s}",
+        "\\mathrm{m}/\\mathrm{s}"
+      ],
+      "actions": [
+        { "type": "speech", "text": "نحسب السرعة المتوسطة." },
+        {
+          "type": "wb_draw_latex",
+          "latex": "v = \\frac{100\\mathrm{m}}{20\\mathrm{s}} = 5\\mathrm{m}",
+          "x": 60,
+          "y": 40
+        },
+        { "type": "speech", "text": "السرعة خمسة أمتار في الثانية." }
+      ],
+      "expect": { "verdict": "fail", "codes": ["WB_CHAIN_UNITS"] },
+      "guarded": [
+        { "type": "speech", "text": "نحسب السرعة المتوسطة." },
+        { "type": "wb_open" },
+        {
+          "latex": "v = \\frac{100\\mathrm{m}}{20\\mathrm{s}} = 5\\mathrm{m}",
+          "x": 60,
+          "y": 40,
+          "width": 400,
+          "height": 80,
+          "elementId": "wb_1",
+          "type": "wb_draw_latex"
+        },
+        { "type": "speech", "text": "السرعة خمسة أمتار في الثانية." },
+        { "type": "wb_clear" },
+        { "type": "wb_close" }
+      ],
+      "today": "[run] guard: drawings 1->1, speech 2->2, check []"
+    },
+    {
+      "wp": "WP1",
+      "version": "g5.v16",
+      "id": "N-UNIT-01",
+      "subject": "PHYSICS",
+      "source": [
+        "v = \\frac{d}{t}",
+        "d = 100\\mathrm{m}",
+        "t = 20\\mathrm{s}",
+        "\\mathrm{m}/\\mathrm{s}"
+      ],
+      "actions": [
+        { "type": "speech", "text": "نحسب السرعة المتوسطة." },
+        {
+          "type": "wb_draw_latex",
+          "latex": "v = \\frac{100\\mathrm{m}}{20\\mathrm{s}} = 5\\mathrm{m}/\\mathrm{s}",
+          "x": 60,
+          "y": 40
+        },
+        { "type": "speech", "text": "السرعة خمسة أمتار في الثانية." }
+      ],
+      "expect": { "verdict": "pass" },
+      "guarded": [
+        { "type": "speech", "text": "نحسب السرعة المتوسطة." },
+        { "type": "wb_open" },
+        {
+          "latex": "v = \\frac{100\\mathrm{m}}{20\\mathrm{s}} = 5\\mathrm{m}/\\mathrm{s}",
+          "x": 60,
+          "y": 40,
+          "width": 400,
+          "height": 80,
+          "elementId": "wb_1",
+          "type": "wb_draw_latex"
+        },
+        { "type": "speech", "text": "السرعة خمسة أمتار في الثانية." },
+        { "type": "wb_clear" },
+        { "type": "wb_close" }
+      ],
+      "today": "[run] guard: drawings 1->1, speech 2->2, check []"
+    },
+    {
+      "wp": "WP1",
+      "version": "g5.v16",
+      "id": "F-CHEM-01",
+      "subject": "CHEMISTRY",
+      "source": ["2\\mathrm{H}_2 + \\mathrm{O}_2 \\rightarrow 2\\mathrm{H}_2\\mathrm{O}"],
+      "actions": [
+        { "type": "speech", "text": "نكتب معادلة تكوّن الماء." },
+        {
+          "type": "wb_draw_latex",
+          "latex": "\\mathrm{H}_2 + \\mathrm{O}_2 \\rightarrow \\mathrm{H}_2\\mathrm{O}",
+          "x": 60,
+          "y": 40
+        },
+        { "type": "speech", "text": "الهيدروجين يتفاعل مع الأكسجين فيتكوّن الماء." }
+      ],
+      "expect": { "verdict": "fail", "codes": ["WB_REACTION_UNBALANCED"] },
+      "guarded": [
+        { "type": "speech", "text": "نكتب معادلة تكوّن الماء." },
+        { "type": "wb_open" },
+        {
+          "latex": "\\mathrm{H}_2 + \\mathrm{O}_2 \\rightarrow \\mathrm{H}_2\\mathrm{O}",
+          "x": 60,
+          "y": 40,
+          "width": 400,
+          "height": 80,
+          "elementId": "wb_1",
+          "type": "wb_draw_latex"
+        },
+        { "type": "speech", "text": "الهيدروجين يتفاعل مع الأكسجين فيتكوّن الماء." },
+        { "type": "wb_clear" },
+        { "type": "wb_close" }
+      ],
+      "today": "[run] guard: drawings 1->1, speech 2->2, check []"
+    },
+    {
+      "wp": "WP1",
+      "version": "g5.v16",
+      "id": "N-CHEM-01",
+      "subject": "CHEMISTRY",
+      "source": ["2\\mathrm{H}_2 + \\mathrm{O}_2 \\rightarrow 2\\mathrm{H}_2\\mathrm{O}"],
+      "actions": [
+        { "type": "speech", "text": "نكتب معادلة تكوّن الماء." },
+        {
+          "type": "wb_draw_latex",
+          "latex": "2\\mathrm{H}_2 + \\mathrm{O}_2 \\rightarrow 2\\mathrm{H}_2\\mathrm{O}",
+          "x": 60,
+          "y": 40
+        },
+        { "type": "speech", "text": "جزيئان من الهيدروجين مع جزيء أكسجين يعطيان جزيئين من الماء." }
+      ],
+      "expect": { "verdict": "pass" },
+      "guarded": [
+        { "type": "speech", "text": "نكتب معادلة تكوّن الماء." },
+        { "type": "wb_open" },
+        {
+          "latex": "2\\mathrm{H}_2 + \\mathrm{O}_2 \\rightarrow 2\\mathrm{H}_2\\mathrm{O}",
+          "x": 60,
+          "y": 40,
+          "width": 400,
+          "height": 80,
+          "elementId": "wb_1",
+          "type": "wb_draw_latex"
+        },
+        { "type": "speech", "text": "جزيئان من الهيدروجين مع جزيء أكسجين يعطيان جزيئين من الماء." },
+        { "type": "wb_clear" },
+        { "type": "wb_close" }
+      ],
+      "today": "[run] guard: drawings 1->1, speech 2->2, check []"
+    },
+    {
+      "wp": "WP1",
+      "version": "g5.v16",
+      "id": "F-EQ-01",
+      "subject": "MATH",
+      "source": ["2x + 4 = 10"],
+      "actions": [
+        "S0",
+        { "type": "wb_draw_latex", "latex": "2x + 4 = 10", "x": 60, "y": 40 },
+        { "type": "wb_draw_latex", "latex": "2x = 14", "x": 60, "y": 120 },
+        { "type": "speech", "text": "نطرح أربعة من الطرفين." }
+      ],
+      "expect": { "verdict": "fail", "codes": ["WB_STEP_NOT_EQUIVALENT"] },
+      "guarded": [
+        "S0",
+        { "type": "wb_open" },
+        {
+          "latex": "2x + 4 = 10",
+          "x": 60,
+          "y": 40,
+          "width": 400,
+          "height": 80,
+          "elementId": "wb_1",
+          "type": "wb_draw_latex"
+        },
+        {
+          "latex": "2x = 14",
+          "x": 60,
+          "y": 120,
+          "width": 400,
+          "height": 80,
+          "elementId": "wb_2",
+          "type": "wb_draw_latex"
+        },
+        { "type": "speech", "text": "نطرح أربعة من الطرفين." },
+        { "type": "wb_clear" },
+        { "type": "wb_close" }
+      ],
+      "today": "[run] guard: drawings 2->2, speech 2->2, check []"
+    },
+    {
+      "wp": "WP1",
+      "version": "g5.v16",
+      "id": "F-EQ-02",
+      "subject": "MATH",
+      "source": ["2x + 4 = 10"],
+      "actions": [
+        "S0",
+        { "type": "wb_draw_latex", "latex": "2x + 4 = 10", "x": 60, "y": 40 },
+        { "type": "wb_draw_latex", "latex": "2x = 6", "x": 60, "y": 120 },
+        { "type": "speech", "text": "نطرح أربعة من الطرفين." },
+        { "type": "wb_draw_latex", "latex": "x = 4", "x": 60, "y": 200 },
+        { "type": "speech", "text": "نقسم على اثنين." }
+      ],
+      "expect": { "verdict": "fail", "codes": ["WB_STEP_NOT_EQUIVALENT"] },
+      "guarded": [
+        "S0",
+        { "type": "wb_open" },
+        {
+          "latex": "2x + 4 = 10",
+          "x": 60,
+          "y": 40,
+          "width": 400,
+          "height": 80,
+          "elementId": "wb_1",
+          "type": "wb_draw_latex"
+        },
+        {
+          "latex": "2x = 6",
+          "x": 60,
+          "y": 120,
+          "width": 400,
+          "height": 80,
+          "elementId": "wb_2",
+          "type": "wb_draw_latex"
+        },
+        { "type": "speech", "text": "نطرح أربعة من الطرفين." },
+        {
+          "latex": "x = 4",
+          "x": 60,
+          "y": 200,
+          "width": 400,
+          "height": 80,
+          "elementId": "wb_3",
+          "type": "wb_draw_latex"
+        },
+        { "type": "speech", "text": "نقسم على اثنين." },
+        { "type": "wb_clear" },
+        { "type": "wb_close" }
+      ],
+      "today": "[run] guard: drawings 3->3, speech 3->3, check []"
+    },
+    {
+      "wp": "WP1",
+      "version": "g5.v16",
+      "id": "N-EQ-01",
+      "subject": "MATH",
+      "source": ["2x + 4 = 10"],
+      "actions": [
+        "S0",
+        { "type": "wb_draw_latex", "latex": "2x + 4 = 10", "x": 60, "y": 40 },
+        { "type": "wb_draw_latex", "latex": "2x = 6", "x": 60, "y": 120 },
+        { "type": "speech", "text": "نطرح أربعة من الطرفين." },
+        { "type": "wb_draw_latex", "latex": "x = 3", "x": 60, "y": 200 },
+        { "type": "speech", "text": "نقسم على اثنين." }
+      ],
+      "expect": { "verdict": "pass" },
+      "guarded": [
+        "S0",
+        { "type": "wb_open" },
+        {
+          "latex": "2x + 4 = 10",
+          "x": 60,
+          "y": 40,
+          "width": 400,
+          "height": 80,
+          "elementId": "wb_1",
+          "type": "wb_draw_latex"
+        },
+        {
+          "latex": "2x = 6",
+          "x": 60,
+          "y": 120,
+          "width": 400,
+          "height": 80,
+          "elementId": "wb_2",
+          "type": "wb_draw_latex"
+        },
+        { "type": "speech", "text": "نطرح أربعة من الطرفين." },
+        {
+          "latex": "x = 3",
+          "x": 60,
+          "y": 200,
+          "width": 400,
+          "height": 80,
+          "elementId": "wb_3",
+          "type": "wb_draw_latex"
+        },
+        { "type": "speech", "text": "نقسم على اثنين." },
+        { "type": "wb_clear" },
+        { "type": "wb_close" }
+      ],
+      "today": "[run] guard: drawings 3->3, speech 3->3, check []"
+    },
+    {
+      "wp": "WP1",
+      "version": "g5.v16",
+      "id": "U-EQ-01",
+      "subject": "MATH",
+      "source": ["x^{2} = 9"],
+      "actions": [
+        "S0",
+        { "type": "wb_draw_latex", "latex": "x^{2} = 9", "x": 60, "y": 40 },
+        { "type": "wb_draw_latex", "latex": "x = 3", "x": 60, "y": 120 },
+        { "type": "speech", "text": "ناخذ الجذر." }
+      ],
+      "expect": { "verdict": "unverifiable", "codes": ["WB_STEP_UNVERIFIED"] },
+      "guarded": [
+        "S0",
+        { "type": "wb_open" },
+        {
+          "latex": "x^{2} = 9",
+          "x": 60,
+          "y": 40,
+          "width": 400,
+          "height": 80,
+          "elementId": "wb_1",
+          "type": "wb_draw_latex"
+        },
+        {
+          "latex": "x = 3",
+          "x": 60,
+          "y": 120,
+          "width": 400,
+          "height": 80,
+          "elementId": "wb_2",
+          "type": "wb_draw_latex"
+        },
+        { "type": "speech", "text": "ناخذ الجذر." },
+        { "type": "wb_clear" },
+        { "type": "wb_close" }
+      ],
+      "today": "[run] guard: drawings 2->2, speech 2->2, check []"
+    },
+    {
+      "wp": "WP1",
+      "version": "g5.v16",
+      "id": "F-EQ-03",
+      "subject": "MATH",
+      "lesson": 214,
+      "source": ["m = \\frac{y_2 - y_1}{x_2 - x_1}"],
+      "slideText": ["الميل m = (y₂ − y₁) ÷ (x₂ − x₁)"],
+      "actions": [
+        "S0",
+        { "type": "wb_draw_latex", "latex": "m = \\frac{x_2 - x_1}{y_2 - y_1}", "x": 60, "y": 40 },
+        { "type": "speech", "text": "الميل هو التغير في واي على التغير في إكس." }
+      ],
+      "expect": { "verdict": "fail", "codes": ["WB_FORMULA_NOT_SOURCE"] },
+      "note": "the DG1-WP4-T5 R4 case, caught by code without a model",
+      "guarded": [
+        "S0",
+        { "type": "wb_open" },
+        {
+          "latex": "m = \\frac{x_2 - x_1}{y_2 - y_1}",
+          "x": 60,
+          "y": 40,
+          "width": 400,
+          "height": 80,
+          "elementId": "wb_1",
+          "type": "wb_draw_latex"
+        },
+        { "type": "speech", "text": "الميل هو التغير في واي على التغير في إكس." },
+        { "type": "wb_clear" },
+        { "type": "wb_close" }
+      ],
+      "today": "[run] guard: drawings 1->1, speech 2->2, check []"
+    },
+    {
+      "wp": "WP1",
+      "version": "g5.v16",
+      "id": "N-EQ-02",
+      "subject": "MATH",
+      "source": ["y - y_1 = m(x - x_1)"],
+      "actions": [
+        "S0",
+        { "type": "wb_draw_latex", "latex": "y - y_1 = m(x - x_1)", "x": 60, "y": 40 },
+        "S1"
+      ],
+      "expect": { "verdict": "pass" },
+      "guarded": [
+        "S0",
+        { "type": "wb_open" },
+        {
+          "latex": "y - y_1 = m(x - x_1)",
+          "x": 60,
+          "y": 40,
+          "width": 400,
+          "height": 80,
+          "elementId": "wb_1",
+          "type": "wb_draw_latex"
+        },
+        "S1",
+        { "type": "wb_clear" },
+        { "type": "wb_close" }
+      ],
+      "today": "[run] guard: drawings 1->1, speech 2->2, check []"
+    },
+    {
+      "wp": "WP1",
+      "version": "g5.v16",
+      "id": "F-EQ-04",
+      "subject": "MATH",
+      "source": ["\\pi"],
+      "actions": [
+        "S0",
+        { "type": "wb_draw_latex", "latex": "\\frac{22}{7} \\approx 3.5", "x": 60, "y": 40 },
+        { "type": "speech", "text": "نقرّب الكسر." }
+      ],
+      "expect": { "verdict": "fail", "codes": ["WB_APPROX_OUT_OF_TOLERANCE"] },
+      "guarded": [
+        "S0",
+        { "type": "wb_open" },
+        {
+          "latex": "\\frac{22}{7} \\approx 3.5",
+          "x": 60,
+          "y": 40,
+          "width": 400,
+          "height": 80,
+          "elementId": "wb_1",
+          "type": "wb_draw_latex"
+        },
+        { "type": "speech", "text": "نقرّب الكسر." },
+        { "type": "wb_clear" },
+        { "type": "wb_close" }
+      ],
+      "today": "[run] guard: drawings 1->1, speech 2->2, check []"
+    },
+    {
+      "wp": "WP1",
+      "version": "g5.v16",
+      "id": "N-EQ-03",
+      "subject": "MATH",
+      "source": ["\\pi"],
+      "actions": [
+        "S0",
+        { "type": "wb_draw_latex", "latex": "\\pi \\approx 3.14", "x": 60, "y": 40 },
+        { "type": "speech", "text": "نقرّب باي." }
+      ],
+      "expect": { "verdict": "pass" },
+      "guarded": [
+        "S0",
+        { "type": "wb_open" },
+        {
+          "latex": "\\pi \\approx 3.14",
+          "x": 60,
+          "y": 40,
+          "width": 400,
+          "height": 80,
+          "elementId": "wb_1",
+          "type": "wb_draw_latex"
+        },
+        { "type": "speech", "text": "نقرّب باي." },
+        { "type": "wb_clear" },
+        { "type": "wb_close" }
+      ],
+      "today": "[run] guard: drawings 1->1, speech 2->2, check []"
+    },
+    {
+      "wp": "WP1",
+      "version": "g5.v16",
+      "id": "N-GRAPH-01",
+      "subject": "MATH",
+      "lesson": 214,
+      "source": ["y = 3x + 8"],
+      "actions": [
+        { "type": "spotlight", "elementId": "text_rule" },
+        "S0",
+        { "type": "wb_draw_latex", "latex": "y = 3x + 8", "x": 60, "y": 40 },
+        "S1",
+        {
+          "type": "wb_draw_line",
+          "startX": 520,
+          "startY": 480,
+          "endX": 960,
+          "endY": 480,
+          "points": ["", "arrow"],
+          "color": "#333333"
+        },
+        {
+          "type": "wb_draw_line",
+          "startX": 560,
+          "startY": 500,
+          "endX": 560,
+          "endY": 40,
+          "points": ["", "arrow"],
+          "color": "#333333"
+        },
+        { "type": "speech", "text": "نرسم المحورين." },
+        {
+          "type": "wb_draw_shape",
+          "shape": "circle",
+          "x": 555,
+          "y": 235,
+          "width": 10,
+          "height": 10,
+          "fillColor": "#1f6feb"
+        },
+        {
+          "type": "wb_draw_text",
+          "content": "(0، 8)",
+          "x": 575,
+          "y": 225,
+          "width": 120,
+          "height": 40,
+          "fontSize": 24
+        },
+        "S2",
+        {
+          "type": "wb_draw_shape",
+          "shape": "circle",
+          "x": 585,
+          "y": 145,
+          "width": 10,
+          "height": 10,
+          "fillColor": "#1f6feb"
+        },
+        {
+          "type": "wb_draw_text",
+          "content": "(1، 11)",
+          "x": 605,
+          "y": 135,
+          "width": 120,
+          "height": 40,
+          "fontSize": 24
+        },
+        "S3",
+        {
+          "type": "wb_draw_line",
+          "startX": 560,
+          "startY": 240,
+          "endX": 590,
+          "endY": 240,
+          "points": ["", "arrow"],
+          "color": "#e5484d"
+        },
+        {
+          "type": "wb_draw_line",
+          "startX": 590,
+          "startY": 240,
+          "endX": 590,
+          "endY": 150,
+          "points": ["", "arrow"],
+          "color": "#e5484d"
+        },
+        "S4",
+        {
+          "type": "wb_draw_line",
+          "startX": 545,
+          "startY": 285,
+          "endX": 620,
+          "endY": 60,
+          "points": ["", ""],
+          "color": "#333333"
+        },
+        { "type": "speech", "text": "نصل النقطتين بخط مستقيم." }
+      ],
+      "expect": { "verdict": "pass", "frame": { "origin": [560, 480], "sx": 30, "sy": 30 } },
+      "guarded": [
+        { "type": "spotlight", "elementId": "text_rule" },
+        "S0",
+        { "type": "wb_open" },
+        {
+          "latex": "y = 3x + 8",
+          "x": 60,
+          "y": 40,
+          "width": 400,
+          "height": 80,
+          "elementId": "wb_1",
+          "type": "wb_draw_latex"
+        },
+        "S1",
+        {
+          "startX": 520,
+          "startY": 480,
+          "endX": 960,
+          "endY": 480,
+          "width": 2,
+          "style": "solid",
+          "points": ["", "arrow"],
+          "color": "#333333",
+          "elementId": "wb_2",
+          "type": "wb_draw_line"
+        },
+        {
+          "startX": 560,
+          "startY": 500,
+          "endX": 560,
+          "endY": 40,
+          "width": 2,
+          "style": "solid",
+          "points": ["", "arrow"],
+          "color": "#333333",
+          "elementId": "wb_3",
+          "type": "wb_draw_line"
+        },
+        { "type": "speech", "text": "نرسم المحورين." },
+        {
+          "shape": "circle",
+          "x": 555,
+          "y": 235,
+          "width": 10,
+          "height": 10,
+          "fillColor": "#1f6feb",
+          "elementId": "wb_4",
+          "type": "wb_draw_shape"
+        },
+        {
+          "content": "(0، 8)",
+          "x": 575,
+          "y": 225,
+          "width": 120,
+          "height": 40,
+          "fontSize": 24,
+          "elementId": "wb_5",
+          "type": "wb_draw_text"
+        },
+        "S2",
+        {
+          "shape": "circle",
+          "x": 585,
+          "y": 145,
+          "width": 10,
+          "height": 10,
+          "fillColor": "#1f6feb",
+          "elementId": "wb_6",
+          "type": "wb_draw_shape"
+        },
+        {
+          "content": "(1، 11)",
+          "x": 605,
+          "y": 135,
+          "width": 120,
+          "height": 40,
+          "fontSize": 24,
+          "elementId": "wb_7",
+          "type": "wb_draw_text"
+        },
+        "S3",
+        {
+          "startX": 560,
+          "startY": 240,
+          "endX": 590,
+          "endY": 240,
+          "width": 2,
+          "style": "solid",
+          "points": ["", "arrow"],
+          "color": "#e5484d",
+          "elementId": "wb_8",
+          "type": "wb_draw_line"
+        },
+        {
+          "startX": 590,
+          "startY": 240,
+          "endX": 590,
+          "endY": 150,
+          "width": 2,
+          "style": "solid",
+          "points": ["", "arrow"],
+          "color": "#e5484d",
+          "elementId": "wb_9",
+          "type": "wb_draw_line"
+        },
+        "S4",
+        {
+          "startX": 545,
+          "startY": 285,
+          "endX": 620,
+          "endY": 60,
+          "width": 2,
+          "style": "solid",
+          "points": ["", ""],
+          "color": "#333333",
+          "elementId": "wb_10",
+          "type": "wb_draw_line"
+        },
+        { "type": "speech", "text": "نصل النقطتين بخط مستقيم." },
+        { "type": "wb_clear" },
+        { "type": "wb_close" }
+      ],
+      "today": "[run] guard: drawings 10->10, speech 7->7, check []"
+    },
+    {
+      "wp": "WP1",
+      "version": "g5.v16",
+      "id": "F-GRAPH-01",
+      "subject": "MATH",
+      "source": ["y = 3x + 8"],
+      "actions": [
+        { "type": "spotlight", "elementId": "text_rule" },
+        "S0",
+        { "type": "wb_draw_latex", "latex": "y = 3x + 8", "x": 60, "y": 40 },
+        "S1",
+        {
+          "type": "wb_draw_line",
+          "startX": 520,
+          "startY": 480,
+          "endX": 960,
+          "endY": 480,
+          "points": ["", "arrow"],
+          "color": "#333333"
+        },
+        {
+          "type": "wb_draw_line",
+          "startX": 560,
+          "startY": 500,
+          "endX": 560,
+          "endY": 40,
+          "points": ["", "arrow"],
+          "color": "#333333"
+        },
+        { "type": "speech", "text": "نرسم المحورين." },
+        {
+          "type": "wb_draw_shape",
+          "shape": "circle",
+          "x": 555,
+          "y": 235,
+          "width": 10,
+          "height": 10,
+          "fillColor": "#1f6feb"
+        },
+        {
+          "type": "wb_draw_text",
+          "content": "(0، 8)",
+          "x": 575,
+          "y": 225,
+          "width": 120,
+          "height": 40,
+          "fontSize": 24
+        },
+        "S2",
+        {
+          "type": "wb_draw_shape",
+          "shape": "circle",
+          "x": 585,
+          "y": 175,
+          "width": 10,
+          "height": 10,
+          "fillColor": "#1f6feb"
+        },
+        {
+          "type": "wb_draw_text",
+          "content": "(1، 11)",
+          "x": 605,
+          "y": 165,
+          "width": 120,
+          "height": 40,
+          "fontSize": 24
+        },
+        "S3",
+        {
+          "type": "wb_draw_line",
+          "startX": 560,
+          "startY": 240,
+          "endX": 590,
+          "endY": 240,
+          "points": ["", "arrow"],
+          "color": "#e5484d"
+        },
+        {
+          "type": "wb_draw_line",
+          "startX": 590,
+          "startY": 240,
+          "endX": 590,
+          "endY": 150,
+          "points": ["", "arrow"],
+          "color": "#e5484d"
+        },
+        "S4",
+        {
+          "type": "wb_draw_line",
+          "startX": 545,
+          "startY": 285,
+          "endX": 620,
+          "endY": 60,
+          "points": ["", ""],
+          "color": "#333333"
+        },
+        { "type": "speech", "text": "نصل النقطتين بخط مستقيم." }
+      ],
+      "expect": {
+        "verdict": "fail",
+        "codes": ["WB_GRAPH_SCALE_INCONSISTENT", "WB_GRAPH_LINE_MISSES_POINT"]
+      },
+      "note": "point (1،11) drawn at y=10: sy 30 vs 27.3; joined line 30 px away",
+      "guarded": [
+        { "type": "spotlight", "elementId": "text_rule" },
+        "S0",
+        { "type": "wb_open" },
+        {
+          "latex": "y = 3x + 8",
+          "x": 60,
+          "y": 40,
+          "width": 400,
+          "height": 80,
+          "elementId": "wb_1",
+          "type": "wb_draw_latex"
+        },
+        "S1",
+        {
+          "startX": 520,
+          "startY": 480,
+          "endX": 960,
+          "endY": 480,
+          "width": 2,
+          "style": "solid",
+          "points": ["", "arrow"],
+          "color": "#333333",
+          "elementId": "wb_2",
+          "type": "wb_draw_line"
+        },
+        {
+          "startX": 560,
+          "startY": 500,
+          "endX": 560,
+          "endY": 40,
+          "width": 2,
+          "style": "solid",
+          "points": ["", "arrow"],
+          "color": "#333333",
+          "elementId": "wb_3",
+          "type": "wb_draw_line"
+        },
+        { "type": "speech", "text": "نرسم المحورين." },
+        {
+          "shape": "circle",
+          "x": 555,
+          "y": 235,
+          "width": 10,
+          "height": 10,
+          "fillColor": "#1f6feb",
+          "elementId": "wb_4",
+          "type": "wb_draw_shape"
+        },
+        {
+          "content": "(0، 8)",
+          "x": 575,
+          "y": 225,
+          "width": 120,
+          "height": 40,
+          "fontSize": 24,
+          "elementId": "wb_5",
+          "type": "wb_draw_text"
+        },
+        "S2",
+        {
+          "shape": "circle",
+          "x": 585,
+          "y": 175,
+          "width": 10,
+          "height": 10,
+          "fillColor": "#1f6feb",
+          "elementId": "wb_6",
+          "type": "wb_draw_shape"
+        },
+        {
+          "content": "(1، 11)",
+          "x": 605,
+          "y": 165,
+          "width": 120,
+          "height": 40,
+          "fontSize": 24,
+          "elementId": "wb_7",
+          "type": "wb_draw_text"
+        },
+        "S3",
+        {
+          "startX": 560,
+          "startY": 240,
+          "endX": 590,
+          "endY": 240,
+          "width": 2,
+          "style": "solid",
+          "points": ["", "arrow"],
+          "color": "#e5484d",
+          "elementId": "wb_8",
+          "type": "wb_draw_line"
+        },
+        {
+          "startX": 590,
+          "startY": 240,
+          "endX": 590,
+          "endY": 150,
+          "width": 2,
+          "style": "solid",
+          "points": ["", "arrow"],
+          "color": "#e5484d",
+          "elementId": "wb_9",
+          "type": "wb_draw_line"
+        },
+        "S4",
+        {
+          "startX": 545,
+          "startY": 285,
+          "endX": 620,
+          "endY": 60,
+          "width": 2,
+          "style": "solid",
+          "points": ["", ""],
+          "color": "#333333",
+          "elementId": "wb_10",
+          "type": "wb_draw_line"
+        },
+        { "type": "speech", "text": "نصل النقطتين بخط مستقيم." },
+        { "type": "wb_clear" },
+        { "type": "wb_close" }
+      ],
+      "today": "[run] guard: drawings 10->10, speech 7->7, check []"
+    },
+    {
+      "wp": "WP1",
+      "version": "g5.v16",
+      "id": "F-GRAPH-02",
+      "subject": "MATH",
+      "source": ["y = 3x + 8"],
+      "actions": [
+        { "type": "spotlight", "elementId": "text_rule" },
+        "S0",
+        { "type": "wb_draw_latex", "latex": "y = 3x + 8", "x": 60, "y": 40 },
+        "S1",
+        {
+          "type": "wb_draw_line",
+          "startX": 520,
+          "startY": 480,
+          "endX": 960,
+          "endY": 480,
+          "points": ["", "arrow"],
+          "color": "#333333"
+        },
+        {
+          "type": "wb_draw_line",
+          "startX": 560,
+          "startY": 500,
+          "endX": 560,
+          "endY": 40,
+          "points": ["", "arrow"],
+          "color": "#333333"
+        },
+        { "type": "speech", "text": "نرسم المحورين." },
+        {
+          "type": "wb_draw_shape",
+          "shape": "circle",
+          "x": 555,
+          "y": 235,
+          "width": 10,
+          "height": 10,
+          "fillColor": "#1f6feb"
+        },
+        {
+          "type": "wb_draw_text",
+          "content": "(0، 8)",
+          "x": 575,
+          "y": 225,
+          "width": 120,
+          "height": 40,
+          "fontSize": 24
+        },
+        "S2",
+        {
+          "type": "wb_draw_shape",
+          "shape": "circle",
+          "x": 585,
+          "y": 115,
+          "width": 10,
+          "height": 10,
+          "fillColor": "#1f6feb"
+        },
+        {
+          "type": "wb_draw_text",
+          "content": "(1، 12)",
+          "x": 605,
+          "y": 105,
+          "width": 120,
+          "height": 40,
+          "fontSize": 24
+        },
+        "S3",
+        {
+          "type": "wb_draw_line",
+          "startX": 560,
+          "startY": 240,
+          "endX": 590,
+          "endY": 240,
+          "points": ["", "arrow"],
+          "color": "#e5484d"
+        },
+        {
+          "type": "wb_draw_line",
+          "startX": 590,
+          "startY": 240,
+          "endX": 590,
+          "endY": 120,
+          "points": ["", "arrow"],
+          "color": "#e5484d"
+        },
+        "S4",
+        {
+          "type": "wb_draw_line",
+          "startX": 545,
+          "startY": 300,
+          "endX": 605,
+          "endY": 60,
+          "points": ["", ""],
+          "color": "#333333"
+        },
+        { "type": "speech", "text": "نصل النقطتين بخط مستقيم." }
+      ],
+      "expect": {
+        "verdict": "fail",
+        "codes": ["WB_GRAPH_POINT_OFF_EQUATION", "WB_GRAPH_SLOPE_ARROWS"]
+      },
+      "note": "a consistent drawing of y = 4x + 8 under the written y = 3x + 8",
+      "guarded": [
+        { "type": "spotlight", "elementId": "text_rule" },
+        "S0",
+        { "type": "wb_open" },
+        {
+          "latex": "y = 3x + 8",
+          "x": 60,
+          "y": 40,
+          "width": 400,
+          "height": 80,
+          "elementId": "wb_1",
+          "type": "wb_draw_latex"
+        },
+        "S1",
+        {
+          "startX": 520,
+          "startY": 480,
+          "endX": 960,
+          "endY": 480,
+          "width": 2,
+          "style": "solid",
+          "points": ["", "arrow"],
+          "color": "#333333",
+          "elementId": "wb_2",
+          "type": "wb_draw_line"
+        },
+        {
+          "startX": 560,
+          "startY": 500,
+          "endX": 560,
+          "endY": 40,
+          "width": 2,
+          "style": "solid",
+          "points": ["", "arrow"],
+          "color": "#333333",
+          "elementId": "wb_3",
+          "type": "wb_draw_line"
+        },
+        { "type": "speech", "text": "نرسم المحورين." },
+        {
+          "shape": "circle",
+          "x": 555,
+          "y": 235,
+          "width": 10,
+          "height": 10,
+          "fillColor": "#1f6feb",
+          "elementId": "wb_4",
+          "type": "wb_draw_shape"
+        },
+        {
+          "content": "(0، 8)",
+          "x": 575,
+          "y": 225,
+          "width": 120,
+          "height": 40,
+          "fontSize": 24,
+          "elementId": "wb_5",
+          "type": "wb_draw_text"
+        },
+        "S2",
+        {
+          "shape": "circle",
+          "x": 585,
+          "y": 115,
+          "width": 10,
+          "height": 10,
+          "fillColor": "#1f6feb",
+          "elementId": "wb_6",
+          "type": "wb_draw_shape"
+        },
+        {
+          "content": "(1، 12)",
+          "x": 605,
+          "y": 105,
+          "width": 120,
+          "height": 40,
+          "fontSize": 24,
+          "elementId": "wb_7",
+          "type": "wb_draw_text"
+        },
+        "S3",
+        {
+          "startX": 560,
+          "startY": 240,
+          "endX": 590,
+          "endY": 240,
+          "width": 2,
+          "style": "solid",
+          "points": ["", "arrow"],
+          "color": "#e5484d",
+          "elementId": "wb_8",
+          "type": "wb_draw_line"
+        },
+        {
+          "startX": 590,
+          "startY": 240,
+          "endX": 590,
+          "endY": 120,
+          "width": 2,
+          "style": "solid",
+          "points": ["", "arrow"],
+          "color": "#e5484d",
+          "elementId": "wb_9",
+          "type": "wb_draw_line"
+        },
+        "S4",
+        {
+          "startX": 545,
+          "startY": 300,
+          "endX": 605,
+          "endY": 60,
+          "width": 2,
+          "style": "solid",
+          "points": ["", ""],
+          "color": "#333333",
+          "elementId": "wb_10",
+          "type": "wb_draw_line"
+        },
+        { "type": "speech", "text": "نصل النقطتين بخط مستقيم." },
+        { "type": "wb_clear" },
+        { "type": "wb_close" }
+      ],
+      "today": "[run] guard: drawings 10->10, speech 7->7, check []"
+    },
+    {
+      "wp": "WP1",
+      "version": "g5.v16",
+      "id": "F-GRAPH-03",
+      "subject": "MATH",
+      "source": ["y = 3x + 8"],
+      "actions": [
+        { "type": "spotlight", "elementId": "text_rule" },
+        "S0",
+        { "type": "wb_draw_latex", "latex": "y = 3x + 8", "x": 60, "y": 40 },
+        "S1",
+        {
+          "type": "wb_draw_line",
+          "startX": 520,
+          "startY": 480,
+          "endX": 960,
+          "endY": 480,
+          "points": ["", "arrow"],
+          "color": "#333333"
+        },
+        {
+          "type": "wb_draw_line",
+          "startX": 560,
+          "startY": 500,
+          "endX": 560,
+          "endY": 40,
+          "points": ["", "arrow"],
+          "color": "#333333"
+        },
+        { "type": "speech", "text": "نرسم المحورين." },
+        {
+          "type": "wb_draw_shape",
+          "shape": "circle",
+          "x": 555,
+          "y": 235,
+          "width": 10,
+          "height": 10,
+          "fillColor": "#1f6feb"
+        },
+        {
+          "type": "wb_draw_text",
+          "content": "(0، 8)",
+          "x": 575,
+          "y": 225,
+          "width": 120,
+          "height": 40,
+          "fontSize": 24
+        },
+        "S2",
+        {
+          "type": "wb_draw_shape",
+          "shape": "circle",
+          "x": 585,
+          "y": 145,
+          "width": 10,
+          "height": 10,
+          "fillColor": "#1f6feb"
+        },
+        {
+          "type": "wb_draw_text",
+          "content": "(1، 11)",
+          "x": 605,
+          "y": 135,
+          "width": 120,
+          "height": 40,
+          "fontSize": 24
+        },
+        "S3",
+        {
+          "type": "wb_draw_line",
+          "startX": 560,
+          "startY": 240,
+          "endX": 590,
+          "endY": 240,
+          "points": ["", "arrow"],
+          "color": "#e5484d"
+        },
+        {
+          "type": "wb_draw_line",
+          "startX": 590,
+          "startY": 240,
+          "endX": 590,
+          "endY": 180,
+          "points": ["", "arrow"],
+          "color": "#e5484d"
+        },
+        "S4",
+        {
+          "type": "wb_draw_line",
+          "startX": 545,
+          "startY": 285,
+          "endX": 620,
+          "endY": 60,
+          "points": ["", ""],
+          "color": "#333333"
+        },
+        { "type": "speech", "text": "نصل النقطتين بخط مستقيم." }
+      ],
+      "expect": { "verdict": "fail", "codes": ["WB_GRAPH_SLOPE_ARROWS"] },
+      "note": "rise 2 units over run 1; slope written 3",
+      "guarded": [
+        { "type": "spotlight", "elementId": "text_rule" },
+        "S0",
+        { "type": "wb_open" },
+        {
+          "latex": "y = 3x + 8",
+          "x": 60,
+          "y": 40,
+          "width": 400,
+          "height": 80,
+          "elementId": "wb_1",
+          "type": "wb_draw_latex"
+        },
+        "S1",
+        {
+          "startX": 520,
+          "startY": 480,
+          "endX": 960,
+          "endY": 480,
+          "width": 2,
+          "style": "solid",
+          "points": ["", "arrow"],
+          "color": "#333333",
+          "elementId": "wb_2",
+          "type": "wb_draw_line"
+        },
+        {
+          "startX": 560,
+          "startY": 500,
+          "endX": 560,
+          "endY": 40,
+          "width": 2,
+          "style": "solid",
+          "points": ["", "arrow"],
+          "color": "#333333",
+          "elementId": "wb_3",
+          "type": "wb_draw_line"
+        },
+        { "type": "speech", "text": "نرسم المحورين." },
+        {
+          "shape": "circle",
+          "x": 555,
+          "y": 235,
+          "width": 10,
+          "height": 10,
+          "fillColor": "#1f6feb",
+          "elementId": "wb_4",
+          "type": "wb_draw_shape"
+        },
+        {
+          "content": "(0، 8)",
+          "x": 575,
+          "y": 225,
+          "width": 120,
+          "height": 40,
+          "fontSize": 24,
+          "elementId": "wb_5",
+          "type": "wb_draw_text"
+        },
+        "S2",
+        {
+          "shape": "circle",
+          "x": 585,
+          "y": 145,
+          "width": 10,
+          "height": 10,
+          "fillColor": "#1f6feb",
+          "elementId": "wb_6",
+          "type": "wb_draw_shape"
+        },
+        {
+          "content": "(1، 11)",
+          "x": 605,
+          "y": 135,
+          "width": 120,
+          "height": 40,
+          "fontSize": 24,
+          "elementId": "wb_7",
+          "type": "wb_draw_text"
+        },
+        "S3",
+        {
+          "startX": 560,
+          "startY": 240,
+          "endX": 590,
+          "endY": 240,
+          "width": 2,
+          "style": "solid",
+          "points": ["", "arrow"],
+          "color": "#e5484d",
+          "elementId": "wb_8",
+          "type": "wb_draw_line"
+        },
+        {
+          "startX": 590,
+          "startY": 240,
+          "endX": 590,
+          "endY": 180,
+          "width": 2,
+          "style": "solid",
+          "points": ["", "arrow"],
+          "color": "#e5484d",
+          "elementId": "wb_9",
+          "type": "wb_draw_line"
+        },
+        "S4",
+        {
+          "startX": 545,
+          "startY": 285,
+          "endX": 620,
+          "endY": 60,
+          "width": 2,
+          "style": "solid",
+          "points": ["", ""],
+          "color": "#333333",
+          "elementId": "wb_10",
+          "type": "wb_draw_line"
+        },
+        { "type": "speech", "text": "نصل النقطتين بخط مستقيم." },
+        { "type": "wb_clear" },
+        { "type": "wb_close" }
+      ],
+      "today": "[run] guard: drawings 10->10, speech 7->7, check []"
+    },
+    {
+      "wp": "WP1",
+      "version": "g5.v16",
+      "id": "F-GRAPH-04",
+      "subject": "MATH",
+      "source": ["y = 3x + 8"],
+      "actions": [
+        { "type": "spotlight", "elementId": "text_rule" },
+        "S0",
+        { "type": "wb_draw_latex", "latex": "y = 3x + 8", "x": 60, "y": 40 },
+        "S1",
+        {
+          "type": "wb_draw_line",
+          "startX": 520,
+          "startY": 480,
+          "endX": 960,
+          "endY": 480,
+          "points": ["", "arrow"],
+          "color": "#333333"
+        },
+        {
+          "type": "wb_draw_line",
+          "startX": 560,
+          "startY": 500,
+          "endX": 560,
+          "endY": 40,
+          "points": ["", "arrow"],
+          "color": "#333333"
+        },
+        { "type": "speech", "text": "نرسم المحورين." },
+        {
+          "type": "wb_draw_shape",
+          "shape": "circle",
+          "x": 555,
+          "y": 235,
+          "width": 10,
+          "height": 10,
+          "fillColor": "#1f6feb"
+        },
+        {
+          "type": "wb_draw_text",
+          "content": "(0، 8)",
+          "x": 575,
+          "y": 225,
+          "width": 120,
+          "height": 40,
+          "fontSize": 24
+        },
+        "S2",
+        {
+          "type": "wb_draw_shape",
+          "shape": "circle",
+          "x": 585,
+          "y": 145,
+          "width": 10,
+          "height": 10,
+          "fillColor": "#1f6feb"
+        },
+        {
+          "type": "wb_draw_text",
+          "content": "(1، 11)",
+          "x": 605,
+          "y": 135,
+          "width": 120,
+          "height": 40,
+          "fontSize": 24
+        },
+        "S3",
+        {
+          "type": "wb_draw_line",
+          "startX": 560,
+          "startY": 240,
+          "endX": 590,
+          "endY": 240,
+          "points": ["", "arrow"],
+          "color": "#e5484d"
+        },
+        {
+          "type": "wb_draw_line",
+          "startX": 590,
+          "startY": 240,
+          "endX": 590,
+          "endY": 150,
+          "points": ["", "arrow"],
+          "color": "#e5484d"
+        },
+        "S4",
+        {
+          "type": "wb_draw_line",
+          "startX": 545,
+          "startY": 270,
+          "endX": 620,
+          "endY": 120,
+          "points": ["", ""],
+          "color": "#333333"
+        },
+        { "type": "speech", "text": "نصل النقطتين بخط مستقيم." }
+      ],
+      "expect": { "verdict": "fail", "codes": ["WB_GRAPH_LINE_MISSES_POINT"] },
+      "note": "passes (0،8), misses (1،11) by 30 px",
+      "guarded": [
+        { "type": "spotlight", "elementId": "text_rule" },
+        "S0",
+        { "type": "wb_open" },
+        {
+          "latex": "y = 3x + 8",
+          "x": 60,
+          "y": 40,
+          "width": 400,
+          "height": 80,
+          "elementId": "wb_1",
+          "type": "wb_draw_latex"
+        },
+        "S1",
+        {
+          "startX": 520,
+          "startY": 480,
+          "endX": 960,
+          "endY": 480,
+          "width": 2,
+          "style": "solid",
+          "points": ["", "arrow"],
+          "color": "#333333",
+          "elementId": "wb_2",
+          "type": "wb_draw_line"
+        },
+        {
+          "startX": 560,
+          "startY": 500,
+          "endX": 560,
+          "endY": 40,
+          "width": 2,
+          "style": "solid",
+          "points": ["", "arrow"],
+          "color": "#333333",
+          "elementId": "wb_3",
+          "type": "wb_draw_line"
+        },
+        { "type": "speech", "text": "نرسم المحورين." },
+        {
+          "shape": "circle",
+          "x": 555,
+          "y": 235,
+          "width": 10,
+          "height": 10,
+          "fillColor": "#1f6feb",
+          "elementId": "wb_4",
+          "type": "wb_draw_shape"
+        },
+        {
+          "content": "(0، 8)",
+          "x": 575,
+          "y": 225,
+          "width": 120,
+          "height": 40,
+          "fontSize": 24,
+          "elementId": "wb_5",
+          "type": "wb_draw_text"
+        },
+        "S2",
+        {
+          "shape": "circle",
+          "x": 585,
+          "y": 145,
+          "width": 10,
+          "height": 10,
+          "fillColor": "#1f6feb",
+          "elementId": "wb_6",
+          "type": "wb_draw_shape"
+        },
+        {
+          "content": "(1، 11)",
+          "x": 605,
+          "y": 135,
+          "width": 120,
+          "height": 40,
+          "fontSize": 24,
+          "elementId": "wb_7",
+          "type": "wb_draw_text"
+        },
+        "S3",
+        {
+          "startX": 560,
+          "startY": 240,
+          "endX": 590,
+          "endY": 240,
+          "width": 2,
+          "style": "solid",
+          "points": ["", "arrow"],
+          "color": "#e5484d",
+          "elementId": "wb_8",
+          "type": "wb_draw_line"
+        },
+        {
+          "startX": 590,
+          "startY": 240,
+          "endX": 590,
+          "endY": 150,
+          "width": 2,
+          "style": "solid",
+          "points": ["", "arrow"],
+          "color": "#e5484d",
+          "elementId": "wb_9",
+          "type": "wb_draw_line"
+        },
+        "S4",
+        {
+          "startX": 545,
+          "startY": 270,
+          "endX": 620,
+          "endY": 120,
+          "width": 2,
+          "style": "solid",
+          "points": ["", ""],
+          "color": "#333333",
+          "elementId": "wb_10",
+          "type": "wb_draw_line"
+        },
+        { "type": "speech", "text": "نصل النقطتين بخط مستقيم." },
+        { "type": "wb_clear" },
+        { "type": "wb_close" }
+      ],
+      "today": "[run] guard: drawings 10->10, speech 7->7, check []"
+    },
+    {
+      "wp": "WP1",
+      "version": "g5.v16",
+      "id": "U-GRAPH-01",
+      "subject": "MATH",
+      "source": ["y = 3x + 8"],
+      "actions": [
+        { "type": "spotlight", "elementId": "text_rule" },
+        "S0",
+        { "type": "wb_draw_latex", "latex": "y = 3x + 8", "x": 60, "y": 40 },
+        "S1",
+        {
+          "type": "wb_draw_shape",
+          "shape": "circle",
+          "x": 555,
+          "y": 235,
+          "width": 10,
+          "height": 10,
+          "fillColor": "#1f6feb"
+        },
+        {
+          "type": "wb_draw_text",
+          "content": "(0، 8)",
+          "x": 575,
+          "y": 225,
+          "width": 120,
+          "height": 40,
+          "fontSize": 24
+        },
+        "S2",
+        {
+          "type": "wb_draw_shape",
+          "shape": "circle",
+          "x": 585,
+          "y": 145,
+          "width": 10,
+          "height": 10,
+          "fillColor": "#1f6feb"
+        },
+        {
+          "type": "wb_draw_text",
+          "content": "(1، 11)",
+          "x": 605,
+          "y": 135,
+          "width": 120,
+          "height": 40,
+          "fontSize": 24
+        },
+        "S3",
+        {
+          "type": "wb_draw_line",
+          "startX": 560,
+          "startY": 240,
+          "endX": 590,
+          "endY": 240,
+          "points": ["", "arrow"],
+          "color": "#e5484d"
+        },
+        {
+          "type": "wb_draw_line",
+          "startX": 590,
+          "startY": 240,
+          "endX": 590,
+          "endY": 150,
+          "points": ["", "arrow"],
+          "color": "#e5484d"
+        },
+        "S4",
+        {
+          "type": "wb_draw_line",
+          "startX": 545,
+          "startY": 285,
+          "endX": 620,
+          "endY": 60,
+          "points": ["", ""],
+          "color": "#333333"
+        },
+        { "type": "speech", "text": "نصل النقطتين بخط مستقيم." }
+      ],
+      "expect": { "verdict": "unverifiable", "codes": ["WB_GRAPH_FRAME_UNKNOWN"] },
+      "guarded": [
+        { "type": "spotlight", "elementId": "text_rule" },
+        "S0",
+        { "type": "wb_open" },
+        {
+          "latex": "y = 3x + 8",
+          "x": 60,
+          "y": 40,
+          "width": 400,
+          "height": 80,
+          "elementId": "wb_1",
+          "type": "wb_draw_latex"
+        },
+        "S1",
+        {
+          "shape": "circle",
+          "x": 555,
+          "y": 235,
+          "width": 10,
+          "height": 10,
+          "fillColor": "#1f6feb",
+          "elementId": "wb_2",
+          "type": "wb_draw_shape"
+        },
+        {
+          "content": "(0، 8)",
+          "x": 575,
+          "y": 225,
+          "width": 120,
+          "height": 40,
+          "fontSize": 24,
+          "elementId": "wb_3",
+          "type": "wb_draw_text"
+        },
+        "S2",
+        {
+          "shape": "circle",
+          "x": 585,
+          "y": 145,
+          "width": 10,
+          "height": 10,
+          "fillColor": "#1f6feb",
+          "elementId": "wb_4",
+          "type": "wb_draw_shape"
+        },
+        {
+          "content": "(1، 11)",
+          "x": 605,
+          "y": 135,
+          "width": 120,
+          "height": 40,
+          "fontSize": 24,
+          "elementId": "wb_5",
+          "type": "wb_draw_text"
+        },
+        "S3",
+        {
+          "startX": 560,
+          "startY": 240,
+          "endX": 590,
+          "endY": 240,
+          "width": 2,
+          "style": "solid",
+          "points": ["", "arrow"],
+          "color": "#e5484d",
+          "elementId": "wb_6",
+          "type": "wb_draw_line"
+        },
+        {
+          "startX": 590,
+          "startY": 240,
+          "endX": 590,
+          "endY": 150,
+          "width": 2,
+          "style": "solid",
+          "points": ["", "arrow"],
+          "color": "#e5484d",
+          "elementId": "wb_7",
+          "type": "wb_draw_line"
+        },
+        "S4",
+        {
+          "startX": 545,
+          "startY": 285,
+          "endX": 620,
+          "endY": 60,
+          "width": 2,
+          "style": "solid",
+          "points": ["", ""],
+          "color": "#333333",
+          "elementId": "wb_8",
+          "type": "wb_draw_line"
+        },
+        { "type": "speech", "text": "نصل النقطتين بخط مستقيم." },
+        { "type": "wb_clear" },
+        { "type": "wb_close" }
+      ],
+      "today": "[run] guard: drawings 8->8, speech 6->6, check []"
+    },
+    {
+      "wp": "WP1",
+      "version": "g5.v16",
+      "id": "N-GRAPH-02",
+      "subject": "MATH",
+      "source": ["y = 3x + 8"],
+      "actions": [
+        { "type": "spotlight", "elementId": "text_rule" },
+        "S0",
+        { "type": "wb_draw_latex", "latex": "y = 3x + 8", "x": 60, "y": 40 },
+        "S1",
+        {
+          "type": "wb_draw_line",
+          "startX": 520,
+          "startY": 480,
+          "endX": 960,
+          "endY": 480,
+          "points": ["", "arrow"],
+          "color": "#333333"
+        },
+        {
+          "type": "wb_draw_line",
+          "startX": 560,
+          "startY": 500,
+          "endX": 560,
+          "endY": 40,
+          "points": ["", "arrow"],
+          "color": "#333333"
+        },
+        { "type": "speech", "text": "نرسم المحورين." },
+        {
+          "type": "wb_draw_shape",
+          "shape": "circle",
+          "x": 555,
+          "y": 235,
+          "width": 10,
+          "height": 10,
+          "fillColor": "#1f6feb"
+        },
+        {
+          "type": "wb_draw_text",
+          "content": "(٠، ٨)",
+          "x": 575,
+          "y": 225,
+          "width": 120,
+          "height": 40,
+          "fontSize": 24
+        },
+        "S2",
+        {
+          "type": "wb_draw_shape",
+          "shape": "circle",
+          "x": 585,
+          "y": 145,
+          "width": 10,
+          "height": 10,
+          "fillColor": "#1f6feb"
+        },
+        {
+          "type": "wb_draw_text",
+          "content": "(١، ١١)",
+          "x": 605,
+          "y": 135,
+          "width": 120,
+          "height": 40,
+          "fontSize": 24
+        },
+        "S3",
+        {
+          "type": "wb_draw_line",
+          "startX": 560,
+          "startY": 240,
+          "endX": 590,
+          "endY": 240,
+          "points": ["", "arrow"],
+          "color": "#e5484d"
+        },
+        {
+          "type": "wb_draw_line",
+          "startX": 590,
+          "startY": 240,
+          "endX": 590,
+          "endY": 150,
+          "points": ["", "arrow"],
+          "color": "#e5484d"
+        },
+        "S4",
+        {
+          "type": "wb_draw_line",
+          "startX": 545,
+          "startY": 285,
+          "endX": 620,
+          "endY": 60,
+          "points": ["", ""],
+          "color": "#333333"
+        },
+        { "type": "speech", "text": "نصل النقطتين بخط مستقيم." }
+      ],
+      "expect": { "verdict": "pass" },
+      "note": "Arabic-Indic digits in the labels",
+      "guarded": [
+        { "type": "spotlight", "elementId": "text_rule" },
+        "S0",
+        { "type": "wb_open" },
+        {
+          "latex": "y = 3x + 8",
+          "x": 60,
+          "y": 40,
+          "width": 400,
+          "height": 80,
+          "elementId": "wb_1",
+          "type": "wb_draw_latex"
+        },
+        "S1",
+        {
+          "startX": 520,
+          "startY": 480,
+          "endX": 960,
+          "endY": 480,
+          "width": 2,
+          "style": "solid",
+          "points": ["", "arrow"],
+          "color": "#333333",
+          "elementId": "wb_2",
+          "type": "wb_draw_line"
+        },
+        {
+          "startX": 560,
+          "startY": 500,
+          "endX": 560,
+          "endY": 40,
+          "width": 2,
+          "style": "solid",
+          "points": ["", "arrow"],
+          "color": "#333333",
+          "elementId": "wb_3",
+          "type": "wb_draw_line"
+        },
+        { "type": "speech", "text": "نرسم المحورين." },
+        {
+          "shape": "circle",
+          "x": 555,
+          "y": 235,
+          "width": 10,
+          "height": 10,
+          "fillColor": "#1f6feb",
+          "elementId": "wb_4",
+          "type": "wb_draw_shape"
+        },
+        {
+          "content": "(٠، ٨)",
+          "x": 575,
+          "y": 225,
+          "width": 120,
+          "height": 40,
+          "fontSize": 24,
+          "elementId": "wb_5",
+          "type": "wb_draw_text"
+        },
+        "S2",
+        {
+          "shape": "circle",
+          "x": 585,
+          "y": 145,
+          "width": 10,
+          "height": 10,
+          "fillColor": "#1f6feb",
+          "elementId": "wb_6",
+          "type": "wb_draw_shape"
+        },
+        {
+          "content": "(١، ١١)",
+          "x": 605,
+          "y": 135,
+          "width": 120,
+          "height": 40,
+          "fontSize": 24,
+          "elementId": "wb_7",
+          "type": "wb_draw_text"
+        },
+        "S3",
+        {
+          "startX": 560,
+          "startY": 240,
+          "endX": 590,
+          "endY": 240,
+          "width": 2,
+          "style": "solid",
+          "points": ["", "arrow"],
+          "color": "#e5484d",
+          "elementId": "wb_8",
+          "type": "wb_draw_line"
+        },
+        {
+          "startX": 590,
+          "startY": 240,
+          "endX": 590,
+          "endY": 150,
+          "width": 2,
+          "style": "solid",
+          "points": ["", "arrow"],
+          "color": "#e5484d",
+          "elementId": "wb_9",
+          "type": "wb_draw_line"
+        },
+        "S4",
+        {
+          "startX": 545,
+          "startY": 285,
+          "endX": 620,
+          "endY": 60,
+          "width": 2,
+          "style": "solid",
+          "points": ["", ""],
+          "color": "#333333",
+          "elementId": "wb_10",
+          "type": "wb_draw_line"
+        },
+        { "type": "speech", "text": "نصل النقطتين بخط مستقيم." },
+        { "type": "wb_clear" },
+        { "type": "wb_close" }
+      ],
+      "today": "[run] guard: drawings 10->10, speech 7->7, check []"
+    },
+    {
+      "wp": "WP1",
+      "version": "g5.v16",
+      "id": "F-LAY-01",
+      "subject": "MATH",
+      "source": ["2x + 4 = 10"],
+      "actions": [
+        "S0",
+        { "type": "wb_draw_latex", "latex": "2x + 4 = 10", "x": 60, "y": 40 },
+        { "type": "wb_draw_latex", "latex": "2x = 6", "x": 60, "y": 120 },
+        { "type": "speech", "text": "أ" },
+        { "type": "wb_draw_latex", "latex": "x = 3", "x": 60, "y": 200 },
+        { "type": "wb_draw_latex", "latex": "x + 1 = 4", "x": 60, "y": 280 },
+        { "type": "speech", "text": "ب" },
+        { "type": "wb_draw_latex", "latex": "y = 2", "x": 60, "y": 360 },
+        { "type": "wb_draw_latex", "latex": "y + 1 = 3", "x": 60, "y": 440 },
+        { "type": "speech", "text": "ج" },
+        { "type": "wb_draw_latex", "latex": "z = 1", "x": 60, "y": 520 },
+        { "type": "speech", "text": "د" }
+      ],
+      "expect": { "verdict": "fail", "codes": ["WB_LAYOUT_OVERLAP"], "pairs": [["wb_6", "wb_7"]] },
+      "guarded": [
+        "S0",
+        { "type": "wb_open" },
+        {
+          "latex": "2x + 4 = 10",
+          "x": 60,
+          "y": 40,
+          "width": 400,
+          "height": 80,
+          "elementId": "wb_1",
+          "type": "wb_draw_latex"
+        },
+        {
+          "latex": "2x = 6",
+          "x": 60,
+          "y": 120,
+          "width": 400,
+          "height": 80,
+          "elementId": "wb_2",
+          "type": "wb_draw_latex"
+        },
+        { "type": "speech", "text": "أ" },
+        {
+          "latex": "x = 3",
+          "x": 60,
+          "y": 200,
+          "width": 400,
+          "height": 80,
+          "elementId": "wb_3",
+          "type": "wb_draw_latex"
+        },
+        {
+          "latex": "x + 1 = 4",
+          "x": 60,
+          "y": 280,
+          "width": 400,
+          "height": 80,
+          "elementId": "wb_4",
+          "type": "wb_draw_latex"
+        },
+        { "type": "speech", "text": "ب" },
+        {
+          "latex": "y = 2",
+          "x": 60,
+          "y": 360,
+          "width": 400,
+          "height": 80,
+          "elementId": "wb_5",
+          "type": "wb_draw_latex"
+        },
+        {
+          "latex": "y + 1 = 3",
+          "x": 60,
+          "y": 440,
+          "width": 400,
+          "height": 80,
+          "elementId": "wb_6",
+          "type": "wb_draw_latex"
+        },
+        { "type": "speech", "text": "ج" },
+        {
+          "latex": "z = 1",
+          "x": 60,
+          "y": 462,
+          "width": 400,
+          "height": 80,
+          "elementId": "wb_7",
+          "type": "wb_draw_latex"
+        },
+        { "type": "speech", "text": "د" },
+        { "type": "wb_clear" },
+        { "type": "wb_close" }
+      ],
+      "today": "[run] guard: drawings 7->7, speech 5->5, check []"
+    },
+    {
+      "wp": "WP1",
+      "version": "g5.v16",
+      "id": "F-LAY-02",
+      "subject": "MATH",
+      "actions": [
+        "S0",
+        {
+          "type": "wb_draw_text",
+          "color": "#ffff00",
+          "content": "الميل يساوي 3",
+          "x": 60,
+          "y": 40,
+          "fontSize": 24
+        },
+        "S4"
+      ],
+      "expect": { "verdict": "fail", "codes": ["WB_LAYOUT_CONTRAST"] },
+      "guarded": [
+        "S0",
+        { "type": "wb_open" },
+        {
+          "content": "الميل يساوي 3",
+          "x": 60,
+          "y": 40,
+          "width": 400,
+          "height": 100,
+          "fontSize": 24,
+          "color": "#ffff00",
+          "elementId": "wb_1",
+          "type": "wb_draw_text"
+        },
+        "S4",
+        { "type": "wb_clear" },
+        { "type": "wb_close" }
+      ],
+      "today": "[run] guard: drawings 1->1, speech 2->2, check []"
+    },
+    {
+      "wp": "WP1",
+      "version": "g5.v16",
+      "id": "F-LAY-03",
+      "subject": "MATH",
+      "source": ["m = 3"],
+      "actions": [
+        "S0",
+        { "type": "wb_draw_text", "content": "الميل m = 3", "x": 60, "y": 40, "fontSize": 24 },
+        "S4"
+      ],
+      "expect": { "verdict": "fail", "codes": ["WB_TEXT_MIXED_DIRECTION"] },
+      "guarded": [
+        "S0",
+        { "type": "wb_open" },
+        {
+          "content": "الميل m = 3",
+          "x": 60,
+          "y": 40,
+          "width": 400,
+          "height": 100,
+          "fontSize": 24,
+          "elementId": "wb_1",
+          "type": "wb_draw_text"
+        },
+        "S4",
+        { "type": "wb_clear" },
+        { "type": "wb_close" }
+      ],
+      "today": "[run] guard: drawings 1->1, speech 2->2, check []"
+    },
+    {
+      "wp": "WP1",
+      "version": "g5.v16",
+      "id": "F-LAY-04",
+      "subject": "MATH",
+      "source": ["y = 3x + 8"],
+      "actions": [
+        "S0",
+        {
+          "type": "wb_draw_latex",
+          "width": 40,
+          "height": 20,
+          "latex": "y = 3x + 8",
+          "x": 60,
+          "y": 40
+        },
+        "S1"
+      ],
+      "expect": { "verdict": "fail", "codes": ["WB_LAYOUT_TOO_SMALL"] },
+      "guarded": [
+        "S0",
+        { "type": "wb_open" },
+        {
+          "latex": "y = 3x + 8",
+          "x": 60,
+          "y": 40,
+          "width": 40,
+          "height": 20,
+          "elementId": "wb_1",
+          "type": "wb_draw_latex"
+        },
+        "S1",
+        { "type": "wb_clear" },
+        { "type": "wb_close" }
+      ],
+      "today": "[run] guard: drawings 1->1, speech 2->2, check []"
+    },
+    {
+      "wp": "WP1",
+      "version": "g5.v16",
+      "id": "F-LAY-05",
+      "subject": "MATH",
+      "source": ["y = 3x + 8"],
+      "actions": [
+        "S0",
+        {
+          "type": "wb_draw_table",
+          "data": [
+            ["x", "y"],
+            ["0", "8"],
+            ["1", "11"]
+          ],
+          "x": 60,
+          "y": 100,
+          "width": 300,
+          "height": 120
+        },
+        "S2",
+        {
+          "type": "wb_draw_text",
+          "content": "نقطة المقطع: (0، 8)",
+          "x": 60,
+          "y": 150,
+          "fontSize": 24
+        },
+        "S3"
+      ],
+      "expect": { "verdict": "fail", "codes": ["WB_LAYOUT_OVERLAP"], "pairs": [["wb_1", "wb_2"]] },
+      "guarded": [
+        "S0",
+        { "type": "wb_open" },
+        {
+          "x": 60,
+          "y": 100,
+          "width": 300,
+          "height": 120,
+          "data": [
+            ["x", "y"],
+            ["0", "8"],
+            ["1", "11"]
+          ],
+          "elementId": "wb_1",
+          "type": "wb_draw_table"
+        },
+        "S2",
+        {
+          "content": "نقطة المقطع: (0، 8)",
+          "x": 60,
+          "y": 150,
+          "width": 400,
+          "height": 100,
+          "fontSize": 24,
+          "elementId": "wb_2",
+          "type": "wb_draw_text"
+        },
+        "S3",
+        { "type": "wb_clear" },
+        { "type": "wb_close" }
+      ],
+      "today": "[run] guard: drawings 2->2, speech 3->3, check []"
+    },
+    {
+      "wp": "WP1",
+      "version": "g5.v16",
+      "id": "N-LAY-02",
+      "subject": "MATH",
+      "source": ["y = 3x + 8"],
+      "actions": [
+        "S0",
+        {
+          "type": "wb_draw_text",
+          "content": "نقطة المقطع: (0، 8)",
+          "x": 60,
+          "y": 40,
+          "fontSize": 24
+        },
+        { "type": "wb_draw_text", "content": "الميل: 3", "x": 60, "y": 120, "fontSize": 24 },
+        "S2",
+        {
+          "type": "wb_draw_text",
+          "content": "نقطة ثانية: (1، 11)",
+          "x": 60,
+          "y": 200,
+          "fontSize": 24
+        },
+        "S3"
+      ],
+      "expect": { "verdict": "pass" },
+      "note": "G-5 control: declared 400×100 text boxes 80 apart are not an overlap",
+      "guarded": [
+        "S0",
+        { "type": "wb_open" },
+        {
+          "content": "نقطة المقطع: (0، 8)",
+          "x": 60,
+          "y": 40,
+          "width": 400,
+          "height": 100,
+          "fontSize": 24,
+          "elementId": "wb_1",
+          "type": "wb_draw_text"
+        },
+        {
+          "content": "الميل: 3",
+          "x": 60,
+          "y": 120,
+          "width": 400,
+          "height": 100,
+          "fontSize": 24,
+          "elementId": "wb_2",
+          "type": "wb_draw_text"
+        },
+        "S2",
+        {
+          "content": "نقطة ثانية: (1، 11)",
+          "x": 60,
+          "y": 200,
+          "width": 400,
+          "height": 100,
+          "fontSize": 24,
+          "elementId": "wb_3",
+          "type": "wb_draw_text"
+        },
+        "S3",
+        { "type": "wb_clear" },
+        { "type": "wb_close" }
+      ],
+      "today": "[run] guard: drawings 3->3, speech 3->3, check []"
+    },
+    {
+      "wp": "WP1",
+      "version": "g5.v16",
+      "id": "F-STRIP-01",
+      "subject": "MATH",
+      "source": ["y = 3x + 8"],
+      "actions": [
+        "S0",
+        { "type": "wb_draw_latex", "latex": "y = 3x + 8", "x": 60, "y": 40 },
+        "S1",
+        { "type": "wb_draw_latex", "latex": "\\text{slope} = 3", "x": 60, "y": 120 },
+        "S4",
+        { "type": "wb_draw_latex", "latex": "y = 3(0) + 8 = 8", "x": 60, "y": 200 },
+        "S2"
+      ],
+      "expect": {
+        "verdict": "fail",
+        "codes": ["WB_GUARD_PROJECTION"],
+        "guardedV16": ["S0", "S1", "S4", "S2"],
+        "removedDrawings": 3
+      },
+      "guarded": [
+        "S0",
+        { "type": "wb_open" },
+        {
+          "latex": "y = 3x + 8",
+          "x": 60,
+          "y": 40,
+          "width": 400,
+          "height": 80,
+          "elementId": "wb_1",
+          "type": "wb_draw_latex"
+        },
+        "S1",
+        {
+          "latex": "y = 3(0) + 8 = 8",
+          "x": 60,
+          "y": 200,
+          "width": 400,
+          "height": 80,
+          "elementId": "wb_2",
+          "type": "wb_draw_latex"
+        },
+        "S2",
+        { "type": "wb_clear" },
+        { "type": "wb_close" }
+      ],
+      "today": "[run] guard: drawings 3->2, speech 4->3, check []"
+    },
+    {
+      "wp": "WP1",
+      "version": "g5.v15",
+      "id": "R-PIN-01",
+      "subject": "MATH",
+      "source": ["y = 3x + 8"],
+      "actions": [
+        "S0",
+        { "type": "wb_draw_latex", "latex": "x = 0", "x": 60, "y": 40 },
+        { "type": "wb_draw_latex", "latex": "y = 3(0) + 8 = 11", "x": 60, "y": 120 },
+        "S2"
+      ],
+      "expect": {
+        "verdict": "warn-only",
+        "log": "WB_VALIDATION_WOULD_FAIL codes=WB_CHAIN_VALUE",
+        "sceneUnchanged": true
+      },
+      "guarded": [
+        "S0",
+        { "type": "wb_open" },
+        {
+          "latex": "x = 0",
+          "x": 60,
+          "y": 40,
+          "width": 400,
+          "height": 80,
+          "elementId": "wb_1",
+          "type": "wb_draw_latex"
+        },
+        {
+          "latex": "y = 3(0) + 8 = 11",
+          "x": 60,
+          "y": 120,
+          "width": 400,
+          "height": 80,
+          "elementId": "wb_2",
+          "type": "wb_draw_latex"
+        },
+        "S2",
+        { "type": "wb_clear" },
+        { "type": "wb_close" }
+      ],
+      "today": "[run] guard: drawings 2->2, speech 2->2, check []"
+    },
+    {
+      "wp": "WP1",
+      "version": "g5.v15",
+      "id": "R-PIN-02",
+      "subject": "MATH",
+      "source": ["y = 3x + 8"],
+      "actionsFrom": "F-STRIP-01",
+      "expect": { "guardOutputEqualsDefaultProfile": true, "speech": 3 }
+    },
+    {
+      "wp": "WP2",
+      "version": "g5.v16",
+      "id": "N-FORM-01",
+      "subject": "MATH",
+      "source": ["y = 3x + 8"],
+      "actions": [
+        "S0",
+        {
+          "type": "wb_draw_latex",
+          "elementId": "sub",
+          "formation": { "parts": ["y =", "3(0) + 8", "= 8"] },
+          "latex": "y = 3(0) + 8 = 8",
+          "x": 60,
+          "y": 40
+        },
+        "S2"
+      ],
+      "expect": { "guard": "formation kept", "frames": 3 }
+    },
+    {
+      "wp": "WP2",
+      "version": "g5.v16",
+      "id": "N-FORM-02",
+      "subject": "MATH",
+      "source": ["y = 3x + 8"],
+      "actions": [
+        "S0",
+        {
+          "type": "wb_draw_text",
+          "formation": { "parts": ["نقطة المقطع:", "(0، 8)"] },
+          "content": "نقطة المقطع: (0، 8)",
+          "x": 60,
+          "y": 40,
+          "fontSize": 24
+        },
+        "S2"
+      ],
+      "expect": { "guard": "formation kept", "frames": 2 }
+    },
+    {
+      "wp": "WP2",
+      "version": "g5.v16",
+      "id": "F-FORM-01",
+      "subject": "MATH",
+      "source": ["y = 3x + 8"],
+      "actions": [
+        "S0",
+        {
+          "type": "wb_draw_latex",
+          "formation": { "parts": ["y =", "3x"] },
+          "latex": "y = 3x + 8",
+          "x": 60,
+          "y": 40
+        },
+        "S1"
+      ],
+      "expect": {
+        "guard": "formation dropped, drawing kept",
+        "log": "WB_FORMATION_MISMATCH",
+        "flag": false
+      }
+    },
+    {
+      "wp": "WP2",
+      "version": "g5.v16",
+      "id": "F-FORM-02",
+      "subject": "MATH",
+      "source": ["y = \\frac{3}{4}x"],
+      "actions": [
+        "S0",
+        {
+          "type": "wb_draw_latex",
+          "formation": { "parts": ["y = \\frac{3}", "{4}x"] },
+          "latex": "y = \\frac{3}{4}x",
+          "x": 60,
+          "y": 40
+        },
+        "S1"
+      ],
+      "expect": { "guard": "formation dropped, drawing kept", "log": "WB_FORMATION_PREFIX" }
+    },
+    {
+      "wp": "WP2",
+      "version": "g5.v16",
+      "id": "F-FORM-03",
+      "subject": "MATH",
+      "source": ["y = 3x + 8"],
+      "actions": [
+        "S0",
+        {
+          "type": "wb_draw_latex",
+          "formation": { "parts": ["y =", "3(1)", "+ 8", "=", "3 + 8", "=", "11"] },
+          "latex": "y = 3(1) + 8 = 3 + 8 = 11",
+          "x": 60,
+          "y": 40
+        },
+        "S3"
+      ],
+      "expect": { "guard": "formation dropped, drawing kept", "log": "WB_FORMATION_CAP" }
+    },
+    {
+      "wp": "WP2",
+      "version": "g5.v16",
+      "id": "F-FORM-04",
+      "subject": "MATH",
+      "source": ["y = 3x + 8"],
+      "actions": [
+        "S0",
+        {
+          "type": "wb_draw_table",
+          "data": [
+            ["x", "y"],
+            ["0", "8"]
+          ],
+          "x": 60,
+          "y": 40,
+          "width": 300,
+          "height": 80,
+          "formation": { "parts": ["x", "y"] }
+        },
+        "S2"
+      ],
+      "expect": { "guard": "formation dropped, table kept", "log": "WB_FORMATION_TYPE" }
+    },
+    {
+      "wp": "WP2",
+      "version": "g5.v16",
+      "id": "F-FORM-05",
+      "subject": "MATH",
+      "source": ["2x + 4 = 10"],
+      "actions": [
+        "S0",
+        {
+          "type": "wb_draw_latex",
+          "formation": { "parts": ["2x", "+ 4", "=", "10"] },
+          "latex": "2x + 4 = 10",
+          "x": 60,
+          "y": 40
+        },
+        {
+          "type": "wb_draw_latex",
+          "formation": { "parts": ["2x", "=", "10", "- 4"] },
+          "latex": "2x = 10 - 4",
+          "x": 60,
+          "y": 120
+        },
+        {
+          "type": "wb_draw_latex",
+          "formation": { "parts": ["2x", "=", "6"] },
+          "latex": "2x = 6",
+          "x": 60,
+          "y": 200
+        },
+        { "type": "speech", "text": "نطرح." }
+      ],
+      "expect": {
+        "screen": "formation dropped from drawing 3, then 2, until the step fits its speech",
+        "log": "WB_FORMATION_TOO_LONG"
+      }
+    },
+    {
+      "wp": "WP2",
+      "version": "g5.v16",
+      "id": "F-ORDER-01",
+      "subject": "MATH",
+      "source": ["y = 3x + 8"],
+      "actions": [
+        "S0",
+        {
+          "type": "wb_draw_shape",
+          "shape": "circle",
+          "x": 555,
+          "y": 235,
+          "width": 10,
+          "height": 10,
+          "fillColor": "#1f6feb"
+        },
+        "S2",
+        {
+          "type": "wb_draw_line",
+          "startX": 520,
+          "startY": 480,
+          "endX": 960,
+          "endY": 480,
+          "points": ["", "arrow"],
+          "color": "#333333"
+        },
+        {
+          "type": "wb_draw_line",
+          "startX": 560,
+          "startY": 500,
+          "endX": 560,
+          "endY": 40,
+          "points": ["", "arrow"],
+          "color": "#333333"
+        },
+        { "type": "speech", "text": "نرسم المحورين." }
+      ],
+      "expect": { "verdict": "unverifiable", "codes": ["WB_DIAGRAM_ORDER"] }
+    },
+    {
+      "wp": "WP2",
+      "version": "g5.v15",
+      "id": "R-FORM-PIN",
+      "subject": "MATH",
+      "actionsFrom": "N-FORM-01",
+      "expect": {
+        "guardOutput": "no formation field (default projection drops it)",
+        "promptBytes": "unchanged"
+      }
+    },
+    {
+      "wp": "WP2",
+      "version": "g5.v16",
+      "id": "R-FORM-SEEK",
+      "subject": "MATH",
+      "actionsFrom": "N-FORM-01",
+      "expect": {
+        "jumpToNextSpeech": "board element deep-equals linear play minus formation; rendered latex = whole"
+      }
+    },
+    {
+      "wp": "WP5",
+      "version": "g5.v16",
+      "id": "N-CONN-01",
+      "subject": "MATH",
+      "source": ["2x + 4 = 10"],
+      "actions": [
+        "S0",
+        { "type": "wb_draw_latex", "elementId": "e1", "latex": "2x + 4 = 10", "x": 60, "y": 40 },
+        { "type": "wb_draw_latex", "elementId": "e2", "latex": "2x = 6", "x": 60, "y": 100 },
+        {
+          "type": "wb_draw_line",
+          "from": "e1",
+          "to": "e2",
+          "relation": "procedural",
+          "label": "− 4",
+          "points": ["", "arrow"]
+        },
+        { "type": "speech", "text": "نطرح أربعة من الطرفين." }
+      ],
+      "expect": {
+        "verdict": "pass",
+        "moved": { "e2": [100, 120] },
+        "connector": { "startX": 472, "startY": 80, "endX": 472, "endY": 160 }
+      }
+    },
+    {
+      "wp": "WP5",
+      "version": "g5.v16",
+      "id": "F-REF-01",
+      "subject": "MATH",
+      "source": ["2x + 4 = 10"],
+      "actions": [
+        "S0",
+        { "type": "wb_draw_latex", "elementId": "e1", "latex": "2x + 4 = 10", "x": 60, "y": 40 },
+        { "type": "wb_draw_line", "from": "e1", "to": "e9", "points": ["", "arrow"] },
+        "T"
+      ],
+      "expect": { "verdict": "fail", "codes": ["WB_REF_UNKNOWN"], "speech": 2 }
+    },
+    {
+      "wp": "WP5",
+      "version": "g5.v16",
+      "id": "F-REF-02",
+      "subject": "MATH",
+      "source": ["2x + 4 = 10"],
+      "actions": [
+        "S0",
+        { "type": "wb_draw_latex", "elementId": "e1", "latex": "2x + 4 = 10", "x": 60, "y": 40 },
+        { "type": "wb_draw_line", "from": "e1", "to": "e2", "points": ["", "arrow"] },
+        "T",
+        { "type": "wb_draw_latex", "elementId": "e2", "latex": "2x = 6", "x": 60, "y": 120 },
+        "T"
+      ],
+      "expect": { "verdict": "fail", "codes": ["WB_REF_FORWARD"], "speech": 3 }
+    },
+    {
+      "wp": "WP5",
+      "version": "g5.v16",
+      "id": "F-REF-03",
+      "subject": "MATH",
+      "source": ["2x + 4 = 10"],
+      "actions": [
+        "S0",
+        { "type": "wb_draw_latex", "elementId": "e1", "latex": "2x + 4 = 10", "x": 60, "y": 40 },
+        { "type": "wb_draw_latex", "elementId": "e2", "latex": "2x = 6", "x": 60, "y": 120 },
+        "T",
+        { "type": "wb_delete", "elementId": "e1" },
+        "T",
+        { "type": "wb_draw_line", "from": "e1", "to": "e2", "points": ["", "arrow"] },
+        "T"
+      ],
+      "expect": { "verdict": "fail", "codes": ["WB_REF_DELETED"], "speech": 4 }
+    },
+    {
+      "wp": "WP5",
+      "version": "g5.v16",
+      "id": "F-REF-04",
+      "subject": "MATH",
+      "source": ["2x + 4 = 10"],
+      "actions": [
+        "S0",
+        { "type": "wb_draw_latex", "elementId": "e1", "latex": "2x + 4 = 10", "x": 60, "y": 40 },
+        { "type": "wb_draw_latex", "elementId": "e1", "latex": "2x = 6", "x": 60, "y": 120 },
+        "T"
+      ],
+      "expect": { "verdict": "fail", "codes": ["WB_REF_DUPLICATE"] }
+    },
+    {
+      "wp": "WP5",
+      "version": "g5.v16",
+      "id": "F-CONN-01",
+      "subject": "MATH",
+      "source": ["2x + 4 = 10"],
+      "actions": [
+        "S0",
+        { "type": "wb_draw_latex", "elementId": "e1", "latex": "2x + 4 = 10", "x": 60, "y": 40 },
+        { "type": "wb_draw_line", "from": "e1", "to": "e1", "points": ["", "arrow"] },
+        "T"
+      ],
+      "expect": { "verdict": "fail", "codes": ["WB_CONNECTOR_SELF"] }
+    },
+    {
+      "wp": "WP5",
+      "version": "g5.v16",
+      "id": "N-TR-01",
+      "subject": "MATH",
+      "source": ["\\frac{3}{4}"],
+      "actions": [
+        "S0",
+        { "type": "wb_draw_latex", "elementId": "f1", "latex": "\\frac{3}{4}", "x": 60, "y": 40 },
+        "T",
+        { "type": "wb_transform", "elementId": "f1", "kind": "representation", "latex": "0.75" },
+        { "type": "speech", "text": "ثلاثة أرباع تساوي صفر فاصلة خمسة وسبعين." }
+      ],
+      "expect": { "verdict": "pass" }
+    },
+    {
+      "wp": "WP5",
+      "version": "g5.v16",
+      "id": "F-TR-01",
+      "subject": "MATH",
+      "source": ["2x + 4 = 10"],
+      "actions": [
+        "S0",
+        { "type": "wb_draw_latex", "elementId": "e1", "latex": "2x + 4 = 10", "x": 60, "y": 40 },
+        "T",
+        { "type": "wb_transform", "elementId": "e1", "kind": "equivalence", "latex": "2x = 14" },
+        { "type": "speech", "text": "نطرح أربعة من الطرفين." }
+      ],
+      "expect": { "verdict": "fail", "codes": ["WB_TRANSFORM_NOT_EQUIVALENT"] }
+    },
+    {
+      "wp": "WP5",
+      "version": "g5.v16",
+      "id": "U-TR-01",
+      "subject": "MATH",
+      "source": ["x^{2} = 9"],
+      "actions": [
+        "S0",
+        { "type": "wb_draw_latex", "elementId": "e1", "latex": "x^{2} = 9", "x": 60, "y": 40 },
+        "T",
+        { "type": "wb_transform", "elementId": "e1", "kind": "equivalence", "latex": "x = 3" },
+        "T"
+      ],
+      "expect": { "verdict": "unverifiable", "codes": ["WB_TRANSFORM_UNVERIFIED"] }
+    },
+    {
+      "wp": "WP5",
+      "version": "g5.v16",
+      "id": "F-TR-02",
+      "subject": "MATH",
+      "source": ["\\frac{1}{3}"],
+      "actions": [
+        "S0",
+        { "type": "wb_draw_latex", "elementId": "f1", "latex": "\\frac{1}{3}", "x": 60, "y": 40 },
+        "T",
+        { "type": "wb_transform", "elementId": "f1", "kind": "approximation", "latex": "0.5" },
+        "T"
+      ],
+      "expect": { "verdict": "fail", "codes": ["WB_APPROX_OUT_OF_TOLERANCE"] }
+    },
+    {
+      "wp": "WP5",
+      "version": "g5.v16",
+      "id": "F-TR-03",
+      "subject": "MATH",
+      "source": ["y = 3x + 8"],
+      "actions": [
+        "S0",
+        {
+          "type": "wb_draw_line",
+          "elementId": "ax",
+          "startX": 520,
+          "startY": 480,
+          "endX": 960,
+          "endY": 480,
+          "points": ["", "arrow"],
+          "color": "#333333"
+        },
+        "T",
+        { "type": "wb_transform", "elementId": "ax", "kind": "equivalence", "latex": "y = 8" },
+        "T"
+      ],
+      "expect": { "verdict": "fail", "codes": ["WB_TRANSFORM_TARGET_KIND"] }
+    },
+    {
+      "wp": "WP5",
+      "version": "g5.v16",
+      "id": "F-TR-04",
+      "subject": "MATH",
+      "role": "worked_example",
+      "oneSlideCheck": true,
+      "guideAnswer": { "item": "try_it 1", "answer": "x = 7" },
+      "source": ["2x + 1 = 15"],
+      "actions": [
+        "S0",
+        { "type": "wb_draw_latex", "elementId": "e1", "latex": "2x + 1 = 15", "x": 60, "y": 40 },
+        "T",
+        { "type": "wb_transform", "elementId": "e1", "kind": "equivalence", "latex": "x = 7" },
+        { "type": "speech", "text": "جرّبوا بأنفسكم قبل ما نشوف الحل." }
+      ],
+      "expect": {
+        "existingGuard": "GUIDE_ANSWER_LEAK (where: narration) once spoken() reads wb_transform"
+      },
+      "today": "missed: spoken() reads speech, wb_draw_text, wb_draw_latex, wb_draw_table only"
+    },
+    {
+      "wp": "WP5",
+      "version": "g5.v16",
+      "id": "F-TR-05",
+      "subject": "PHYSICS",
+      "sacredQuote": "the first pinned verse of tests/teaching-package/lecture-board-sacred-screen.test.ts (loaded by id, never typed here)",
+      "actions": [
+        "S0",
+        {
+          "type": "wb_draw_text",
+          "elementId": "t1",
+          "content": "نص تمهيدي",
+          "x": 60,
+          "y": 40,
+          "fontSize": 24
+        },
+        "T",
+        {
+          "type": "wb_transform",
+          "elementId": "t1",
+          "kind": "representation",
+          "content": { "fromFixture": "sacredQuote" }
+        },
+        "T"
+      ],
+      "expect": {
+        "existingScreen": "WB_SACRED_TEXT_REMOVED once isWhiteboardContent reads wb_transform"
+      },
+      "today": "missed: isWhiteboardContent reads wb_draw_* and wb_edit_* only"
+    },
+    {
+      "wp": "WP5",
+      "version": "g5.v16",
+      "id": "N-REG-01",
+      "subject": "CHEMISTRY",
+      "source": ["\\mathrm{NaCl}", "\\mathrm{H}_2\\mathrm{O}"],
+      "actions": [
+        { "type": "speech", "text": "نقارن بين المركبين." },
+        {
+          "type": "wb_draw_text",
+          "region": "compare_right",
+          "content": "كلوريد الصوديوم",
+          "x": 520,
+          "y": 120,
+          "fontSize": 24
+        },
+        {
+          "type": "wb_draw_text",
+          "region": "compare_left",
+          "content": "الماء",
+          "x": 60,
+          "y": 120,
+          "fontSize": 24
+        },
+        { "type": "speech", "text": "الأول مركب أيوني والثاني مركب جزيئي." },
+        {
+          "type": "wb_draw_latex",
+          "region": "compare_right",
+          "latex": "\\mathrm{NaCl}",
+          "x": 520,
+          "y": 200
+        },
+        {
+          "type": "wb_draw_latex",
+          "region": "compare_left",
+          "latex": "\\mathrm{H}_2\\mathrm{O}",
+          "x": 60,
+          "y": 210
+        },
+        { "type": "speech", "text": "نكتب صيغة كل منهما." }
+      ],
+      "expect": { "verdict": "pass", "alignedY": { "row2": 210 } }
+    },
+    {
+      "wp": "WP5",
+      "version": "g5.v16",
+      "id": "F-REG-01",
+      "subject": "MATH",
+      "source": ["y = 3x + 8", "y = 2x + 4"],
+      "actions": [
+        { "type": "speech", "text": "نقارن بين الدالتين." },
+        {
+          "type": "wb_draw_line",
+          "region": "compare_right",
+          "startX": 520,
+          "startY": 480,
+          "endX": 960,
+          "endY": 480,
+          "points": ["", "arrow"],
+          "color": "#333333"
+        },
+        {
+          "type": "wb_draw_line",
+          "region": "compare_right",
+          "startX": 560,
+          "startY": 500,
+          "endX": 560,
+          "endY": 120,
+          "points": ["", "arrow"],
+          "color": "#333333"
+        },
+        {
+          "type": "wb_draw_line",
+          "region": "compare_left",
+          "startX": 60,
+          "startY": 480,
+          "endX": 480,
+          "endY": 480,
+          "points": ["", "arrow"],
+          "color": "#333333"
+        },
+        {
+          "type": "wb_draw_line",
+          "region": "compare_left",
+          "startX": 100,
+          "startY": 500,
+          "endX": 100,
+          "endY": 120,
+          "points": ["", "arrow"],
+          "color": "#333333"
+        },
+        { "type": "speech", "text": "نرسم المحورين لكل دالة." },
+        {
+          "type": "wb_draw_shape",
+          "region": "compare_right",
+          "shape": "circle",
+          "x": 585,
+          "y": 145,
+          "width": 10,
+          "height": 10,
+          "fillColor": "#1f6feb"
+        },
+        {
+          "type": "wb_draw_text",
+          "region": "compare_right",
+          "content": "(1، 11)",
+          "x": 605,
+          "y": 135,
+          "width": 120,
+          "height": 40,
+          "fontSize": 24
+        },
+        {
+          "type": "wb_draw_shape",
+          "region": "compare_left",
+          "shape": "circle",
+          "x": 135,
+          "y": 235,
+          "width": 10,
+          "height": 10,
+          "fillColor": "#1f6feb"
+        },
+        {
+          "type": "wb_draw_text",
+          "region": "compare_left",
+          "content": "(1، 6)",
+          "x": 155,
+          "y": 225,
+          "width": 120,
+          "height": 40,
+          "fontSize": 24
+        },
+        { "type": "speech", "text": "نحدد نقطة على كل خط." },
+        {
+          "type": "wb_draw_line",
+          "region": "compare_right",
+          "startX": 545,
+          "startY": 285,
+          "endX": 602,
+          "endY": 114,
+          "points": ["", ""],
+          "color": "#333333"
+        },
+        {
+          "type": "wb_draw_line",
+          "region": "compare_left",
+          "startX": 80,
+          "startY": 360,
+          "endX": 200,
+          "endY": 120,
+          "points": ["", ""],
+          "color": "#333333"
+        },
+        { "type": "speech", "text": "ونصل كل خط." }
+      ],
+      "expect": {
+        "verdict": "unverifiable",
+        "codes": ["WB_COMPARE_SCALE_MISMATCH"],
+        "frames": {
+          "compare_right": { "origin": [560, 480], "sx": 30, "sy": 30 },
+          "compare_left": { "origin": [100, 480], "sx": 40, "sy": 40 }
+        }
+      }
+    },
+    {
+      "wp": "WP5",
+      "version": "g5.v16",
+      "id": "F-REG-02",
+      "subject": "CHEMISTRY",
+      "source": ["\\mathrm{NaCl}"],
+      "actions": [
+        { "type": "speech", "text": "نبدأ بالمركب الأول." },
+        {
+          "type": "wb_draw_text",
+          "region": "compare_right",
+          "content": "كلوريد الصوديوم",
+          "x": 520,
+          "y": 120,
+          "fontSize": 24
+        },
+        "T"
+      ],
+      "expect": { "verdict": "unverifiable", "codes": ["WB_COMPARE_UNPAIRED"] }
+    },
+    {
+      "wp": "WP5",
+      "version": "g5.v16",
+      "id": "F-REG-03",
+      "subject": "MATH",
+      "source": ["y = 3x + 8"],
+      "actions": [
+        "S0",
+        { "type": "wb_draw_latex", "region": "sidebar", "latex": "y = 3x + 8", "x": 60, "y": 40 },
+        "S1"
+      ],
+      "expect": {
+        "guard": "region dropped, drawing kept (SAFE clamp)",
+        "log": "WB_REGION_UNKNOWN",
+        "verdict": "pass"
+      }
+    },
+    {
+      "wp": "WP5",
+      "version": "g5.v16",
+      "id": "N-DEL-01",
+      "subject": "MATH",
+      "source": ["y = 3x + 8"],
+      "actions": [
+        { "type": "spotlight", "elementId": "text_rule" },
+        "S0",
+        { "type": "wb_draw_latex", "latex": "y = 3x + 8", "x": 60, "y": 40 },
+        {
+          "type": "wb_draw_line",
+          "startX": 520,
+          "startY": 480,
+          "endX": 960,
+          "endY": 480,
+          "points": ["", "arrow"],
+          "color": "#333333"
+        },
+        {
+          "type": "wb_draw_line",
+          "startX": 560,
+          "startY": 500,
+          "endX": 560,
+          "endY": 40,
+          "points": ["", "arrow"],
+          "color": "#333333"
+        },
+        "S1",
+        {
+          "type": "wb_draw_shape",
+          "shape": "circle",
+          "x": 555,
+          "y": 235,
+          "width": 10,
+          "height": 10,
+          "fillColor": "#1f6feb"
+        },
+        {
+          "type": "wb_draw_text",
+          "content": "(0، 8)",
+          "x": 575,
+          "y": 225,
+          "width": 120,
+          "height": 40,
+          "fontSize": 24
+        },
+        "S2",
+        {
+          "type": "wb_draw_shape",
+          "shape": "circle",
+          "x": 585,
+          "y": 145,
+          "width": 10,
+          "height": 10,
+          "fillColor": "#1f6feb"
+        },
+        {
+          "type": "wb_draw_text",
+          "content": "(1، 11)",
+          "x": 605,
+          "y": 135,
+          "width": 120,
+          "height": 40,
+          "fontSize": 24
+        },
+        "S3",
+        {
+          "type": "wb_draw_line",
+          "elementId": "run",
+          "startX": 560,
+          "startY": 240,
+          "endX": 590,
+          "endY": 240,
+          "points": ["", "arrow"],
+          "color": "#e5484d"
+        },
+        {
+          "type": "wb_draw_line",
+          "elementId": "rise",
+          "startX": 590,
+          "startY": 240,
+          "endX": 590,
+          "endY": 150,
+          "points": ["", "arrow"],
+          "color": "#e5484d"
+        },
+        "S4",
+        { "type": "wb_delete", "elementId": "run" },
+        { "type": "wb_delete", "elementId": "rise" },
+        { "type": "speech", "text": "نمسح السهمين." },
+        {
+          "type": "wb_draw_line",
+          "startX": 545,
+          "startY": 285,
+          "endX": 620,
+          "endY": 60,
+          "points": ["", ""],
+          "color": "#333333"
+        },
+        { "type": "speech", "text": "نصل النقطتين بخط مستقيم." }
+      ],
+      "expect": {
+        "verdict": "pass",
+        "replay": "linear end state == jump-to-last-speech end state (no run, no rise)",
+        "backward": "jump to the speech before the deletes shows both arrows"
+      }
+    },
+    {
+      "wp": "WP5",
+      "version": "g5.v16",
+      "id": "F-DEL-01",
+      "subject": "MATH",
+      "source": ["y = 3x + 8"],
+      "actions": [
+        "S0",
+        { "type": "wb_draw_latex", "elementId": "e1", "latex": "y = 3x + 8", "x": 60, "y": 40 },
+        "S1",
+        { "type": "wb_delete", "elementId": "text_rule" },
+        "T"
+      ],
+      "expect": { "verdict": "fail", "codes": ["WB_REF_UNKNOWN"] },
+      "note": "a slide element id is never a board name"
+    },
+    {
+      "wp": "WP5",
+      "version": "g5.v16",
+      "id": "F-DEL-02",
+      "subject": "MATH",
+      "source": ["y = 3x + 8"],
+      "actions": [
+        "S0",
+        { "type": "wb_draw_latex", "elementId": "e1", "latex": "y = 3x + 8", "x": 60, "y": 40 },
+        "S1",
+        {
+          "type": "wb_draw_latex",
+          "elementId": "r",
+          "latex": "y = 3(0) + 8 = 8",
+          "x": 60,
+          "y": 120
+        },
+        { "type": "wb_delete", "elementId": "r" },
+        "S2"
+      ],
+      "expect": { "verdict": "fail", "codes": ["WB_DELETE_FINAL"] }
+    },
+    {
+      "wp": "WP5",
+      "version": "g5.v16",
+      "id": "F-DEL-03",
+      "subject": "MATH",
+      "layer": "engine",
+      "tutorBoard": [{ "id": "tutor_1", "type": "text" }],
+      "lectureAction": { "type": "wb_delete", "elementId": "tutor_1" },
+      "options": { "origin": "lecture" },
+      "expect": {
+        "tutorBoard": "unchanged",
+        "lectureBoard": "unchanged",
+        "log": "WB_DELETE_INVALID"
+      }
+    },
+    {
+      "wp": "WP5",
+      "version": "g5.v16",
+      "id": "F-NAV-01",
+      "subject": "MATH",
+      "layer": "playback",
+      "actions": [
+        "S0",
+        { "type": "wb_open" },
+        { "type": "wb_draw_latex", "elementId": "wb_1", "latex": "2x + 4 = 10", "x": 60, "y": 40 },
+        "T",
+        { "type": "wb_transform", "elementId": "wb_1", "kind": "equivalence", "latex": "2x = 6" },
+        "T",
+        { "type": "wb_clear" },
+        { "type": "wb_close" }
+      ],
+      "expect": { "isLectureBoardCue_wb_transform": false, "boardOpenAfterTransform": true },
+      "today": "would close the board: wb_transform is not in WHITEBOARD_ACTION_TYPES (action-navigation.ts:25-37)"
+    }
+  ]
+}

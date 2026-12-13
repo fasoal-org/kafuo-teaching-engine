@@ -22,7 +22,10 @@ import {
   assertConfiguredTtsRouteAvailable,
   buildKafuoStartRequest,
   parseKafuoGenerationRequest,
+  resolvedTeachingModeOf,
+  teachingModeEchoOf,
 } from '@/lib/server/teaching-package/kafuo-request';
+import { assertWhiteboardModelForMode } from '@/lib/server/teaching-package/development-visual-actions';
 import { assertKafuoFlowWithoutGames } from '@/lib/server/teaching-package/kafuo-game-deferral';
 import { readAttemptByRequestId } from '@/lib/persistence/teaching-package';
 import {
@@ -125,6 +128,10 @@ export async function POST(req: NextRequest) {
       // Kafuo Release 1 defers generated games: a flow that requires or allows
       // a game is refused HERE, 422 and non-retryable, before any attempt row.
       assertKafuoFlowWithoutGames(request.teachingModel, 'generate');
+      assertWhiteboardModelForMode(
+        resolvedTeachingModeOf(request.teachingMode),
+        request.teachingModel,
+      );
       // A superadmin-configured narration route (plan D-7): its provider must
       // be keyed and enabled on this server NOW, or the request is refused
       // before any attempt row. The parser already refused an unknown
@@ -152,6 +159,19 @@ export async function POST(req: NextRequest) {
         kafuo = pinned.kafuo;
         start = { ...start, routePin: pinned.routePin };
       }
+      if (body.resumeFailedAttemptId !== undefined) {
+        if (
+          typeof body.resumeFailedAttemptId !== 'string' ||
+          !/^tpa-[a-zA-Z0-9_-]{12}$/.test(body.resumeFailedAttemptId) ||
+          resolvedTeachingModeOf(kafuo.teachingMode) !== 'whiteboard'
+        ) {
+          throw new TeachingPackageError(
+            'INVALID_REQUEST',
+            'Expected a failed whiteboard attempt ID',
+          );
+        }
+        start = { ...start, resumeFailedAttemptId: body.resumeFailedAttemptId };
+      }
       const { attempt, execution, created } = await startGenerationAttempt(pool, start);
       // Only a newly inserted attempt is executed. An idempotency replay
       // returns the existing attempt untouched — scheduling the runner for one
@@ -160,8 +180,16 @@ export async function POST(req: NextRequest) {
       // D-18: an honoured pin is echoed from the attempt's own snapshot (a replay too), so
       // a Backend that sent one can tell this Teaching Engine from one that ignored it.
       const routePinEcho = routePinEchoOf(attempt);
+      // Whiteboard Teaching Mode plan v1.2 S1 (WB-C01, K-02): the requested `teachingMode`
+      // is echoed as sent, from the attempt's own snapshot (a replay too). The Backend
+      // records no command whose 202 lacks it. No mode ⇒ no key: today's 202.
+      const teachingModeEcho = teachingModeEchoOf(attempt);
       return NextResponse.json(
-        { attempt, ...(routePinEcho ? { routePin: routePinEcho } : {}) },
+        {
+          attempt,
+          ...(routePinEcho ? { routePin: routePinEcho } : {}),
+          ...(teachingModeEcho ? { teachingMode: teachingModeEcho } : {}),
+        },
         { status: 202 },
       );
     }

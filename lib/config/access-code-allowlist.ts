@@ -47,6 +47,18 @@ const STAGE_ID = '[A-Za-z0-9_-]+';
 const LEARNER_DOCUMENT_PATH = new RegExp(`^/api/persistence/documents/${STAGE_ID}$`);
 
 /**
+ * GTP DG1-WP3 T6: the release-gated per-scene read of that Stage (design note §2.1). The
+ * same rule as the whole document: read-only, grant cookie present; the persistence route
+ * verifies the grant and withholds a held scene until the backend records its release.
+ * GTP fix-plan V1.1 RN-07 (lead ruling, RN-47): GET only (the learner player never sends
+ * HEAD; HEAD keeps the editor table's 401). The GET answers exactly as the row-11 document
+ * GET does, closed mode and `PERSISTENCE_DEV_TOKEN` included: its data is a subset of it.
+ */
+const LEARNER_SCENE_PATH = new RegExp(
+  `^/api/persistence/documents/${STAGE_ID}/scenes/${STAGE_ID}$`,
+);
+
+/**
  * Must equal `TEACHING_PACKAGE_GRANT_COOKIE` (a test pins it): editor-grant.ts
  * imports node:crypto, which this module cannot.
  */
@@ -59,6 +71,9 @@ export const GRANT_COOKIE_NAME = 'teaching_package_grant';
  * unsigned link needs the access cookie like any other `/api` request.
  */
 const CLASSROOM_MEDIA_PATH = new RegExp(`^/api/classroom-media/${STAGE_ID}/(media|audio)/.+`);
+const NATIVE_STEP_AUDIO_PATH = new RegExp(
+  `^/api/classroom-media/${STAGE_ID}/audio/tts-[A-Za-z0-9_-]+\\.(mp3|wav)$`,
+);
 
 /** Whether a request may pass the `ACCESS_CODE` gate without the access cookie. */
 export function isOpenApiRequest(
@@ -72,10 +87,21 @@ export function isOpenApiRequest(
   if (method !== 'GET' && method !== 'HEAD') return false;
   if (CLASSROOM_MEDIA_PATH.test(pathname)) {
     const search = request.nextUrl.searchParams;
+    if (search.has('wbAudio')) {
+      // This only reaches the media handler. The handler checks both signatures and
+      // revalidates the current step before returning bytes or Range metadata.
+      return (
+        NATIVE_STEP_AUDIO_PATH.test(pathname) &&
+        search.size === 1 &&
+        Boolean(search.get('wbAudio')?.trim() && request.cookies.get(GRANT_COOKIE_NAME)?.value)
+      );
+    }
     return Boolean(search.get('exp') && search.get('sig'));
   }
   return (
-    LEARNER_DOCUMENT_PATH.test(pathname) && Boolean(request.cookies.get(GRANT_COOKIE_NAME)?.value)
+    (LEARNER_DOCUMENT_PATH.test(pathname) ||
+      (method === 'GET' && LEARNER_SCENE_PATH.test(pathname))) &&
+    Boolean(request.cookies.get(GRANT_COOKIE_NAME)?.value)
   );
 }
 

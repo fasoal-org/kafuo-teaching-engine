@@ -12,6 +12,7 @@ import {
   type DirectorState,
   type PiSessionBoundaryContext,
   type StatelessEvent,
+  type StatelessChatRequest,
   type ElementReference,
 } from '@/lib/types/chat';
 import type { DiscussionRequest } from '@/components/roundtable';
@@ -167,10 +168,12 @@ export type ChatRequestTemplate = {
   webSearchModelId?: string;
   baiduSubSources?: BaiduSubSources;
   elementReference?: ElementReference;
+  whiteboardObservation?: StatelessChatRequest['whiteboardObservation'];
 };
 
 export interface ChatMessageSendOptions {
   elementReference?: ElementReference;
+  whiteboardObservation?: StatelessChatRequest['whiteboardObservation'];
   onResponseAccepted?: (response: Response) => void;
 }
 
@@ -1012,6 +1015,12 @@ export function useChatSessions(options: UseChatSessionsOptions = {}) {
                 };
               }),
             );
+
+            // DG1-WP2: a lecture's actions are executed by its PlaybackEngine, which owns
+            // their lifetime (a spotlight lives for its following speech). The lecture
+            // buffer only shows the badge; executing it again here would start a second,
+            // fixed 5 s lifetime that clears the playback's effect mid-sentence.
+            if (type === 'lecture') return;
 
             // Whiteboard effects mutate shared stage state after animation delays,
             // so keep them ordered. Long-running media playback stays interruptible.
@@ -1894,6 +1903,9 @@ export function useChatSessions(options: UseChatSessionsOptions = {}) {
             thinkingConfig: mc.thinkingConfig,
             directorState: existingSession?.directorState,
             ...(options.elementReference ? { elementReference: options.elementReference } : {}),
+            ...(options.whiteboardObservation
+              ? { whiteboardObservation: options.whiteboardObservation }
+              : {}),
           },
           controller,
           sessionType,

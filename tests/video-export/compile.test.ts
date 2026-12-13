@@ -1,6 +1,17 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { MAX_VIDEO_WAIT_MS } from '@/lib/choreography';
-import { compileVideoTimeline, emitManifest, VideoTimelineCompileError } from '@/lib/video-export';
+import {
+  compileVideoTimeline,
+  emitManifest,
+  VideoTimelineCompileError,
+  VideoTimelineSchema,
+  type CompilerScene,
+} from '@/lib/video-export';
+import { WHITEBOARD_EPISODE_EXPORT_NOT_YET_SUPPORTED } from '@/lib/video-export/compile';
+import {
+  EPISODE_PRIVATE_STRINGS,
+  whiteboardEpisodeScene,
+} from '../fixtures/whiteboard-episode/episode-scene';
 import {
   NO_ASSETS,
   NO_PROBE,
@@ -146,6 +157,95 @@ describe('compileVideoTimeline — degradation & edges', () => {
       ),
     ).toThrow(VideoTimelineCompileError);
   });
+
+  it.each(['whiteboard-episode', 'slide'] as const)(
+    'WB-DL03: native payload under a %s scene stays a marker before any probes',
+    (type) => {
+      const audioUrl = '/api/classroom-media/stage/audio/private-board-run.mp3';
+      const base = whiteboardEpisodeScene('ep', 'stage', 1);
+      const episode: CompilerScene = {
+        ...base,
+        type,
+        sourceContentUnitIds: ['private-board-source'],
+        actions: [
+          speech('private-board-step', 'نكتب المعادلة الأولى.', {
+            audioId: 'private-board-audio',
+            audioUrl,
+          }),
+          playVideo('private-board-video', 'private-board-element'),
+        ],
+      };
+      const before = slide('s', [speech('a', 'Introduction')]);
+      const after = slide('next', [speech('b', 'Continue')], { order: 2 });
+      const timing = stubProbe(
+        { a: 1000, 'private-board-step': 40_000, b: 2000 },
+        { 'private-board-video': 60_000 },
+      );
+      const assets = stubAssets(
+        {
+          a: { id: 'intro-audio', format: 'mp3', present: true },
+          'private-board-step': { id: 'private-board-audio', format: 'mp3', present: true },
+          b: { id: 'next-audio', format: 'mp3', present: true },
+        },
+        { 'private-board-element': { id: 'private-board-clip', present: true } },
+      );
+      const audioDurationMs = vi.fn(timing.audioDurationMs);
+      const media = vi.fn(assets.media);
+      const ir = compileVideoTimeline(
+        { stage: { id: 'stg', name: 'x' }, scenes: [after, episode, before] },
+        { timing: { ...timing, audioDurationMs }, assets: { ...assets, media } },
+      );
+      const marker: CompilerScene = {
+        id: base.id,
+        stageId: base.stageId,
+        title: base.title,
+        order: base.order,
+        type: 'whiteboard-episode',
+      };
+      expect(ir).toEqual(
+        compileVideoTimeline(
+          { stage: ir.stage, scenes: [before, marker, after] },
+          { timing, assets },
+        ),
+      );
+      expect(VideoTimelineSchema.safeParse(ir).success).toBe(true);
+      expect(ir.scenes.map((scene) => [scene.id, scene.type, scene.supported])).toEqual([
+        ['s', 'slide', true],
+        ['ep', 'whiteboard-episode', false],
+        ['next', 'slide', true],
+      ]);
+      const exported = ir.scenes[1]!;
+      expect(exported.base).toEqual({
+        kind: 'placeholder',
+        reason: WHITEBOARD_EPISODE_EXPORT_NOT_YET_SUPPORTED,
+      });
+      expect(exported.markers[0]).toMatchObject({
+        kind: 'unsupported-scene',
+        note: WHITEBOARD_EPISODE_EXPORT_NOT_YET_SUPPORTED,
+      });
+      expect(ir.diagnostics).toContainEqual({
+        severity: 'warn',
+        code: 'unsupported-scene',
+        sceneId: 'ep',
+        message: `Scene "${base.title}" (whiteboard-episode) is not rendered: ${WHITEBOARD_EPISODE_EXPORT_NOT_YET_SUPPORTED}`,
+      });
+      expect(
+        audioDurationMs.mock.calls.every(([action]) => action.id !== 'private-board-step'),
+      ).toBe(true);
+      expect(media).not.toHaveBeenCalled();
+      expect(ir.subtitles.map((cue) => cue.text)).toEqual(['Introduction', 'Continue']);
+      expect(ir.assets.entries.map((asset) => asset.assetId)).toEqual([
+        'frame:s',
+        'intro-audio',
+        'frame:next',
+        'next-audio',
+      ]);
+      const serialized = JSON.stringify(ir);
+      for (const withheld of [...EPISODE_PRIVATE_STRINGS, audioUrl, 'private-board-']) {
+        expect(serialized).not.toContain(withheld);
+      }
+    },
+  );
 });
 
 describe('compileVideoTimeline — play_video placement & availability', () => {

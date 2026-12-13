@@ -16,6 +16,7 @@ import { NextResponse } from 'next/server';
 
 import { readVersionById } from '@/lib/persistence/teaching-package';
 import {
+  BankQuizLearnerChangedError,
   gradeBankQuiz,
   parseBankQuizAnswers,
   parseBankQuizSceneId,
@@ -27,8 +28,10 @@ import {
   resolveRegenerationGrant,
   type ResolvedRegenerationGrant,
 } from '@/lib/server/teaching-package/regeneration-grant';
+import { LEARNER_CHANGED_CODE } from '@/lib/server/teaching-package/learner-stage-routes';
 import { readLiveScene } from '@/lib/server/teaching-package/scene-regeneration-store';
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
+import { learnerGrantTeachingModel } from '@/lib/server/teaching-package/learner-audience';
 import { getKafuoIntegrationClient } from '@/lib/server/tutor/kafuo-integration-client';
 import {
   evaluateLearnerGrantAccess,
@@ -52,6 +55,7 @@ function depsFor({ pool }: ResolvedRegenerationGrant): BankQuizDeps {
       (await readLiveScene(pool, stageId, sceneId))?.scene ?? null,
     checkLearnerAccess: async (grant) =>
       learnerDeliveryError(await evaluateLearnerGrantAccess(grant, { pool })),
+    teachingModelOf: (grant) => learnerGrantTeachingModel(pool, grant),
     client: getKafuoIntegrationClient(),
   };
 }
@@ -90,14 +94,23 @@ export async function POST(req: NextRequest, { params }: Params) {
     >;
     const sceneId = parseBankQuizSceneId(record.sceneId);
     const answers = parseBankQuizAnswers(record.answers);
+    // GTP fix-plan V1.1 B-review minor 6: a learner post carries the Stage grant's own
+    // learnerKey; a missing or another key is refused (409 `learner_changed`).
     const body = await gradeBankQuiz(
       resolved.value.grant,
       sceneId,
       answers,
       depsFor(resolved.value),
+      { learnerKey: record.learnerKey },
     );
     return NextResponse.json(body, { headers: NO_STORE });
   } catch (error) {
+    if (error instanceof BankQuizLearnerChangedError) {
+      return NextResponse.json(
+        { error: { code: LEARNER_CHANGED_CODE, retryable: false } },
+        { status: 409, headers: NO_STORE },
+      );
+    }
     return regenerationErrorResponse(error, 'bank quiz grading');
   }
 }

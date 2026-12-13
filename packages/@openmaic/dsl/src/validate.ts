@@ -14,9 +14,15 @@
  * structural subset (presence + discriminants); the schema additionally checks
  * each field's value shape. Both describe the same contract. No runtime
  * dependencies.
+ *
+ * Two fields are checked for their value here as well, because every document
+ * write is validated by these functions: `wb_refer.elementIds` and the `groupId`
+ * of a lecture board drawing ({@link boardContractIssues}). The schema states the
+ * same two rules, from the `@pattern` and `@minItems` annotations on the types.
  */
 import { isActionType } from './action.js';
 import type { ActionType, SpeechAudioProvenance } from './action.js';
+import { BOARD_ELEMENT_ID, BOARD_GROUP_DRAWING_TYPES, BOARD_GROUP_ID } from './board-geometry.js';
 import { isWidgetType } from './interactive.js';
 import { isPBLProject } from './pbl.js';
 import { isSceneType, isSpeechReadingMode } from './stage.js';
@@ -33,6 +39,7 @@ import {
 import { isTextDirection } from './language.js';
 import { isIsoTimestamp, isRuntimeSessionStatus } from './runtime.js';
 import { isWellFormedDslVersion } from './version.js';
+import { whiteboardEpisodeIssues } from './whiteboard-episode.js';
 
 export interface ValidationIssue {
   /** JSON-pointer-ish path to the offending value, e.g. `/actions/0/elementId`. */
@@ -80,6 +87,12 @@ const ACTION_REQUIRED_FIELDS: Record<ActionType, Readonly<Record<string, FieldKi
   widget_setState: { state: 'object' },
   widget_annotation: { target: 'string' },
   widget_reveal: { target: 'string' },
+  annotate: { elementId: 'string', mark: 'string' },
+  reveal: { elementIds: 'array' },
+  pause: { purpose: 'string', resume: 'string' },
+  activity: { pattern: 'string', prompt: 'string', inputType: 'string', evaluation: 'string' },
+  wb_transform: { elementId: 'string', kind: 'string' },
+  wb_refer: { elementIds: 'array' },
 };
 
 function matchesKind(value: unknown, kind: FieldKind): boolean {
@@ -159,6 +172,80 @@ function checkFields(
   }
 }
 
+/** One breach of the canonical stored form of a lecture board addition, on one action. */
+export interface BoardContractIssue {
+  field: 'elementIds' | 'groupId';
+  /** The path below the action: `/elementIds`, `/elementIds/1`, `/groupId`. */
+  path: string;
+  /** States the rule. It never quotes the stored value. */
+  message: string;
+}
+
+const GROUP_DRAWING_TYPES: ReadonlySet<unknown> = new Set(BOARD_GROUP_DRAWING_TYPES);
+
+/**
+ * The canonical stored form of the two lecture board additions, on one action. This is the
+ * one statement of the two rules: {@link validateAction} rejects with it wherever a
+ * document is written, and generation removes with it what a model wrote unasked, so the
+ * two cannot drift apart.
+ *
+ * - `wb_refer.elementIds`: an array with at least one item, every item a string that
+ *   matches `^wb_[0-9]+$`. Duplicates are valid; a hole in the list is not an item.
+ * - `groupId` on one of the five drawing types that may carry it: absent, or a string that
+ *   matches `^wbg_[0-9]+$`.
+ * - `groupId` on any other action: absent.
+ *
+ * A `groupId` is present when its key holds anything other than `undefined`, `null`
+ * included. The required-field table cannot state these rules: its kinds test the
+ * container only, and it never looks at an optional field. What needs the board's timeline
+ * (whether a named drawing is on the board, whether a board carries group ids on all of
+ * its drawings or on none) is not checked here: the write boundary sees one action at a
+ * time.
+ */
+export function boardContractIssues(
+  action: Readonly<Record<string, unknown>>,
+): BoardContractIssue[] {
+  const issues: BoardContractIssue[] = [];
+  if (action.type === 'wb_refer') {
+    const ids = action.elementIds;
+    if (!Array.isArray(ids) || ids.length === 0) {
+      issues.push({
+        field: 'elementIds',
+        path: '/elementIds',
+        message: 'wb_refer action field `elementIds` must be an array with at least one id',
+      });
+    } else {
+      // By index, so that a hole of a sparse list is read (as `undefined`) and refused.
+      for (let index = 0; index < ids.length; index += 1) {
+        const id: unknown = ids[index];
+        if (typeof id === 'string' && BOARD_ELEMENT_ID.test(id)) continue;
+        issues.push({
+          field: 'elementIds',
+          path: `/elementIds/${index}`,
+          message: `wb_refer action field \`elementIds\` items must be strings matching ${BOARD_ELEMENT_ID.source}`,
+        });
+      }
+    }
+  }
+  const groupId = action.groupId;
+  if (groupId !== undefined) {
+    if (!GROUP_DRAWING_TYPES.has(action.type)) {
+      issues.push({
+        field: 'groupId',
+        path: '/groupId',
+        message: `${typeof action.type === 'string' ? action.type : 'this'} action must not carry \`groupId\``,
+      });
+    } else if (typeof groupId !== 'string' || !BOARD_GROUP_ID.test(groupId)) {
+      issues.push({
+        field: 'groupId',
+        path: '/groupId',
+        message: `${String(action.type)} action field \`groupId\` must be a string matching ${BOARD_GROUP_ID.source}`,
+      });
+    }
+  }
+  return issues;
+}
+
 function checkAction(doc: unknown, path: string, errors: ValidationIssue[]): void {
   if (!isObject(doc)) {
     errors.push({ path: path || '/', message: 'action must be an object' });
@@ -172,19 +259,28 @@ function checkAction(doc: unknown, path: string, errors: ValidationIssue[]): voi
     });
     return; // can't check variant fields without a known type
   }
+  const flagged = new Set<string>();
   for (const [field, kind] of Object.entries(ACTION_REQUIRED_FIELDS[doc.type])) {
     const value = doc[field];
     if (value === undefined) {
+      flagged.add(field);
       errors.push({
         path: `${path}/${field}`,
         message: `${doc.type} action requires \`${field}\``,
       });
     } else if (!matchesKind(value, kind)) {
+      flagged.add(field);
       errors.push({
         path: `${path}/${field}`,
         message: `${doc.type} action field \`${field}\` must be ${kind}`,
       });
     }
+  }
+  // The canonical form of the two lecture board additions. A list the loop above has
+  // already reported as missing or mis-typed is not reported a second time.
+  for (const issue of boardContractIssues(doc)) {
+    if (issue.path === `/${issue.field}` && flagged.has(issue.field)) continue;
+    errors.push({ path: `${path}${issue.path}`, message: issue.message });
   }
 }
 
@@ -296,6 +392,20 @@ function checkSlideContentSemantics(
   }
 }
 
+/**
+ * Check a whiteboard episode content (`./whiteboard-episode.ts`): every problem
+ * `whiteboardEpisodeIssues` reports, at its path below `path`.
+ */
+function checkWhiteboardEpisodeContent(
+  doc: unknown,
+  path: string,
+  errors: ValidationIssue[],
+): void {
+  for (const issue of whiteboardEpisodeIssues(doc)) {
+    errors.push({ path: `${path}${issue.path}` || '/', message: issue.message });
+  }
+}
+
 function checkScene(doc: unknown, path: string, errors: ValidationIssue[]): void {
   if (!isObject(doc)) {
     errors.push({ path: path || '/', message: 'scene must be an object' });
@@ -306,7 +416,7 @@ function checkScene(doc: unknown, path: string, errors: ValidationIssue[]): void
   reqString(doc, 'title', path, errors);
   reqNumber(doc, 'order', path, errors);
 
-  // The scene `type` is bound to its `content` (see `Scene`) for all four
+  // The scene `type` is bound to its `content` (see `Scene`) for all five
   // persisted kinds owned by the contract.
   const t = doc.type;
   if (!isSceneType(t)) {
@@ -354,6 +464,8 @@ function checkScene(doc: unknown, path: string, errors: ValidationIssue[]): void
       checkInteractiveContent(content, `${path}/content`, errors);
     } else if (t === 'pbl') {
       checkPBLContent(content, `${path}/content`, errors);
+    } else if (t === 'whiteboard-episode') {
+      checkWhiteboardEpisodeContent(content, `${path}/content`, errors);
     }
   }
 
@@ -397,6 +509,18 @@ export function validateStage(doc: unknown): ValidationResult {
     errors.push({
       path: '/speechReadingMode',
       message: `unknown speech reading mode: ${JSON.stringify(doc.speechReadingMode)} (expected "natural" or "accessible")`,
+    });
+  }
+  // Optional teaching mode (Whiteboard Teaching Mode plan v1.2 S1, WB-C01 / R1-07).
+  // Absent is valid (legacy stages and unresolved automatic requests).
+  if (
+    doc.teachingMode !== undefined &&
+    doc.teachingMode !== 'slide' &&
+    doc.teachingMode !== 'whiteboard'
+  ) {
+    errors.push({
+      path: '/teachingMode',
+      message: `unknown teaching mode: ${JSON.stringify(doc.teachingMode)} (expected "slide" or "whiteboard")`,
     });
   }
   return done(errors);
@@ -573,6 +697,13 @@ export function validateInteractiveContent(doc: unknown): ValidationResult {
 export function validatePBLContent(doc: unknown): ValidationResult {
   const errors: ValidationIssue[] = [];
   checkPBLContent(doc, '', errors);
+  return done(errors);
+}
+
+/** Validate a standalone whiteboard episode content payload (a board program). */
+export function validateWhiteboardEpisodeContent(doc: unknown): ValidationResult {
+  const errors: ValidationIssue[] = [];
+  checkWhiteboardEpisodeContent(doc, '', errors);
   return done(errors);
 }
 

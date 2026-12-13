@@ -1,0 +1,319 @@
+--- a/player/index.html
++++ b/player/index.html
+@@ -113,6 +113,7 @@
+ const COLORS={ink:'#1d1d1f',blue:'#1f4fd8',red:'#d32f2f',green:'#1b8a4a',gray:'#9a9a9a'};
+ COLORS.sun='#d98f00';   // widget-only extra colour (the sun)
+ const FONT="'Ink Free','Segoe Print','KaiTi','STKaiti','Microsoft YaHei',cursive";
++let EXT=null,HOST_RASTER=null,NEXT_RASTER=null;
+ const $=s=>document.querySelector(s);
+ let layer=$('#layer'), defs=$('#defs');
+ const LABELS={
+@@ -165,6 +166,8 @@
+ function validateOp(op){
+   if(!op||typeof op!=='object')return 'not an object';
+   const k=op.op;
++  // The C3 bridge validates all extension fields before supplying a program.
++  if(EXT&&['equation','table','connector','transform','image','refer'].includes(k))return null;
+   if(k==='widget')return widgetCheck(op);
+   if(!['write','line','rect','ellipse','path','erase'].includes(k))return `unknown op ${k}`;
+   if(k==='erase'){
+@@ -183,7 +186,7 @@
+   if(op.fill!==undefined&&!COLORS[op.fill])return `invalid fill ${JSON.stringify(op.fill)}`;
+   if(op.size!==undefined&&!(isNum(op.size)&&op.size>0))return 'size must be positive';
+   if(op.width!==undefined&&!(isNum(op.width)&&op.width>0))return 'width must be positive';
+-  if(op.anchor!==undefined&&!['start','middle'].includes(op.anchor))return 'anchor must be start or middle';
++  if(op.anchor!==undefined&&!['start','middle','end'].includes(op.anchor))return 'anchor must be start or middle or end';
+   if(op.arrow!==undefined&&![true,false,'both'].includes(op.arrow))return 'arrow must be true, false or "both"';
+   return null;
+ }
+@@ -212,24 +215,68 @@
+   o.strokes.push(s);
+   return s;
+ }
+-function build(op,parent,step,hide){
++function appendBoardText(o,text,x,y,size,anchor,col){
++  const attrs={x,y,'font-size':size,fill:col,'text-anchor':anchor,'font-family':FONT,style:'white-space:pre'};
++  const layout=EXT?.textLayout(text,FONT);
++  if(layout){
++    attrs['font-family']=layout.font;
++    attrs.direction=layout.direction;
++    attrs['unicode-bidi']='embed';
++  }
++  const t=mk('text',attrs,o.g);
++  t.textContent=text;o.texts.push(t);
++  return t;
++}
++function measureBoardText(t,hide){
++  t._bb=t.getBBox();
++  if(!hide)return;
++  const b=t._bb,id='c'+(++clipN),cp=mk('clipPath',{id},defs);
++  t._clipEl=cp;t._clipRect=mk('rect',{x:b.x-3,y:b.y-4,width:0,height:b.height+8},cp);
++  t.setAttribute('clip-path',`url(#${id})`);
++  if(t.hasAttribute('direction')){
++    const runs=EXT.arabicRuns(t);
++    if(runs.length){
++      t._runs=runs.map((run,index)=>({
++        ...run,rect:index===0?t._clipRect:mk('rect',{y:b.y-4,width:0,height:b.height+8},cp)
++      }));
++    }
++  }
++}
++function revealBoardRuns(t,k){
++  const length=run=>run.right-run.left;
++  let progress=k*t._runs.reduce((sum,run)=>sum+length(run),0);
++  let edge=t._runs[0].rtl?t._runs[0].right:t._runs[0].left;
++  for(const run of t._runs){
++    const width=Math.min(Math.max(progress,0),length(run));
++    const x=run.rtl?run.right-width:run.left;
++    run.rect.setAttribute('x',x);
++    run.rect.setAttribute('width',width);
++    if(progress>=0)edge=run.rtl?x:x+width;
++    progress-=length(run);
++  }
++  return edge;
++}
++function build(op,parent,step,hide,boardObjects=objs){
+   const g=mk('g',{'data-id':op.id},parent);
+   const o={id:op.id,op:op.op,spec:op,step,g,texts:[],strokes:[]};
+   const col=COLORS[op.color||'ink'];
+-  if(op.op==='write'){
+-    const size=op.size||40,lines=String(op.text).split('\n'),mid=op.anchor==='middle';
++  if(EXT?.builders[op.op]){
++    o.extension=true;
++    try{
++      EXT.builders[op.op](op,{
++        group:g,color:col,raster:HOST_RASTER,boxOf:id=>boardObjects.get(id)?.bb,
++        write:(text,x,y,size,anchor='start')=>appendBoardText(o,text,x,y,size,anchor,col),
++        stroke:(d,w,options={})=>addStroke(o,d,col,w,options,hide),
++        reveal:(el,ms)=>{el._duration=ms;o.texts.push(el);}
++      });
++      o.texts.forEach(t=>measureBoardText(t,hide));
++    }catch(err){g.remove();throw err;}
++  }else if(op.op==='write'){
++    const size=op.size||40,lines=String(op.text).split('\n'),anchor=op.anchor||'start';
+     lines.forEach((ln,i)=>{
+-      const t=mk('text',{x:op.x,y:op.y+size*0.82+i*size*1.3,'font-size':size,fill:col,'text-anchor':mid?'middle':'start','font-family':FONT,style:'white-space:pre'},g);
+-      t.textContent=ln;o.texts.push(t);
++      appendBoardText(o,ln,op.x,op.y+size*0.82+i*size*1.3,size,anchor,col);
+     });
+-    o.texts.forEach(t=>{
+-      t._bb=t.getBBox();
+-      if(hide){
+-        const id='c'+(++clipN),cp=mk('clipPath',{id},defs);
+-        t._clipEl=cp;t._clipRect=mk('rect',{x:t._bb.x-3,y:t._bb.y-4,width:0,height:t._bb.height+8},cp);
+-        t.setAttribute('clip-path',`url(#${id})`);
+-      }
+-    });
++    o.texts.forEach(t=>measureBoardText(t,hide));
+     if(op.underline){const bb=g.getBBox(),y=bb.y+bb.height+2;addStroke(o,`M ${bb.x} ${y} L ${bb.x+bb.width} ${y}`,col,4,{},hide);}
+   }else{
+     const w=op.width||5;let d;
+@@ -282,13 +329,25 @@
+ function pen(x,y,col){const p=$('#pen');p.style.display='';p.setAttribute('transform',`translate(${x},${y})`);p.querySelectorAll('rect,circle').forEach(e=>e.setAttribute('fill',col));}
+ const hidePen=()=>{$('#pen').style.display='none';};
+
++function textRevealMs(t){
++  return t._duration??Math.max(280,t.textContent.length*(/[㐀-鿿]/.test(t.textContent)?110:62));
++}
++function strokeRevealMs(s){return s.dash?450:Math.min(2200,Math.max(260,s.len*1.7));}
+ async function reveal(o,tok,timing){
+   if(INSTANT)return;
++  if(timing&&o.extension){
++    const textMs=o.texts.reduce((sum,t)=>sum+textRevealMs(t),0);
++    const strokeMs=o.strokes.reduce((sum,s)=>s.len<=0?sum:sum+strokeRevealMs(s)+(s.fillEl?300:0),0);
++    timing=HOST_CLOCK.scale(timing,textMs+strokeMs,speed);
++  }
+   const col=COLORS[o.spec.color||'ink'];
+   for(const t of o.texts){
+-    const b=t._bb,cjk=/[㐀-鿿]/.test(t.textContent);
+-    const ms=Math.max(280,t.textContent.length*(cjk?110:62));
+-    await anim(ms,k=>{if(timing&&!o.g.isConnected)return;t._clipRect.setAttribute('width',(b.width+8)*k);pen(b.x+b.width*k,b.y+b.height*0.72,col);},tok,timing);
++    const b=t._bb,ms=textRevealMs(t);
++    await anim(ms,k=>{
++      if(timing&&!o.g.isConnected)return;
++      if(t._runs){pen(revealBoardRuns(t,k),b.y+b.height*0.72,col);return;}
++      t._clipRect.setAttribute('width',(b.width+8)*k);pen(b.x+b.width*k,b.y+b.height*0.72,col);
++    },tok,timing);
+     t.removeAttribute('clip-path');t._clipEl.remove();
+   }
+   for(const s of o.strokes){
+@@ -296,7 +355,7 @@
+     if(s.dash){
+       await anim(450,k=>{if(timing&&!o.g.isConnected)return;s.el.style.opacity=k;const q=s.el.getPointAtLength(s.len*k);pen(q.x,q.y,s.col);},tok,timing);
+     }else{
+-      await anim(Math.min(2200,Math.max(260,s.len*1.7)),k=>{
++      await anim(strokeRevealMs(s),k=>{
+         if(timing&&!o.g.isConnected)return;
+         s.el.setAttribute('stroke-dashoffset',(s.len+2)*(1-k));
+         const q=s.el.getPointAtLength(s.len*k);pen(q.x,q.y,s.col);
+@@ -316,8 +375,57 @@
+   HOST_CLOCK?.clock.notify();
+   layer.innerHTML='';defs.innerHTML='';objs.clear();hidePen();resetWidgets();
+ }
++function affectedConnectors(map,changed,visit){
++  if(!EXT)return;
++  // Connectors can refer only to earlier drawings. Authored insertion order propagates once.
++  for(const o of map.values()){
++    if(o.op!=='connector'||changed.has(o.id))continue;
++    const {from,to}=o.spec;
++    if(changed.has(from)||changed.has(to)){changed.add(o.id);visit(o);}
++  }
++}
++function refreshConnectors(map,id,parent){
++  affectedConnectors(map,new Set([id]),o=>{
++    const next=build(o.spec,parent,o.step,false,map);
++    o.g.replaceWith(next.g);map.set(next.id,next);
++  });
++}
++function eraseWithConnectors(op,map){
++  const targets=eraseTargets(op,map);
++  affectedConnectors(map,new Set(targets.map(o=>o.id)),o=>targets.push(o));
++  return targets;
++}
++function applyExtensionMutation(op,parent,map,hide){
++  if(op.op==='refer'){
++    const missing=EXT.unseenReference(op.ids,map);
++    if(missing)throw new Error('Undrawn board reference: '+missing);
++    return null;
++  }
++  const current=map.get(op.target);
++  if(!current)throw new Error('Undrawn transform target: '+op.target);
++  const {spec,bb}=current;
++  const dx=current.dx||0,dy=current.dy||0;
++  if(op.kind==='geometric'){
++    const x=op.dx||0,y=op.dy||0;
++    current.dx=dx+x;current.dy=dy+y;
++    bb.x+=x;bb.y+=y;
++    current.g.setAttribute('transform',`translate(${current.dx} ${current.dy})`);
++    if(parent===layer&&typeof growBoard==='function'&&isExpandableBoard())growBoard(current);
++    refreshConnectors(map,current.id,parent);
++    return null;
++  }
++  const replacement=EXT.replacement(op,{
++    id:current.id,box:bb,groupId:spec.groupId,color:spec.color,anchor:spec.anchor,size:spec.size,
++    x:typeof spec.x==='number'?spec.x+dx:bb.x,y:typeof spec.y==='number'?spec.y+dy:bb.y,
++  });
++  const next=build(replacement,parent,current.step,hide,map);
++  next.extension=true;
++  current.g.replaceWith(next.g);map.set(next.id,next);
++  refreshConnectors(map,next.id,parent);
++  return next;
++}
+ async function doErase(op,tok,timing){
+-  const tg=eraseTargets(op,objs);
++  const tg=eraseWithConnectors(op,objs);
+   let flash=null;
+   if(op.region&&!INSTANT)flash=mk('rect',{x:op.region.x,y:op.region.y,width:op.region.w,height:op.region.h,fill:'#7aa7ff','fill-opacity':.15,stroke:'#7aa7ff','stroke-dasharray':'8 6','stroke-width':3},layer);
+   await anim(500,k=>tg.forEach(o=>{o.g.style.opacity=1-k;}),tok,timing);
+@@ -330,6 +438,11 @@
+   const err=validateOp(op);
+   if(err){console.warn('skipping invalid op:',err,op);return;}
+   if(op.op==='erase'){await doErase(op,tok,timing);return;}
++  if(op.op==='refer'||op.op==='transform'){
++    const o=applyExtensionMutation(op,layer,objs,!INSTANT);
++    if(o)await reveal(o,tok,timing);
++    return;
++  }
+   if(op.op==='widget'){await doWidget(op,step,tok,timing);return;}
+   if(objs.has(op.id)){console.warn('duplicate id, skipped:',op.id);return;}
+   const o=build(op,layer,step,!INSTANT);
+@@ -344,6 +457,7 @@
+     objects:[...objs.values()].map(o=>{
+       const r={id:o.id,type:o.op,bbox:[o.bb.x,o.bb.y,o.bb.w,o.bb.h].map(Math.round),color:o.spec.color||'ink',step:o.step};
+       if(o.spec.text)r.text=o.spec.text;
++      if(o.spec.groupId)r.groupId=o.spec.groupId;
+       return r;
+     }),
+     ...widgetState()
+@@ -479,14 +593,22 @@
+       if(err){add('hard','SCHEMA',si,`op ${oi+1}: ${err}`,[op&&op.id],src);return;}
+       if(op.op==='widget')return;   // widget geometry is computed by code; nothing to lint here
+       if(op.op==='erase'){
+-        const tg=eraseTargets(op,present);
++        const tg=eraseWithConnectors(op,present);
+         if(op.ids)op.ids.forEach(id=>{if(!present.has(id))add('hard','ERASE_MISSING',si,`erase target ${id} does not exist (or was already erased)`,[id],src);});
+         else if(!tg.length)add('soft','ERASE_EMPTY',si,'nothing inside the erase region',[],src);
+         tg.forEach(o=>{o.g.remove();present.delete(o.id);});
+         return;
+       }
++      if(op.op==='refer'||op.op==='transform'){
++        try{applyExtensionMutation(op,hold,present,false);}
++        catch(err){add('hard','EXTENSION',si,err.message,[],src);}
++        return;
++      }
+       if(present.has(op.id)){add('hard','DUP_ID',si,`duplicate id ${op.id}`,[op.id],src);return;}
+-      const o=build(op,hold,si+1,false);o.src=src;present.set(op.id,o);
++      let o;
++      try{o=build(op,hold,si+1,false,present);}
++      catch(err){add('hard','EXTENSION',si,err.message,[op.id],src);return;}
++      o.src=src;present.set(op.id,o);
+       if(op.op==='write'&&(op.size||40)<24)add('soft','SMALL_TEXT',si,`${op.id}: font size ${op.size} is small (< 24)`,[op.id],src);
+       if(o.strokes.some(s=>s.len<=0))add('hard','EMPTY_PATH',si,`${op.id} draws nothing (invalid path)`,[op.id],src);
+       const b=o.bb;
+@@ -689,6 +811,8 @@
+   return boundary;
+ }
+ async function loadEpisodes(episodes){
++  HOST_RASTER=NEXT_RASTER;NEXT_RASTER=null;
++  if(EXT)await EXT.fontReady;
+   HOST_EPISODES=episodes.slice();
+   HOST_CLOCK?.clock.setTimelines(HOST_EPISODES);
+   HOST_CLOCK?.clock.reset();
+@@ -852,8 +976,12 @@
+       for(const op of st.ops||[]){
+         if(validateOp(op))continue;
+         if(op.op==='erase'){
+-          const tg=eraseTargets(op,present);
++          const tg=eraseWithConnectors(op,present);
+           tg.forEach(o=>{o.g.remove();present.delete(o.id);});
++          continue;
++        }
++        if(op.op==='refer'||op.op==='transform'){
++          applyExtensionMutation(op,hold,present,false);
+           continue;
+         }
+         if(op.op==='widget'&&typeof WIDGETS!=='undefined'&&WIDGETS[op.kind]){
+@@ -867,14 +995,14 @@
+             const wop={...raw,id:w.id+'.'+raw.id};seen.add(wop.id);
+             if(validateOp(wop))continue;
+             const prev=present.get(wop.id);if(prev)prev.g.remove();
+-            const o=build(wop,hold,si+1,false);o.widget=w.id;present.set(wop.id,o);w.ids.add(wop.id);
++            const o=build(wop,hold,si+1,false,present);o.widget=w.id;present.set(wop.id,o);w.ids.add(wop.id);
+           }
+           for(const oldId of [...w.ids])if(!seen.has(oldId)){const prev=present.get(oldId);if(prev)prev.g.remove();present.delete(oldId);w.ids.delete(oldId);}
+           w.params=to;w.step=si+1;
+           continue;
+         }
+         if(present.has(op.id))continue;
+-        const o=build(op,hold,si+1,false);present.set(op.id,o);
++        const o=build(op,hold,si+1,false,present);present.set(op.id,o);
+       }
+       if(st.episodeId===episodeId){
+         snapshots.push({
+@@ -888,6 +1016,7 @@
+             objects:[...present.values()].map(o=>{
+               const r={id:o.id,type:o.op,bbox:[o.bb.x,o.bb.y,o.bb.w,o.bb.h].map(Math.round),color:o.spec.color||'ink',step:o.step};
+               if(o.spec.text)r.text=o.spec.text;
++              if(o.spec.groupId)r.groupId=o.spec.groupId;
+               return r;
+             }),
+             widgets:[...simWidgets.values()].map(w=>{
+@@ -915,6 +1044,8 @@
+   getState:()=>RECONSTRUCTING?RECONSTRUCTING.state:getState(),
+   boardSVG:(cap)=>RECONSTRUCTING?RECONSTRUCTING.svg:boardSVG(cap),
+   setStateDriver:(driver)=>{HOST_STATE=driver;},
++  setExtensionDriver:(driver)=>{EXT=driver;},
++  setRasterResolver:(resolve)=>{NEXT_RASTER=typeof resolve==='function'?resolve:null;},
+   setClockDriver:(clock,scale,estimate)=>{HOST_CLOCK={clock,scale,estimate};},
+   syncClock:(episodeId,episodeTimeMs)=>{HOST_CLOCK?.clock.sync(episodeId,episodeTimeMs);},
+   cancelPlayback:()=>{TOKEN++;HOST_CLOCK?.clock.reset();},
+@@ -931,6 +1062,9 @@
+ </script>
+ <script src="kafuo-clock.js"></script>
+ <script src="kafuo-state.js"></script>
++<link rel="stylesheet" href="kafuo-arabic-font.css">
++<script src="kafuo-katex.js"></script>
++<script src="kafuo-extensions.js"></script>
+ <script src="kafuo-bridge.js"></script>
+ </body>
+ </html>

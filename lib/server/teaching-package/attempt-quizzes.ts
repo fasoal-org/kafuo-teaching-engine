@@ -24,6 +24,7 @@
  * title — a title-only try-it slide takes its check's book lines, and an exercise slide
  * whose book question cannot be read gets none (see {@link AttemptQuizContext}).
  */
+import { isTeachingScene, teachingRoleOf } from '@/lib/server/teaching-package/teaching-scene';
 import type { SceneOutline } from '@/lib/types/generation';
 import type { KafuoBookStructure } from '@/lib/types/teaching-package';
 import {
@@ -268,7 +269,12 @@ function questionGroups(text: string, inlineQuestions = false): QuestionGroup[] 
     const number = questionNumberOf(line) ?? questionNumberOf(body);
     const bare = number === null ? BARE_NUMBER_LINE.exec(body) : null;
     if (number !== null || bare) {
-      const own = number !== null && OWN_TASK_TAG.test(line);
+      // A numbered proof supplies its own stem. A preceding example label
+      // and shared algebra instructions do not belong to that proof.
+      const own =
+        number !== null &&
+        (OWN_TASK_TAG.test(line) ||
+          /^\s*(?:المثال\s+[\d٠-٩]+\s*)?[()\d٠-٩.\s]+برهان\s*[:：]/u.test(line));
       if (own) task = [];
       groups.push({
         number: number ?? numberOf(bare![1] ?? bare![2]!),
@@ -835,7 +841,7 @@ export function insertAttemptQuizzes(
   const tryItsWithCheckSlide = new Set<string>();
   if (context.lessonBudget) {
     for (const outline of outlines) {
-      if (outline.type === 'slide' && outline.contentRole === 'check_understanding') {
+      if (isTeachingScene(outline) && teachingRoleOf(outline) === 'check_understanding') {
         for (const id of citesAny(outline, tryIts)) tryItsWithCheckSlide.add(id);
       }
     }
@@ -851,9 +857,9 @@ export function insertAttemptQuizzes(
   let exerciseSlide = 0;
   for (let i = 0; i < outlines.length; i += 1) {
     const outline = outlines[i]!;
-    const isSlide = outline.type === 'slide';
+    const teaching = isTeachingScene(outline);
     const exerciseUnits =
-      isSlide && outline.contentRole === 'worked_example' ? citesAny(outline, exercises) : [];
+      teaching && teachingRoleOf(outline) === 'worked_example' ? citesAny(outline, exercises) : [];
     if (exerciseUnits.length > 0) {
       const questions = context.exerciseSlideQuestions?.[exerciseSlide];
       exerciseSlide += 1;
@@ -873,8 +879,8 @@ export function insertAttemptQuizzes(
     if (
       context.lessonBudget &&
       !skipCheckAttempts &&
-      isSlide &&
-      outline.contentRole === 'worked_example' &&
+      teaching &&
+      teachingRoleOf(outline) === 'worked_example' &&
       exerciseUnits.length === 0
     ) {
       const solutionTryIts = citesAny(outline, tryIts).filter(
@@ -884,7 +890,7 @@ export function insertAttemptQuizzes(
         const groupedUnits = [...solutionTryIts];
         // Group two small consecutive checks of the same book part into one shared attempt quiz.
         const next = outlines[i + 1];
-        if (next?.type === 'slide' && next.contentRole === 'worked_example') {
+        if (next && isTeachingScene(next) && teachingRoleOf(next) === 'worked_example') {
           const nextTryIts = citesAny(next, tryIts).filter(
             (id) => !tryItsWithCheckSlide.has(id) && !attemptedTryItUnits.has(id),
           );
@@ -903,7 +909,7 @@ export function insertAttemptQuizzes(
 
     result.push(outline);
     const checkUnits =
-      !skipCheckAttempts && isSlide && outline.contentRole === 'check_understanding'
+      !skipCheckAttempts && teaching && teachingRoleOf(outline) === 'check_understanding'
         ? citesAny(outline, tryIts)
         : [];
     if (checkUnits.length > 0 && !present.has(`${outline.id}${ATTEMPT_OUTLINE_SUFFIX}`)) {
