@@ -40,7 +40,10 @@ import {
   type VerifiedEditorGrant,
 } from '@/lib/server/teaching-package/editor-grant';
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
-import { learnerAudienceRefusal } from '@/lib/server/teaching-package/learner-audience';
+import {
+  learnerAudienceRefusal,
+  isBoardLearnerGrant,
+} from '@/lib/server/teaching-package/learner-audience';
 import { describeErrorSafely } from '@/lib/server/teaching-package/safe-error';
 import {
   getKafuoIntegrationClient,
@@ -315,7 +318,7 @@ async function readLearnerCheckpoint(
 ): Promise<LearnerCheckpoint | null> {
   if (
     grant.purpose !== 'learner' ||
-    grant.audience !== STAFF_PREVIEW_AUDIENCE ||
+    !isBoardLearnerGrant(grant) ||
     grant.capability !== 'read' ||
     !isLearnerSessionRef(grant.learnerRef) ||
     !scope ||

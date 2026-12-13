@@ -27,6 +27,8 @@ import {
   LEARNER_HANDOFF_STATUSES,
   mintEditorHandoffToken,
   STAFF_PREVIEW_AUDIENCE,
+  PUBLISHED_AUDIENCE,
+  type LearnerGrantAudience,
 } from '@/lib/server/teaching-package/editor-grant';
 import {
   parseTenantContext,
@@ -116,18 +118,18 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     // without touching the database; only learner mode may carry it.
     const student = mode === 'learner' ? parseLearnerStudent(body) : undefined;
     // GTP fix-plan V1.1 A1b (owner ruling S-1): the backend marks a registered staff
-    // test-student's learner handoff `audience: "staff_preview"`. Absent ⇒ a real learner.
+    // test student or a student with a verified publication pin. Older clients omit the field.
     // Any other value, or an audience on an authoring (edit/preview) handoff, is refused so
     // the backend learns at once; it is never read as staff preview.
-    let audience: typeof STAFF_PREVIEW_AUDIENCE | undefined;
+    let audience: LearnerGrantAudience | undefined;
     if (body.audience !== undefined) {
-      if (mode !== 'learner' || body.audience !== STAFF_PREVIEW_AUDIENCE) {
-        throw new TeachingPackageError(
-          'INVALID_REQUEST',
-          `audience must be "${STAFF_PREVIEW_AUDIENCE}" on a learner handoff, or absent`,
-        );
+      if (
+        mode !== 'learner' ||
+        (body.audience !== STAFF_PREVIEW_AUDIENCE && body.audience !== PUBLISHED_AUDIENCE)
+      ) {
+        throw new TeachingPackageError('INVALID_REQUEST', 'unknown or non-learner audience');
       }
-      audience = STAFF_PREVIEW_AUDIENCE;
+      audience = body.audience;
     }
 
     const tenantId = parseTenantContext(body);
@@ -150,6 +152,18 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       throw new TeachingPackageError(
         'INVALID_TRANSITION',
         `a learner handoff requires an approved or superseded version, not ${version.status}`,
+      );
+    }
+    if (
+      audience === PUBLISHED_AUDIENCE &&
+      (!student ||
+        !learnerRef ||
+        version.teachingModel?.key !== 'g5' ||
+        version.teachingModel.version !== 'g5.v16')
+    ) {
+      throw new TeachingPackageError(
+        'INVALID_REQUEST',
+        'published delivery requires a bound g5.v16 student session',
       );
     }
     const capability = mode === 'edit' ? 'write' : 'read';

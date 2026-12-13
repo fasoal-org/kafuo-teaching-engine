@@ -1,11 +1,6 @@
 /**
- * GTP fix-plan V1.1 A1a (GT-09; DEC-03; owner ruling S-1 Option 1): who may open a g5.v16
- * (development) Stage under a LEARNER grant. Only a learner grant carrying the signed
- * `audience: 'staff_preview'` claim (a registered staff test-student, supervised preview).
- * Every other learner grant reads a g5.v16 Stage like an absent anchor (404), exactly as a
- * legacy client: the document and per-scene reads, Stage Help, Pi and the learner-stage
- * routes all use this ONE decision.
- *
+ * g5.v16 requires a signed staff preview or published learner session.
+ * Authoring remains separate. Missing or invalid learner claims do not open a Stage.
  * - Authoring grants (`edit` / `preview`) are never decided here: full access, labelled
  *   authoring, and never the identity answer protection is evaluated with.
  * - Pinned versions (g5.v1–g5.v15) are unchanged for every learner (DEC-04).
@@ -24,12 +19,30 @@ import { allowsDevelopmentVisualActions } from '@/lib/server/teaching-package/de
 import {
   LEARNER_HANDOFF_STATUSES,
   STAFF_PREVIEW_AUDIENCE,
+  PUBLISHED_AUDIENCE,
+  isLearnerSessionRef,
   type VerifiedEditorGrant,
 } from '@/lib/server/teaching-package/editor-grant';
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
 import { LECTURE_BOARD_CAPABILITY } from '@/lib/whiteboard/lecture-board-delivery';
 
-type AudienceGrant = Pick<VerifiedEditorGrant, 'purpose' | 'audience'>;
+type AudienceGrant = Pick<VerifiedEditorGrant, 'purpose' | 'audience'> &
+  Partial<VerifiedEditorGrant>;
+
+// Publication eligibility is established by the backend at handoff and
+// checked again by the learner-access service on protected reads.
+export function isBoardLearnerGrant(grant: AudienceGrant): boolean {
+  return (
+    isStaffPreviewGrant(grant) ||
+    (grant.purpose === 'learner' &&
+      grant.capability === 'read' &&
+      grant.audience === PUBLISHED_AUDIENCE &&
+      grant.teachingModelVersion === 'g5.v16' &&
+      !!grant.student?.studentRef &&
+      isLearnerSessionRef(grant.learnerRef) &&
+      grant.comparisonRevision === undefined)
+  );
+}
 
 /** A learner grant of a registered staff test-student (never an authoring grant). */
 export function isStaffPreviewGrant(grant: AudienceGrant): boolean {
@@ -49,7 +62,7 @@ export function grantAudienceLabel(
 
 /**
  * The pure decision: may this grant open a Stage of this Teaching Model version? Authoring
- * grants and pinned versions: yes. g5.v16: only staff preview.
+ * grants and pinned versions: yes. g5.v16: verified staff preview or a signed publication session.
  */
 export function learnerAudienceAdmits(
   grant: AudienceGrant,
@@ -57,7 +70,7 @@ export function learnerAudienceAdmits(
 ): boolean {
   if (grant.purpose !== 'learner') return true;
   if (!allowsDevelopmentVisualActions({ version: teachingModelVersion })) return true;
-  return isStaffPreviewGrant(grant);
+  return isBoardLearnerGrant(grant);
 }
 
 /** The refusal: non-enumerating, the same 404 a legacy client gets. */
@@ -115,7 +128,7 @@ export function learnerDeliveryCapabilities(
  * tenant, the model was read, the audience was admitted and the learner's access was
  * confirmed). It is never reached for a refused evaluation.
  *
- * - 2: the grant is a staff preview grant (purpose `learner` and the signed audience).
+ * - 2: the grant covers a staff preview or published learner session.
  * - 3: `teachingModelVersion`, the value the admission itself resolved, is g5.v16. The
  *   caller passes that value and never the grant's own claim as a fallback. `null` or absent
  *   is false.
@@ -130,7 +143,7 @@ export function lectureBoardDeliveryFor(read: {
   capabilities: ReadonlySet<string>;
 }): boolean {
   return (
-    isStaffPreviewGrant(read.grant) &&
+    isBoardLearnerGrant(read.grant) &&
     allowsDevelopmentVisualActions({ version: read.teachingModelVersion ?? null }) &&
     read.capabilities.has(LECTURE_BOARD_CAPABILITY)
   );

@@ -43,15 +43,27 @@ export function isComparisonRevision(value: unknown): value is number {
 /** Versions a learner handoff may open: the approved one and pinned history. */
 export const LEARNER_HANDOFF_STATUSES = ['approved', 'superseded'] as const;
 
-/**
- * GTP fix-plan V1.1 A1 (owner ruling S-1, Option 1): the audience of a LEARNER grant. The only
- * value is `staff_preview`: a staff test-student registered by the backend, who runs the
- * DEC-03 supervised preview through the whole learner path (every learner protection still
- * applies: it stays `purpose: 'learner'`). Absent ⇒ a real learner. Never set on, and never
- * read from, an authoring (`edit` / `preview`) grant.
- */
+// The backend distinguishes registered test students from learners with a
+// published session. Neither claim is valid on an authoring grant.
 export const STAFF_PREVIEW_AUDIENCE = 'staff_preview' as const;
-export type LearnerGrantAudience = typeof STAFF_PREVIEW_AUDIENCE;
+export const PUBLISHED_AUDIENCE = 'published_session' as const;
+export type LearnerGrantAudience = typeof STAFF_PREVIEW_AUDIENCE | typeof PUBLISHED_AUDIENCE;
+
+function knownAudience(value: unknown): value is LearnerGrantAudience {
+  return value === STAFF_PREVIEW_AUDIENCE || value === PUBLISHED_AUDIENCE;
+}
+
+function validPublishedSession(payload: EditorGrantPayload | EditorHandoffPayload): boolean {
+  return (
+    payload.audience !== PUBLISHED_AUDIENCE ||
+    (payload.purpose === 'learner' &&
+      payload.capability === 'read' &&
+      payload.teachingModelVersion === 'g5.v16' &&
+      isLearnerSessionRef(payload.learnerRef) &&
+      isLearnerStudentContext(payload.student) &&
+      payload.comparisonRevision === undefined)
+  );
+}
 
 export interface EditorHandoffPayload {
   v: 1;
@@ -136,11 +148,11 @@ export interface VerifiedEditorGrant {
   exp: number;
   purpose?: EditorHandoffPurpose;
   comparisonRevision?: number;
-  /** Verified staff-preview reference, distinct from the browser runtime's learner key. */
+  /** Verified learner-session reference, distinct from the browser runtime's learner key. */
   learnerRef?: string;
   /** Present only on learner grants minted with the Kafuo R1 student context. */
   student?: LearnerStudentContext;
-  /** GTP fix-plan V1.1 A1: present only on a learner grant of a registered staff test-student. */
+  /** GTP fix-plan V1.1 A1: signed learner delivery audience. */
   audience?: LearnerGrantAudience;
   /** GTP fix-plan V1.1 A2: the signed Teaching Model claim (learner grants only). */
   teachingModelVersion?: string;
@@ -225,8 +237,8 @@ export function mintEditorHandoffToken(input: {
       : {}),
     ...(input.learnerRef ? { learnerRef: input.learnerRef } : {}),
     ...(input.purpose === 'learner' && input.student ? { student: input.student } : {}),
-    ...(input.purpose === 'learner' && input.audience === STAFF_PREVIEW_AUDIENCE
-      ? { audience: STAFF_PREVIEW_AUDIENCE }
+    ...(input.purpose === 'learner' && knownAudience(input.audience)
+      ? { audience: input.audience }
       : {}),
     ...(input.purpose === 'learner' && isTeachingModelClaim(input.teachingModelVersion)
       ? { teachingModelVersion: input.teachingModelVersion }
@@ -266,12 +278,12 @@ export function verifyEditorHandoffToken(token: string): EditorHandoffPayload | 
   if (!payload || payload.v !== 1 || payload.kind !== 'handoff') return null;
   if (typeof payload.exp !== 'number' || payload.exp < Date.now()) return null;
   if (typeof payload.tenantId !== 'string' || payload.tenantId === '') return null;
-  if (!hasValidComparisonClaim(payload)) return null;
+  if (!hasValidComparisonClaim(payload) || !validPublishedSession(payload)) return null;
   if (payload.student !== undefined && !isLearnerStudentContext(payload.student)) return null;
-  // A1b: an audience is only ever the one known value, on a learner handoff.
+  // Only signed learner handoffs can carry an audience.
   if (
     payload.audience !== undefined &&
-    (payload.audience !== STAFF_PREVIEW_AUDIENCE || payload.purpose !== 'learner')
+    (!knownAudience(payload.audience) || payload.purpose !== 'learner')
   ) {
     return null;
   }
@@ -284,7 +296,7 @@ function grantFromPayload(payload: EditorGrantPayload): VerifiedEditorGrant | nu
   if (typeof payload.exp !== 'number' || payload.exp < Date.now()) return null;
   if (typeof payload.stageId !== 'string' || typeof payload.learnerKey !== 'string') return null;
   if (typeof payload.tenantId !== 'string' || payload.tenantId === '') return null;
-  if (!hasValidComparisonClaim(payload)) return null;
+  if (!hasValidComparisonClaim(payload) || !validPublishedSession(payload)) return null;
   return {
     tenantId: payload.tenantId,
     versionId: payload.versionId,
@@ -303,13 +315,13 @@ function grantFromPayload(payload: EditorGrantPayload): VerifiedEditorGrant | nu
     ...(payload.purpose === 'learner' && isLearnerStudentContext(payload.student)
       ? { student: payload.student }
       : {}),
-    // A1: only the one known value, only on a learner grant; anything else reads as absent
+    // Only recognized audiences on learner grants, anything else reads as absent
     // (a real learner), never as staff preview.
-    ...(payload.purpose === 'learner' && payload.audience === STAFF_PREVIEW_AUDIENCE
-      ? { audience: STAFF_PREVIEW_AUDIENCE }
+    ...(payload.purpose === 'learner' && knownAudience(payload.audience)
+      ? { audience: payload.audience }
       : {}),
     ...(payload.purpose === 'learner' &&
-    payload.audience === STAFF_PREVIEW_AUDIENCE &&
+    knownAudience(payload.audience) &&
     payload.capability === 'read' &&
     isLearnerSessionRef(payload.learnerRef)
       ? { learnerRef: payload.learnerRef }
@@ -358,11 +370,11 @@ export function buildEditorGrantPayload(input: {
       ? { comparisonRevision: input.comparisonRevision }
       : {}),
     ...(input.purpose === 'learner' && input.student ? { student: input.student } : {}),
-    ...(input.purpose === 'learner' && input.audience === STAFF_PREVIEW_AUDIENCE
-      ? { audience: STAFF_PREVIEW_AUDIENCE }
+    ...(input.purpose === 'learner' && knownAudience(input.audience)
+      ? { audience: input.audience }
       : {}),
     ...(input.purpose === 'learner' &&
-    input.audience === STAFF_PREVIEW_AUDIENCE &&
+    knownAudience(input.audience) &&
     input.capability === 'read' &&
     isLearnerSessionRef(input.learnerRef)
       ? { learnerRef: input.learnerRef }

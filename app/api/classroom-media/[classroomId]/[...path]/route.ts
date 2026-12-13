@@ -31,7 +31,7 @@ import {
 import { comparisonMediaAccess } from '@/lib/server/teaching-package/comparison-candidate';
 import { holdsLessonEditorGrant } from '@/lib/server/teaching-package/editor-grant-tenant-access';
 import { isDevelopmentTeachingModel } from '@/lib/server/teaching-package/book-coverage';
-import { isStaffPreviewGrant } from '@/lib/server/teaching-package/learner-audience';
+import { isBoardLearnerGrant } from '@/lib/server/teaching-package/learner-audience';
 import { readStageScenesOn } from '@/lib/server/teaching-package/package-review-freshness';
 import { isMaterializedSourceRasterPath } from '@/lib/server/teaching-package/source-images';
 import { isMarkedNativeNarrationStage } from '@/lib/server/teaching-package/protected-stage-marker';
@@ -281,7 +281,7 @@ async function nativeStepAudio(
 
   const search = req.nextUrl.searchParams;
   const matched = readEditorGrant(req.headers, classroomId);
-  if (matched?.capability !== 'read' || !isStaffPreviewGrant(matched)) return missing();
+  if (matched?.capability !== 'read' || !isBoardLearnerGrant(matched)) return missing();
   const link = readNativeStepAudioLink(matched, fileName, search);
   if (!link) return missing();
 

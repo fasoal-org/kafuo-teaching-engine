@@ -10,7 +10,7 @@ import { sha256Hex } from '@/lib/server/speech/delivery-instructions';
 import { episodeSentenceTimeMap } from '@/lib/server/speech/episode-alignment';
 import { narrationAudioFileName } from '@/lib/server/speech/narration-audio-store';
 import { isLearnerSessionRef, type VerifiedEditorGrant } from '../editor-grant';
-import { isStaffPreviewGrant } from '../learner-audience';
+import { isBoardLearnerGrant } from '../learner-audience';
 import { decodeSigned, encodeSigned, grantSecret, sign } from '../signed-token';
 import type { AppScene } from '@/lib/types/stage';
 import { projectWhiteboardEpisodeParticipation } from './participation';
@@ -244,7 +244,7 @@ function grantBinding(grant: VerifiedEditorGrant): string | null {
   if (
     process.env.TEACHING_ENGINE_WHITEBOARD_STAFF_PREVIEW_QUALIFIED !== 'true' ||
     !grantSecret() ||
-    !isStaffPreviewGrant(grant) ||
+    !isBoardLearnerGrant(grant) ||
     grant.capability !== 'read' ||
     grant.comparisonRevision !== undefined ||
     !grant.student?.studentRef ||

@@ -52,6 +52,7 @@ import {
   TeachingPackageError,
 } from '@/lib/server/teaching-package/errors';
 import {
+  isBoardLearnerGrant,
   isStaffPreviewGrant,
   learnerAudienceAdmits,
   learnerAudienceRefusal,
@@ -879,7 +880,9 @@ export async function handlePersistenceRequest(
     (!grantEvaluation.covered ||
       grantEvaluation.refusal ||
       grantEvaluation.mode !== 'documents' ||
-      !isStaffPreviewGrant(grantEvaluation.grant))
+      !(whiteboardExport === 'fallback'
+        ? isBoardLearnerGrant(grantEvaluation.grant)
+        : isStaffPreviewGrant(grantEvaluation.grant)))
   )
     return whiteboardExportRefusal(whiteboardExport);
 
@@ -1436,7 +1439,7 @@ async function staffPreviewWhiteboardDelivery(
     authorization.grant.purpose !== 'learner' ||
     authorization.grant.capability !== 'read' ||
     !scope ||
-    !isStaffPreviewGrant(authorization.grant) ||
+    !isBoardLearnerGrant(authorization.grant) ||
     !allowsDevelopmentVisualActions({ version: authorization.teachingModelVersion }) ||
     !capabilities.has(WHITEBOARD_EPISODE_CAPABILITY) ||
     !isRecord(body)

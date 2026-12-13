@@ -17,6 +17,8 @@ services:
     env_file: [/srv/kafuo/env/te.env, /srv/kafuo/env/te-db.env]
     environment:
       HOSTNAME: 0.0.0.0
+      # Native delivery still requires an authorized learner grant and live checks.
+      TEACHING_ENGINE_WHITEBOARD_STAFF_PREVIEW_QUALIFIED: "true"
       PORT: "3000"
     # Loopback only: the host nginx (learn.kafuo.me) is the only way in. Never publish on
     # 0.0.0.0, because Docker's port rules bypass ufw.
