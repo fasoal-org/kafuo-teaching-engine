@@ -724,6 +724,7 @@ export function renderSlidesBlock(
   const guide = slides.some((slide) => slide.whiteboardEpisode)
     ? [
         'Within each step, cue "same" repeats the immediately preceding operation’s entire anchor including occurrence. A cue without sentenceId in a single-sentence step refers to its sole sentence.',
+        'For a native attempt, check the timed activity against its textbook source, calculation, options and private key. Check speech and board ink through afterSentenceId. A verbal request to pause followed by a solution without an actual hold exposes the answer (AP5). Do not flag pure exposition or a separate prerequisite quiz for having no activity.',
         'For native boards, read ordered sentences[].text as NARRATION and ops as VISIBLE TEXT and drawings. Judge each against the other and the cited source.',
       ]
     : [];

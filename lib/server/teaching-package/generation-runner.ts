@@ -17,6 +17,7 @@
  *   retry; exhausted: the attempt fails. Regeneration failure leaves the
  *   previous usable Stage untouched.
  */
+import { requireBoardRenderer } from './whiteboard-episode/measured-layout';
 import { openRecovery, cleanRecovery } from './whiteboard-episode/recovery';
 import { createHash } from 'node:crypto';
 import { createLogger } from '@/lib/logger';
@@ -521,6 +522,8 @@ async function runKafuoAttempt(
 ): Promise<void> {
   const teachingMode = resolvedTeachingModeOf(kafuo.teachingMode);
   assertWhiteboardModelForMode(teachingMode, kafuo.teachingModel);
+  // Refuse before source processing or paid calls if the board cannot be measured.
+  if (teachingMode === 'whiteboard') await requireBoardRenderer(kafuo.language ?? 'ar-SA');
   // Kafuo Release 1 defers generated games. The generate and resume routes
   // refuse a game-bearing flow first; re-asserted here so no path reaches
   // generation with one. A refusal fails the attempt with its own code.

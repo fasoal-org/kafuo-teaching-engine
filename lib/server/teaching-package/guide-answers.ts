@@ -1040,7 +1040,7 @@ export function whiteboardSolutionWriterOutline(
   const notes = [
     outline.description,
     'Private solution guidance. Never identify the guide or copy these instructions.',
-    'Present the task first. For an in-episode check, invite the learner to pause and try before showing or saying any solution.',
+    'Present the task first. For an in-episode check, use the checks array to stop before showing or saying any solution.',
     'At the authorized reveal, explain the working using the textbook method. Never bend the working to fit an answer.',
     ...items.map((item) => '- ' + finalAnswerLine(item)),
     ...(models.length ? [modelAnswerNote(models, 'episode')] : []),

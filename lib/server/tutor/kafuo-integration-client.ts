@@ -1,3 +1,4 @@
+import { activityReward, lessonReward, type ActivityReward } from '@/lib/interaction/lesson-reward';
 /**
  * OpenMAIC → Kafuo integration client (Kafuo R1 contracts §2; plan §8.6, P5).
  *
@@ -343,6 +344,7 @@ export interface ActivityOutcomeRequest extends LearnerStageScope {
 }
 
 export interface ActivityOutcomeResult {
+  reward?: ActivityReward;
   sceneId: string;
   activityId: string;
   outcome: string;
@@ -914,6 +916,7 @@ function activityOutcomeOf(
     evidenceClass: typeof body.evidenceClass === 'string' ? body.evidenceClass : 'formative',
     explanation: text(body.explanation),
     feedback: text(body.feedback),
+    ...activityReward(body.reward, body.recorded, body.status),
     recorded: body.recorded === true,
     attemptId: text(body.attemptId),
     retryable: body.retryable === true,
@@ -1380,6 +1383,13 @@ export class KafuoIntegrationClient {
       status,
       errorCodeOf(body),
     );
+  }
+
+  async lessonRewards(scope: LearnerStageScope) {
+    const { status, body } = await this.post('/learner-lesson-rewards', scope);
+    const receipt = lessonReward(body);
+    if (status === 200 && receipt) return receipt;
+    throw new KafuoIntegrationError('Lesson reward unavailable', status, errorCodeOf(body));
   }
 
   /** GTP DG5 T5 (C3): `POST /learner-activity-outcomes`. Any non-200 throws. */

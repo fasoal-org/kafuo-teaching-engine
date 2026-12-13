@@ -1258,10 +1258,12 @@ export interface ActivityAttemptLedger {
 }
 
 /** D1-review Minor 4: the hint an activity was re-entered with (`decideAfterActivity`). */
-export type ActivityReentryHint = 'unit' | 'precision' | 'form';
+export type ActivityReentryHint = 'unit' | 'precision' | 'form' | 'review';
 
 function readReentered(value: unknown): ActivityReentryHint | null {
-  return value === 'unit' || value === 'precision' || value === 'form' ? value : null;
+  return value === 'unit' || value === 'precision' || value === 'form' || value === 'review'
+    ? value
+    : null;
 }
 
 export interface ActivityLineageConflict {

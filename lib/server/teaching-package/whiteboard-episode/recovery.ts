@@ -131,17 +131,32 @@ export function sceneRecovery(store: WhiteboardRecovery, index: number, stageId:
   type Answer = { key: string; text: string };
   let loaded: Promise<Answer[]> | undefined;
   const replies: Answer[] = [];
+  let committedLength = 0;
   return {
     async reuse(input: unknown) {
       loaded ??= store.read(part).then((text) => (text ? (JSON.parse(text) as Answer[]) : []));
       const answer = (await loaded)[replies.length];
       return answer?.key === key(input) ? answer.text.replaceAll(neutral, prefix) : null;
     },
+    // Quiz creation, audit and narration share one ordered transcript. Reuse
+    // must advance it without overwriting a longer checkpoint on interruption.
+    async replayQuizCall(input: unknown) {
+      const text = await this.reuse(input);
+      if (text !== null) {
+        const cleanPrefix = replies.length === committedLength;
+        this.record(input, text);
+        if (cleanPrefix) committedLength = replies.length;
+      }
+      return text;
+    },
     record(input: unknown, text: string) {
       replies.push({ key: key(input), text: normalize(text) });
     },
     async commit() {
-      if (replies.length) await store.save(part, JSON.stringify(replies));
+      if (replies.length <= committedLength) return;
+      const length = replies.length;
+      await store.save(part, JSON.stringify(replies));
+      committedLength = length;
     },
   };
 }

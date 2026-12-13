@@ -117,6 +117,30 @@ describe('DG5 activity panel', () => {
     expect(host.textContent).not.toContain('activity.feedback.incorrect');
   });
 
+  it('keeps the native solution locked on expiry and lets the learner retry', () => {
+    vi.useFakeTimers();
+    const action = numeric({ timer: { durationMs: 1000, extensionMs: 1000, maxExtensions: 1 } });
+    const onDone = vi.fn();
+    const host = render(
+      createElement(ActivityPanel, {
+        event: { id: action.id, sceneId: 'board', action },
+        stageId: 's',
+        nativeQuestion: true,
+        lecturePaused: false,
+        onDone,
+      }),
+    );
+    expect(host.textContent).not.toContain('activity.skip');
+    act(() => buttonByText(host, 'activity.moreTime').click());
+    act(() => vi.advanceTimersByTime(1500));
+    expect(host.textContent).toContain('activity.submit');
+    act(() => vi.advanceTimersByTime(1000));
+    expect(host.textContent).not.toContain('activity.continue');
+    act(() => buttonByText(host, 'activity.tryAgain').click());
+    expect(host.textContent).toContain('activity.submit');
+    expect(onDone).not.toHaveBeenCalled();
+  });
+
   it('a reload restores the draft', () => {
     const first = render(panel(numeric()));
     typeInto(first.querySelector('input')!, '٧');
@@ -162,6 +186,45 @@ describe('DG5 activity panel', () => {
     const feedback = host.querySelector('[data-testid="dg5-activity-feedback"]')!;
     expect(feedback.textContent).toContain('activity.feedback.incorrect');
     expect(feedback.textContent).toContain('REMOTE-FEEDBACK');
+  });
+
+  it('offers a hint and a new submission key, then shows the verified second award', async () => {
+    const gradeRemote = vi
+      .fn()
+      .mockResolvedValueOnce({
+        status: 'incorrect',
+        recorded: true,
+        recordState: 'recorded',
+        feedback: 'SOLUTION',
+        reward: { total: 0, earned: 0, bonus: 0, retry: true },
+      })
+      .mockResolvedValueOnce({
+        status: 'correct',
+        recorded: true,
+        recordState: 'recorded',
+        reward: { total: 5, earned: 5, bonus: 0, retry: false },
+      });
+    const action = numeric({ key: undefined });
+    const host = render(
+      createElement(ActivityPanel, {
+        event: { id: action.id, sceneId: 'scene-1', action },
+        stageId: 'stage-1',
+        lecturePaused: false,
+        onDone: vi.fn(),
+        gradeRemote,
+      }),
+    );
+    typeInto(host.querySelector('input')!, '4');
+    await act(async () => buttonByText(host, 'activity.submit').click());
+    expect(host.textContent).not.toContain('SOLUTION');
+    expect(host.querySelector('[data-testid="d1-activity-reenter-hint"]')).toBeTruthy();
+    await act(async () => buttonByText(host, 'activity.tryAgain').click());
+    typeInto(host.querySelector('input')!, '5');
+    await act(async () => buttonByText(host, 'activity.submit').click());
+    expect(gradeRemote.mock.calls[0][0].submissionKey).not.toBe(
+      gradeRemote.mock.calls[1][0].submissionKey,
+    );
+    expect(host.textContent).toContain('+5 XP');
   });
 
   it('gradeRemote: a failure falls back to today’s rule (no key: grading unavailable, never a guess)', async () => {

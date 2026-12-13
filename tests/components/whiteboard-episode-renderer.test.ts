@@ -55,17 +55,24 @@ const timeline: WhiteboardTimeline = {
 const sentenceWindow = { sentenceId: 'first', startMs: 0, endMs: 100 };
 const audioId = 'authorized-audio';
 
-it.each(['signed step', 'author playback'])(
+it.each(['signed step', 'author playback', 'pause during authorization'])(
   'plays the authorized %s after an invalid board artifact',
   async (mode) => {
-    const openRun = vi.fn<WhiteboardAuthorPlayback['openRun']>(async (request) => ({
-      identity: request.identity,
-      runIndex: request.runIndex,
-      speechActionId: request.speechActionId,
-      audioId,
-    }));
+    let authorize!: () => void;
+    const authorization = new Promise<void>((resolve) => {
+      authorize = resolve;
+    });
+    const openRun = vi.fn<WhiteboardAuthorPlayback['openRun']>(async (request) => {
+      if (mode === 'pause during authorization') await authorization;
+      return {
+        identity: request.identity,
+        runIndex: request.runIndex,
+        speechActionId: request.speechActionId,
+        audioId,
+      };
+    });
     const authorPlayback: WhiteboardAuthorPlayback | undefined =
-      mode === 'author playback'
+      mode !== 'signed step'
         ? {
             scope: { stageId: scene.stageId, sceneId: scene.id },
             plan: {
@@ -150,6 +157,12 @@ it.each(['signed step', 'author playback'])(
       expect(button('Finish')).toBeUndefined();
 
       await act(async () => button('Play')?.click());
+      if (mode === 'pause during authorization') {
+        await act(async () => button('Pause')!.click());
+        await act(async () => authorize());
+        expect(audio.play).not.toHaveBeenCalled();
+        await act(async () => button('Play')!.click());
+      }
       expect(audio.play).toHaveBeenCalledExactlyOnceWith(audioId);
       if (authorPlayback) expect(openRun).toHaveBeenCalledTimes(1);
       expect(register).not.toHaveBeenCalled();

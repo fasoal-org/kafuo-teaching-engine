@@ -1,5 +1,12 @@
 import type { Scene } from '@/lib/types/stage';
 
+// The scroll container is always LTR. For Arabic teaching start at the
+// physical right edge, regardless of the surrounding controls' locale.
+export function boardZoomOffset(language: string, scrollWidth: number, clientWidth: number) {
+  const overflow = Math.max(0, scrollWidth - clientWidth);
+  return /^ar(?:-|$)/i.test(language) ? overflow : overflow / 2;
+}
+
 export function lessonTiming(scenes: readonly Scene[], index: number) {
   let before = 0,
     total = 0;

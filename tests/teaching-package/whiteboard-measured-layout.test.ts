@@ -1,11 +1,15 @@
 import { expect, it } from 'vitest';
 import {
   layoutEpisode,
+  requireBoardRenderer,
+  checkMeasuredEpisode,
+  ensureBoardMeasurements,
   alignArabicRows,
 } from '@/lib/server/teaching-package/whiteboard-episode/measured-layout';
 import {
   checkWhiteboardEpisode,
   layoutBox,
+  boardMeasurement,
   registerBoardMeasurement,
 } from '@/lib/server/teaching-package/whiteboard-episode/checker';
 import type { WhiteboardEpisodeContent, WhiteboardOp } from '@openmaic/dsl';
@@ -72,6 +76,60 @@ it.runIf(process.env.WHITEBOARD_RTL_BROWSER === '1')(
     expect(placed[4]).toEqual(ops[4]);
     expect(ops[1]).toMatchObject({ x: 120 });
     expect(checkWhiteboardEpisode(result).findings).toEqual([]);
+    const saved = JSON.stringify(result);
+    const restored: WhiteboardEpisodeContent = JSON.parse(saved);
+    const label = restored.program.steps[0]!.ops[1]!;
+    if (label.op !== 'write') throw new Error();
+    expect(boardMeasurement(label)).toBeUndefined();
+    expect((await checkMeasuredEpisode(restored, [])).findings).toEqual([]);
+    expect(JSON.stringify(restored)).toBe(saved);
+    expect(layoutBox(label)).toEqual(layoutBox(placed[1] as typeof label));
+    label.text = 'تعريف طويل جدا '.repeat(30);
+    expect(boardMeasurement(label)).toBeUndefined();
+    const exact = JSON.stringify(restored);
+    const oversized = await checkMeasuredEpisode(restored, []);
+    expect(oversized.findings.some((f) => f.code === 'WHITEBOARD_OUT_OF_BOUNDS')).toBe(true);
+    expect(JSON.stringify(restored)).toBe(exact);
+    const predecessor = JSON.parse(saved);
+    await ensureBoardMeasurements([predecessor]);
+    expect(boardMeasurement(predecessor.program.steps[0].ops[1])).toBeDefined();
   },
   30000,
 );
+
+it('refuses missing Chromium before Arabic generation and leaves other languages alone', async () => {
+  const original = process.env.WHITEBOARD_CHROMIUM_PATH;
+  try {
+    process.env.WHITEBOARD_CHROMIUM_PATH = '/nonexistent/whiteboard-chromium';
+    await expect(requireBoardRenderer('en')).resolves.toBeUndefined();
+    await expect(requireBoardRenderer('ar-SA')).rejects.toMatchObject({
+      code: 'SCENE_RUNTIME_UNAVAILABLE',
+    });
+  } finally {
+    if (original === undefined) delete process.env.WHITEBOARD_CHROMIUM_PATH;
+    else process.env.WHITEBOARD_CHROMIUM_PATH = original;
+  }
+});
+
+it('keeps parallel headings in their own columns and axis labels fixed on repeated layouts', () => {
+  const left = {
+    op: 'write' as const,
+    id: 'left',
+    text: 'عبارة صحيحة',
+    x: 230,
+    y: 70,
+    anchor: 'middle' as const,
+  };
+  const right = { ...left, id: 'right', text: 'عبارة غير صحيحة', x: 990 };
+  const axis = { op: 'equation' as const, id: 'axis', x: 40, y: 300, latex: 'y' };
+  const rows = [left, right, axis];
+  registerBoardMeasurement(left, { width: 200, height: 52 });
+  registerBoardMeasurement(right, { width: 270, height: 52 });
+  alignArabicRows(rows);
+  expect(left.x + 100).toBeLessThan(800);
+  expect(right.x + 135).toBe(1544);
+  expect(axis.x).toBe(40);
+  const once = structuredClone(rows);
+  alignArabicRows(rows);
+  expect(rows).toEqual(once);
+});

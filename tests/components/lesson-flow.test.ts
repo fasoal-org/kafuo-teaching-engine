@@ -5,7 +5,7 @@ import { vi } from 'vitest';
 import { BoardScroll } from '@/components/whiteboard/BoardScroll';
 import { expect, it } from 'vitest';
 import type { Scene } from '@/lib/types/stage';
-import { lessonTiming, lessonTime } from '@/components/whiteboard/lesson-flow';
+import { boardZoomOffset, lessonTiming, lessonTime } from '@/components/whiteboard/lesson-flow';
 const clip = (ms: number) =>
   ({
     type: 'whiteboard-episode',
@@ -50,4 +50,10 @@ it('pans while zoomed and bounds wheel review to the written board', async () =>
     await act(async () => root.unmount());
     vi.unstubAllGlobals();
   }
+});
+
+it('opens zoom at the Arabic reading edge and preserves centered non-Arabic diagrams', () => {
+  expect(boardZoomOffset('ar-SA', 780, 390)).toBe(390);
+  expect(boardZoomOffset('en', 780, 390)).toBe(195);
+  expect(boardZoomOffset('ar', 390, 410)).toBe(0);
 });

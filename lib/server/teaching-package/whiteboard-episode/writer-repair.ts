@@ -89,7 +89,7 @@ export function describeRejection(error: WhiteboardWriterError) {
     .split('/')
     .slice(1, 12)
     .map((part) =>
-      /^(?:\d{1,6}|program|formatVersion|type|title|steps|ops|cue|occurrence|text|sentenceId|id|sentences|delivery|say|lang|episodeId|scientificIssueReports|params|ids|region|rows|latex|src|alt|target)$/.test(
+      /^(?:\d{1,6}|program|formatVersion|type|title|steps|ops|cue|occurrence|text|sentenceId|id|sentences|delivery|say|lang|episodeId|checks|scientificIssueReports|params|ids|region|rows|latex|src|alt|target)$/.test(
         part,
       )
         ? part
@@ -230,7 +230,7 @@ export function saudiSpeechPatch(raw: string, evidence: readonly string[]) {
     user: [
       'Edit the spoken Saudi classroom explanations only. Return {"sentences":["...", ...]} in exact input order with the same count.',
       'خلّ الشرح حوار سعودي طبيعي مع الطلاب من أول خطوة لآخر خطوة، خصوصًا لما تعدّد الحالات. مثال للأسلوب فقط «وش يقابل هالضلع؟ شوفوا العلامة اللي عليه.» تجنّب حشو الكلام. حافظ على معنى كل جملة، وكل الأعداد وأسماء الحروف وترتيبها، والاقتباسات، ولا تضيف أي معلومة.',
-      'Keep all anchors verbatim in their original sentence and order. Keep pure readings unchanged. Keep each question before its solution.',
+      'Keep all anchors verbatim in their original sentence and order. Preserve every mathematical operator, sign, decimal separator and spoken variable in order. Keep pure readings unchanged. Keep each question before its solution.',
       'Every highlighted group needs direct interaction within the reasoning. For each group, turn two suitable explanations into everyday Saudi classroom speech, e.g. «وش نلاحظ هنا؟» or «الحين نقدر نحدّد ... عشان ...». Vary the phrasing. In a list ask students to follow the matching order. Do not pad or interrupt formulas. Copy unmarked rows unchanged.',
       JSON.stringify({ evidence, rows: rows.map((r,i) => ({...r, index:i, edit:editable.has(i)})),
         groups: passages.map(p => p.indices) }),
@@ -242,7 +242,13 @@ export function saudiSpeechPatch(raw: string, evidence: readonly string[]) {
       try { answer = decode(text); } catch { throw invalid(); }
       if (!record(answer) || Object.keys(answer).length !== 1 || !Array.isArray(answer.sentences) ||
           answer.sentences.length !== rows.length) throw invalid();
-      const fixed = (value: string) => JSON.stringify(value.match(/\p{N}+|[a-zA-Z]+|«[^»]*»|“[^”]*”|"[^"]*"|(?<!\p{L})(?:صفر|واحد|اثنين|اثنان|ثلاثة|أربعة|خمسة|ستة|سبعة|ثمانية|تسعة|عشرة|عشرين|ثلاثين|أربعين|خمسين|ستين|سبعين|ثمانين|تسعين|مئة|مائة)(?!\p{L})/gu));
+      // A dialect edit must not turn −3 into +3, 1.5 into 15, or x into y.
+      const fixed = (value: string) =>
+        JSON.stringify(
+          value.normalize('NFC').replace(/[ً-ْٰـ]/gu, '').match(
+            /«[^»]*»|“[^”]*”|"[^"]*"|\p{N}+(?:[.٫,٬]\p{N}+)*|[a-zA-Z]+|[+−=×÷<>≤≥≠±%٪√∠°^*/-]|(?<!\p{L})(?:[وف])?(?:سالب|موجب|ناقص|زائد|ضرب|قسمة|تربيع|فاصلة|إكس|اكس|واي|سين|صاد|صفر|واحد|واحدة|اثنين|اثنان|ثلاثة|أربعة|خمسة|ستة|سبعة|ثمانية|تسعة|عشر|عشرة|عشرين|ثلاثين|أربعين|خمسين|ستين|سبعين|ثمانين|تسعين|مئة|مائة|ألف)(?!\p{L})/gu,
+          ),
+        );
       for (const [i, row] of rows.entries()) {
         const next: unknown = answer.sentences[i];
         if (typeof next !== 'string' || !next.trim() || fixed(next) !== fixed(row.text) ||

@@ -23,6 +23,7 @@ server-providers*.yml
 
 # misc
 assets
+!packages/@openmaic/whiteboard-runtime/assets/**
 *.md
 *.pdf
 *.pem

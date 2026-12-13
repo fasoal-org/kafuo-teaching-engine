@@ -1125,7 +1125,7 @@ export async function regenerateSlideScene(
       }
       unchangedNative = generated.unchanged === true;
       if (!unchangedNative) {
-        dependentSceneIds = validateEpisodeEdit(
+        dependentSceneIds = await validateEpisodeEdit(
           scenes.map((scene) => (scene.id === candidate.id ? candidate : scene)),
           nativeOutline.outlines,
           candidate.content.program.episodeId,

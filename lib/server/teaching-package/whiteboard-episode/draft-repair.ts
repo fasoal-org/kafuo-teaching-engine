@@ -21,8 +21,7 @@ import { teachingPackageStageGuardFence } from '../stage-guard';
 import type { ResolvedRegenerationGrant } from '../regeneration-grant';
 import { listRunningSceneRegenerations } from '../scene-regeneration-store';
 import { isDevelopmentTeachingModel } from '../book-coverage';
-import { checkWhiteboardEpisode } from './checker';
-import { layoutEpisode } from './measured-layout';
+import { checkMeasuredEpisode, layoutEpisode, ensureBoardMeasurements } from './measured-layout';
 import { keepsTeachingOrder } from '@/lib/edit/scene-defaults';
 import { episodeOrder, validateEpisodeEdit } from './edit';
 import { rebuildCachedWhiteboardNarration } from './cached-narration-repair';
@@ -158,6 +157,13 @@ export async function repairDraft({ pool, grant }: ResolvedRegenerationGrant, re
       else invalid('Label changed.');
     }
   }
+  if (request.order) {
+    await ensureBoardMeasurements(
+      scenes.flatMap((scene) =>
+        scene.content.type === 'whiteboard-episode' ? [scene.content] : [],
+      ),
+    );
+  }
   const prior: WhiteboardEpisodeContent[] = [];
   for (const scene of scenes) {
     if (scene.type !== 'whiteboard-episode') continue;
@@ -176,10 +182,15 @@ export async function repairDraft({ pool, grant }: ResolvedRegenerationGrant, re
     }
     if (!request.order || compact)
       scene.content = await layoutEpisode(scene.content, prior, compact);
-    const checked = checkWhiteboardEpisode(scene.content, { predecessors: prior });
+    const checked = await checkMeasuredEpisode(scene.content, prior);
     if (checked.verdict === 'fail') invalid('Invalid board layout.');
     const retained = scene.generationIssues?.filter(
-      (i) => !['WHITEBOARD_LAYOUT_OVERLAP', 'WHITEBOARD_OUT_OF_BOUNDS'].includes(i.code),
+      (i) =>
+        ![
+          'WHITEBOARD_LAYOUT_OVERLAP',
+          'WHITEBOARD_OUT_OF_BOUNDS',
+          'WHITEBOARD_MEASUREMENT_UNAVAILABLE',
+        ].includes(i.code),
     );
     const issues = [
       ...(retained ?? []),
@@ -193,7 +204,7 @@ export async function repairDraft({ pool, grant }: ResolvedRegenerationGrant, re
   }
   const first = scenes.find((s) => s.type === 'whiteboard-episode')?.outlineId;
   if (!first) invalid('No episodes.');
-  validateEpisodeEdit(scenes, outlines, first, doc.scenes);
+  await validateEpisodeEdit(scenes, outlines, first, doc.scenes);
   for (const edit of request.edits) {
     if (edit.kind !== 'sentence') continue;
     const index = scenes.findIndex((s) => s.id === edit.sceneId);
@@ -225,7 +236,7 @@ export async function repairDraft({ pool, grant }: ResolvedRegenerationGrant, re
       },
     );
   }
-  validateEpisodeEdit(scenes, outlines, first, doc.scenes);
+  await validateEpisodeEdit(scenes, outlines, first, doc.scenes);
   let changed = 0;
   for (const [index, scene] of scenes.entries()) {
     if (scene.type !== 'whiteboard-episode' && !request.order) continue;

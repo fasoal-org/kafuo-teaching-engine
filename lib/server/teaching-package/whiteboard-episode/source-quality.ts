@@ -50,12 +50,20 @@ export function missingNoteFacts(content: WhiteboardEpisodeContent, notes: reado
   );
   const tokens = new Set(shown.match(/[ء-ي]+|\d+/gu));
   return notes.filter((note) =>
-    plain(note)
+    note
       .split(/[.۔؛\n]/u)
-      .some((sentence) => {
+      .map(plain)
+      .filter(Boolean)
+      .some((sentence, index, lines) => {
         const words = sentence.match(/[ء-ي]{3,}|\d+/gu) ?? [];
         return (
           words.some((w) => /^\d{3,}$/u.test(w) && !tokens.has(w)) ||
+          // Preserve the full printed name on a line immediately before the dates.
+          (/^[ء-ي ]+$/u.test(sentence) &&
+            words.length >= 2 &&
+            !sentence.startsWith('تاريخ ') &&
+            /\d{3,}/u.test(lines[index + 1] ?? '') &&
+            words.some((w) => !tokens.has(w))) ||
           (words.length >= 2 &&
             !sentence.startsWith('تاريخ ') &&
             words.filter((w) => tokens.has(w)).length < Math.ceil(words.length * 0.65))
@@ -122,9 +130,24 @@ export function localQuizIssues(
         ? Number(match[2]!.replace('−', '-'))
         : undefined;
     });
-    if (values.every((x) => x !== undefined) && values.some((x) => x! * Number(a) === rhs)) {
+    // Reject a missing correct option too, but only for the variable being solved.
+    const asksForVariable =
+      q.options.every((o) => plain(o.label).startsWith(v!)) ||
+      new RegExp('(?:قيمة|اوجد|احسب)\\s+' + v + '(?:[؟?،.]|$)', 'u').test(stem);
+    if (
+      asksForVariable &&
+      values.every(
+        (x) => x !== undefined && Number.isSafeInteger(x) && Number.isSafeInteger(x * Number(a)),
+      ) &&
+      [Number(a), Number(b), Number(c!.replace('−', '-')), rhs].every(Number.isSafeInteger)
+    ) {
       const correct = q.options.filter((_, i) => values[i]! * Number(a) === rhs);
-      if (correct.length !== 1 || q.answer?.length !== 1 || q.answer[0] !== correct[0]!.value)
+      if (
+        Number(a) === 0 ||
+        correct.length !== 1 ||
+        q.answer?.length !== 1 ||
+        q.answer[0] !== correct[0]!.value
+      )
         issues.push('wrong_answer');
       for (const match of why.matchAll(/الخيار\s*\(([ابجد])\)[^.!؟،]*نسيان القسمة على\s*(\d+)/gu)) {
         const value = values['ابجد'.indexOf(match[1]!)];

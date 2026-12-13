@@ -68,6 +68,8 @@ describe('book-grounded Arabic math', () => {
       ({ program: { steps: [{ say, ops: [] }] } }) as unknown as WhiteboardEpisodeContent;
     expect(missingNoteFacts(episode('قدّم جاوس رمز التطابق'), [note])).toEqual([note]);
     expect(missingNoteFacts(episode(note), [note])).toEqual([]);
+    expect(missingNoteFacts(episode(note.replace('كارل ', '')), [note])).toEqual([note]);
+    expect(missingNoteFacts(episode(note.replace('الجبر', 'الْجَبْر')), [note])).toEqual([]);
   });
 });
 
@@ -108,4 +110,24 @@ it('detects a second valid name for a polygon in reverse order', () => {
   expect(
     localQuizIssues({ ...q, question: 'كيف نكتب اسم المضلع باتجاه عقارب الساعة؟', analysis: '' }),
   ).toEqual([]);
+});
+
+it('rejects a missing solution without substituting x for a different requested expression', () => {
+  const q = {
+    type: 'single' as const,
+    question: 'إذا كانت ٢x + ١ = ٩، فما قيمة x؟',
+    analysis: '',
+    answer: ['A'],
+    options: [
+      { label: '٥', value: 'A' },
+      { label: '٨', value: 'B' },
+    ],
+  };
+  expect(localQuizIssues(q)).toEqual(['wrong_answer']);
+  expect(localQuizIssues({ ...q, question: q.question.replace('قيمة x', 'قيمة x + 1') })).toEqual(
+    [],
+  );
+  expect(localQuizIssues({ ...q, options: [{ label: '٤', value: 'A' }, q.options[1]!] })).toEqual(
+    [],
+  );
 });

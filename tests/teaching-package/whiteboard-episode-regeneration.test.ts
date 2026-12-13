@@ -495,6 +495,32 @@ describe('Whiteboard-Only scene editing through the authorized services', () => 
     ).rows[0]?.rev;
   }
 
+  it.runIf(process.env.WHITEBOARD_RTL_BROWSER === '1')(
+    'lays out and persists a single rewritten Arabic episode with the same RTL margin',
+    async () => {
+      await db.query(
+        `UPDATE document_stages SET data = data || '{"language":"ar-SA"}'::jsonb WHERE id = $1`,
+        [id],
+      );
+      const answer = episode('axis', 'شوفوا مكان الخط.', [
+        write('axis-line'),
+        { op: 'write', id: 'axis-label', x: 100, y: 210, text: 'معادلة المستقيم' },
+      ]);
+      answer.program.lang = 'ar-SA';
+      const result = await regenerate(() => answer);
+      expect(result.status).toBe(200);
+      const stored = (await store.loadDocument(id))!.scenes[0]!.content;
+      if (stored.type !== 'whiteboard-episode') throw new Error('Missing Arabic board');
+      const label = stored.program.steps[0]!.ops[1]!;
+      if (label.op !== 'write') throw new Error('Missing RTL label');
+      expect(label.x).toBeGreaterThan(1000);
+      expect(label.anchor).toBe('middle');
+      expect(label.text).toBe('معادلة المستقيم');
+      expect(stored.program.steps[0]!.ops[0]).toEqual(write('axis-line'));
+    },
+    30000,
+  );
+
   it('regenerates natively, invalidates exactly the authored dependents, and removes stale voice', async () => {
     const unrelatedRev = await sceneRevision(other.id);
     const result = await regenerate((stage, user) => {
@@ -549,6 +575,18 @@ describe('Whiteboard-Only scene editing through the authorized services', () => 
     });
     expect(await sceneRevision(other.id)).toBe(unrelatedRev);
     expect(stages).toEqual(['scene-actions']);
+  });
+
+  it('adds a verified question even if the underlying board is unchanged', async () => {
+    const result = await regenerate(() => ({
+      ...axis.content,
+      checks: [{ afterStepId: 'step', prompt: 'Calculate 2 + 3', seconds: 30, answer: '5' }],
+    }));
+    expect(result.status).toBe(200);
+    expect((await store.loadDocument(id))!.scenes[0]?.actions).toMatchObject([
+      { type: 'speech' },
+      { type: 'activity', timer: { durationMs: 30000 }, authority: { source: 'calculation' } },
+    ]);
   });
 
   it('completes a byte-equivalent rewrite and idempotent replay without another scene revision or losing media', async () => {

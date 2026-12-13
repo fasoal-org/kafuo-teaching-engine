@@ -131,6 +131,7 @@ interface ActivityPanelProps {
   stageId: string;
   /** The lecture is paused (or live): the timer stops with it. */
   lecturePaused: boolean;
+  nativeQuestion?: boolean;
   /**
    * GTP fix-plan V1.1 D1: `{ recheck: true }` (only when the decision targets this
    * activity's authored recheck) asks the engine to play it next.
@@ -228,6 +229,7 @@ function ActivityPanelBody({
   event,
   stageId,
   lecturePaused,
+  nativeQuestion = false,
   onDone,
   onRecap,
   recheckId = null,
@@ -476,6 +478,7 @@ function ActivityPanelBody({
     { status: string | null; explanation: string | null } | 'loading' | 'unavailable' | null
   >(null);
   const [now, setNow] = useState(() => Date.now());
+  const [reward, setReward] = useState<RemoteActivityGrade['reward']>();
   const [showExplanation, setShowExplanation] = useState(false);
   const [syncTick, setSyncTick] = useState(0);
   const stateRef = useRef(state);
@@ -736,6 +739,7 @@ function ActivityPanelBody({
         );
         // D3: recognition reads the recorded verdict and the evidence its reply carries.
         if (verdict !== 'invalid') {
+          setReward(remote?.recorded ? remote.reward : undefined);
           setRecordedFacts({
             recorded: remote!.recorded === true,
             evidence: remote!.recognitionEvidence ?? null,
@@ -1118,6 +1122,7 @@ function ActivityPanelBody({
     setExplanationRead('idle');
     setThatAttempt(null);
     // D3: a new answer is provisional until its reply says it is recorded.
+    setReward(undefined);
     setRecordedFacts({ recorded: false, evidence: null });
     const local = hasRemote ? null : evaluateActivityResponse(action, draft);
     if (local?.status === 'invalid') {
@@ -1151,13 +1156,14 @@ function ActivityPanelBody({
   // its own submission key. An ended activity restored from a reload was entered in the
   // outbox when it ended: the ledger says so, and the outbox retries it if it is unsaved.
   useEffect(() => {
-    if (!hasRemote) return;
+    // Signed board holds accept only answers. A timeout carries no release proof.
+    if (!hasRemote || nativeQuestion) return;
     if (state.phase !== 'timed_out' && state.phase !== 'skipped') return;
     const outcome = state.phase === 'timed_out' ? 'timed_out' : 'skipped';
     const current = ledgerRef.current;
     if (current.currentKey && current.currentOutcome === outcome) return;
     postSubmission(outcome);
-  }, [hasRemote, postSubmission, state.phase]);
+  }, [hasRemote, nativeQuestion, postSubmission, state.phase]);
 
   // GT-06 (D2): unsaved submissions of this activity are retried with their own key and
   // payload on mount (a reload), on reconnect and when the scene is left.
@@ -1349,9 +1355,29 @@ function ActivityPanelBody({
    * submission: the recorded incorrect stays recorded (never a B4 supersede); the ledger
    * lets go of the key so the next answer takes a new one.
    */
+  const guidedRetry =
+    reward?.retry === true &&
+    status === 'incorrect' &&
+    recordedFacts.recorded &&
+    !reentered &&
+    !showExplanation &&
+    !action.conditional;
+  const reviewHint =
+    action.help?.hint ||
+    t(
+      action.inputType === 'choice' || action.inputType === 'true_false'
+        ? 'activity.choiceHint'
+        : action.inputType === 'numeric' || action.inputType === 'math_expression'
+          ? 'activity.mathHint'
+          : 'activity.textHint',
+    );
   const tryAgain = () => {
-    if (decision.kind !== 'reenter' || decision.hint === 'clarify') return;
-    const hint = decision.hint ?? 'unit';
+    if (!guidedRetry && (decision.kind !== 'reenter' || decision.hint === 'clarify')) return;
+    const hint =
+      decision.kind === 'reenter' && decision.hint && decision.hint !== 'clarify'
+        ? decision.hint
+        : 'review';
+    setReward(undefined);
     setReentered(hint);
     // D1-review Minor 4: the one re-entry is recorded with the ledger (survives a reload).
     updateLedger({
@@ -1367,10 +1393,7 @@ function ActivityPanelBody({
     setHelpAfter(0);
     setShowExplanation(false);
     dispatch((current) => {
-      const timer =
-        current.timer && current.timer.remainingMs > 0 && !lecturePausedRef.current
-          ? { ...current.timer, since: Date.now() }
-          : current.timer;
+      const timer = startActivity(action, Date.now()).timer;
       return { ...current, phase: 'answering', response: null, evaluation: null, timer };
     });
   };
@@ -1507,7 +1530,7 @@ function ActivityPanelBody({
               className="text-xs text-amber-700 dark:text-amber-300"
               data-testid="d1-activity-reentered"
             >
-              {t(`activity.reenter.${reentered}`)}
+              {reentered === 'review' ? reviewHint : t(`activity.reenter.${reentered}`)}
             </p>
           )}
           {reaskShown && (
@@ -1572,14 +1595,16 @@ function ActivityPanelBody({
                 {t('activity.moreTime')}
               </button>
             )}
-            <button
-              type="button"
-              onClick={() => dispatch({ type: 'skip', now: Date.now() })}
-              className="ms-auto flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-800"
-            >
-              <SkipForward className="h-3.5 w-3.5" />
-              {t('activity.skip')}
-            </button>
+            {!nativeQuestion && (
+              <button
+                type="button"
+                onClick={() => dispatch({ type: 'skip', now: Date.now() })}
+                className="ms-auto flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-800"
+              >
+                <SkipForward className="h-3.5 w-3.5" />
+                {t('activity.skip')}
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -1592,7 +1617,21 @@ function ActivityPanelBody({
               {t(recognition.key)}
             </p>
           )}
-          {remoteFeedback && (
+          {reward && recordedFacts.recorded && status === 'correct' && (
+            <p
+              role="status"
+              className="text-sm font-semibold text-emerald-700 dark:text-emerald-300"
+            >
+              {reward.earned > 0 && <bdi>+{reward.earned} XP </bdi>}
+              {reward.bonus > 0 && (
+                <span>
+                  {t('activity.combo')} <bdi>+{reward.bonus} XP </bdi>
+                </span>
+              )}
+              {t('activity.totalXP')} <bdi>{reward.total} XP</bdi>
+            </p>
+          )}
+          {remoteFeedback && !guidedRetry && (
             <p
               className="text-sm text-gray-700 dark:text-gray-200"
               data-testid="dg5-activity-remote-feedback"
@@ -1629,7 +1668,7 @@ function ActivityPanelBody({
             </p>
           )}
           {/* GTP fix-plan V1.1 D1: remediation with the chosen option's authored rationale. */}
-          {decision.kind === 'remediate' && decision.rationale && (
+          {!guidedRetry && decision.kind === 'remediate' && decision.rationale && (
             <p
               className="rounded-lg bg-rose-50 px-3 py-2 text-xs text-rose-800 dark:bg-rose-900/30 dark:text-rose-200"
               data-testid="d1-activity-remediation"
@@ -1638,14 +1677,20 @@ function ActivityPanelBody({
             </p>
           )}
           {/* D1: re-enter once, with a targeted hint from the evaluator's own code. */}
-          {decision.kind === 'reenter' && decision.hint && decision.hint !== 'clarify' && (
+          {(guidedRetry ||
+            (!reward &&
+              decision.kind === 'reenter' &&
+              decision.hint &&
+              decision.hint !== 'clarify')) && (
             <div className="space-y-1.5">
               <p
                 className="text-xs text-amber-700 dark:text-amber-300"
                 data-testid="d1-activity-reenter-hint"
                 role="status"
               >
-                {t(`activity.reenter.${decision.hint}`)}
+                {decision.kind === 'reenter' && decision.hint && decision.hint !== 'clarify'
+                  ? t(`activity.reenter.${decision.hint}`)
+                  : reviewHint}
               </p>
               <button
                 type="button"
@@ -1656,7 +1701,7 @@ function ActivityPanelBody({
               </button>
             </div>
           )}
-          {explanation && feedback.showExplanation && (
+          {!guidedRetry && explanation && feedback.showExplanation && (
             <>
               {/* D1: while a re-entry is offered the explanation waits behind its button.
                   D1-review Minor 6: so it does while a recheck is armed (the recheck plays
@@ -1808,16 +1853,28 @@ function ActivityPanelBody({
                   {t('activity.answerAgain')}
                 </button>
               )}
-            <button
-              type="button"
-              onClick={() =>
-                // D1: the authored recheck plays next only when the decision targets it.
-                decision.target ? onDone(action.id, { recheck: true }) : onDone(action.id)
-              }
-              className="rounded-lg bg-violet-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-violet-700"
-            >
-              {t('activity.continue')}
-            </button>
+            {nativeQuestion && (state.phase === 'timed_out' || state.phase === 'skipped') ? (
+              <button
+                type="button"
+                className="rounded-lg bg-violet-600 px-4 py-1.5 text-white"
+                onClick={() =>
+                  dispatch(() => ({ ...startActivity(action, Date.now()), draft: state.draft }))
+                }
+              >
+                {t('activity.tryAgain')}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() =>
+                  // D1: the authored recheck plays next only when the decision targets it.
+                  decision.target ? onDone(action.id, { recheck: true }) : onDone(action.id)
+                }
+                className="rounded-lg bg-violet-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-violet-700"
+              >
+                {t('activity.continue')}
+              </button>
+            )}
             {offer === 'offer_recap' && onRecap && (
               <button
                 type="button"

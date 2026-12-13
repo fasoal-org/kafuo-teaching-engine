@@ -133,16 +133,34 @@ function textWidth(text: string, size: number): number {
   );
 }
 
-// Transient, object-scoped evidence. Never accept measurements from the model
-// or persist them in a program. Other callers keep the conservative estimate.
-const measuredText = new WeakMap<TextDrawing, {width: number; height: number}>();
-export function registerBoardMeasurement(op: TextDrawing, size: {width:number; height:number}) {
-  if (Number.isFinite(size.width) && Number.isFinite(size.height) && size.width > 0 && size.height > 0)
-    measuredText.set(op, size);
+// Never trust model-provided metrics. A change to text, size or table cells
+// invalidates the measurement even if the editor reused the operation object.
+type Metrics = { width: number; height: number };
+const measuredText = new WeakMap<TextDrawing, { key: string; size: Metrics }>();
+const measurementKey = (op: TextDrawing) =>
+  JSON.stringify([
+    op.op,
+    op.size,
+    op.op === 'write' ? op.text : op.op === 'table' ? op.rows : op.latex,
+  ]);
+
+export function registerBoardMeasurement(op: TextDrawing, size: Metrics) {
+  if (
+    Number.isFinite(size.width) &&
+    Number.isFinite(size.height) &&
+    size.width > 0 &&
+    size.height > 0
+  )
+    measuredText.set(op, { key: measurementKey(op), size });
+}
+
+export function boardMeasurement(op: TextDrawing) {
+  const cached = measuredText.get(op);
+  return cached && cached.key === measurementKey(op) ? cached.size : undefined;
 }
 
 function textFootprint(op: TextDrawing): BoardBox {
-  const measured = measuredText.get(op);
+  const measured = boardMeasurement(op);
   if (measured) {
     const anchor = op.op === 'table' ? 'start' : op.anchor;
     const offset = anchor === 'middle' ? measured.width / 2 : anchor === 'end' ? measured.width : 0;

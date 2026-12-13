@@ -1211,6 +1211,12 @@
     "showExplanation": "Show the explanation",
     "showOriginalExplanation": "Show how the first question is solved",
     "replaySlide": "Replay this slide",
+    "choiceHint": "Compare each option with the givens. Eliminate contradictions.",
+    "mathHint": "Check the requested quantity, signs, order of operations and units.",
+    "textHint": "Identify the main idea and explain it in your own words.",
+    "combo": "Three correct in a row",
+    "totalXP": "Lesson total",
+    "completedXP": "Included for completion",
     "tryAgain": "Try again",
     "reenter": {
       "unit": "Check the unit: write the answer in the unit asked for.",

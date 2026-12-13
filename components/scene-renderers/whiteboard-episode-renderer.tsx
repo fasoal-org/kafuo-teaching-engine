@@ -12,7 +12,7 @@ import {
 } from 'react';
 import { Pause, Play, Settings2, RotateCcw, ZoomIn, ZoomOut } from 'lucide-react';
 import { BoardScroll } from '@/components/whiteboard/BoardScroll';
-import { lessonTime, type LessonFlow } from '@/components/whiteboard/lesson-flow';
+import { boardZoomOffset, lessonTime, type LessonFlow } from '@/components/whiteboard/lesson-flow';
 import { useReducedMotion } from 'motion/react';
 import { useTranslation } from 'react-i18next';
 import { isWhiteboardEpisodeContent, WHITEBOARD_EPISODE_FORMAT_VERSION } from '@openmaic/dsl';
@@ -344,8 +344,10 @@ function EpisodePlayer({
   const viewport = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const el = viewport.current;
-    if (el) el.scrollLeft = zoom ? (el.scrollWidth - el.clientWidth) / 2 : 0;
-  }, [zoom, episode]);
+    if (el) el.scrollLeft = zoom
+      ? boardZoomOffset(episode.program.lang, el.scrollWidth, el.clientWidth)
+      : 0;
+  }, [zoom, episode.episodeId, episode.program.lang]);
   const [auto, setAuto] = useState(true);
   const [selectedRate, setSelectedRate] = useState<WhiteboardEpisodePlaybackRate>();
   const rate = whiteboardEpisodePlaybackRate(profile, selectedRate ?? context.rate);

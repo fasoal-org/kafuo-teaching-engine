@@ -2,7 +2,14 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import katex from 'katex';
 import type { WhiteboardEpisodeContent, WhiteboardOp } from '@openmaic/dsl';
-import { flowWhiteboardEpisode, layoutBox, registerBoardMeasurement } from './checker';
+import { TeachingPackageError } from '../errors';
+import {
+  boardMeasurement,
+  checkWhiteboardEpisode,
+  flowWhiteboardEpisode,
+  layoutBox,
+  registerBoardMeasurement,
+} from './checker';
 
 type Drawing = Extract<WhiteboardOp, { id: string }>;
 type TextOp = Extract<Drawing, { op: 'write' | 'equation' | 'table' }>;
@@ -15,8 +22,23 @@ const width = 1600;
 
 // The page receives plain strings and trusted KaTeX output, no URLs or scripts.
 // Match the player’s SVG font, table padding and MathML foreignObject metrics.
-export async function measureInk(ops: TextOp[]) {
+async function measureInk(ops: TextOp[], wrap = false) {
   if (!ops.length) return;
+  try {
+    await measureInBrowser(ops, wrap);
+  } catch (cause) {
+    throw new TeachingPackageError(
+      'SCENE_RUNTIME_UNAVAILABLE',
+      'Whiteboard measurement failed. Check Chromium, the Arabic board font and the equation input.',
+      {
+        reason: 'WHITEBOARD_MEASUREMENT_UNAVAILABLE',
+        kind: cause instanceof Error ? cause.name : 'unknown',
+      },
+    );
+  }
+}
+
+async function measureInBrowser(ops: TextOp[], wrap: boolean) {
   const { chromium } = await import('playwright-core');
   const font = await readFile(
     path.join(
@@ -24,7 +46,11 @@ export async function measureInk(ops: TextOp[]) {
       'packages/@openmaic/whiteboard-runtime/assets/fonts/PlaypenSansArabic[wght].ttf',
     ),
   );
-  const browser = await chromium.launch({ headless: true, timeout: 10000 });
+  const browser = await chromium.launch({
+    headless: true,
+    timeout: 10000,
+    executablePath: process.env.WHITEBOARD_CHROMIUM_PATH || undefined,
+  });
   try {
     const page = await browser.newPage({ offline: true });
     await page.setContent(
@@ -34,7 +60,9 @@ export async function measureInk(ops: TextOp[]) {
     );
     const metrics = await page.evaluate(
       async (rows) => {
-        await document.fonts.load('40px Board', 'العربية');
+        const loaded = await document.fonts.load('40px Board', 'العربية');
+        if (!loaded.length || loaded.some((face) => face.status !== 'loaded'))
+          throw new Error('Board font unavailable');
         const svg = document.querySelector('svg')!;
         const t = document.createElementNS('http://www.w3.org/2000/svg', 'text');
         t.style.whiteSpace = 'pre';
@@ -55,6 +83,7 @@ export async function measureInk(ops: TextOp[]) {
           t.style.fontSize = size + 'px';
           if (row.wrap) {
             t.style.fontFamily = 'Board,cursive';
+            t.style.fontWeight = 'normal';
             row.cells = row.cells.flatMap(([line]) => {
               if (!line) return [['']];
               t.textContent = line;
@@ -95,7 +124,7 @@ export async function measureInk(ops: TextOp[]) {
       ops.map((op) => ({
         size: op.size ?? (op.op === 'table' ? 32 : 40),
         table: op.op === 'table',
-        wrap: op.op === 'write' && !op.groupId && arabic.test(op.text),
+        wrap: wrap && op.op === 'write' && !op.groupId && arabic.test(op.text),
         cells:
           op.op === 'table'
             ? op.rows
@@ -118,10 +147,42 @@ export async function measureInk(ops: TextOp[]) {
       const metric = metrics[i]!;
       if (op.op === 'write' && 'wrapped' in metric && metric.wrapped) op.text = metric.wrapped;
       registerBoardMeasurement(op, { width: metric.width, height: metric.height });
+      if (!boardMeasurement(op) && (op.op !== 'write' || op.text.trim()))
+        throw new Error('Invalid whiteboard dimensions');
     }
   } finally {
     await browser.close();
   }
+}
+
+const arabicProgram = (content: WhiteboardEpisodeContent) =>
+  /^ar(?:-|$)/i.test(content.program.lang);
+
+// Read-only replay measures the saved strings exactly, including authored newlines.
+// Batch all missing predecessor metrics into one isolated browser invocation.
+export async function ensureBoardMeasurements(contents: readonly WhiteboardEpisodeContent[]) {
+  const missing = contents
+    .filter(arabicProgram)
+    .flatMap(ink)
+    .filter(textOp)
+    .filter((op) => !boardMeasurement(op) && (op.op !== 'write' || op.text.trim()));
+  await measureInk(missing);
+}
+
+export async function checkMeasuredEpisode(
+  content: WhiteboardEpisodeContent,
+  prior: readonly WhiteboardEpisodeContent[],
+) {
+  await ensureBoardMeasurements([...prior, content]);
+  return checkWhiteboardEpisode(content, { predecessors: prior });
+}
+
+export async function requireBoardRenderer(language: string) {
+  if (!/^ar(?:-|$)/i.test(language)) return;
+  await measureInk([
+    { op: 'write', id: 'font', x: 0, y: 0, text: 'الرياضيات' },
+    { op: 'equation', id: 'math', x: 0, y: 0, latex: 'x+1' },
+  ]);
 }
 
 export function alignArabicRows(drawings: Drawing[]) {
@@ -154,6 +215,7 @@ export function alignArabicRows(drawings: Drawing[]) {
     const prose = op.op === 'write' && /[ء-ي]{2,}\s+[^\n]*[ء-ي]/u.test(op.text);
     // Figure labels, graphs and math symbols have physical coordinates.
     if (op.op === 'write' && !prose) continue;
+    if (op.op === 'equation' && op.latex.trim().length === 1) continue;
     let left = margin,
       right = width - margin;
     const center = row.x + row.width / 2;
@@ -170,6 +232,25 @@ export function alignArabicRows(drawings: Drawing[]) {
         left = Math.max(left, peer.x + 32);
         right = Math.min(right, peer.x + peer.width - 32);
         continue;
+      }
+      // Anchor parallel headings to the divider, not the previous position
+      // of a moving label in the opposite column.
+      if (
+        prose &&
+        peer.op.op === 'write' &&
+        movable(peer.op) &&
+        Math.abs(peer.y - row.y) < Math.min(peer.height, row.height) / 2 &&
+        peer.width <= width / 2 - margin - 12 &&
+        row.width <= width / 2 - margin - 12
+      ) {
+        if (center < width / 2 && peer.x >= width / 2) {
+          right = Math.min(right, width / 2 - 12);
+          continue;
+        }
+        if (center > width / 2 && peer.x + peer.width <= width / 2) {
+          left = Math.max(left, width / 2 + 12);
+          continue;
+        }
       }
       if (peer.x + peer.width <= center) left = Math.max(left, peer.x + peer.width + 24);
       else if (peer.x >= center) right = Math.min(right, peer.x - 24);
@@ -251,8 +332,8 @@ export async function layoutEpisode(
   prior: readonly WhiteboardEpisodeContent[],
   compact = false,
 ) {
-  if (!/^ar(?:-|$)/i.test(content.program.lang))
-    return flowWhiteboardEpisode(content, prior, compact);
+  await ensureBoardMeasurements(prior);
+  if (!arabicProgram(content)) return flowWhiteboardEpisode(content, prior, compact);
   const ops = content.program.steps.flatMap((s) => s.ops);
   if (ops.some((o) => ['transform', 'erase', 'widget', 'connector'].includes(o.op)))
     return flowWhiteboardEpisode(content, prior, compact);
@@ -265,7 +346,7 @@ export async function layoutEpisode(
   // Measure the placed objects, so the final checker sees the very same ink.
   const placed = flowWhiteboardEpisode(draft, prior, compact, true);
   const placedInk = ink(placed);
-  await measureInk(placedInk.filter(textOp));
+  await measureInk(placedInk.filter(textOp), true);
   alignArabicRows(placedInk);
   return placed;
 }

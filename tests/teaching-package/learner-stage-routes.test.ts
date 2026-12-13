@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   grants: [] as unknown[],
   access: vi.fn(),
   showSolution: vi.fn(),
+  lessonRewards: vi.fn(),
   recordActivityOutcome: vi.fn(),
   gradeLearnerStageQuiz: vi.fn(),
   advanceLearnerNativeEpisode: vi.fn(),
@@ -50,6 +51,7 @@ vi.mock('@/lib/server/tutor/kafuo-integration-client', async (importOriginal) =>
   isKafuoIntegrationConfigured: () => true,
   getKafuoIntegrationClient: () => ({
     showSolution: mocks.showSolution,
+    lessonRewards: mocks.lessonRewards,
     recordActivityOutcome: mocks.recordActivityOutcome,
     gradeLearnerStageQuiz: mocks.gradeLearnerStageQuiz,
     advanceLearnerNativeEpisode: mocks.advanceLearnerNativeEpisode,
@@ -513,6 +515,26 @@ describe('learner-activity-releases (C4)', () => {
     const down = await releases(body);
     expect(down.status).toBe(503);
     expect(down.headers.get('cache-control')).toBe('no-store');
+  });
+});
+
+it('binds lesson points to the signed learner and never caches them', async () => {
+  const { POST } = await import('@/app/api/teaching-packages/learner-lesson-rewards/route');
+  mocks.lessonRewards.mockResolvedValue({ total: 55, completion: 20 });
+  const body = { stageId: STAGE, sceneId: 'scene-1', studentRef: 'other' };
+  const read = (extra: object) =>
+    POST(request('learner-lesson-rewards', { ...body, ...extra }, 'activity_v1'));
+  expect((await read({ learnerKey: 'different' })).status).toBe(409);
+  expect(mocks.lessonRewards).not.toHaveBeenCalled();
+  const response = await read({});
+  expect(response.headers.get('cache-control')).toBe('no-store');
+  expect(await response.json()).toEqual({ total: 55, completion: 20 });
+  expect(mocks.lessonRewards).toHaveBeenCalledWith({
+    tenantId: '7',
+    learningItemId: '9',
+    versionId: VERSION,
+    studentRef: 'ref-1',
+    sceneId: 'scene-1',
   });
 });
 

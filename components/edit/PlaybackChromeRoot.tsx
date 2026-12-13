@@ -71,6 +71,7 @@ import {
   LEARNER_CHANGED_EVENT,
   loadPauseEndedScenes,
   recordActivityOutcome,
+  readLessonReward,
   rememberPauseEndedScene,
 } from '@/lib/playback/attempt-hold';
 import {
@@ -2064,6 +2065,43 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
     const currentSceneIndex = isPendingScene
       ? scenes.length
       : scenes.findIndex((s) => s.id === currentSceneId);
+    const summaryScene =
+      (isPendingScene || currentSceneIndex === scenes.length - 1) && isCourseComplete
+        ? scenes.at(-1)?.id
+        : undefined;
+    const [summary, setSummary] = useState<{
+      owner: string;
+      total: number;
+      completion: number;
+    } | null>(null);
+    const rewardOwner = JSON.stringify([learnerStageId, stageLearnerKeyNow, summaryScene]);
+    useEffect(() => {
+      if (!learnerDelivery || !summaryScene || !stageLearnerKeyNow || activeActivity) return;
+      let live = true;
+      const update = () =>
+        void readLessonReward({
+          stageId: learnerStageId,
+          sceneId: summaryScene,
+          learnerKey: stageLearnerKeyNow,
+        }).then((value) => {
+          if (live) setSummary(value ? { ...value, owner: rewardOwner } : null);
+        });
+      update();
+      window.addEventListener('focus', update);
+      return () => {
+        live = false;
+        window.removeEventListener('focus', update);
+      };
+    }, [
+      learnerStageId,
+      stageLearnerKeyNow,
+      summaryScene,
+      learnerDelivery,
+      rewardOwner,
+      isPendingScene,
+      activeActivity,
+      playbackCompleted,
+    ]);
     const totalScenesCount = scenes.length + (canAdvanceToPendingSlot ? 1 : 0);
     const showElementReference = piChatEnabled && coursewareReferenceEnabled && mode === 'playback';
     const canPickSlideElement = Boolean(
@@ -2647,6 +2685,24 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
                 }
               />
             )}
+            {learnerDelivery &&
+              !activeActivity &&
+              summary?.owner === rewardOwner &&
+              summary.total > 0 &&
+              (isPendingScene || playbackCompleted) && (
+                <div
+                  role="status"
+                  className="pointer-events-none absolute inset-x-0 bottom-16 z-20 mx-auto w-fit rounded-full bg-emerald-800 px-4 py-2 text-sm text-white"
+                >
+                  {t('activity.totalXP')} <bdi>{summary.total} XP</bdi>
+                  {summary.completion > 0 && (
+                    <span>
+                      {' '}
+                      · {t('activity.completedXP')} <bdi>{summary.completion} XP</bdi>
+                    </span>
+                  )}
+                </div>
+              )}
             {/* GTP DG5-WP1/WP4: an authored pause or an in-slide activity, over the slide. */}
             {mode === 'playback' && activeActivity && (
               <ActivityPanel
@@ -2655,7 +2711,11 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
                 event={activeActivity}
                 widgetDraftInput={widgetDraftInput}
                 stageId={stage?.id ?? currentScene?.stageId ?? ''}
-                lecturePaused={engineMode !== 'playing'}
+                // A native hold pauses narration while the question clock runs.
+                nativeQuestion={currentScene?.content.type === 'whiteboard-episode'}
+                lecturePaused={
+                  currentScene?.content.type !== 'whiteboard-episode' && engineMode !== 'playing'
+                }
                 // GTP fix-plan V1.1 D1: the authored recheck placed right after this activity.
                 recheckId={authoredRecheckIdOf(
                   scenes.find((scene) => scene.id === activeActivity.sceneId)?.actions,

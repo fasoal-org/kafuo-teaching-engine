@@ -397,10 +397,13 @@ function verifiedAsset(path, expected) {
   return bytes;
 }
 
-function buildWhiteboardExtensions() {
+function buildWhiteboardExtensions(rtlLayout) {
   const modules = ['cues', 'equation', 'table', 'connector', 'transform', 'image'];
   const sources = modules.map((name) => {
-    const ts = readFileSync(join(SRC_DIRECTORY, 'ext', name + '.ts'), 'utf8');
+    let ts = readFileSync(join(SRC_DIRECTORY, 'ext', name + '.ts'), 'utf8');
+    if (!rtlLayout) {
+      ts = ts.replace(/^[ \t]*\/\/ rtl-layout:begin\n[\s\S]*?^[ \t]*\/\/ rtl-layout:end\n/gm, '');
+    }
     return stripTypeScriptTypes(ts, { mode: 'strip' }).replace(/^export (?=function\b)/gm, '');
   });
   const script = [
@@ -424,8 +427,8 @@ function buildWhiteboardExtensions() {
   return script;
 }
 
-/** @param {string} page */
-function extensionResources(page) {
+/** @param {string} page @param {boolean} rtlLayout */
+function extensionResources(page, rtlLayout) {
   const fontTag = '<link rel="stylesheet" href="kafuo-arabic-font.css">';
   const katexTag = '<script src="kafuo-katex.js"></script>';
   const extensionTag = '<script src="kafuo-extensions.js"></script>';
@@ -456,7 +459,8 @@ function extensionResources(page) {
   const fontCss =
     '@font-face{font-family:"Playpen Sans Arabic";font-style:normal;font-weight:400;font-display:block;src:url(data:font/ttf;base64,' +
     font.toString('base64') +
-    ') format("truetype")}';
+    ') format("truetype")}' +
+    (rtlLayout ? '@media(max-width:799px){.boardonly #wrap{padding-inline:clamp(8px,calc(5vw - 12px),28px)!important}}' : '');
   return {
     resources: [
       {
@@ -478,7 +482,7 @@ function extensionResources(page) {
         at: page.indexOf(extensionTag),
         path: EXTENSION_SOURCE_PATH,
         element: 'script',
-        content: buildWhiteboardExtensions(),
+        content: buildWhiteboardExtensions(rtlLayout),
       },
     ],
     licenses: (
@@ -492,7 +496,7 @@ function extensionResources(page) {
 
 /**
  * Builds the runtime document.
- * @param {{ patches?: Patch[], nativeEffects?: boolean, nativeRasters?: boolean, widgetInput?: boolean }} [options] `patches` replaces the contents of `patches/`
+ * @param {{ patches?: Patch[], nativeEffects?: boolean, nativeRasters?: boolean, widgetInput?: boolean, rtlLayout?: boolean }} [options] `patches` replaces the contents of `patches/`
  *   (used by the tests to exercise ordering and refusal without writing patch files).
  * @returns {BuiltDocument}
  */
@@ -524,7 +528,7 @@ export function buildDocument(options = {}) {
 
   const hasBridge = page.includes(BRIDGE_TAG);
   const inlined = INLINED_RESOURCES.map((resource) => resource.path);
-  const extensions = extensionResources(page);
+  const extensions = extensionResources(page, options.rtlLayout === true);
   located.push(...extensions.resources);
   inlined.push(...extensions.resources.map((resource) => resource.path));
   const helpers = [
@@ -612,12 +616,26 @@ let cachedNativeRastersDocument = null;
 /** @type {BuiltDocument | null} */
 let cachedNativeWidgetInputDocument = null;
 
+const rtlDocuments = new Map();
+
 /**
  * Returns the cached approved runtime profile.
  * @param {'default' | 'native-effects' | 'native-rasters' | 'native-widget-input'} [profile]
+ * @param {boolean} [rtlLayout]
  * @returns {BuiltDocument}
  */
-export function getRuntimeDocument(profile = 'default') {
+export function getRuntimeDocument(profile = 'default', rtlLayout = false) {
+  if (rtlLayout) {
+    if (!rtlDocuments.has(profile)) {
+      rtlDocuments.set(profile, buildDocument({
+        rtlLayout: true,
+        nativeEffects: profile === 'native-effects',
+        nativeRasters: profile === 'native-rasters' || profile === 'native-widget-input',
+        widgetInput: profile === 'native-widget-input',
+      }));
+    }
+    return rtlDocuments.get(profile);
+  }
   if (profile === 'native-widget-input') {
     if (!cachedNativeWidgetInputDocument)
       cachedNativeWidgetInputDocument = buildDocument({ nativeRasters: true, widgetInput: true });

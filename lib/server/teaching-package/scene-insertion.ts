@@ -1563,7 +1563,7 @@ function checkPlan(
  * the outline EXACTLY as loaded (D-6), migrate, stamp the governed baseline on
  * the migrated candidate, and validate (§10.7, §9.5). No model call.
  */
-function buildFinalDocument(
+async function buildFinalDocument(
   doc: AppDocument,
   candidate: AppScene,
   input: {
@@ -1584,7 +1584,7 @@ function buildFinalDocument(
     native: boolean;
     now: number;
   },
-): AppDocument {
+): Promise<AppDocument> {
   const outlineRecord = (doc.outline ?? null) as AppDocumentOutline | null;
   const { native } = input;
   if (native !== (doc.stage.teachingMode === 'whiteboard')) {
@@ -1648,7 +1648,7 @@ function buildFinalDocument(
     }
     const outlines = outlinesWithEpisode(outlineRecord.outlines, doc.scenes, input.planned);
     const affected = new Set(
-      validateEpisodeEdit(migratedScenes, outlines, input.newOutlineId, doc.scenes),
+      await validateEpisodeEdit(migratedScenes, outlines, input.newOutlineId, doc.scenes),
     );
     migratedScenes = migratedScenes.map((scene) =>
       affected.has(scene.id) ? markWhiteboardPredecessorChanged(scene) : scene,

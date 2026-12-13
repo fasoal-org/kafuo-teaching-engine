@@ -44,6 +44,7 @@ export function createWhiteboardAuthorPlayer(
     playbackAttemptId: crypto.randomUUID(),
   };
   let alive = true;
+  let pausedWhileOpening = false;
   let active: WhiteboardWebPlayer | undefined;
   let clearHold: (() => void) | undefined;
   let resumeHold: (() => void) | undefined;
@@ -90,7 +91,8 @@ export function createWhiteboardAuthorPlayer(
       });
       active = player;
       player.setReducedMotion(reduced);
-      player.playPause();
+      if (!pausedWhileOpening) player.playPause();
+      pausedWhileOpening = false;
       return () => {
         player.destroy();
         if (active === player) active = undefined;
@@ -117,7 +119,7 @@ export function createWhiteboardAuthorPlayer(
         resume();
       };
       const hide = presentHold(action, proceed);
-      if (author.resumeHoldOnPlay) resumeHold = proceed;
+      if (author.resumeHoldOnPlay && action.type === 'pause') resumeHold = proceed;
       const deadline =
         action.type === 'pause' && action.resume === 'auto'
           ? setTimeout(proceed, authoredPauseMs(action))
@@ -129,7 +131,10 @@ export function createWhiteboardAuthorPlayer(
       };
     },
     onState(state) {
-      if (state === 'loading') publish('playing');
+      if (state === 'loading') {
+        pausedWhileOpening = false;
+        publish('playing');
+      }
       if (state === 'finished') {
         publish('finished');
         base.onNarrationEnd?.();
@@ -154,12 +159,19 @@ export function createWhiteboardAuthorPlayer(
     },
     playPause() {
       if (active) active.playPause();
-      else if (resumeHold) resumeHold();
+      else if (sequence.state === 'loading') {
+        pausedWhileOpening = !pausedWhileOpening;
+        publish(pausedWhileOpening ? 'paused' : 'playing');
+      } else if (resumeHold) resumeHold();
       else if (sequence.state === 'idle') sequence.start();
       else if (sequence.state === 'finished' || sequence.state === 'failed') restart();
     },
     pause() {
-      active?.pause();
+      if (active) active.pause();
+      else if (sequence.state === 'loading' && !pausedWhileOpening) {
+        pausedWhileOpening = true;
+        publish('paused');
+      }
     },
     restart,
     next() {},

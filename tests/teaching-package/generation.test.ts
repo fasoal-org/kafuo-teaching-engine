@@ -240,6 +240,30 @@ describe('teaching package generation', () => {
   }
 
   describe('initial generation', () => {
+    it('replays quiz review and narration in order across repeated interruptions', async () => {
+      const { sceneRecovery } = await import('@/lib/server/teaching-package/whiteboard-episode/recovery');
+      const parts=new Map<string,string>();
+      const store={
+        read: async (part:string)=>parts.get(part)??null,
+        save: async (part:string,value:string)=>{parts.set(part,value);},
+        discard: async (part:string)=>{parts.delete(part);},
+      };
+      const original=sceneRecovery(store,1,'old');
+      original.record(['quiz'],'question');
+      original.record(['audit'],'accepted');
+      original.record(['narration'],'/api/classroom-media/old/media/audio');
+      await original.commit();
+      const first=sceneRecovery(store,1,'next');
+      expect(await first.replayQuizCall(['quiz'])).toBe('question');
+      await first.commit();
+      const second=sceneRecovery(store,1,'current');
+      expect(await second.replayQuizCall(['quiz'])).toBe('question');
+      expect(await second.replayQuizCall(['audit'])).toBe('accepted');
+      expect(await second.replayQuizCall(['changed'])).toBeNull();
+      expect(await second.replayQuizCall(['narration'])).toBe('/api/classroom-media/current/media/audio');
+      expect(await second.replayQuizCall(['narration'])).toBeNull();
+    });
+
     it('isolates recovery by attempt, rejects drift, rebinds assets and expires checkpoints', async () => {
       const { generation } = await freshModules();
       const { openRecovery, sceneRecovery, recoverySummary, cleanRecovery } =

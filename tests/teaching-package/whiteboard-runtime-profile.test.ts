@@ -46,3 +46,23 @@ describe('Whiteboard runtime negotiated from the exact Stage', () => {
     expect(document.html).toContain('decodeWhiteboardRasterBytes');
   });
 });
+
+it.each([
+  ['default', 'e3b5cedb5d8aa3c68bb045803c3a50e685a0942970ad4ffdf5c9d30d5d1236c7'],
+  ['laser', '52cd1506048df20a05627cdad0b91271d57a96a60d18d52bf9eb282734476eb5'],
+  ['image', 'edaeb361ed9e9d5033fdb7b0510bc5ce09dcc51f0c6bdd6c5282486f22e5f2ba'],
+  ['widget', '6ae790cfdba0b854b2dbd3edca2088d327b73210ccc8f3e57526029a72a22c37'],
+])('selects the Arabic layout without replacing legacy runtime bytes for %s', async (op, digest) => {
+  const stage = {
+    type: 'whiteboard-episode',
+    content: { type: 'whiteboard-episode', program: {
+      lang: 'ar-SA', steps: [{ ops: [{ op: 'table' }, { op: op === 'default' ? 'write' : op }] }],
+    }},
+    actions: op === 'widget' ? [{ type: 'activity', whiteboardWidgetInput: {} }] : [],
+  } as unknown as AppScene;
+  const document = await whiteboardRuntimeDocumentForScenes([stage]);
+  expect(document.sha256).toBe(digest);
+  expect(document.html).toContain('widths.reverse()');
+  expect(document.html).toContain('padding-inline:clamp');
+  expect((await whiteboardRuntimeDocumentForScenes([episodeWith({op:'write'})])).sha256).toBe(existingDigest);
+});

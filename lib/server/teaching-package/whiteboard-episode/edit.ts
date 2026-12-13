@@ -1,3 +1,4 @@
+import { episodeActions, nativeQuestionScope } from './questions';
 import type { WriterIssues } from '@/lib/server/teaching-package/whiteboard-episode/writer-repair';
 import type { WhiteboardEpisodeContent, WhiteboardOp } from '@openmaic/dsl';
 import {
@@ -12,7 +13,6 @@ import {
 import type { AppDocumentOutline, AppStage } from '@/lib/document-store/persistence-types';
 import { validateAppScene } from '@/lib/document-store/validators';
 import {
-  episodeSpeechActions,
   foldWhiteboardWriterBoard,
   generateClassroomWhiteboardEpisode,
   preservesWhiteboardPrefix,
@@ -52,6 +52,12 @@ import {
   stripSacredSpeech,
 } from '@/lib/server/teaching-package/sacred-text';
 import { checkWhiteboardEpisode } from '@/lib/server/teaching-package/whiteboard-episode/checker';
+import {
+  checkMeasuredEpisode,
+  ensureBoardMeasurements,
+  layoutEpisode,
+  requireBoardRenderer,
+} from './measured-layout';
 import {
   buildEpisodeDependencyGraph,
   WhiteboardEpisodeDependencyError,
@@ -193,13 +199,14 @@ export function boardEvidence(content: WhiteboardEpisodeContent, board: WriterBo
 }
 
 /** Recheck live downstream operations and invalidate their affected review inputs in authored order. */
-export function validateEpisodeEdit(
+export async function validateEpisodeEdit(
   scenes: readonly AppScene[],
   outlines: readonly SceneOutline[],
   editedId: string,
   previousScenes: readonly AppScene[],
-): readonly string[] {
+): Promise<readonly string[]> {
   const { graph, episodes } = episodeOrder(scenes, outlines);
+  await ensureBoardMeasurements(episodes.map((episode) => episode.content));
   const oldScene = previousScenes.find((scene) => scene.outlineId === editedId);
   const oldBoard: WriterBoard = new Map();
   const newBoard: WriterBoard = new Map();
@@ -259,6 +266,7 @@ export async function writeEditedWhiteboardEpisode(input: NativeSceneWriterInput
       'A native edit requires the saved Whiteboard-Only mode, language and governed Flow',
     );
   }
+  await requireBoardRenderer(language!);
   const { episodes, graph } = episodeOrder(input.scenes, input.outlines);
   const prior = episodes.filter(({ order }) => order < outline.order).map(({ content }) => content);
   // The prefix is the live board, including independent earlier ink. The saved
@@ -336,6 +344,7 @@ export async function writeEditedWhiteboardEpisode(input: NativeSceneWriterInput
       whiteboardSolutionWriterOutline(safe, guide),
       (_route, system, user) => call(system, user),
       {
+        questions: nativeQuestionScope(safe, guide, sourceUnits, stage.subjectCode),
         episodeId: safe.id,
         language: language!,
         languageDirective: stage.languageDirective ?? '',
@@ -384,7 +393,17 @@ export async function writeEditedWhiteboardEpisode(input: NativeSceneWriterInput
     input.assertRouteAvailable?.();
     throw error;
   }
-  const checked = checkWhiteboardEpisode(answer.content, { predecessors: prior });
+  // Exact replays and style-only updates to interactive scenes must keep their
+  // coordinates. Fresh Arabic episodes use the full-generation layout path.
+  const unchanged = previous && canonicalJson(previous.content) === canonicalJson(answer.content);
+  if (
+    !unchanged &&
+    !previous?.actions?.some((action) => action.type !== 'speech') &&
+    /^ar(?:-|$)/i.test(answer.content.program.lang)
+  ) {
+    answer = { ...answer, content: await layoutEpisode(answer.content, prior) };
+  }
+  const checked = await checkMeasuredEpisode(answer.content, prior);
   await input.onNarrationIssues?.([...new Set(checked.findings.map(({ code }) => code))]);
   if (checked.verdict === 'fail') {
     throw unavailable('The whiteboard episode failed its technical screen', {
@@ -395,11 +414,14 @@ export async function writeEditedWhiteboardEpisode(input: NativeSceneWriterInput
   if (!previous && !preservesWhiteboardPrefix(answer.content.program, prefix)) {
     throw unavailable('The inserted episode tried to modify an existing board object');
   }
-  let actions = episodeSpeechActions(input.sceneId, answer.content.program);
-  if (actions.some(({ text }) => stripSacredSpeech(text, quotes) !== text)) {
+  let actions = episodeActions(input.sceneId, answer);
+  if (actions.some(a => a.type === 'speech' && stripSacredSpeech(a.text, quotes) !== a.text)) {
     throw unavailable('The whiteboard narration contains a protected quote');
   }
-  if (previous && canonicalJson(previous.content) === canonicalJson(answer.content)) {
+  // Adding a first question changes the speech boundaries even if every
+  // board operation and sentence is identical. Existing holds stay protected.
+  const addsHold = !!answer.checks?.size && !previous?.actions?.some(a => a.type !== 'speech');
+  if (previous && unchanged && !addsHold) {
     return {
       scene: previous,
       unchanged: true,
@@ -426,7 +448,9 @@ export async function writeEditedWhiteboardEpisode(input: NativeSceneWriterInput
     previous?.content.type === 'whiteboard-episode' &&
     previous.actions?.length === 1 &&
     previous.actions[0]?.type === 'speech' &&
-    previous.actions[0].text === actions[0]?.text &&
+    actions.length === 1 &&
+    actions[0]?.type === 'speech' &&
+    previous.actions[0].text === actions[0].text &&
     canonicalJson(previous.content.program.steps.flatMap(({ sentences }) => sentences)) ===
       canonicalJson(answer.content.program.steps.flatMap(({ sentences }) => sentences))
   ) {

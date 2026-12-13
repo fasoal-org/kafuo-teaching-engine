@@ -88,7 +88,7 @@ browserTest(
       const requests: string[] = [];
       page.on('request', (request) => requests.push(request.url()));
       await page.route('**/*', (route) => route.abort());
-      await page.setContent(buildDocument().html);
+      await page.setContent(buildDocument({ rtlLayout: true }).html);
       const trace = await page.evaluate(
         async (messages) => {
           const local = window as unknown as {
@@ -217,7 +217,7 @@ browserTest(
     try {
       const page = await browser.newPage();
       await page.route('**/*', (route) => route.abort());
-      await page.setContent(buildDocument().html);
+      await page.setContent(buildDocument({ rtlLayout: true }).html);
       const formula = episode([
         ['formula', [{ op: 'equation', id: 'short', x: 200, y: 100, latex: 'x' }]],
       ]);
@@ -288,7 +288,7 @@ browserTest(
       const requests: string[] = [];
       page.on('request', (request) => requests.push(request.url()));
       await page.route('**/*', (route) => route.abort());
-      await page.setContent(buildDocument().html);
+      await page.setContent(buildDocument({ rtlLayout: true }).html);
       const load = whiteboardHostMessage('load', {
         episodes: [
           episode([
@@ -467,3 +467,21 @@ it('paints Arabic table columns from the right and keeps each value under its he
   expect(positions.get('A')).toBe(positions.get('البيان'));
   expect(positions.get('B')).toBe(positions.get('السبب'));
 });
+
+browserTest('uses smaller side margins on phones without changing desktop spacing', async () => {
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage({ offline: true });
+    await page.setContent(buildDocument({ rtlLayout: true }).html);
+    for (const [width, padding] of [[390, '8px'], [1080, '28px']] as const) {
+      await page.setViewportSize({ width, height: 500 });
+      const margins = await page.locator('#wrap').evaluate((el) => {
+        const css = getComputedStyle(el);
+        return [css.paddingLeft, css.paddingRight];
+      });
+      expect(margins).toEqual([padding, padding]);
+    }
+  } finally {
+    await browser.close();
+  }
+}, 30000);

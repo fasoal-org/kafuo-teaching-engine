@@ -367,6 +367,21 @@ it('repairs a long spoken explanation while preserving the original board, cue a
     const sentences = JSON.parse(changed).program.steps[0].say.split('. ').map((s: string) => s + '.');
     expect(() => fix.apply(JSON.stringify({ sentences }))).toThrow();
   }
+  for (const [original, changed] of [
+    ['سالب ثلاثة', 'موجب ثلاثة'],
+    ['إكس ناقص ثلاثة', 'واي ناقص ثلاثة'],
+    ['x − ٣', 'x + ٣'],
+    ['١٫٥', '١٥'],
+  ] as const) {
+    const candidate = JSON.parse(raw);
+    candidate.program.steps[0].sentences[2].text += ' ' + original;
+    const patch = saudiSpeechPatch(JSON.stringify(candidate), [])!;
+    const edited = [...lines];
+    edited[2] += ' ' + changed;
+    expect(() => patch.apply(JSON.stringify({ sentences: edited }))).toThrow();
+    edited[2] = lines[2] + ' ' + original;
+    expect(() => patch.apply(JSON.stringify({ sentences: edited }))).not.toThrow();
+  }
   const sentences = [...lines];
   sentences[2] = 'شوفوا المستقيم الأفقي، وين يقطع المحور الرأسي؟ عند نقطة واحدة بس.';
   const call = vi.fn().mockResolvedValueOnce(raw).mockResolvedValueOnce(JSON.stringify({ sentences }));
@@ -385,4 +400,109 @@ it('requests missing history details inside the existing retry budget', async ()
   await generateClassroomWhiteboardEpisode(outline, call, { ...opts, sourceNotes: [note] });
   expect(call).toHaveBeenCalledTimes(2);
   expect(call.mock.calls[1]!.join(' ')).toContain('Restore the entire printed historical note');
+});
+
+describe('native timed interaction contract', () => {
+  const questions = { items: [], required: true, subject: 'MATH' };
+  const check = { afterStepId: 'ask', seconds: 45, prompt: 'احسب 12 + 7', answer: '19' };
+  function response(checks: unknown, words = 'كم يكون المجموع؟') {
+    const input = JSON.parse(reply(words, '12 + 7'));
+    input.program.steps[0].id = 'ask';
+    input.program.steps.push({
+      id: 'answer',
+      title: 'الحل',
+      sentences: [{ id: 'solution', text: 'الناتج تسعة عشر.' }],
+      ops: [],
+    });
+    return JSON.stringify({ ...input, checks });
+  }
+  it('splits measured speech runs and delivers the timer without a key', async () => {
+    const call = vi.fn().mockResolvedValue(response([check]));
+    const episode = await generateClassroomWhiteboardEpisode(outline, call, { ...opts, questions });
+    expect(call).toHaveBeenCalledTimes(1);
+    const { episodeActions } =
+      await import('@/lib/server/teaching-package/whiteboard-episode/questions');
+    const { learnerActivityAction } = await import('@/lib/delivery/interactive-compatibility');
+    const actions = episodeActions('scene', episode);
+    expect(actions).toMatchObject([
+      { type: 'speech', text: 'كم يكون المجموع؟' },
+      { type: 'activity', authority: { source: 'calculation' }, key: { value: '19' } },
+      { type: 'speech', text: 'الناتج تسعة عشر.' },
+    ]);
+    const delivered = learnerActivityAction({ ...actions[1] });
+    expect(delivered.timer).toEqual({ durationMs: 45000, extensionMs: 23000, maxExtensions: 1 });
+    expect(delivered).not.toHaveProperty('key');
+    expect(delivered).not.toHaveProperty('authority');
+    expect(episode.content).not.toHaveProperty('checks');
+  });
+  it.each([
+    [],
+    [check, check],
+    [{ ...check, answer: '20' }],
+    [{ ...check, seconds: 0 }],
+    [{ ...check, afterStepId: 'missing' }],
+  ])('rejects an invalid or missing question before accepting a rewrite %#', async (...args) => {
+    const call = vi
+      .fn()
+      .mockResolvedValueOnce(response(args))
+      .mockResolvedValue(response([check]));
+    const episode = await generateClassroomWhiteboardEpisode(outline, call, { ...opts, questions });
+    expect(episode.checks?.size).toBe(1);
+    expect(call).toHaveBeenCalledTimes(2);
+  });
+  it('requires a graded stop for a calculation and rejects early answer ink', async () => {
+    const { nativeQuestionScope, checkedQuestions } =
+      await import('@/lib/server/teaching-package/whiteboard-episode/questions');
+    const scope = nativeQuestionScope(
+      { ...outline, teachingRole: 'worked_example', sourceContentUnitIds: ['one'] },
+      undefined,
+      [{ id: 'one', subtype: 'CHECK_UNDERSTANDING', text: 'أوجد قيمة الزاوية' }],
+      'MATH',
+    );
+    const program = JSON.parse(response([])).program;
+    expect(() => checkedQuestions(program, [{ afterStepId: 'ask', think: true }], scope)).toThrow();
+    program.steps[0].ops[0].text = '12 + 7 = 19';
+    expect(() => checkedQuestions(program, [check], scope)).toThrow();
+  });
+  it('supports a choice bound to the exact approved guide item', async () => {
+    const { checkedQuestions } =
+      await import('@/lib/server/teaching-package/whiteboard-episode/questions');
+    const program = JSON.parse(response([])).program;
+    const item = {
+      contentUnitId: 'u-1',
+      number: 1,
+      letter: 'A',
+      display: '1A',
+      answer: { type: 'number' as const, value: 12, unit: 'سم' },
+      questionText: 'أوجد طول ضلع المربع الذي محيطه 48 سم',
+    };
+    const rows = [
+      {
+        afterStepId: 'ask',
+        prompt: 'حل السؤال 1A: ما طول الضلع؟',
+        item: 0,
+        seconds: 60,
+        labels: ['12 سم', '24 سم'],
+        answer: 0,
+      },
+    ];
+    expect(
+      checkedQuestions(program, rows, { ...questions, items: [item] }).get('ask'),
+    ).toMatchObject({
+      inputType: 'choice',
+      authority: { source: 'guide_item' },
+      key: { values: ['A'] },
+    });
+  });
+  it('replaces a verbal-only stop with a learner-controlled proof boundary', async () => {
+    const call = vi
+      .fn()
+      .mockResolvedValueOnce(response([], 'وقفوا المقطع الحين وجرّبوا.'))
+      .mockResolvedValue(response([{ afterStepId: 'ask', think: true }]));
+    const episode = await generateClassroomWhiteboardEpisode(outline, call, {
+      ...opts,
+      questions: { ...questions, required: false },
+    });
+    expect(episode.checks?.get('ask')).toMatchObject({ type: 'pause', resume: 'learner' });
+  });
 });

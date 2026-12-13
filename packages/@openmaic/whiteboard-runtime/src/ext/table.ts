@@ -23,12 +23,14 @@ export function drawWhiteboardTable(
   const bottom = op.y + rowHeight * cells.length;
   const lineWidth = Math.max(1, size / 16);
   drawing.stroke(`M ${x} ${op.y} V ${bottom}`, lineWidth);
-  // Table data is in reading order. Retain its semantic cell indices while
-  // painting the first column of an Arabic header on the right.
-  const columns = widths.map((_, index) => index);
-  if (/^[^\p{Letter}]*\p{Script=Arabic}/u.test(op.rows[0]!.join(' '))) columns.reverse();
-  columns.forEach((column) => {
-    const width = widths[column]!;
+  // rtl-layout:begin
+  // Reverse only the local paint handles. Keep the original table and indices intact.
+  if (/^[^\p{Letter}]*\p{Script=Arabic}/u.test(op.rows[0]!.join(' '))) {
+    widths.reverse();
+    for (const row of cells) row.reverse();
+  }
+  // rtl-layout:end
+  widths.forEach((width, column) => {
     for (const row of cells) row[column]!.setAttribute('x', String(x + width / 2));
     x += width;
     drawing.stroke(`M ${x} ${op.y} V ${bottom}`, lineWidth);

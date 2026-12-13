@@ -407,7 +407,7 @@ export function whiteboardDraftEditFence(
       // CK02 and CK04 requalify captures and judgments from these same committed bytes.
       const { validateEpisodeEdit } = await import('./edit');
       try {
-        validateEpisodeEdit(
+        await validateEpisodeEdit(
           settled,
           before.header.outline.outlines,
           firstEdited.outlineId,
@@ -415,6 +415,12 @@ export function whiteboardDraftEditFence(
         );
       } catch (error) {
         if (!(error instanceof TeachingPackageError)) throw error;
+        // Infrastructure failures are retryable and do not invalidate the author's edit.
+        if (
+          (error.details as { reason?: string } | undefined)?.reason ===
+          'WHITEBOARD_MEASUREMENT_UNAVAILABLE'
+        )
+          throw error;
         invalid(
           'This edit would leave a broken reference or invalid episode on the live board.',
           firstEdited.id,

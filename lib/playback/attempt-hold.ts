@@ -1,3 +1,4 @@
+import { activityReward, lessonReward, type ActivityReward } from '@/lib/interaction/lesson-reward';
 /**
  * GTP DG1-WP3 T6 (D8): the client half of the attempt hold, for a player that declares
  * `attempt_release_v1`.
@@ -457,6 +458,7 @@ export async function requestShowSolution(
  * learner-safe text after evaluation (D5).
  */
 export interface RemoteActivityGrade {
+  reward?: ActivityReward;
   status: string | null;
   code: string | null;
   explanation: string | null;
@@ -594,6 +596,7 @@ function remoteActivityGradeOf(raw: unknown): RemoteActivityGrade | null {
     code: text(body.code),
     explanation: text(body.explanation),
     feedback: text(body.feedback),
+    ...activityReward(body.reward, body.recorded, body.status),
     recorded: body.recorded === true,
     retryable: body.retryable === true,
     recordState: text(body.recordState ?? body.record_state),
@@ -950,4 +953,13 @@ export function resetLearnerStageGradingForTests(): void {
 /** Swap a released scene in, by id; every other scene (and the order) is kept. */
 export function withReleasedScene(scenes: readonly Scene[], released: Scene): Scene[] {
   return scenes.map((scene) => (scene.id === released.id ? released : scene));
+}
+
+export async function readLessonReward(input: {
+  stageId: string;
+  sceneId: string;
+  learnerKey: string;
+}) {
+  const response = await postLearnerStage('learner-lesson-rewards', learnerBody(input), fetch);
+  return response.ok ? lessonReward(response.body) : null;
 }

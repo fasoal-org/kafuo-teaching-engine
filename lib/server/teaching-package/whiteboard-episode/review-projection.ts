@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import {
   isWhiteboardEpisodeContent,
   sanitizeAudioProvenance,
+  type ActivityAction,
   type SpeechAction,
   type WhiteboardEpisodeContent,
   type WhiteboardOp,
@@ -89,6 +90,7 @@ export interface WhiteboardAcademicProjection {
       voice: string | null;
       speed: number | null;
     }>;
+    questions: Array<{ actionIndex: number; afterSentenceId: string | null; action: ActivityAction }>;
     holds: Array<{
       actionId: string;
       actionIndex: number;
@@ -214,6 +216,12 @@ function narrationEvidence(
         voice: provenance?.voice ?? action.voice ?? null,
         speed: provenance?.speed ?? action.speed ?? null,
       };
+    }),
+    questions: actions.flatMap((action, actionIndex) => {
+      if (action.type !== 'activity') return [];
+      const run = actions.slice(0, actionIndex).filter(a => a.type === 'speech').length;
+      const afterSentenceId = timed?.runs[run-1]?.sentences.at(-1)?.sentenceId ?? null;
+      return [{ actionIndex, afterSentenceId, action }];
     }),
     holds: actions.flatMap((action, actionIndex) =>
       action.type === 'pause'
@@ -371,6 +379,12 @@ export function whiteboardAcademicBoardLines(projection: WhiteboardAcademicProje
       ],
       6_000,
     ),
+    ...(narration.questions.length
+      ? evidenceLines([
+          'Timed activities (private grading evidence, keys are never shown to learners):',
+          ...narration.questions.map(question => JSON.stringify(question)),
+        ], 10_000)
+      : []),
     'RENDERED STEP EVIDENCE: ' + rendered.state,
     ...(rendered.state === 'current'
       ? evidenceLines(
