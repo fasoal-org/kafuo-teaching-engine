@@ -1,3 +1,4 @@
+import { SAUDI_BOARD_GUIDANCE, whiteboardRegisterDrift } from '@/lib/server/speech/whiteboard-saudi';
 import { AsyncLocalStorage } from 'node:async_hooks';
 
 import { callLLM } from '@/lib/ai/llm';
@@ -358,7 +359,7 @@ function spokenTexts(actions: ReadonlyArray<{ type: string; text?: unknown }>): 
 export async function generateRegisterCompliantActions<T extends { type: string; text?: unknown }>(
   generate: (correctiveContext?: string) => Promise<T[]>,
   policy: SpeechRegisterPolicy | null,
-  scene: { title: string; outlineId: string },
+  scene: { title: string; outlineId: string; whiteboard?: boolean },
   signposting?: NarrationSceneContext,
   /**
    * Package generation (3 Oct 2026): record a still-noncompliant narration on
@@ -404,6 +405,14 @@ export async function generateRegisterCompliantActions<T extends { type: string;
             : undefined,
         )
       : [];
+    if (
+      scene.whiteboard &&
+      policy?.register === 'saudi-white-spoken' &&
+      !registerIssues.some((issue) => issue.code === 'FORMAL_NARRATION')
+    ) {
+      const drift = whiteboardRegisterDrift(texts);
+      if (drift) registerIssues.push(drift);
+    }
     const allStructure =
       policy && signposting ? validateNarrationSignposting(texts, signposting) : [];
     return {
@@ -720,6 +729,14 @@ export async function generateClassroomWhiteboardEpisode(
       const reference = [...(outline.keyPoints ?? []), options.sourceContext?.sourceContextText ?? ''].join(' ');
       const result = await writeWhiteboardEpisode(outline, call, {
         ...options,
+        ...(options.registerPolicy?.register === 'saudi-white-spoken'
+          ? {
+              spokenLanguagePolicy: [
+                options.spokenLanguagePolicy || options.registerPolicy.directive,
+                SAUDI_BOARD_GUIDANCE,
+              ].join('\n'),
+            }
+          : {}),
         approvedSourceAssets: options.approvedSourceAssets?.map(({ ref, alt }) =>
           currencyConflict(reference, alt ?? '') ? { ref } : { ref, alt }),
         correctiveContext: [options.correctiveContext, correctiveContext]
@@ -740,7 +757,7 @@ export async function generateClassroomWhiteboardEpisode(
       return actions;
     },
     options.registerPolicy,
-    { title: outline.title, outlineId: outline.id },
+    { title: outline.title, outlineId: outline.id, whiteboard: true },
     options.signposting && {
       ...options.signposting,
       outline: {

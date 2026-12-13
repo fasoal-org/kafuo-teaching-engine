@@ -1,3 +1,4 @@
+import { whiteboardRegisterDrift } from '@/lib/server/speech/whiteboard-saudi';
 import { describe, expect, it, vi } from 'vitest';
 import {
   generateClassroomWhiteboardEpisode,
@@ -164,5 +165,57 @@ describe('classroom whiteboard Writer', () => {
     expect(call).toHaveBeenCalledTimes(2);
     expect(onAttemptIssues.mock.calls[0]![0]).toContain('REPEATED_GREETING');
     expect(output.content.program.steps[0]?.say).toContain('تفكك الأكسجين');
+  });
+});
+
+describe('Saudi whiteboard explanations', () => {
+  const passage = [
+    'الحين شوفوا الرسم اللي قدامكم.',
+    'معادلة المستقيم الأفقي هي واي يساوي بي، حيث بي مقطع المحور واي له.',
+    'يعني العدد بي هو قيمة واي عند تقاطع المستقيم مع محور واي، وقيمة واي ثابتة على المستقيم بينما تتغير إكس.',
+  ];
+  function multi() {
+    const result = JSON.parse(reply(passage.join(' '), 'المستقيم الأفقي'));
+    result.program.steps[0].sentences = passage.map((text, i) => ({ id: 'voice' + i, text }));
+    return JSON.stringify(result);
+  }
+  it('asks for sustained spoken syntax and retries a formal explanation after a Saudi opener', async () => {
+    const good =
+      'لو حرّكنا النقطة يمين أو يسار، وش اللي يتغيّر؟ إكس تتغيّر، بس واي تبقى مثل ما هي.';
+    const call = vi
+      .fn()
+      .mockResolvedValueOnce(multi())
+      .mockResolvedValueOnce(reply(good, 'المستقيم الأفقي'));
+    const onAttemptIssues = vi.fn();
+    const accepted = await generateClassroomWhiteboardEpisode(outline, call, {
+      ...opts,
+      registerPolicy: resolveSpeechRegisterPolicy({ language: 'ar', subjectCode: 'MATH' }),
+      onAttemptIssues,
+    });
+    expect(call.mock.calls[0]![1]).toContain('Saudi whiteboard classroom speech');
+    expect(onAttemptIssues.mock.calls[0]![0]).toContain('FORMAL_NARRATION');
+    expect(call.mock.calls[1]![2]).toContain('حيث بي');
+    expect(accepted.content.program.steps[0]?.say).toBe(good);
+  });
+  it('does not push Saudi speech into an Arabic language lesson', async () => {
+    const call = vi.fn().mockResolvedValue(multi());
+    await generateClassroomWhiteboardEpisode(outline, call, {
+      ...opts,
+      registerPolicy: resolveSpeechRegisterPolicy({ language: 'ar', subjectCode: 'ARABIC' }),
+    });
+    expect(call).toHaveBeenCalledOnce();
+    expect(call.mock.calls[0]![1]).not.toContain('Saudi whiteboard classroom speech');
+  });
+  it('preserves accurate formula readings and quotations while checking later prose', () => {
+    const reading = 'واي يساوي ثلاثة إكس زائد خمسة على اثنين.';
+    expect(
+      whiteboardRegisterDrift([...Array(6).fill(reading), ...passage.map((t) => '«' + t + '»')]),
+    ).toBeUndefined();
+    expect(
+      whiteboardRegisterDrift([
+        'طيب الحين نقدر نشوف هذي النقطة.',
+        ...Array(5).fill('المستقيم الأفقي يقطع المحور الرأسي عند نقطة واحدة فقط.'),
+      ])?.code,
+    ).toBe('FORMAL_NARRATION');
   });
 });
