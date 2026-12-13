@@ -143,6 +143,7 @@ export {
   OUTLINE_ANSWER_MALFORMED,
   OUTLINE_ANSWER_UNPARSABLE,
   MIN_REQUIRED_UNITS_FOR_SHORTFALL,
+  stampableSkillRefs,
   findBookUnitShortfall,
   findMalformedOutlineEntries,
 } from './outline-generator.js';

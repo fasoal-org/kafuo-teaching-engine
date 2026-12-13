@@ -1,3 +1,4 @@
+import { formalPassages } from '@/lib/server/speech/whiteboard-saudi';
 import { WhiteboardWriterError } from '@openmaic/generation';
 import { isRenderableText } from '@/lib/server/teaching-model/renderability';
 
@@ -193,6 +194,61 @@ export function preparePatch(raw: string, error: WhiteboardWriterError, episodeI
       // Write only the selected field. The normal parser checks the complete reassembled episode.
       if (field) op[field] = patch.value;
       else op.cue = patch.cue;
+      return JSON.stringify(root);
+    },
+  };
+}
+
+// Only for a parsed episode. The model never gets a write path to the board,
+// timing data or evidence. The full parser and speech gates run again afterward.
+export function saudiSpeechPatch(raw: string, evidence: readonly string[]) {
+  const root = episodeOutput.validate(raw);
+  if (!record(root.program) || !Array.isArray(root.program.steps)) return;
+  const rows: { text: string; anchors: string[] }[] = [];
+  const sentences: Record<string, unknown>[] = [];
+  for (const step of root.program.steps) {
+    if (!record(step) || !Array.isArray(step.sentences) || !Array.isArray(step.ops)) return;
+    const single = step.sentences.length === 1;
+    for (const sentence of step.sentences) {
+      if (!record(sentence) || typeof sentence.text !== 'string') return;
+      const anchors = step.ops.flatMap((op: unknown) =>
+        record(op) && record(op.cue) && typeof op.cue.text === 'string' &&
+        (op.cue.sentenceId === sentence.id || single)
+          ? [op.cue.text] : [],
+      );
+      rows.push({ text: sentence.text, anchors });
+      sentences.push(sentence);
+    }
+    delete step.say;
+  }
+  if (rows.length < 5) return;
+  const passages = Array.from(formalPassages(rows.map(row => row.text)));
+  const editable = new Set(passages.flatMap(p => p.indices));
+  if (!editable.size) return;
+  return {
+    system: patchSystem,
+    user: [
+      'Edit the spoken Saudi classroom explanations only. Return {"sentences":["...", ...]} in exact input order with the same count.',
+      'خلّ الشرح حوار سعودي طبيعي مع الطلاب من أول خطوة لآخر خطوة، خصوصًا لما تعدّد الحالات. مثال للأسلوب فقط «وش يقابل هالضلع؟ شوفوا العلامة اللي عليه.» تجنّب حشو الكلام. حافظ على معنى كل جملة، وكل الأعداد وأسماء الحروف وترتيبها، والاقتباسات، ولا تضيف أي معلومة.',
+      'Keep all anchors verbatim in their original sentence and order. Keep pure readings unchanged. Keep each question before its solution.',
+      'Every highlighted group needs direct interaction within the reasoning. For each group, turn two suitable explanations into everyday Saudi classroom speech, e.g. «وش نلاحظ هنا؟» or «الحين نقدر نحدّد ... عشان ...». Vary the phrasing. In a list ask students to follow the matching order. Do not pad or interrupt formulas. Copy unmarked rows unchanged.',
+      JSON.stringify({ evidence, rows: rows.map((r,i) => ({...r, index:i, edit:editable.has(i)})),
+        groups: passages.map(p => p.indices) }),
+    ].join('\n'),
+    apply(text: string) {
+      const invalid = () => new WhiteboardWriterError('WHITEBOARD_WRITER_INVALID_PROGRAM',
+        '/program/steps', 'Invalid field correction');
+      let answer: unknown;
+      try { answer = decode(text); } catch { throw invalid(); }
+      if (!record(answer) || Object.keys(answer).length !== 1 || !Array.isArray(answer.sentences) ||
+          answer.sentences.length !== rows.length) throw invalid();
+      const fixed = (value: string) => JSON.stringify(value.match(/\p{N}+|[a-zA-Z]+|«[^»]*»|“[^”]*”|"[^"]*"|(?<!\p{L})(?:صفر|واحد|اثنين|اثنان|ثلاثة|أربعة|خمسة|ستة|سبعة|ثمانية|تسعة|عشرة|عشرين|ثلاثين|أربعين|خمسين|ستين|سبعين|ثمانين|تسعين|مئة|مائة)(?!\p{L})/gu));
+      for (const [i, row] of rows.entries()) {
+        const next: unknown = answer.sentences[i];
+        if (typeof next !== 'string' || !next.trim() || fixed(next) !== fixed(row.text) ||
+            row.anchors.some((word) => !next.includes(word))) throw invalid();
+        if (editable.has(i)) sentences[i]!.text = next;
+      }
       return JSON.stringify(root);
     },
   };

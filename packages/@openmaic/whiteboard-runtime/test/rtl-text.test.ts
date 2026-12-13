@@ -450,3 +450,20 @@ browserTest(
   },
   20_000,
 );
+
+it('paints Arabic table columns from the right and keeps each value under its header', async () => {
+  const { drawWhiteboardTable } = await import('../src/ext/table');
+  const positions = new Map<string, number>();
+  drawWhiteboardTable({ id: 't', op: 'table', x: 0, y: 0, rows: [['البيان', 'السبب'], ['A', 'B']] }, {
+    write(value: string) {
+      return {
+        setAttribute(name: string, v: string) { if (name === 'x') positions.set(value, Number(v)); },
+        getBBox: () => ({ width: 30 }),
+      };
+    },
+    stroke() {},
+  } as unknown as Parameters<typeof drawWhiteboardTable>[1]);
+  expect(positions.get('البيان')).toBeGreaterThan(positions.get('السبب')!);
+  expect(positions.get('A')).toBe(positions.get('البيان'));
+  expect(positions.get('B')).toBe(positions.get('السبب'));
+});

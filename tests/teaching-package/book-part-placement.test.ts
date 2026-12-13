@@ -941,3 +941,11 @@ describe('placeWithGuard', () => {
     expect(oneMore.rolledBackFor).toEqual(['BOOK_COVERAGE_INCOMPLETE']);
   });
 });
+
+it('orders a whiteboard definition by its substance rather than a section number',()=>{
+  const book=map();
+  book.units.get('p2-kc')!.labelOnly=true;
+  const definition=slide('definition',3,['p2-kc','p3-ex'],{type:'whiteboard-episode',teachingRole:'explanation'});
+  const opener=slide('why',3,['p3-kc'],{type:'whiteboard-episode',teachingRole:'explanation'});
+  expect(ids(placeOutlinesByBookPart([definition,opener],book,FLOW)!.outlines)).toEqual(['why','definition']);
+});

@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   checkWhiteboardEpisode,
+  flowWhiteboardEpisode,
   independentWhiteboardPaint,
   placeIndependentEpisode,
 } from '@/lib/server/teaching-package/whiteboard-episode/checker';
@@ -306,6 +307,16 @@ describe('whiteboard episode technical checker', () => {
 
 describe('independent episode placement', () => {
   const first = episode('a', [rect('original', 20, 30)]);
+  it('keeps a closed triangle valid and addressable after vertical flow', () => {
+    const triangle = episode('b', [
+      { op: 'path', id: 'triangle', d: 'M20 30L40 50L60 30Z' },
+      { op: 'refer', ids: ['triangle'] },
+    ]);
+    const placed = flowWhiteboardEpisode(triangle, [first]);
+    expect(placed.program.steps[0]!.ops[0]).not.toEqual(triangle.program.steps[0]!.ops[0]);
+    expect(checkWhiteboardEpisode(placed, { predecessors: [first] }).findings
+      .filter((finding) => finding.severity === 'error')).toEqual([]);
+  });
   it('moves a colliding diagram together without changing speech, IDs or input', () => {
     const second = episode('b', [
       rect('box', 20, 30),

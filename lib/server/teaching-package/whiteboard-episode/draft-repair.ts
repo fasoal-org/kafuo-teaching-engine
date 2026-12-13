@@ -21,7 +21,8 @@ import { teachingPackageStageGuardFence } from '../stage-guard';
 import type { ResolvedRegenerationGrant } from '../regeneration-grant';
 import { listRunningSceneRegenerations } from '../scene-regeneration-store';
 import { isDevelopmentTeachingModel } from '../book-coverage';
-import { checkWhiteboardEpisode, flowWhiteboardEpisode } from './checker';
+import { checkWhiteboardEpisode } from './checker';
+import { layoutEpisode } from './measured-layout';
 import { keepsTeachingOrder } from '@/lib/edit/scene-defaults';
 import { episodeOrder, validateEpisodeEdit } from './edit';
 import { rebuildCachedWhiteboardNarration } from './cached-narration-repair';
@@ -174,7 +175,7 @@ export async function repairDraft({ pool, grant }: ResolvedRegenerationGrant, re
         invalid('Unsafe layout change.');
     }
     if (!request.order || compact)
-      scene.content = flowWhiteboardEpisode(scene.content, prior, compact);
+      scene.content = await layoutEpisode(scene.content, prior, compact);
     const checked = checkWhiteboardEpisode(scene.content, { predecessors: prior });
     if (checked.verdict === 'fail') invalid('Invalid board layout.');
     const retained = scene.generationIssues?.filter(

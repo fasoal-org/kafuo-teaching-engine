@@ -1038,7 +1038,10 @@ describe('governed Whiteboard-Only episode pipeline', () => {
         return regular(params, stage);
       },
     );
-    await expect(run({}, undefined, recovery)).rejects.toMatchObject({
+    const finalizeOutlines = (planned: SceneOutline[]) => planned.map((outline) => ({
+      ...outline, description: outline.description + ' FINALIZED',
+    }));
+    await expect(run({}, { finalizeOutlines }, recovery)).rejects.toMatchObject({
       code: 'TEACHING_MODEL_UNAVAILABLE',
     });
     expect(persist).not.toHaveBeenCalled();
@@ -1046,7 +1049,8 @@ describe('governed Whiteboard-Only episode pipeline', () => {
     expect(parts.has('scene:1')).toBe(true);
     const plan = JSON.parse(parts.get('plan')!);
     callLLM.mockClear().mockImplementation(regular);
-    const result = await run({}, { resumeOutlines: plan }, recovery);
+    expect(JSON.stringify(plan)).not.toContain('FINALIZED');
+    const result = await run({}, { resumeOutlines: plan, finalizeOutlines }, recovery);
     expect(result.scenes).toHaveLength(3);
     expect(callLLM.mock.calls.some(([, stage]) => stage === 'scene-content:quiz')).toBe(false);
     const prompts = callLLM.mock.calls.map(([params]) => params.messages[1]?.content);

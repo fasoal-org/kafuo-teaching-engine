@@ -1,4 +1,4 @@
-import { generateSceneOutlinesFromRequirements, type PdfImage } from '@openmaic/generation';
+import { generateSceneOutlinesFromRequirements, stampableSkillRefs, type PdfImage } from '@openmaic/generation';
 
 import {
   renderPlannerUnits,
@@ -19,6 +19,8 @@ export async function planInsertedBookEpisode(
     sourceContentUnitIds: [...input.unitIds],
   }));
   const vision = new Map(input.visionImages?.map((image) => [image.id, image.src]));
+  // Match the main planner. A required supporting skill still needs explicit selection.
+  const primary = input.allowedSkills ? stampableSkillRefs([input.flowEntry]).get(0) : undefined;
   const requirement = [
     'Plan exactly one whiteboard teaching episode for the specified book gap.',
     'Use free board space and make its board work self-contained. Return empty predecessorEpisodeIds.',
@@ -27,13 +29,15 @@ export async function planInsertedBookEpisode(
     input.previousTitle ? `Previous scene title: ${untrustedText(input.previousTitle)}` : '',
     input.nextTitle ? `Next scene title: ${untrustedText(input.nextTitle)}` : '',
     `Approved Content Unit IDs for this episode: ${input.unitIds.join(', ')}`,
-    ...(input.allowedSkills
+    ...(primary
+      ? ['The server assigns teachingSkills for this position. Omit all skill fields.']
+      : input.allowedSkills
       ? [
           'Teaching Skills available at this position:',
           ...input.allowedSkills.map(
             (skill) => `- ${skill.skillId}@${skill.version} (${skill.standing})`,
           ),
-          'Use one position-permitted primary Skill on instructional content and honor the required Skills.',
+          'Return teachingSkills with classification "instructional", primary {skillId, version} and supporting [{skillId, version}]. Honor the required Skills.',
         ]
       : []),
     input.instruction,
@@ -78,6 +82,7 @@ export async function planInsertedBookEpisode(
     }
     const checked = input.check({
       ...episode,
+      ...(primary ? { teachingSkills: { classification: 'instructional' as const, primary } } : {}),
       id: input.outlineId,
       order: input.order,
       teachingStage: { ...input.teachingStage },

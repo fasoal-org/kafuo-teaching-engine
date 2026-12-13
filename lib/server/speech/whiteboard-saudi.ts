@@ -17,8 +17,16 @@ const reading =
   /^(?:واي|اكس|بي|سي|ايه|ميم|صاد|سين|صفر|واحد|اثنين|ثلاثة|اربعة|خمسة|ستة|سبعة|ثمانية|تسعة|عشرة|ناقص|زائد|سالب|موجب|يساوي|تساوي|على|في|ضرب|قسمة|تربيع|فاصلة|قوس|افتح|اقفل)$/u;
 
 export function whiteboardRegisterDrift(texts: readonly string[]): SpeechRegisterIssue | undefined {
-  const window: { text: string; count: number; spoken: boolean; formal: boolean }[] = [];
-  for (const text of texts) {
+  return formalPassages(texts).next().value?.issue;
+}
+
+/** Collect all flagged windows in one scan for a single scoped language edit. */
+export function* formalPassages(texts: readonly string[]): Generator<{
+  issue: SpeechRegisterIssue;
+  indices: number[];
+}, void> {
+  const window: { index: number; text: string; count: number; spoken: boolean; formal: boolean }[] = [];
+  for (const [index, text] of texts.entries()) {
     const tokens =
       text
         .replace(/«[^»]*»|“[^”]*”|"[^"]*"/gu, ' ')
@@ -27,6 +35,7 @@ export function whiteboardRegisterDrift(texts: readonly string[]): SpeechRegiste
         .match(/[ء-ي]+/gu) ?? [];
     if (tokens.length < 4 || tokens.filter((w) => !reading.test(w)).length < 3) continue;
     window.push({
+      index,
       text,
       count: tokens.length,
       spoken: tokens.some((w) => spoken.test(w)),
@@ -40,9 +49,12 @@ export function whiteboardRegisterDrift(texts: readonly string[]): SpeechRegiste
       (words >= 28 && bookish.length >= 2 && conversational <= 1) ||
       (window.length === 5 && words >= 40 && conversational === 0)
     ) {
-      return {
-        code: 'FORMAL_NARRATION',
-        evidence: (bookish.length ? bookish : window).slice(-2).map((s) => s.text.slice(0, 100)),
+      yield {
+        issue: {
+          code: 'FORMAL_NARRATION',
+          evidence: (bookish.length ? bookish : window).slice(-2).map((s) => s.text.slice(0, 100)),
+        },
+        indices: window.map(s => s.index),
       };
     }
   }

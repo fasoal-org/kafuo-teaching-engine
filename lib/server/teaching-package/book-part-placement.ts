@@ -110,6 +110,8 @@ export interface PlacedUnit {
   id: string;
   /** Book order: the unit's index in `bookStructure.units`. */
   position: number;
+  /** A printed section number can be cited but cannot order a concept. */
+  labelOnly?: boolean;
   partIndex: number;
   /** The flow position of the objective block that owns the unit's part. */
   flowIndex: number;
@@ -551,7 +553,8 @@ export function placementOf(
     ? cited.filter((unit) => !isBackReference(unit, cited, taughtAlone))
     : cited;
   const checks = own.filter((unit) => unit.element === 'try_it');
-  const pool = checks.length > 0 ? checks : own;
+  const substantive = own.filter(unit => !unit.labelOnly);
+  const pool = checks.length > 0 ? checks : substantive.length ? substantive : own;
   const last = checks.length > 0;
   const anchor = pool.reduce((chosen, unit) =>
     (last ? unit.position > chosen.position : unit.position < chosen.position) ? unit : chosen,

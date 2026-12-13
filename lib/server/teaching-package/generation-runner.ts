@@ -746,6 +746,15 @@ async function runKafuoAttempt(
     kafuo.learningObjectives,
     kafuo.teachingFlow,
   );
+  if (teachingMode === 'whiteboard' && bookPartMap && normalizedSource) {
+    for (const unit of normalizedSource.manifest.contentUnits) {
+      const placed = bookPartMap.units.get(String(unit.id));
+      if (placed && unit.subtype === 'CORE_CONCEPT' &&
+          /^\s*\p{N}+\s*[-–−]\s*\p{N}+\s*$/u.test(unit.normalizedText ?? '')) {
+        placed.labelOnly = true;
+      }
+    }
+  }
   // g5.v12 (W1.6): every listed part unit and every essential section is required at
   // planning too (F10: 6752, F11: 6763, 6765 and 6770), so each gets a slide before any
   // Scene is paid for, or is named in what blocks the plan. Only a listed unit with
@@ -883,7 +892,9 @@ async function runKafuoAttempt(
     ...(isLessonBudget ? { allowNarrationPoints: true } : {}),
   };
   const attemptRow = await readAttemptById(pool, attemptId);
-  const previous = resume ? undefined : attemptRow?.inputSnapshot.resumeFailedAttemptId;
+  // An admin-corrected recovery keeps its hash-checked scene cache, but the
+  // reviewed outline revision always takes precedence over the old plan.
+  const previous = attemptRow?.inputSnapshot.resumeFailedAttemptId;
   const recoveryRoute = (policy: ResolvedSubjectPolicy | null | undefined) =>
     policy && [
       policy.policyVersion,
@@ -988,7 +999,7 @@ async function runKafuoAttempt(
 
   // g5.v8: the exercises block the engine selected, from the same coverage book
   // (map + unit facts) the gate checks it against. Empty for every other model.
-  const exerciseBlock = exerciseBlockRequirement(coverageBook);
+  const exerciseBlock = exerciseBlockRequirement(coverageBook, teachingMode === 'whiteboard');
   // Quran and hadith (plan Q-3 to Q-15): the protected quotes of the approved
   // source — the export's `sacred_quotes`, or, from an older backend or a PDF
   // fallback, the ﴿…﴾ spans and attributed hadith found in the text. Every
@@ -1267,6 +1278,7 @@ async function runKafuoAttempt(
           }).map((unit) => ({
             id: unit.unitId,
             title: unit.title,
+            subtype: unit.subtype,
             // g5.v8 (4 Nov 2026): an exercise or check slide never sets or
             // solves a verse or hadith item, so its unit text drops them.
             // g5.v10: and never carries the parser's figure descriptions.
@@ -2270,7 +2282,7 @@ async function runKafuoAttempt(
                 },
               }
             : {}),
-          ...(incremental?.plan ? { resumeOutlines: incremental.plan } : {}),
+          ...(!resume && incremental?.plan ? { resumeOutlines: incremental.plan } : {}),
           ...(resumeScenes ? { resumeScenes } : {}),
         },
         sourceVisuals: {

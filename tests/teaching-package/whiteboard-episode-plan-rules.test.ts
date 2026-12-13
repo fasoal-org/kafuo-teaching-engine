@@ -156,10 +156,14 @@ describe('native episode book rules', () => {
 
   it('plans the same missing solution as a native episode and attaches only its approved figure', async () => {
     const candidate = plan(true).filter((outline) => outline.id !== 'solution');
+    const primary = { skillId: 'mathematics-academic-teaching', version: 'v6' };
     const repairContext: BookCoverageRepairContext = {
       teachingMode: 'whiteboard',
       book: BOOK,
-      flow: FLOW,
+      flow: FLOW.map(entry => ({
+        ...entry,
+        skillPolicy: { preferred: [primary], allowed: [primary], required: [], combinationRestrictions: [] },
+      })),
       units: [
         {
           id: 'example',
@@ -176,7 +180,7 @@ describe('native episode book rules', () => {
           text: 'The book asks two questions.',
         },
       ],
-      skillOptions: null,
+      skillOptions: () => [{ ...primary, standing: 'preferred' }],
       language: 'ar-SA',
       languageDirective: 'Teach in Arabic.',
       visuals: [
@@ -192,7 +196,7 @@ describe('native episode book rules', () => {
     };
     const fakeModel = vi.fn(async (_system: string, _user: string) =>
       JSON.stringify({
-        outlines: [{ ...plan(true)[2]!, id: 'draft-solution' }],
+        outlines: [{ ...plan(true)[2]!, id: 'draft-solution', teachingSkills: undefined }],
       }),
     );
     const repaired = await repairBookCoverageGaps(
@@ -213,6 +217,7 @@ describe('native episode book rules', () => {
       'exercise',
     ]);
     expect(repaired.outlines[2]).toMatchObject({
+      teachingSkills: { classification: 'instructional', primary },
       type: 'whiteboard-episode',
       teachingRole: 'worked_example',
       predecessorEpisodeIds: [],

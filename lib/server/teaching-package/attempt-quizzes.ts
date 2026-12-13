@@ -269,7 +269,10 @@ function questionGroups(text: string, inlineQuestions = false): QuestionGroup[] 
     const number = questionNumberOf(line) ?? questionNumberOf(body);
     const bare = number === null ? BARE_NUMBER_LINE.exec(body) : null;
     if (number !== null || bare) {
-      const own = number !== null && OWN_TASK_TAG.test(line);
+      // A numbered proof supplies its own stem. A preceding example label
+      // and shared algebra instructions do not belong to that proof.
+      const own = number !== null && (OWN_TASK_TAG.test(line) ||
+        /^\s*(?:المثال\s+[\d٠-٩]+\s*)?[()\d٠-٩.\s]+برهان\s*[:：]/u.test(line));
       if (own) task = [];
       groups.push({
         number: number ?? numberOf(bare![1] ?? bare![2]!),

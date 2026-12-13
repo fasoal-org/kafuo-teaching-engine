@@ -133,7 +133,21 @@ function textWidth(text: string, size: number): number {
   );
 }
 
+// Transient, object-scoped evidence. Never accept measurements from the model
+// or persist them in a program. Other callers keep the conservative estimate.
+const measuredText = new WeakMap<TextDrawing, {width: number; height: number}>();
+export function registerBoardMeasurement(op: TextDrawing, size: {width:number; height:number}) {
+  if (Number.isFinite(size.width) && Number.isFinite(size.height) && size.width > 0 && size.height > 0)
+    measuredText.set(op, size);
+}
+
 function textFootprint(op: TextDrawing): BoardBox {
+  const measured = measuredText.get(op);
+  if (measured) {
+    const anchor = op.op === 'table' ? 'start' : op.anchor;
+    const offset = anchor === 'middle' ? measured.width / 2 : anchor === 'end' ? measured.width : 0;
+    return { x: op.x - offset, y: op.y, ...measured };
+  }
   const size = op.size ?? (op.op === 'table' ? 32 : 40);
   if (op.op === 'table') {
     const widths = op.rows[0]!.map((_value, column) =>
@@ -660,6 +674,10 @@ export function placeIndependentEpisode(
   return translateEpisode(content, dy);
 }
 
+export function layoutBox(op: Drawing) {
+  return declaredFootprint(op, () => {})?.box;
+}
+
 function translateEpisode(content: WhiteboardEpisodeContent, dy: number) {
   const placed = structuredClone(content);
   for (const { ops } of placed.program.steps) {
@@ -668,8 +686,11 @@ function translateEpisode(content: WhiteboardEpisodeContent, dy: number) {
         op.y1 += dy;
         op.y2 += dy;
       } else if (op.op === 'ellipse') op.cy += dy;
-      else if (op.op === 'path') op.d = new SVGPathData(op.d).translate(0, dy).encode();
-      else if ('y' in op) op.y += dy;
+      else if (op.op === 'path') {
+        // svg-pathdata emits lowercase closepath even for absolute input.
+        // Preserve the board protocol without changing any coordinates.
+        op.d = new SVGPathData(op.d).translate(0, dy).encode().replaceAll('z', 'Z');
+      } else if ('y' in op) op.y += dy;
     }
   }
   return placed;
@@ -682,6 +703,7 @@ export function flowWhiteboardEpisode(
   content: WhiteboardEpisodeContent,
   predecessors: readonly WhiteboardEpisodeContent[],
   compact = false,
+  measuredLayout = false,
 ): WhiteboardEpisodeContent {
   const result = structuredClone(content);
   const ops = result.program.steps.flatMap((step) => step.ops);
@@ -701,7 +723,7 @@ export function flowWhiteboardEpisode(
       }
     }
   }
-  if (!compact) {
+  if (!compact && !measuredLayout) {
     // The writer specifies left-edge coordinates. SVG start on Arabic text
     // extends LEFT instead. Use a direction-independent centre for these labels.
     for (const op of drawings) {

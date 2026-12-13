@@ -580,6 +580,8 @@ Order the array as students will encounter it. Narration beats, individual drawi
 
 {{#if oneEpisodeMathChecks}}For this Mathematics book plan, each «تحقق من فهمك» check has one teaching episode with `teachingRole: "worked_example"`. Include every item in the check, in book order. State the task, invite the learner to pause and try it, then plan the solution of every item line by line at the authorized reveal. Do not add a separate check episode or attempt quiz for the same check. Objective quizzes required by the Flow stay separate.
 
+For diagram-based checks, select the linked textbook figures in sourceFigureIds so the episode writer can inspect them. Read labels and marks directly from the original figures, ahead of automated image descriptions. A check may inherit the preceding example’s instruction, never its values or answers. Plan the ordered reasoning and verification at reveal using the check’s own givens. An optional teacher guide is not a prerequisite. If a label is unclear, specify the source-based operation to verify at reveal without guessing a value. Do not substitute a diagnostic opener for the lesson. Never invent missing premises or override a genuine textbook conflict.
+
 {{/if}}{{#if hasUnavailableRuntimes}}These runtimes are unavailable: {{unavailableRuntimesText}}. Preserve the Flow's mandatory scene families and never substitute a drawing for a required runtime.
 
 {{/if}}{{#if hasProhibitedWidgetTypes}}{{prohibitedWidgetTypesText}}

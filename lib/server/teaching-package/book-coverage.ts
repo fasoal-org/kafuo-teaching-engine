@@ -2302,7 +2302,7 @@ function learnerFirstRequirement(
  * any other Teaching Model, without an `exercisePolicy`, or with no usable
  * exercise.
  */
-export function exerciseBlockRequirement(book: CoverageBookStructure | undefined): string {
+export function exerciseBlockRequirement(book: CoverageBookStructure | undefined, whiteboard = false): string {
   if (!book?.teacherParity) return '';
   const selection = selectExercises(book, book.unitFacts);
   if (!selection) return '';
@@ -2324,9 +2324,15 @@ export function exerciseBlockRequirement(book: CoverageBookStructure | undefined
       });
       return `- exercise slide ${index + 1} solves the units ${units.join(', ')};`;
     }),
-    'Each exercise slide cites exactly its units above (and may also cite the',
-    'reason=instructions_only unit paired with the same example). Do not cite any other',
-    'exercise unit anywhere in the lesson.',
+    ...(whiteboard
+      ? [
+          'Each exercise episode cites exactly the listed EXERCISE units. Also cite the paired instructions and any immediately following non-exercise unit that continues an unfinished selected question (e.g. المعطيات and المطلوب of a proof) in the same book part. Use it only for that question. Never cite another exercise unit.',
+        ]
+      : [
+          'Each exercise slide cites exactly its units above (and may also cite the',
+          'reason=instructions_only unit paired with the same example). Do not cite any other',
+          'exercise unit anywhere in the lesson.',
+        ]),
     ...(selection.slideQuestions
       ? [
           'A unit listed with questions holds several numbered questions: that slide states and',
