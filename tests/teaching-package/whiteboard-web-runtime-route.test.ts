@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GET } from '@/app/api/teaching-packages/whiteboard-runtime/[stageId]/route';
 import {
+  syntheticStudent,
   disposableGrantSecret,
   grantCookie,
   mintAuthoringGrant,
@@ -10,6 +11,9 @@ import {
   type MintedGrant,
 } from '../../e2e/fixtures/signed-grants';
 
+import { buildEditorGrantPayload } from '@/lib/server/teaching-package/editor-grant';
+const access = vi.hoisted(() => vi.fn(async () => ({ kind: 'allowed', scope: {} })));
+vi.mock('@/lib/server/tutor/learner-access', () => ({ evaluateLearnerGrantAccess: access }));
 vi.mock('@/lib/persistence/server-provider', () => ({
   getServerPersistenceProvider: async () => ({ pool: {} }),
 }));
@@ -59,6 +63,25 @@ describe('WB-RT05 signed Web runtime artifact', () => {
     }
   });
 
+  it('rechecks published session access and blocks a revoked grant', async () => {
+    vi.stubEnv(ENABLED_ENV, 'true');
+    const grant = buildEditorGrantPayload({
+      ...target,
+      capability: 'read',
+      purpose: 'learner',
+      student: syntheticStudent(),
+      audience: 'published_session',
+      teachingModelVersion: 'g5.v16',
+      learnerRef: 'bound-student-session',
+    });
+    expect((await read(grant)).status).toBe(200);
+    expect(access).toHaveBeenCalledWith(
+      expect.objectContaining({ audience: 'published_session' }),
+      expect.objectContaining({ bypassCache: true }),
+    );
+    access.mockResolvedValueOnce({ kind: 'denied', scope: {} });
+    expect((await read(grant)).status).toBe(404);
+  });
   it('returns the exact bounded canonical source with a matching digest, as inert text', async () => {
     vi.stubEnv(ENABLED_ENV, 'true');
     const response = await read(mintStaffPreviewGrant(target));

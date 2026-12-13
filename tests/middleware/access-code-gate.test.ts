@@ -243,7 +243,8 @@ describe('routes under the open prefixes authenticate on their own', () => {
       }
       if (name === 'teaching-packages/whiteboard-runtime/[stageId]/route.ts') {
         expect(source).toContain('readEditorGrant(request.headers, stageId)');
-        expect(source).toContain('!isStaffPreviewGrant(grant)');
+        expect(source).toContain('!isBoardLearnerGrant(grant)');
+        expect(source).toContain('await evaluateLearnerGrantAccess(grant,');
         expect(source).toContain('await editorGrantCoversStage(pool, grant)');
         continue;
       }

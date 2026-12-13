@@ -96,32 +96,41 @@ it('reuses a whole step and plans separate, zero-based clips inside a measured r
   expect(new Set([fileName, firstClip!.fileName, secondClip!.fileName]).size).toBe(3);
 });
 
-it('binds the signed link to the same staff session and exact file', () => {
-  vi.stubEnv('TEACHING_ENGINE_WHITEBOARD_STAFF_PREVIEW_QUALIFIED', 'true');
-  vi.stubEnv('TEACHING_PACKAGE_GRANT_SECRET', 'test-step-narration-signature');
-  const grant = {
-    tenantId: 'tenant',
-    versionId: 'version',
-    stageId: 'stage',
-    exp: Date.now() + 30000,
-    purpose: 'learner',
-    capability: 'read',
-    audience: 'staff_preview',
-    learnerRef: 'opaque-staff-session',
-    learnerKey: 'tp:key',
-    student: { studentRef: 'opaque-student-ref' },
-  } as VerifiedEditorGrant;
-  const pin = { sceneId: 'scene', stepId: 'step', stageRevision: 8, programDigest: 'b'.repeat(64) };
-  const link = new URL(signNativeStepAudio(grant, pin, fileName)!, 'https://classroom.test');
-  expect(readNativeStepAudioLink(grant, fileName, link.searchParams)).toEqual(pin);
-  expect(
-    readNativeStepAudioLink(
-      { ...grant, learnerRef: 'other-staff-session' },
-      fileName,
-      link.searchParams,
-    ),
-  ).toBeNull();
-  expect(readNativeStepAudioLink(grant, 'tts-held.wav', link.searchParams)).toBeNull();
-  vi.stubEnv('TEACHING_ENGINE_WHITEBOARD_STAFF_PREVIEW_QUALIFIED', '');
-  expect(readNativeStepAudioLink(grant, fileName, link.searchParams)).toBeNull();
-});
+it.each(['staff_preview', 'published_session'] as const)(
+  'binds the signed link to the same %s session and exact file',
+  (audience) => {
+    vi.stubEnv('TEACHING_ENGINE_WHITEBOARD_STAFF_PREVIEW_QUALIFIED', 'true');
+    vi.stubEnv('TEACHING_PACKAGE_GRANT_SECRET', 'test-step-narration-signature');
+    const grant = {
+      tenantId: 'tenant',
+      versionId: 'version',
+      stageId: 'stage',
+      exp: Date.now() + 30000,
+      purpose: 'learner',
+      capability: 'read',
+      audience,
+      teachingModelVersion: 'g5.v16',
+      learnerRef: 'opaque-staff-session',
+      learnerKey: 'tp:key',
+      student: { studentRef: 'opaque-student-ref' },
+    } as VerifiedEditorGrant;
+    const pin = {
+      sceneId: 'scene',
+      stepId: 'step',
+      stageRevision: 8,
+      programDigest: 'b'.repeat(64),
+    };
+    const link = new URL(signNativeStepAudio(grant, pin, fileName)!, 'https://classroom.test');
+    expect(readNativeStepAudioLink(grant, fileName, link.searchParams)).toEqual(pin);
+    expect(
+      readNativeStepAudioLink(
+        { ...grant, learnerRef: 'other-staff-session' },
+        fileName,
+        link.searchParams,
+      ),
+    ).toBeNull();
+    expect(readNativeStepAudioLink(grant, 'tts-held.wav', link.searchParams)).toBeNull();
+    vi.stubEnv('TEACHING_ENGINE_WHITEBOARD_STAFF_PREVIEW_QUALIFIED', '');
+    expect(readNativeStepAudioLink(grant, fileName, link.searchParams)).toBeNull();
+  },
+);

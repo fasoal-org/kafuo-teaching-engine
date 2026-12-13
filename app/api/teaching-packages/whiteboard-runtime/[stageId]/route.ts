@@ -1,8 +1,9 @@
 import { getServerPersistenceProvider } from '@/lib/persistence/server-provider';
 import { isValidClassroomId } from '@/lib/server/classroom-storage';
 import { editorGrantCoversStage } from '@/lib/server/teaching-package/comparison-candidate';
+import { evaluateLearnerGrantAccess } from '@/lib/server/tutor/learner-access';
 import { readEditorGrant } from '@/lib/server/teaching-package/editor-grant';
-import { isStaffPreviewGrant } from '@/lib/server/teaching-package/learner-audience';
+import { isBoardLearnerGrant } from '@/lib/server/teaching-package/learner-audience';
 import { readStageScenesOn } from '@/lib/server/teaching-package/package-review-freshness';
 import { whiteboardRuntimeDocumentForScenes } from '@/lib/server/teaching-package/whiteboard-episode/runtime-profile';
 
@@ -18,7 +19,7 @@ export async function GET(request: Request, context: { params: Promise<{ stageId
     process.env.TEACHING_ENGINE_WHITEBOARD_STAFF_PREVIEW_QUALIFIED !== 'true' ||
     !grant ||
     grant.capability !== 'read' ||
-    !isStaffPreviewGrant(grant) ||
+    !isBoardLearnerGrant(grant) ||
     grant.learnerKey !== request.headers.get('x-learner-key')
   )
     return new Response(null, { status: 404, headers: PRIVATE_HEADERS });
@@ -27,6 +28,13 @@ export async function GET(request: Request, context: { params: Promise<{ stageId
     const { pool } = await getServerPersistenceProvider(process.env.DATABASE_URL ?? '');
     if (!(await editorGrantCoversStage(pool, grant))) {
       return new Response(null, { status: 404, headers: PRIVATE_HEADERS });
+    }
+    const access = await evaluateLearnerGrantAccess(grant, { pool, bypassCache: true });
+    if (access.kind !== 'allowed' || !access.scope) {
+      return new Response(null, {
+        status: access.kind === 'unavailable' ? 503 : 404,
+        headers: PRIVATE_HEADERS,
+      });
     }
     const scenes = await readStageScenesOn(pool, grant.stageId);
     const { html, sha256 } = await whiteboardRuntimeDocumentForScenes(scenes);

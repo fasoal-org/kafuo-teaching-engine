@@ -31,7 +31,11 @@ import {
   readEditorGrants,
   verifyEditorHandoffToken,
 } from '@/lib/server/teaching-package/editor-grant';
-import { grantAudienceLabel } from '@/lib/server/teaching-package/learner-audience';
+import {
+  grantAudienceLabel,
+  learnerAudienceAdmits,
+  isStaffPreviewGrant,
+} from '@/lib/server/teaching-package/learner-audience';
 import { isVerifiedLearnerGrant } from '@/lib/server/tutor/guards';
 
 const SERVICE_KEY = 'gtp11-grant-claims-service-key';
@@ -133,6 +137,45 @@ function redeemedGrant(response: Response) {
 }
 
 describe('A1b: audience from the verified backend handoff into the signed grant', () => {
+  it('redeems a published session without granting staff or author access', async () => {
+    routeMocks.getVersion.mockResolvedValue(version('approved'));
+    const request = {
+      mode: 'learner',
+      learnerRef: LEARNER_REF,
+      ...STUDENT_FIELDS,
+      audience: 'published_session',
+    };
+    const grant = redeemedGrant(await redeem(await handoffToken(await mint(request))));
+    expect(grant).toMatchObject({
+      purpose: 'learner',
+      capability: 'read',
+      audience: 'published_session',
+      learnerRef: LEARNER_REF,
+      teachingModelVersion: 'g5.v16',
+    });
+    expect(isStaffPreviewGrant(grant)).toBe(false);
+    expect(grantAudienceLabel(grant)).toBe('learner');
+    expect(learnerAudienceAdmits(grant, 'g5.v16')).toBe(true);
+    for (const missing of [
+      { learnerRef: undefined },
+      { student: undefined },
+      { capability: 'write' as const },
+      { teachingModelVersion: 'g5.v14' },
+    ]) {
+      expect(learnerAudienceAdmits({ ...grant, ...missing }, 'g5.v16')).toBe(false);
+    }
+    for (const invalid of [
+      { ...request, mode: 'preview' },
+      { ...request, learnerRef: undefined },
+      { mode: 'learner', audience: 'published_session', learnerRef: LEARNER_REF },
+    ]) {
+      expect((await mint(invalid)).status).toBe(400);
+    }
+    routeMocks.getVersion.mockResolvedValue(version('approved', 'g5.v14'));
+    expect((await mint(request)).status).toBe(400);
+    routeMocks.getVersion.mockResolvedValue(version('draft'));
+    expect((await mint(request)).ok).toBe(false);
+  });
   it('a staff-preview learner handoff carries the audience onto the signed grant', async () => {
     routeMocks.getVersion.mockResolvedValue(version('approved'));
     const response = await mint({
