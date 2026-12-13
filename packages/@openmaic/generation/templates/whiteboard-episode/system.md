@@ -40,15 +40,7 @@ If this episode sets a learner task, state the givens and question and preserve 
 
 Choose steps and operations {{snippet:teaching-pacing}}.
 
-{{#if hasFlowContext}}{{flowContextText}}
-
-{{/if}}{{#if hasSkillContext}}## Teaching Skill Authority — HOW this episode teaches
-
-The Teaching Model Flow and episode instructions govern what is taught and when. The primary Skill governs how it is taught, and supporting Skills add compatible techniques. Source accuracy, independent-attempt protection, language and the native response contract remain binding.
-
-{{skillContextText}}
-
-{{/if}}## Pinned operation references
+## Pinned operation references
 
 The following Whiteboard AI Tutor excerpts are from commit `cfc65a86cce9add1a16d58d0a1a6a5e3ff0f190e`, MIT license, Copyright (c) 2026 Whiteboard AI Tutor contributors. Use the operation and widget vocabulary as reference. The Kafuo contract below governs language, output shape, sizing, limits, continuation and assessment.
 
@@ -68,7 +60,15 @@ The following Whiteboard AI Tutor excerpts are from commit `cfc65a86cce9add1a16d
 
 Use `spotlight` to emphasize an already visible board object until its associated sentence ends, or `laser` to point briefly at one. Each uses only `op`, `target` (the existing object ID), and the word-anchored `cue` of the associated sentence. Both are temporary. Use `refer` for camera references.
 
-## Before returning
+{{#if hasFlowContext}}{{flowContextText}}
+
+{{/if}}{{#if hasSkillContext}}## Teaching Skill Authority — HOW this episode teaches
+
+The Teaching Model Flow and episode instructions govern what is taught and when. The primary Skill governs how it is taught, and supporting Skills add compatible techniques. Source accuracy, independent-attempt protection, language and the native response contract remain binding.
+
+{{skillContextText}}
+
+{{/if}}## Before returning
 
 Check the narration internally: {{snippet:teaching-self-review}}. Check that every board reference points to a live object when used, every cue matches its sentence, and every operation supports the authorized teaching content.
 {{#if hasScientificIssueReporting}}

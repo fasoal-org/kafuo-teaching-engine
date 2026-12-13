@@ -345,6 +345,28 @@ describe('native academic review projection', () => {
     expect(prompt).not.toContain('voiced-1');
   });
 
+  it('sends exact native speech and labels once, keeping partial or divergent evidence', () => {
+    const label = 'example label';
+    const scene = episode('compact', 1, [{ op: 'write', id: 'label', x: 25, y: 50, text: label }]);
+    const slide = reviewSlidesOf([scene], reviewContext([scene]))[0]!;
+    const block = renderSlidesBlock([slide]);
+    expect(block.split(narration)).toHaveLength(2);
+    expect(block.split(label)).toHaveLength(2);
+    expect(block).toContain('sentences[].text as NARRATION');
+    for (const row of slide.board!) expect(block).toContain(row);
+    for (const fallback of [{ whiteboardInputPartial: true as const }, { board: ['incomplete'] }]) {
+      const partial = renderSlidesBlock([{ ...slide, ...fallback }]);
+      expect(partial).toContain('NARRATION:\n' + narration);
+      expect(partial).toContain('VISIBLE TEXT:\n' + label);
+    }
+    const edited = renderSlidesBlock([
+      { ...slide, narration: 'other narration', visibleText: 'other label' },
+    ]);
+    expect(edited).toContain('other narration');
+    expect(edited).toContain('other label');
+    expect(edited).toContain(narration);
+  });
+
   it('updates the native academic scopes for geometry, a cue, measured audio, and only relevant predecessor reads', () => {
     const context = reviewContext();
     const original = [lead, target, independent];

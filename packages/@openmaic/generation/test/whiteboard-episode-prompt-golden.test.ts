@@ -59,9 +59,11 @@ describe('native whiteboard Writer prompt', () => {
       hasNarrationPoints: true,
       narrationPointsText: 'فسّر معنى علامة التساوي.',
       hasPredecessorBoard: true,
-      predecessorBoard: [{ id: 'balance', kind: 'widget', y: 620 }],
+      predecessorBoard: JSON.stringify([
+        { episodeId: 'earlier', objects: [{ drawing: { id: 'balance', op: 'widget', y: 620 } }] },
+      ]),
       hasApprovedSourceAssets: true,
-      approvedSourceAssets: [{ ref: 'asset:figure-balance', alt: 'شكل ميزان' }],
+      approvedSourceAssets: JSON.stringify([{ ref: 'asset:figure-balance', alt: 'شكل ميزان' }]),
       hasSceneTransition: true,
       sceneTransitionText: 'ابدأ بالسؤال الذي يمهّد للمحاولة المستقلة.',
       hasScientificIssueReporting: true,
@@ -86,6 +88,23 @@ describe('native whiteboard Writer prompt', () => {
     await expect(prompt!.user).toMatchFileSnapshot(
       './whiteboard-episode-prompt-golden/ar-episode.user.txt',
     );
+  });
+
+  test('keeps the entire operation protocol cacheable across different flow and skill contexts', () => {
+    const make = (tag: string) =>
+      buildPrompt(PROMPT_IDS.WHITEBOARD_EPISODE, {
+        ...EPISODE,
+        hasFlowContext: true,
+        flowContextText: 'FLOW-' + tag,
+        hasSkillContext: true,
+        skillContextText: 'SKILL-' + tag,
+      })!.system;
+    const first = make('A');
+    const next = make('B');
+    expect(first.indexOf('FLOW-A')).toBeGreaterThan(first.indexOf('</upstream_protocol_v1_1>'));
+    expect(first.slice(0, first.indexOf('FLOW-A'))).toEqual(next.slice(0, next.indexOf('FLOW-B')));
+    expect(next).toContain('SKILL-B');
+    expect(next).not.toContain('SKILL-A');
   });
 
   test('uses the exact same teaching prose as the Slide Writer with shared mode terms', () => {

@@ -42,15 +42,6 @@ For Arabic lessons, write formulas, variables, quantities and units as the teach
 
 Choose steps and operations for a natural teaching flow; use as many as the episode genuinely needs.
 
-Flow position: guided_practice. Open the question for an independent attempt.
-
-## Teaching Skill Authority — HOW this episode teaches
-
-The Teaching Model Flow and episode instructions govern what is taught and when. The primary Skill governs how it is taught, and supporting Skills add compatible techniques. Source accuracy, independent-attempt protection, language and the native response contract remain binding.
-
-PRIMARY SKILL: visual-analogy@v1
-Use the balance to teach equality.
-
 ## Pinned operation references
 
 The following Whiteboard AI Tutor excerpts are from commit `cfc65a86cce9add1a16d58d0a1a6a5e3ff0f190e`, MIT license, Copyright (c) 2026 Whiteboard AI Tutor contributors. Use the operation and widget vocabulary as reference. The Kafuo contract below governs language, output shape, sizing, limits, continuation and assessment.
@@ -322,6 +313,15 @@ For example, in `نرسم المستقيم ثم نحدد الميل ونرسم �
 Before returning, trace every cue in array order. If a cue goes backwards, select the intended later occurrence or rewrite the spoken sentences to follow the teaching sequence. Preserve object dependencies and the time of every answer reveal.
 
 Use `spotlight` to emphasize an already visible board object until its associated sentence ends, or `laser` to point briefly at one. Each uses only `op`, `target` (the existing object ID), and the word-anchored `cue` of the associated sentence. Both are temporary. Use `refer` for camera references.
+
+Flow position: guided_practice. Open the question for an independent attempt.
+
+## Teaching Skill Authority — HOW this episode teaches
+
+The Teaching Model Flow and episode instructions govern what is taught and when. The primary Skill governs how it is taught, and supporting Skills add compatible techniques. Source accuracy, independent-attempt protection, language and the native response contract remain binding.
+
+PRIMARY SKILL: visual-analogy@v1
+Use the balance to teach equality.
 
 ## Before returning
 

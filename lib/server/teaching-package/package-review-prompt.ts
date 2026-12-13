@@ -619,6 +619,32 @@ export function renderBookBlock(
   return lines.join('\n');
 }
 
+// Only deduplicate a summary when the *actual outgoing board* contains every
+// authored step in order. Preserve clipped, edited and partial evidence verbatim.
+function repeatedBoardText(slide: ReviewSlide) {
+  const steps = slide.whiteboardEpisode?.steps;
+  if (
+    slide.sceneType !== 'whiteboard-episode' ||
+    !steps?.length ||
+    slide.whiteboardInputPartial ||
+    !steps.every((step, i) => slide.board?.[i + 1] === JSON.stringify(step))
+  )
+    return {};
+  const speech = steps.flatMap(({ sentences }) => sentences.map(({ text }) => text));
+  // Retain formatted summaries for equations, tables and mixed media. Plain
+  // writing can be read directly from the ordered operations next to its cues.
+  const labels = steps.flatMap(({ ops }) =>
+    ops.flatMap((op) => {
+      if (!op || typeof op !== 'object' || !('op' in op) || op.op !== 'write') return [];
+      return 'text' in op && typeof op.text === 'string' ? [op.text] : [];
+    }),
+  );
+  return {
+    narration: speech.join('\n') === slide.narration,
+    visible: labels.join('\n') === slide.visibleText,
+  };
+}
+
 function renderSlide(slide: ReviewSlide, learnerFirst: boolean): string {
   const lines = [
     `<<SLIDE id=${slide.id} | order=${slide.order} | type=${slide.sceneType}${
@@ -626,7 +652,8 @@ function renderSlide(slide: ReviewSlide, learnerFirst: boolean): string {
     } | cited_units=${slide.citedUnitIds.join(',') || 'none'}>>`,
     `TITLE: ${slide.title}`,
   ];
-  if (slide.visibleText) lines.push('VISIBLE TEXT:', slide.visibleText);
+  const repeated = repeatedBoardText(slide);
+  if (slide.visibleText && !repeated.visible) lines.push('VISIBLE TEXT:', slide.visibleText);
   // GTP DG1-WP4 T5: only a board slide carries it; the system rubric is unchanged.
   if (slide.board?.length) {
     lines.push(
@@ -644,7 +671,7 @@ function renderSlide(slide: ReviewSlide, learnerFirst: boolean): string {
   }
   // g5.v11 (teacher-guide plan §8.6): set only on a g5.v11 package's solving slides.
   if (slide.guideAnswers?.length) lines.push(...slide.guideAnswers);
-  if (slide.narration) lines.push('NARRATION:', slide.narration);
+  if (slide.narration && !repeated.narration) lines.push('NARRATION:', slide.narration);
   lines.push('<<END SLIDE>>');
   return lines.join('\n');
 }
@@ -662,7 +689,12 @@ export function renderSlidesBlock(
     ? `RE-REVIEW. Check ONLY these slides: ${[...focusIds].join(', ')}. The other slides are neighbours for context; report nothing about them, and do not use S5.`
     : 'LESSON SLIDES, in order. Check every slide.';
   const learnerFirst = options.learnerFirst === true;
-  return [head, ...slides.map((slide) => renderSlide(slide, learnerFirst))].join('\n\n');
+  const guide = slides.some((slide) => slide.whiteboardEpisode)
+    ? [
+        'For native boards, read ordered sentences[].text as NARRATION and ops as VISIBLE TEXT and drawings. Judge each against the other and the cited source.',
+      ]
+    : [];
+  return [head, ...guide, ...slides.map((slide) => renderSlide(slide, learnerFirst))].join('\n\n');
 }
 
 function text(value: unknown, field: string, max: number): string {

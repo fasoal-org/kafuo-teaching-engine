@@ -6,7 +6,7 @@ import {
   parseWhiteboardEpisodeResponse,
   type WhiteboardEpisodeParseOptions,
 } from '../src/whiteboard-episode-parser.js';
-import { writeWhiteboardEpisode } from '../src/whiteboard-writer.js';
+import { compactWriterBoard, writeWhiteboardEpisode } from '../src/whiteboard-writer.js';
 
 const options: WhiteboardEpisodeParseOptions = {
   episodeId: 'episode',
@@ -301,6 +301,44 @@ describe('one native Writer attempt', () => {
       'Original\n\n---\n\n## Correction Required\n\nYour previous answer was REJECTED by validation:\n\nFix\n\nAnswer again with the complete JSON array, fixing every issue above.',
     );
   });
+  it('preserves all live drawings, transforms, uncertain erasures and partial IDs in a compact prefix', async () => {
+    const board = [
+      {
+        episodeId: 'a',
+        id: 'shape',
+        drawing: { ...shape, op: 'rect' as const },
+        offset: { x: -3, y: 1 },
+      },
+      {
+        episodeId: 'a',
+        id: 'equation',
+        drawing: { ...formula, op: 'equation' as const },
+        replacement: { latex: 'x=2' },
+      },
+      { episodeId: 'b', id: 'uncertain', needsMeasurement: true as const },
+      { episodeId: 'a', id: 'label', drawing: { ...write, op: 'write' as const, id: 'label' } },
+    ];
+    const encoded = compactWriterBoard(board);
+    expect(encoded.length).toBeLessThan(JSON.stringify(board, null, 2).length);
+    const runs = JSON.parse(encoded);
+    expect(runs.map((run: { episodeId: string }) => run.episodeId)).toEqual(['a', 'b', 'a']);
+    expect(
+      runs.flatMap((run: { episodeId: string; objects: typeof board }) =>
+        run.objects.map((item) => ({
+          ...item,
+          episodeId: run.episodeId,
+          id: item.id ?? item.drawing?.id,
+        })),
+      ),
+    ).toEqual(board);
+    const call = vi.fn().mockResolvedValue(JSON.stringify(response()));
+    await writeWhiteboardEpisode(outline, call, { ...options, predecessorBoard: board });
+    const user = call.mock.calls[0]![2];
+    expect(user.indexOf(encoded)).toBeGreaterThan(0);
+    expect(user.indexOf(encoded)).toBeLessThan(user.indexOf('Episode ID:'));
+    expect(user).toContain('needsMeasurement');
+  });
+
   it('uses the actual native prompt with the scene-actions route and no fallback model call', async () => {
     const call = vi.fn().mockResolvedValue(JSON.stringify(response()));
     await expect(

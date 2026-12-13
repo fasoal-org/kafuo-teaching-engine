@@ -46,6 +46,25 @@ export interface WhiteboardWriterOptions
   readonly correctiveContext?: string;
 }
 
+// Preserve paint order and every occupied object, even when an episode never
+// explicitly references it. Group only contiguous runs so appending new ink
+// leaves earlier runs byte-identical for provider prefix caching.
+export function compactWriterBoard(
+  board: NonNullable<WhiteboardWriterOptions['predecessorBoard']>,
+): string {
+  const runs: { episodeId?: string; objects: unknown[] }[] = [];
+  for (const { episodeId, id, drawing, ...state } of board) {
+    let run = runs.at(-1);
+    if (!run || run.episodeId !== episodeId) {
+      run = { episodeId, objects: [] };
+      runs.push(run);
+    }
+    // A drawing carries its own ID. Keep explicit IDs for partial / legacy snapshots.
+    run.objects.push({ ...(drawing?.id === id ? {} : { id }), drawing, ...state });
+  }
+  return JSON.stringify(runs);
+}
+
 const NO_SOURCE = {
   hasSourceContext: false,
   sourceContextText: '',
@@ -127,9 +146,9 @@ export async function writeWhiteboardEpisode(
     hasNarrationPoints: narrationPoints.length > 0,
     narrationPointsText: numbered(narrationPoints),
     hasPredecessorBoard: Boolean(options.predecessorBoard?.length),
-    predecessorBoard: options.predecessorBoard,
+    predecessorBoard: compactWriterBoard(options.predecessorBoard ?? []),
     hasApprovedSourceAssets: Boolean(options.approvedSourceAssets?.length),
-    approvedSourceAssets: options.approvedSourceAssets,
+    approvedSourceAssets: JSON.stringify(options.approvedSourceAssets ?? []),
     hasScientificIssueReporting: options.scientificIssueReporting === true,
   });
   if (!prompt) {
