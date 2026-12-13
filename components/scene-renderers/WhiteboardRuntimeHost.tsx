@@ -64,6 +64,23 @@ export async function verifyWhiteboardRuntimeArtifact(
   );
 }
 
+// Keep the outer page stable when the camera fits a slightly taller diagram.
+// Padding belongs to the web viewport, never to the authored SVG or exported ink.
+export function frameWebBoard(verifiedDocument: string): string {
+  return verifiedDocument.replace(
+    '</head>',
+    `<style>
+.boardonly #frame > svg#board {
+  box-sizing: border-box;
+  aspect-ratio: 16 / 9;
+  width: 100%;
+  height: auto;
+  padding: clamp(8px, 2%, 24px);
+}
+</style></head>`,
+  );
+}
+
 export function whiteboardRuntimeReply(
   frame: Window | null,
   event: Pick<MessageEvent, 'source' | 'origin' | 'data'>,
@@ -202,7 +219,8 @@ export function WhiteboardRuntimeHost(props: WhiteboardRuntimeHostProps) {
     const timeout = setTimeout(() => reject('artifact_verification_timeout'), DOCUMENT_TIMEOUT_MS);
     verifyWhiteboardRuntimeArtifact({ html: artifactHtml, sha256 }).then(
       (document) => {
-        if (finishVerification()) setVerified({ html: artifactHtml, sha256, document });
+        if (finishVerification())
+          setVerified({ html: artifactHtml, sha256, document: frameWebBoard(document) });
       },
       () => reject('artifact_invalid'),
     );

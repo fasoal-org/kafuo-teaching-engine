@@ -167,6 +167,38 @@ describe('the episode Camera and its independent presentation queue', () => {
     camera.dispose();
   });
 
+  it('keeps the Arabic heading and the bottom of its graph in one view', () => {
+    const sent: WhiteboardHostMessage[] = [];
+    const section: WhiteboardProgram = {
+      ...grouped,
+      steps: [
+        {
+          ...grouped.steps[0]!,
+          ops: [
+            {
+              op: 'write',
+              id: 'title',
+              text: 'المستقيمات الأفقية والرأسية',
+              x: 800,
+              y: 19664,
+              size: 52,
+            },
+            { op: 'image', id: 'graph', src: '/graph.png', x: 580, y: 20104, w: 440, h: 460 },
+          ],
+        },
+      ],
+    };
+    const camera = createWhiteboardEpisodeCamera({
+      episode: { episodeId: section.episodeId, program: section },
+      programs: [program, section],
+      send: (m) => sent.push(m),
+      onView: vi.fn(),
+    });
+    camera.start();
+    expect(sent[1]).toMatchObject({ kind: 'view', top: 19604, height: 960 });
+    camera.dispose();
+  });
+
   function harness() {
     vi.useFakeTimers();
     const sent: WhiteboardHostMessage[] = [];

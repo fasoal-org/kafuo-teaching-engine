@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  frameWebBoard,
   verifyWhiteboardRuntimeArtifact,
   whiteboardEvidenceAcknowledged,
   whiteboardLoadAcknowledged,
@@ -194,6 +195,11 @@ describe('whiteboard Web transport', () => {
     expect(protectedHtml).toContain("connect-src 'none'");
     expect(protectedHtml).toContain('font-src data:');
     expect(protectedHtml.replace(/<meta [^>]+>/, '')).toBe(html);
+    const framed = frameWebBoard(protectedHtml);
+    expect(framed).toContain('.boardonly #frame > svg#board');
+    expect(framed).toContain('padding: clamp(8px, 2%, 24px)');
+    expect(framed).toContain('aspect-ratio: 16 / 9');
+    expect(framed.replace(/<style>[^<]+<\/style>/, '')).toBe(protectedHtml);
     expect(WHITEBOARD_IFRAME_SANDBOX).toBe('allow-scripts');
     await expect(verifyWhiteboardRuntimeArtifact({ html: html + 'x', sha256 })).rejects.toThrow(
       'artifact mismatch',

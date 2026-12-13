@@ -130,7 +130,7 @@ export function createWhiteboardEpisodeCamera({
   onView,
 }: EpisodeCameraOptions) {
   const identity = crypto.randomUUID();
-  const height = WHITEBOARD_EPISODE_VIEW_HEIGHT;
+
   const windows = new Map<string, Map<number, WhiteboardBridgeTimelineEntry>>();
   for (const entry of episode.timeline?.entries ?? []) {
     let step = windows.get(entry.stepId);
@@ -155,7 +155,20 @@ export function createWhiteboardEpisodeCamera({
         ? Math.min(opening.y1, opening.y2)
         : opening?.op === 'ellipse'
           ? opening.cy - opening.ry
-          : 0) - 40,
+          : 0) - (opening?.op === 'write' ? Math.max(40, (opening.size ?? 40) + 8) : 40),
+  );
+  // A title uses a baseline while a textbook figure uses its upper edge.
+  // Fit the complete figure when it just exceeds the page. Long sections
+  // still scroll at the regular scale instead of shrinking the whole lesson.
+  const base = WHITEBOARD_EPISODE_VIEW_HEIGHT;
+  const height = episode.program.steps.reduce(
+    (fit, step) =>
+      step.ops.reduce((h, op) => {
+        if (op.op !== 'image') return h;
+        const required = Math.ceil(op.y + op.h - openingTop);
+        return required <= base * 1.15 ? Math.max(h, required) : h;
+      }, fit),
+    base,
   );
   // The runtime measures only ink painted so far. Reserve the opening
   // viewport so the first word cannot pull the view up to the prior diagram.
@@ -227,7 +240,7 @@ export function createWhiteboardEpisodeCamera({
       send(
         whiteboardHostMessage('camera-follow', { episodeId: episode.episodeId, requestId: scope }),
       );
-      if (previousViewPending) {
+      if (previousViewPending || height !== base) {
         issue(override, true);
         override = undefined;
       }
