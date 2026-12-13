@@ -146,6 +146,7 @@ describe('teaching skills governance — persistence', () => {
     // teaching_package_versions stays satisfied) and seed a legacy row.
     // source_contexts and content_units (Kafuo R1 P4) and the generation
     // checkpoints hold FKs to attempts; drop them all, ensure recreates them.
+    await oldPool.query(`DROP TABLE teaching_whiteboard_recovery`);
     await oldPool.query(`DROP TABLE teaching_package_generation_checkpoints`);
     await oldPool.query(`DROP TABLE teaching_package_content_units`);
     await oldPool.query(`DROP TABLE teaching_package_source_contexts`);

@@ -52,7 +52,7 @@ describe('requirements-to-outlines skill-policy conditional block', () => {
     // The authority declaration — Flow/instructions → Primary → Supporting →
     // global defaults, with the conflicting-default clause (BR-TS-015/016/017).
     expect(system).toContain('Teaching Skill Policy — Selection Authority');
-    expect(system).toContain("then the outline's Primary Teaching Skill");
+    expect(system).toContain("within them, the outline's Primary Teaching Skill");
     expect(system).toContain('selected Skill wins');
     expect(system).toContain('Teaching Style | Interactive (engaging)');
     expect(system).toContain('never yield to a Skill');

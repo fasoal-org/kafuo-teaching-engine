@@ -1,5 +1,3 @@
-import type { TeachingModelLineage } from '@/lib/types/teaching-package';
-
 /** PPD-07 b: the currently supported Whiteboard-Only author-preview profile. */
 const previewProfile = {
   teachingMode: 'whiteboard',
@@ -17,7 +15,7 @@ export type WhiteboardEpisodePlaybackRate = (typeof previewProfile.rates)[number
 export function whiteboardEpisodePlaybackProfile(
   teachingMode: unknown,
   formatVersion: unknown,
-  teachingModel?: TeachingModelLineage,
+  teachingModel?: { key: string; version: string },
 ): WhiteboardEpisodePlaybackProfile | null {
   if (
     teachingMode !== previewProfile.teachingMode ||

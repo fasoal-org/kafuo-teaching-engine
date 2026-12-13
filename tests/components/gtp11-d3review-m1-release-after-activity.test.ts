@@ -323,7 +323,7 @@ async function settle() {
 describe('D3-review M1: the released scene waits until the activity ends', () => {
   let container: HTMLDivElement;
   let root: Root;
-  let fetchMock: ReturnType<typeof vi.fn>;
+  let fetchMock: ReturnType<typeof vi.fn<() => Promise<Response>>>;
 
   beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -337,7 +337,11 @@ describe('D3-review M1: the released scene waits until the activity ends', () =>
     mocks.endActiveSession = vi.fn().mockResolvedValue(undefined);
     mocks.flush = async () => undefined;
     fetchMock = vi.fn(async () => Response.json(heldScene));
-    vi.stubGlobal('fetch', fetchMock);
+    vi.stubGlobal('fetch', (url: string) =>
+      url === '/api/teaching-packages/learner-lesson-rewards'
+        ? Promise.resolve(Response.json({}))
+        : fetchMock(),
+    );
     (useStageStore as unknown as { setState: (s: unknown) => void }).setState({
       scenes: [heldScene],
       currentSceneId: 'scene-held',

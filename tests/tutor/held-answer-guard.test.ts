@@ -358,9 +358,9 @@ describe('Pi (D-6): buffer-then-check', () => {
       throw new Error('no pool');
     });
     expect((await resolvePiReplyGuard(new Headers(), state, brokenDeps))?.check('x')).toBe(true);
-    // A true not-found (no such anchor): no guard.
+    // A verified grant fails closed even when its anchor is missing.
     piMocks.resolveHelpAnchor.mockRejectedValue(new TeachingPackageError('NOT_FOUND', 'none'));
-    expect(await resolvePiReplyGuard(new Headers(), state, resolveDeps)).toBeNull();
+    expect((await resolvePiReplyGuard(new Headers(), state, resolveDeps))?.check('x')).toBe(true);
     // The legacy case is untouched: no capability, nothing new, no read, whatever would fail.
     piMocks.resolveHelpAnchor.mockReset().mockRejectedValue(new Error('backend down'));
     const legacyDeps = vi.fn();

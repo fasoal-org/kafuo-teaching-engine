@@ -10,6 +10,17 @@ import {
   type MintedGrant,
 } from '../../e2e/fixtures/signed-grants';
 
+vi.mock('@/lib/persistence/server-provider', () => ({
+  getServerPersistenceProvider: async () => ({ pool: {} }),
+}));
+vi.mock('@/lib/server/teaching-package/comparison-candidate', () => ({
+  editorGrantCoversStage: async (_pool: unknown, grant: MintedGrant['payload']) =>
+    grant.stageId === target.stageId && grant.tenantId === target.tenantId,
+}));
+vi.mock('@/lib/server/teaching-package/package-review-freshness', () => ({
+  readStageScenesOn: async () => [],
+}));
+
 const target = { stageId: 'preview', tenantId: 'tenant', versionId: 'version' };
 const ENABLED_ENV = 'TEACHING_ENGINE_WHITEBOARD_STAFF_PREVIEW_QUALIFIED';
 

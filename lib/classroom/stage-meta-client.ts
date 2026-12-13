@@ -105,7 +105,11 @@ export function comparisonPaneStageId(
   location: Pick<Location, 'pathname' | 'search'>,
   embedded: boolean,
 ): string | undefined {
-  if (!embedded || new URLSearchParams(location.search).get('comparisonPreview') !== '1')
+  if (
+    !embedded ||
+    !location ||
+    new URLSearchParams(location.search).get('comparisonPreview') !== '1'
+  )
     return undefined;
   return /^\/classroom\/([A-Za-z0-9_-]{1,200})\/?$/.exec(location.pathname)?.[1];
 }

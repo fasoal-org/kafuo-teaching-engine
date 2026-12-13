@@ -319,7 +319,9 @@ describe('DG1-WP4 T2 matrix (TE half, staging g5.v1–g5.v14)', () => {
         join(REPO_ROOT, 'lib', 'video-export-app', 'build-export-zip.ts'),
         'utf8',
       );
-      expect(source).toMatch(/stored\.map\(\(scene\) => withoutLectureBoard\(scene\)\)/);
+      expect(source).toMatch(
+        /stored\.map\(\(scene\) => \{\s*const marker = whiteboardVideoPlaceholder\(scene\);\s*if \(marker\) return marker;[^{}]*const withoutBoard = withoutLectureBoard\(scene\);\s*assetScenes.push\(withoutBoard\);\s*return withoutBoard;/,
+      );
     });
   });
 

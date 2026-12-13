@@ -20,6 +20,7 @@ describe('embedded persistence route', () => {
       ensureOwnerMaterialSchema: vi.fn().mockResolvedValue(undefined),
     }));
     vi.doMock('@/lib/persistence/teaching-package', () => ({
+      stageIsArchivedComparisonCandidate: vi.fn().mockResolvedValue(false),
       ensureTeachingPackageSchema: vi.fn().mockResolvedValue(undefined),
     }));
     // Kafuo R1 schemas registered by the same bootstrap: like the package

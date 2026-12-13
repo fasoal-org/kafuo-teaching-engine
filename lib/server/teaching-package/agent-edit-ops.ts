@@ -100,18 +100,12 @@ import {
   type TeachingPackageVersion,
 } from '@/lib/types/teaching-package';
 import type { ConnectableQueryable } from '@openmaic/storage/server/reference';
+import { AGENT_EDIT_OPS, type AgentEditOp } from './agent-edit-names';
 import { createLogger } from '@/lib/logger';
 
 const log = createLogger('AgentEditOps');
 
-export const AGENT_EDIT_OPS = [
-  'quiz-item-edit',
-  'quiz-item-delete',
-  'narration-line',
-  'text-element',
-  'alignment-confirm',
-] as const;
-export type AgentEditOp = (typeof AGENT_EDIT_OPS)[number];
+export { AGENT_EDIT_OPS, type AgentEditOp };
 
 export interface AgentEditContext {
   pool: ConnectableQueryable;

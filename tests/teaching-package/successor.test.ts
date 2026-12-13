@@ -332,7 +332,7 @@ describe('createSuccessor', () => {
       version: 1,
       status: 'approved',
       currentStageId: wbStageId,
-      teachingModel: { key: 'g5', version: 'g5.v1' },
+      teachingModel: { key: 'g5', version: 'g5.v16' },
       now: 1,
     });
     await recordVersionTeachingMode(qp(), wbV1, 'whiteboard');

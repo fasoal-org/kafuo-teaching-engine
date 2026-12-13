@@ -154,16 +154,17 @@ describe('g5.v11 registration', () => {
     expect(isLearnerFirstModel({ key: 'other', version: 'g5.v11' })).toBe(false);
   });
 
-  it('has its own switch, on for g5.v11 (and g5.v12, built on it) only', () => {
+  it('has its own switch, on for g5.v11 and its successors', () => {
     expect(GUIDE_ANSWER_TEACHING_MODEL).toEqual({ key: 'g5', version: 'g5.v11' });
     expect(isGuideAnswerModel({ key: 'g5', version: 'g5.v11' })).toBe(true);
-    for (const version of ['g5.v8', 'g5.v9', 'g5.v10', 'g5.v110', 'g5.v1 1', 'g5.v13']) {
+    expect(isGuideAnswerModel({ key: 'g5', version: 'g5.v13' })).toBe(true);
+    for (const version of ['g5.v8', 'g5.v9', 'g5.v10', 'g5.v110', 'g5.v1 1', 'g5.v130']) {
       expect(isGuideAnswerModel({ key: 'g5', version })).toBe(false);
     }
     expect(isGuideAnswerModel({ key: 'other', version: 'g5.v11' })).toBe(false);
     expect(isGuideAnswerModel(null)).toBe(false);
     expect(isGuideAnswerModel(undefined)).toBe(false);
-    expect(isLearnerFirstModel({ key: 'g5', version: 'g5.v13' })).toBe(false);
+    expect(isLearnerFirstModel({ key: 'g5', version: 'g5.v130' })).toBe(false);
   });
 
   it('marks a g5.v11 coverage book learner-first and teacher-parity, like g5.v10', () => {
@@ -251,10 +252,11 @@ describe('g5.v12 registration', () => {
     for (const line of MATHS_LINES) expect(v10).toContain(line);
   });
 
-  it('has its own switch, on for g5.v12 only', () => {
+  it('has its own switch, on for g5.v12 and its successors', () => {
     expect(BOOK_PART_PLACEMENT_TEACHING_MODEL).toEqual({ key: 'g5', version: 'g5.v12' });
     expect(isBookPartPlacementModel({ key: 'g5', version: 'g5.v12' })).toBe(true);
-    for (const version of ['g5.v7', 'g5.v8', 'g5.v9', 'g5.v10', 'g5.v11', 'g5.v120', 'g5.v13']) {
+    expect(isBookPartPlacementModel({ key: 'g5', version: 'g5.v13' })).toBe(true);
+    for (const version of ['g5.v7', 'g5.v8', 'g5.v9', 'g5.v10', 'g5.v11', 'g5.v120', 'g5.v130']) {
       expect(isBookPartPlacementModel({ key: 'g5', version })).toBe(false);
     }
     expect(isBookPartPlacementModel({ key: 'other', version: 'g5.v12' })).toBe(false);

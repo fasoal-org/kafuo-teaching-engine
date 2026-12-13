@@ -235,6 +235,24 @@ describe('routes under the open prefixes authenticate on their own', () => {
     for (const file of files) {
       const name = relative(API_DIR, file);
       if (EXEMPT.has(name)) continue;
+      const source = readFileSync(file, 'utf8');
+      if (name === 'teaching-packages/compare/route.ts') {
+        expect(source).toMatch(/readEditorGrants\(request.headers\)/);
+        expect(source).toContain('await resolveComparisonPair([leftProof, rightProof])');
+        continue;
+      }
+      if (name === 'teaching-packages/whiteboard-runtime/[stageId]/route.ts') {
+        expect(source).toContain('readEditorGrant(request.headers, stageId)');
+        expect(source).toContain('!isStaffPreviewGrant(grant)');
+        expect(source).toContain('await editorGrantCoversStage(pool, grant)');
+        continue;
+      }
+      if (name === 'teaching-packages/whiteboard-comparison/[stageId]/[sceneId]/route.ts') {
+        expect(source).toContain('readEditorGrants(request.headers)');
+        expect(source).toContain('candidate.comparisonRevision === Number(revision)');
+        expect(source).toContain('await readNativeWhiteboardComparison(');
+        continue;
+      }
       expect(readFileSync(file, 'utf8'), name).toMatch(OWN_AUTH);
     }
   });

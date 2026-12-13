@@ -82,7 +82,8 @@ import {
   replayDuplicateDelete,
   type DuplicateDeleteResult,
 } from '@/lib/server/teaching-package/delete-duplicate-scene';
-import { AGENT_EDIT_OPS, runAgentEditOp } from '@/lib/server/teaching-package/agent-edit-ops';
+import { AGENT_EDIT_OPS } from './agent-edit-names';
+import { runAgentEditOp } from '@/lib/server/teaching-package/agent-edit-ops';
 import {
   checkSlideImageAddition,
   SLIDE_IMAGE_NOTE_MAX,

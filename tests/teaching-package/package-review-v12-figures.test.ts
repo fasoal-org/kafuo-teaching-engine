@@ -9,6 +9,10 @@ import { createHash } from 'node:crypto';
 
 import { describe, expect, it, vi } from 'vitest';
 
+// An ordinary attempt, outside the capped evaluation lane.
+const reviewPool = {
+  query: async () => ({ rows: [{ has_spend: false }] }),
+} as unknown as ConnectableQueryable;
 const mocks = vi.hoisted(() => ({
   readAttemptById: vi.fn(),
   readContentUnitsForAttempt: vi.fn(),
@@ -376,7 +380,7 @@ describe('RV-1: runReviewerCall places the figures after the cache-marked book t
     });
     await realRunReviewerCall(
       {
-        pool: {} as ConnectableQueryable,
+        pool: reviewPool,
         tenantId: 't',
         subjectCode: 'CHEMISTRY',
         capability: 'package_review',
@@ -475,7 +479,7 @@ describe('RV-1: callPackageReviewer sends the figures on g5.v12 only', () => {
       review: review as never,
       units: [{ id: '6758', title: null, role: null, text: 'x' }],
       slides: [],
-      pool: {} as never,
+      pool: reviewPool,
       figures: [FIG_A, FIG_B],
       ...request,
     });
@@ -687,7 +691,7 @@ describe('RV-1 + RV-4: the review job', () => {
     let sceneLoads = 0;
     const run = () =>
       runPackageReview('review-1', {
-        pool: {} as never,
+        pool: reviewPool,
         now: () => 5,
         workerId: 'w',
         callReviewer: callReviewer as never,
@@ -712,7 +716,7 @@ describe('RV-1 + RV-4: the review job', () => {
     const { run, requests, loadFigures } = job('g5.v12');
     const finished = await run();
     // Every book figure of the Stage, whichever unit owns it.
-    expect(loadFigures).toHaveBeenCalledWith({}, 'stage-1', null);
+    expect(loadFigures).toHaveBeenCalledWith(reviewPool, 'stage-1', null);
     expect(requests.map((request) => (request.figures ?? []).map((figure) => figure.name))).toEqual(
       [['src_1', 'src_2'], ['src_2']],
     );
@@ -1117,7 +1121,7 @@ describe('RV-1 + RV-4: the review job', () => {
       review: CLAIMED,
       units: [{ id: '6758', title: null, role: null, text: 'x' }],
       slides: [],
-      pool: {} as never,
+      pool: reviewPool,
       figures: [PAGES.figures[0]!, { ...FIG_B, pageNumber: 20 }],
     });
     const sent = mocks.runReviewerCall.mock.calls.at(-1)![0] as {

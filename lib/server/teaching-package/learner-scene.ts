@@ -84,7 +84,10 @@ export function isNativeWhiteboardScene(scene: unknown): boolean {
   );
 }
 
-async function loadDocument(deps: LearnerSceneDeps, stageId: string): Promise<AppDocument | null> {
+export async function loadLearnerStageDocument(
+  deps: Pick<LearnerSceneDeps, 'loadStageDocument'>,
+  stageId: string,
+): Promise<AppDocument | null> {
   if (deps.loadStageDocument) return deps.loadStageDocument(stageId);
   const store = await getOwnerScopedDocumentStore(TEACHING_PACKAGE_STAGE_OWNER);
   return store.loadDocument(stageId);
@@ -110,7 +113,7 @@ export async function readLearnerScene(
     );
   }
   deps.admit?.(version);
-  const document = await loadDocument(deps, input.stageId);
+  const document = await loadLearnerStageDocument(deps, input.stageId);
   if (!document) throw notFound();
   const scene = (document.scenes as AppScene[]).find((entry) => entry.id === input.sceneId);
   if (!scene) throw notFound();
