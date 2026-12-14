@@ -1,3 +1,4 @@
+import { bindWriterAnchors, selectedCue, spokenWords } from './writer-anchors';
 import { formalPassages } from '@/lib/server/speech/whiteboard-saudi';
 import { WhiteboardWriterError } from '@openmaic/generation';
 import { isRenderableText } from '@/lib/server/teaching-model/renderability';
@@ -22,6 +23,19 @@ export const episodeOutput = {
     return value;
   },
 };
+
+export function bindEpisodeAnchors(raw: string) {
+  if (!raw.includes('"cue"')) return raw;
+  let root: Record<string, unknown>;
+  try {
+    root = episodeOutput.validate(raw);
+  } catch {
+    return raw;
+  }
+  if (!record(root.program) || !Array.isArray(root.program.steps)) return raw;
+  for (const step of root.program.steps) if (record(step)) bindWriterAnchors(step);
+  return JSON.stringify(root);
+}
 
 // Fixed validator messages only. Dynamic messages may contain model-supplied text.
 const knownReasons = new Set([
@@ -139,7 +153,7 @@ export function preparePatch(raw: string, error: WhiteboardWriterError, episodeI
   }
   if (
     !record(root.program) ||
-    root.program.episodeId !== episodeId ||
+    (root.program.episodeId !== undefined && root.program.episodeId !== episodeId) ||
     !Array.isArray(root.program.steps)
   )
     return;
@@ -147,7 +161,12 @@ export function preparePatch(raw: string, error: WhiteboardWriterError, episodeI
   if (!record(step) || !Array.isArray(step.ops) || !Array.isArray(step.sentences)) return;
   // Cue order is a constraint on the whole step. A one-field fix can just
   // move an inversion to the next op. Keep authored "same" groups intact.
-  if (error.code === 'WHITEBOARD_NARRATION_ORDER') {
+  if (
+    error.code === 'WHITEBOARD_NARRATION_ORDER' ||
+    (match[3] === '/cue/text' && record(step.ops[Number(match[2])]?.cue))
+  ) {
+    const words = spokenWords(step.sentences);
+    const single = step.sentences.length === 1;
     const ops: unknown[] = step.ops;
     const failed = Number(match[2]);
     const editable = new Map<number, Record<string, unknown>>();
@@ -178,9 +197,13 @@ export function preparePatch(raw: string, error: WhiteboardWriterError, episodeI
       user: [
         'Episode ID: ' + episodeId,
         error.code + ' at ' + error.path + ' — ' + reason,
-        'Repair all cue inversions in this step together. Read operations in their original order. Return only {"edits":[{"operation":2,"cue":{"sentenceId":"...","text":"...","occurrence":1}}]} for the minimum necessary changes. Use the supplied one-based operation numbers. Never edit "same" followers or uncued operations.',
-        'Choose exact words matching each action. Both start and end must never go backwards in sentence order. Occurrence is one-based within its sentence. Equal spans only for simultaneous actions. Do not collapse separate ideas onto a single cue. If narration must change, return an empty edits array for a complete rewrite.',
-        JSON.stringify({ sentences: step.sentences, operations: rows }),
+        'Repair all cue inversions in this step together. Read operations in their original order. Return only {"edits":[{"operation":2,"words":[4,5]}]} for the minimum necessary changes. Each pair selects the first and last numbered word inclusive in ONE sentence. For a single word repeat its number. Use the supplied one-based operation numbers. Never edit "same" followers or uncued operations.',
+        'Choose exact words matching each action. Both start and end must never go backwards in sentence order. Use the one-based word numbers shown below. The engine calculates exact phrases and occurrences. Equal spans only for simultaneous actions. Do not collapse separate ideas onto a single cue. If narration must change, return an empty edits array for a complete rewrite.',
+        JSON.stringify({
+          sentences: step.sentences,
+          numberedWords: words.map((w, i) => [i + 1, w.word]),
+          operations: rows,
+        }),
       ].join('\n'),
       apply(response: string) {
         let patch: unknown;
@@ -197,23 +220,22 @@ export function preparePatch(raw: string, error: WhiteboardWriterError, episodeI
         if (!Array.isArray(edits) || !edits.length || edits.length > editable.size) throw invalid();
         const changes = new Map<Record<string, unknown>, Record<string, unknown>>();
         for (const edit of edits) {
-          if (
-            !record(edit) ||
-            Object.keys(edit).length !== 2 ||
-            typeof edit.operation !== 'number' ||
-            !record(edit.cue)
-          )
+          if (!record(edit) || Object.keys(edit).length !== 2 || typeof edit.operation !== 'number')
             throw invalid();
           const item = editable.get(edit.operation);
+          const replacement = Object.hasOwn(edit, 'words')
+            ? selectedCue(words, edit.words)
+            : edit.cue;
           if (
             !item ||
+            !record(replacement) ||
             changes.has(item) ||
-            typeof edit.cue.text !== 'string' ||
-            typeof edit.cue.sentenceId !== 'string' ||
-            Object.keys(edit.cue).some((k) => !['text', 'sentenceId', 'occurrence'].includes(k))
+            typeof replacement.text !== 'string' ||
+            (typeof replacement.sentenceId !== 'string' && !single) ||
+            Object.keys(replacement).some((k) => !['text', 'sentenceId', 'occurrence'].includes(k))
           )
             throw invalid();
-          changes.set(item, edit.cue);
+          changes.set(item, replacement);
         }
         for (const [item, cue] of changes) item.cue = cue;
         return JSON.stringify(root);

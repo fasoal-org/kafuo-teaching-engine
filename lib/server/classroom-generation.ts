@@ -268,6 +268,7 @@ import {
   type SceneRecovery,
 } from './teaching-package/whiteboard-episode/recovery';
 import {
+  bindEpisodeAnchors,
   describeRejection,
   episodeOutput,
   preparePatch,
@@ -838,6 +839,7 @@ export async function generateClassroomWhiteboardEpisode(
           (patch
             ? patch.apply(await call(stage, patch.system, patch.user))
             : await call(stage, system, user));
+        if (replay == null) raw = bindEpisodeAnchors(raw);
         return raw;
       };
       let sidecar: unknown;
@@ -910,7 +912,7 @@ export async function generateClassroomWhiteboardEpisode(
         });
         wasPatch = true;
         result = await write(async (stage) => {
-          raw = fix.apply(await call(stage, fix.system, fix.user));
+          raw = bindEpisodeAnchors(fix.apply(await call(stage, fix.system, fix.user)));
           return raw;
         });
       }
