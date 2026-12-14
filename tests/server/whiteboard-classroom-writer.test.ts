@@ -786,3 +786,80 @@ describe('late order failures and pointer scheduling', () => {
     ]);
   });
 });
+
+describe('speech and ink authored together', () => {
+  function spoken() {
+    const data = JSON.parse(reply('unused'));
+    const step = data.program.steps[0];
+    const [op] = step.ops;
+    delete step.ops;
+    delete step.say;
+    step.sentences = [
+      {
+        id: 'voice',
+        parts: [
+          { text: 'نشوف' },
+          { text: 'المُثلّث،', ops: [{ ...op, id: 'first', text: 'المثلث' }] },
+          { text: 'ثم نشوف' },
+          { text: 'المُثلّث مرّة ثانية.', ops: [{ op: 'laser', target: 'first' }] },
+        ],
+      },
+    ];
+    return data;
+  }
+  it('compiles Arabic words once and binds repeats without model ordinals or extra requests', async () => {
+    const call = vi.fn().mockResolvedValue(JSON.stringify(spoken()));
+    const result = await generateClassroomWhiteboardEpisode(outline, call, opts);
+    expect(call).toHaveBeenCalledOnce();
+    expect(call.mock.calls[0]?.[1]).toContain('sentence is');
+    const step = result.content.program.steps[0]!;
+    expect(step.say).toBe('نشوف المُثلّث، ثم نشوف المُثلّث مرّة ثانية.');
+    expect(step.sentences).toEqual([{ id: 'voice', text: step.say }]);
+    expect(step.ops).toMatchObject([
+      { id: 'first', cue: { sentenceId: 'voice', text: 'المُثلّث', occurrence: 1 } },
+      { target: 'first', cue: { sentenceId: 'voice', text: 'المُثلّث', occurrence: 2 } },
+    ]);
+  });
+  it('keeps shared actions and separate sentence owners across repeated Arabic particles', () => {
+    const data = spoken();
+    const step = data.program.steps[0];
+    step.sentences[0].parts[1].text = 'والمُثلّث،';
+    step.sentences[0].parts[3].ops.push({ op: 'spotlight', target: 'first' });
+    step.sentences.push({
+      id: 'again',
+      parts: [{ text: 'المُثلّث', ops: [{ op: 'laser', target: 'first' }] }],
+    });
+    const compiled = JSON.parse(bindEpisodeAnchors(JSON.stringify(data))).program.steps[0];
+    expect(compiled.ops.map((o: { cue: { occurrence: number } }) => o.cue.occurrence)).toEqual([
+      1, 2, 2, 1,
+    ]);
+    expect(compiled.ops[3].cue.sentenceId).toBe('again');
+  });
+  it('does not replace an accepted native checkpoint or send its data to the writer', async () => {
+    const record = vi.fn();
+    const reuse = vi
+      .fn()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(reply('المشهد المحفوظ.'));
+    const call = vi.fn();
+    const result = await generateClassroomWhiteboardEpisode(outline, call, {
+      ...opts,
+      recoveryScene: { reuse, record, commit: vi.fn(), replayQuizCall: vi.fn() },
+    });
+    expect(result.content.program.steps[0]?.say).toBe('المشهد المحفوظ.');
+    expect(call).not.toHaveBeenCalled();
+    expect(record.mock.calls[0]?.[0]).toEqual(reuse.mock.calls[1]?.[0]);
+  });
+  it('rejects competing operations, misplaced answers, and nested timing overrides', () => {
+    for (const extra of [{ ops: [{ op: 'erase', all: true }] }, { ops: undefined }]) {
+      const data = spoken();
+      const step = data.program.steps[0];
+      Object.assign(step, extra);
+      if (!step.ops) step.sentences[0].parts[1].ops[0].cue = { text: 'spoof' };
+      expect(() => bindEpisodeAnchors(JSON.stringify(data))).toThrow();
+    }
+    const data = spoken();
+    data.program.steps[0].sentences[0].parts[0].answer = 'no';
+    expect(() => bindEpisodeAnchors(JSON.stringify(data))).toThrow();
+  });
+});

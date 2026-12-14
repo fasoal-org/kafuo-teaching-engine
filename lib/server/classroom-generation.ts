@@ -267,6 +267,7 @@ import {
   type WhiteboardRecovery,
   type SceneRecovery,
 } from './teaching-package/whiteboard-episode/recovery';
+import { spokenInkContract } from './teaching-package/whiteboard-episode/spoken-ink';
 import {
   bindEpisodeAnchors,
   describeRejection,
@@ -833,13 +834,21 @@ export async function generateClassroomWhiteboardEpisode(
       pending = undefined;
       raw = '';
       const writerCall: WhiteboardWriterModelCall = async (stage, system, user) => {
-        firstPrompt ??= [system, user];
-        const replay = attempt === 1 ? await options.recoveryScene?.reuse(firstPrompt) : null;
+        const spokenSystem = system + spokenInkContract;
+        firstPrompt ??= [spokenSystem, user];
+        let replay = attempt === 1 ? await options.recoveryScene?.reuse(firstPrompt) : null;
+        // A previously accepted native reply is still valid under its own
+        // exact prompt. Never substitute a reply from different lesson inputs.
+        if (attempt === 1 && replay == null && options.recoveryScene) {
+          const nativePrompt = [system, user];
+          replay = await options.recoveryScene.reuse(nativePrompt);
+          if (replay != null) firstPrompt = nativePrompt;
+        }
         raw =
           replay ??
           (patch
             ? patch.apply(await call(stage, patch.system, patch.user))
-            : await call(stage, system, user));
+            : await call(stage, spokenSystem, user));
         if (replay == null) raw = bindEpisodeAnchors(raw);
         return raw;
       };
