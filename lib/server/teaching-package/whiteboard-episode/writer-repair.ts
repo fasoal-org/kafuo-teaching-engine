@@ -45,6 +45,15 @@ export function bindEpisodeAnchors(raw: string) {
 
 // Fixed validator messages only. Dynamic messages may contain model-supplied text.
 const knownReasons = new Set([
+  'Put operations inside spoken parts only',
+  'Use a sentence id and a nonempty parts array',
+  'Use nonempty spoken text and optional ops in each part',
+  'Part ops must be an array',
+  'Anchor operations to a spoken word',
+  'Anchor operations to a complete word',
+  'Remove explicit cues from part operations',
+  'Remove conflicting sentence text and use parts only',
+
   'Invalid field correction',
   'Invalid erase selector',
   'Expected object IDs',

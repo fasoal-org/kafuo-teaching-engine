@@ -811,7 +811,14 @@ describe('speech and ink authored together', () => {
     const call = vi.fn().mockResolvedValue(JSON.stringify(spoken()));
     const result = await generateClassroomWhiteboardEpisode(outline, call, opts);
     expect(call).toHaveBeenCalledOnce();
-    expect(call.mock.calls[0]?.[1]).toContain('sentence is');
+    const [, system, user] = call.mock.calls[0]!;
+    expect(system).toContain('sentence is');
+    expect(system).toContain('### Board layout and continuity');
+    expect(system).toContain('Choose a visual strategy');
+    expect(system).not.toContain('For a word-anchored operation');
+    expect(system).not.toContain('short title of this step');
+    expect(system).not.toContain('Demand slopes down');
+    expect(user).not.toContain('Use a later occurrence for repeated words');
     const step = result.content.program.steps[0]!;
     expect(step.say).toBe('نشوف المُثلّث، ثم نشوف المُثلّث مرّة ثانية.');
     expect(step.sentences).toEqual([{ id: 'voice', text: step.say }]);

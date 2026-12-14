@@ -267,7 +267,7 @@ import {
   type WhiteboardRecovery,
   type SceneRecovery,
 } from './teaching-package/whiteboard-episode/recovery';
-import { spokenInkContract } from './teaching-package/whiteboard-episode/spoken-ink';
+import { spokenInkContract, spokenPrompt } from './teaching-package/whiteboard-episode/spoken-ink';
 import {
   bindEpisodeAnchors,
   describeRejection,
@@ -834,21 +834,28 @@ export async function generateClassroomWhiteboardEpisode(
       pending = undefined;
       raw = '';
       const writerCall: WhiteboardWriterModelCall = async (stage, system, user) => {
-        const spokenSystem = system + spokenInkContract;
-        firstPrompt ??= [spokenSystem, user];
+        const [spokenSystem, spokenUser] = spokenPrompt(system, user);
+        firstPrompt ??= [spokenSystem, spokenUser];
         let replay = attempt === 1 ? await options.recoveryScene?.reuse(firstPrompt) : null;
         // A previously accepted native reply is still valid under its own
         // exact prompt. Never substitute a reply from different lesson inputs.
         if (attempt === 1 && replay == null && options.recoveryScene) {
-          const nativePrompt = [system, user];
-          replay = await options.recoveryScene.reuse(nativePrompt);
-          if (replay != null) firstPrompt = nativePrompt;
+          for (const nativePrompt of [
+            [system, user],
+            [system + spokenInkContract, user],
+          ]) {
+            replay = await options.recoveryScene.reuse(nativePrompt);
+            if (replay != null) {
+              firstPrompt = nativePrompt;
+              break;
+            }
+          }
         }
         raw =
           replay ??
           (patch
             ? patch.apply(await call(stage, patch.system, patch.user))
-            : await call(stage, spokenSystem, user));
+            : await call(stage, spokenSystem, spokenUser));
         if (replay == null) raw = bindEpisodeAnchors(raw);
         return raw;
       };
