@@ -1,3 +1,4 @@
+import { compileSpokenInk } from './spoken-ink';
 import { bindWriterAnchors, schedulePointers, selectedCue, spokenWords } from './writer-anchors';
 import { formalPassages } from '@/lib/server/speech/whiteboard-saudi';
 import { WhiteboardWriterError } from '@openmaic/generation';
@@ -25,7 +26,7 @@ export const episodeOutput = {
 };
 
 export function bindEpisodeAnchors(raw: string) {
-  if (!raw.includes('"cue"')) return raw;
+  if (!raw.includes('"cue"') && !raw.includes('"parts"')) return raw;
   let root: Record<string, unknown>;
   try {
     root = episodeOutput.validate(raw);
@@ -33,8 +34,9 @@ export function bindEpisodeAnchors(raw: string) {
     return raw;
   }
   if (!record(root.program) || !Array.isArray(root.program.steps)) return raw;
-  for (const step of root.program.steps)
+  for (const [index, step] of root.program.steps.entries())
     if (record(step)) {
+      compileSpokenInk(step, index);
       bindWriterAnchors(step);
       schedulePointers(step);
     }
