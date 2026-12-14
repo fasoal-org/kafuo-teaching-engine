@@ -580,3 +580,65 @@ it('asks for distinct live targets for opposite lines on one raster, preserving 
     accepted.content.program.steps[0]!.ops.filter((op) => op.op === 'spotlight'),
   ).toMatchObject([{ target: 'h' }, { target: 'v' }]);
 });
+
+describe('step-wide correction of backwards pen cues', () => {
+  const cue = (text: string) => ({ sentenceId: 'voice', text });
+  function backwards() {
+    const data = JSON.parse(reply('نرسم الرأس ثم الضلع ثم الزاوية.'));
+    const step = data.program.steps[0];
+    step.ops = ['الرأس', 'الضلع', 'الزاوية'].map((text, i) => ({
+      ...step.ops[0],
+      id: 'part' + i,
+      y: 40 + i * 60,
+      text,
+      cue: cue(['الزاوية', 'الضلع', 'الرأس'][i]!),
+    }));
+    step.ops.push({ op: 'laser', target: 'part2', cue: 'same' });
+    return JSON.stringify(data);
+  }
+  it('fixes multiple inversions in one patch and preserves speech, positions and shared references', async () => {
+    const call = vi
+      .fn()
+      .mockResolvedValueOnce(backwards())
+      .mockResolvedValueOnce(
+        JSON.stringify({
+          edits: [
+            { operation: 1, cue: cue('الرأس') },
+            { operation: 3, cue: cue('الزاوية') },
+          ],
+        }),
+      );
+    const output = await generateClassroomWhiteboardEpisode(outline, call, opts);
+    expect(call).toHaveBeenCalledTimes(2);
+    expect(call.mock.calls[1]?.[2]).toContain('all cue inversions');
+    const step = output.content.program.steps[0]!;
+    expect(step.say).toBe('نرسم الرأس ثم الضلع ثم الزاوية.');
+    expect(step.ops).toMatchObject([
+      { id: 'part0', y: 40, cue: cue('الرأس') },
+      { id: 'part1', y: 100, cue: cue('الضلع') },
+      { id: 'part2', y: 160, cue: cue('الزاوية') },
+      { target: 'part2', cue: cue('الزاوية') },
+    ]);
+  });
+  it.each(
+    [
+      [{ operation: 1, cue: cue('الرأس'), x: 0 }],
+      [
+        { operation: 1, cue: cue('الرأس') },
+        { operation: 1, cue: cue('الرأس') },
+      ],
+      [{ operation: 4, cue: cue('الرأس') }],
+      [{ operation: 2, cue: cue('الزاوية') }],
+      [{ operation: 3, cue: cue('غائبة') }],
+    ].map((edits) => ({ edits })),
+  )('revalidates and rewrites instead of accepting unsafe edits %#', async (patch) => {
+    const call = vi
+      .fn()
+      .mockResolvedValueOnce(backwards())
+      .mockResolvedValueOnce(JSON.stringify(patch))
+      .mockResolvedValueOnce(reply('شرح صحيح.'));
+    const result = await generateClassroomWhiteboardEpisode(outline, call, opts);
+    expect(call).toHaveBeenCalledTimes(3);
+    expect(result.content.program.steps[0]?.say).toBe('شرح صحيح.');
+  });
+});
