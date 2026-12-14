@@ -37,6 +37,7 @@ import {
   type BookPartMap,
   type PlacedUnit,
 } from '@/lib/server/teaching-package/book-part-placement';
+import { teachingRoleOf } from '@/lib/server/teaching-package/teaching-scene';
 import type { SceneOutline } from '@/lib/types/generation';
 import type { TeachingFlowEntry, TeachingStageRef } from '@/lib/types/teaching-package';
 
@@ -68,7 +69,7 @@ export function assignTeachingStages(
     );
     return at >= 0 && at < nextBlock ? at : undefined;
   };
-  const orientation = outlines.findIndex((outline) => outline.contentRole === 'orientation');
+  const orientation = outlines.findIndex((outline) => teachingRoleOf(outline) === 'orientation');
   const opener =
     orientation >= 0 ? orientation : outlines.findIndex((outline) => outline.slideType === 'cover');
 

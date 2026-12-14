@@ -349,3 +349,16 @@ describe('rule 5: anything else', () => {
     expect(assigned.followedPrevious).toBe(1);
   });
 });
+
+it('keeps a whiteboard opener at position zero even if its hook cites a mapped concept', () => {
+  const opener = {
+    id: 'open',
+    type: 'whiteboard-episode',
+    teachingRole: 'orientation',
+    sourceContentUnitIds: ['kc-1'],
+  } as SceneOutline;
+  expect(assignTeachingStages([opener], map(), FLOW).outlines[0]?.teachingStage).toEqual({
+    flowIndex: 0,
+    key: 'lesson_opener',
+  });
+});

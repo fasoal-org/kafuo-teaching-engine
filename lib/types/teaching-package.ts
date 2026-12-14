@@ -217,6 +217,8 @@ export interface LearningObjectiveRef {
 
 /** One unit of the g5.v7 book map (`bookStructure.units[]`), in book order. */
 export interface KafuoBookStructureUnit {
+  /** Engine-only. A pre-upgrade application with mandatory coverage outside the sampled questions. */
+  supplementalPractice?: true;
   contentUnitId: string;
   /** The profile kind the book printed it as, e.g. `WORKED_EXAMPLE`. */
   kind: string | null;

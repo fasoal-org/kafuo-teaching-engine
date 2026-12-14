@@ -59,6 +59,7 @@ export async function versionCoverageBook(
     ? withTypedPracticeUnits(
         snapshot.bookStructure,
         retainedUnits.map((unit) => ({ id: unit.unitId, role: unit.role, subtype: unit.subtype })),
+        version.teachingModel,
       )
     : snapshot.bookStructure;
   const parts =
