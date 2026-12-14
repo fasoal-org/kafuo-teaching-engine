@@ -642,3 +642,86 @@ describe('step-wide correction of backwards pen cues', () => {
     expect(result.content.program.steps[0]?.say).toBe('شرح صحيح.');
   });
 });
+
+describe('writer word binding before strict validation', () => {
+  function draft(text: string, cues: unknown[]) {
+    const data = JSON.parse(reply(text));
+    const step = data.program.steps[0];
+    step.ops = cues.map((cue, i) => ({ ...step.ops[0], id: 'ink' + i, y: 40 + 50 * i, cue }));
+    return JSON.stringify(data);
+  }
+  it('uses both neighbours to bind a unique middle mention and its followers locally', async () => {
+    const text = 'ضلع ثم رأس ثم ضلع ثم زاوية ثم ضلع';
+    const raw = draft(text, [
+      { text: 'رأس' },
+      { text: 'ضلع', occurrence: 4 },
+      'same',
+      { text: 'زاوية' },
+    ]);
+    const call = vi.fn().mockResolvedValue(raw);
+    const step = (await generateClassroomWhiteboardEpisode(outline, call, opts)).content.program
+      .steps[0]!;
+    expect(call).toHaveBeenCalledOnce();
+    expect(step.say).toBe(text);
+    expect(step.ops.map((o) => o.cue?.occurrence)).toEqual([undefined, 2, 2, undefined]);
+    expect(step.ops.map((o) => 'id' in o && o.id)).toEqual(['ink0', 'ink1', 'ink2', 'ink3']);
+  });
+  it('repairs an impossible ordinal for a single exact match without another call', async () => {
+    const call = vi
+      .fn()
+      .mockResolvedValue(draft('نحدد الزاوية.', [{ text: 'الزاوية', occurrence: 9 }]));
+    const output = await generateClassroomWhiteboardEpisode(outline, call, opts);
+    expect(call).toHaveBeenCalledOnce();
+    expect(output.content.program.steps[0]?.ops[0]?.cue).toMatchObject({
+      text: 'الزاوية',
+      occurrence: 1,
+    });
+  });
+  it('requires a choice for ambiguous mentions and derives the occurrence from the chosen word', async () => {
+    const call = vi
+      .fn()
+      .mockResolvedValueOnce(draft('ضلع ثم ضلع', [{ text: 'ضلع', occurrence: 3 }]))
+      .mockResolvedValueOnce(JSON.stringify({ edits: [{ operation: 1, words: [3, 3] }] }));
+    const result = await generateClassroomWhiteboardEpisode(outline, call, opts);
+    expect(call).toHaveBeenCalledTimes(2);
+    expect(result.content.program.steps[0]?.ops[0]?.cue).toEqual({
+      sentenceId: 'voice',
+      text: 'ضلع',
+      occurrence: 2,
+    });
+  });
+  it('resolves a backwards pair with exact inclusive word ranges, keeping operation order', async () => {
+    const call = vi
+      .fn()
+      .mockResolvedValueOnce(
+        draft('نرسم الضلع ثم الزاوية', [{ text: 'الزاوية' }, { text: 'الضلع' }]),
+      )
+      .mockResolvedValueOnce(
+        JSON.stringify({
+          edits: [
+            { operation: 1, words: [1, 2] },
+            { operation: 2, words: [4, 4] },
+          ],
+        }),
+      );
+    const result = await generateClassroomWhiteboardEpisode(outline, call, opts);
+    expect(result.content.program.steps[0]?.ops).toMatchObject([
+      { id: 'ink0', cue: { text: 'نرسم الضلع' } },
+      { id: 'ink1', cue: { text: 'الزاوية' } },
+    ]);
+  });
+  it.each([
+    [0, 1],
+    [2, 1],
+    [1, 9],
+    [1, 1.5],
+  ])('rejects unsafe word selections %i to %i', async (a, b) => {
+    const call = vi
+      .fn()
+      .mockResolvedValueOnce(draft('نحدد الزاوية', [{ text: 'الضلع' }]))
+      .mockResolvedValueOnce(JSON.stringify({ edits: [{ operation: 1, words: [a, b] }] }))
+      .mockResolvedValueOnce(reply('نحدد الزاوية'));
+    await generateClassroomWhiteboardEpisode(outline, call, opts);
+    expect(call).toHaveBeenCalledTimes(3);
+  });
+});
