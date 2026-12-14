@@ -104,3 +104,49 @@ export function selectedCue(words: ReturnType<typeof spokenWords>, range: unknow
     ) + 1;
   if (occurrence) return { sentenceId: first.sentenceId, text, occurrence };
 }
+
+// A run of transient pointers reads already visible ink, never creates it.
+// Only permute pointers within one sentence, at unambiguous spoken positions.
+// Draws, reveals, shared anchors, checks and camera callbacks are barriers.
+export function schedulePointers(step: Row) {
+  if (!Array.isArray(step.sentences) || !Array.isArray(step.ops)) return;
+  const { sentences, ops } = step;
+  const pointer = (op: unknown) => {
+    if (!row(op) || (op.op !== 'laser' && op.op !== 'spotlight') || !row(op.cue)) return;
+    const cue = op.cue;
+    if (typeof cue.text !== 'string') return;
+    const owner: unknown =
+      sentences.length === 1 && cue.sentenceId === undefined
+        ? sentences[0]
+        : sentences.find((s) => row(s) && typeof s.id === 'string' && s.id === cue.sentenceId);
+    if (!row(owner) || typeof owner.text !== 'string') return;
+    const spans = whiteboardCueSpans(owner.text, cue.text);
+    const n = cue.occurrence ?? (spans.length === 1 ? 1 : 0);
+    if (typeof n !== 'number' || !Number.isSafeInteger(n)) return;
+    const span = spans[n - 1];
+    if (span) return { op, owner, ...span };
+  };
+  for (let i = 0; i < ops.length; ) {
+    const first = pointer(ops[i]);
+    if (!first) {
+      i++;
+      continue;
+    }
+    const run = [first];
+    let end = i + 1;
+    for (; end < ops.length; end++) {
+      const item = pointer(ops[end]);
+      if (!item || item.owner !== first.owner) break;
+      run.push(item);
+    }
+    if (run.length > 1 && ops[end]?.cue !== 'same') {
+      run.sort((a, b) => a.start - b.start);
+      if (run.every((item, j) => !j || run[j - 1]!.end <= item.start)) {
+        run.forEach((item, j) => {
+          ops[i + j] = item.op;
+        });
+      }
+    }
+    i = end;
+  }
+}

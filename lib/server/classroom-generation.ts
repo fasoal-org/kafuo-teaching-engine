@@ -814,6 +814,7 @@ export async function generateClassroomWhiteboardEpisode(
   let pending: ReturnType<typeof preparePatch>;
   let firstPrompt: string[] | undefined;
   const acceptedRaw = new WeakMap<ParsedWhiteboardEpisode, string>();
+  let orderPatchUsed = false;
   let speechRepairUsed = false;
   let wasPatch = false;
   let raw = '';
@@ -898,7 +899,8 @@ export async function generateClassroomWhiteboardEpisode(
           attempt !== SPEECH_REGISTER_MAX_ATTEMPTS ||
           wasPatch ||
           !(error instanceof WhiteboardWriterError) ||
-          !error.path.endsWith('/cue/text')
+          (!error.path.endsWith('/cue/text') &&
+            (error.code !== 'WHITEBOARD_NARRATION_ORDER' || orderPatchUsed))
         ) {
           throw error;
         }
@@ -997,8 +999,16 @@ export async function generateClassroomWhiteboardEpisode(
       ) {
         return undefined;
       }
-      // Reserve the final slot for a complete rewrite if the patch fails.
-      if (attempt === 1) pending = preparePatch(raw, error, options.episodeId);
+      // An unrelated first rejection must not consume the cue repair opportunity.
+      // Spend an existing retry on the first order failure, never chain patches.
+      const orderFailure = error.code === 'WHITEBOARD_NARRATION_ORDER';
+      if (
+        attempt === 1 ||
+        (attempt < SPEECH_REGISTER_MAX_ATTEMPTS && orderFailure && !wasPatch && !orderPatchUsed)
+      ) {
+        pending = preparePatch(raw, error, options.episodeId);
+        if (orderFailure && pending) orderPatchUsed = true;
+      }
       diagnostic = {
         ...describeRejection(error),
         attempt,

@@ -1,4 +1,4 @@
-import { bindWriterAnchors, selectedCue, spokenWords } from './writer-anchors';
+import { bindWriterAnchors, schedulePointers, selectedCue, spokenWords } from './writer-anchors';
 import { formalPassages } from '@/lib/server/speech/whiteboard-saudi';
 import { WhiteboardWriterError } from '@openmaic/generation';
 import { isRenderableText } from '@/lib/server/teaching-model/renderability';
@@ -33,7 +33,11 @@ export function bindEpisodeAnchors(raw: string) {
     return raw;
   }
   if (!record(root.program) || !Array.isArray(root.program.steps)) return raw;
-  for (const step of root.program.steps) if (record(step)) bindWriterAnchors(step);
+  for (const step of root.program.steps)
+    if (record(step)) {
+      bindWriterAnchors(step);
+      schedulePointers(step);
+    }
   return JSON.stringify(root);
 }
 
@@ -180,6 +184,13 @@ export function preparePatch(raw: string, error: WhiteboardWriterError, episodeI
           id: op.id,
           target: op.target,
           text: op.text,
+          targetLabel:
+            typeof op.target === 'string'
+              ? ops.find(
+                  (other): other is Record<string, unknown> =>
+                    record(other) && other.id === op.target,
+                )?.text
+              : undefined,
           latex: op.latex,
           cue: op.cue,
         },
@@ -201,7 +212,7 @@ export function preparePatch(raw: string, error: WhiteboardWriterError, episodeI
         'Choose exact words matching each action. Both start and end must never go backwards in sentence order. Use the one-based word numbers shown below. The engine calculates exact phrases and occurrences. Equal spans only for simultaneous actions. Do not collapse separate ideas onto a single cue. If narration must change, return an empty edits array for a complete rewrite.',
         JSON.stringify({
           sentences: step.sentences,
-          numberedWords: words.map((w, i) => [i + 1, w.word]),
+          numberedWords: words.map((w, i) => [i + 1, w.word, w.sentenceId]),
           operations: rows,
         }),
       ].join('\n'),

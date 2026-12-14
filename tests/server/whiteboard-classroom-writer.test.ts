@@ -1,5 +1,8 @@
 import { formalPassages } from '@/lib/server/speech/whiteboard-saudi';
-import { saudiSpeechPatch } from '@/lib/server/teaching-package/whiteboard-episode/writer-repair';
+import {
+  bindEpisodeAnchors,
+  saudiSpeechPatch,
+} from '@/lib/server/teaching-package/whiteboard-episode/writer-repair';
 import { whiteboardRegisterDrift } from '@/lib/server/speech/whiteboard-saudi';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -723,5 +726,63 @@ describe('writer word binding before strict validation', () => {
       .mockResolvedValueOnce(reply('نحدد الزاوية'));
     await generateClassroomWhiteboardEpisode(outline, call, opts);
     expect(call).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe('late order failures and pointer scheduling', () => {
+  const laser = { op: 'laser', target: 'left', cue: { text: 'اليسار' } };
+  const focus = { op: 'spotlight', target: 'right', cue: { text: 'اليمين' } };
+  function board(extra: unknown[]) {
+    const data = JSON.parse(reply('اليمين ثم اليسار'));
+    const step = data.program.steps[0];
+    step.ops = [
+      { ...step.ops[0], text: 'اليمين', id: 'right' },
+      { ...step.ops[0], text: 'اليسار', id: 'left', y: 100 },
+      ...extra,
+    ];
+    return JSON.stringify(data);
+  }
+  it('schedules adjacent pointers at their own spoken targets without changing ink', async () => {
+    const call = vi.fn().mockResolvedValue(board([laser, focus]));
+    const result = await generateClassroomWhiteboardEpisode(outline, call, opts);
+    expect(call).toHaveBeenCalledOnce();
+    expect(result.content.program.steps[0]?.ops).toMatchObject([
+      { id: 'right' },
+      { id: 'left' },
+      focus,
+      laser,
+    ]);
+  });
+  it('never moves pointers across a reveal or separates same followers', () => {
+    for (const block of [
+      [laser, focus, { op: 'laser', target: 'left', cue: 'same' }],
+      [laser, { op: 'write', id: 'result' }, focus],
+    ]) {
+      const raw = board(block);
+      expect(JSON.parse(bindEpisodeAnchors(raw))).toEqual(JSON.parse(raw));
+    }
+  });
+  it.each([1, 2])('can select words after %i unrelated failures', async (count) => {
+    const data = JSON.parse(board([]));
+    const ops = data.program.steps[0].ops;
+    ops[0].cue = laser.cue;
+    ops[1].cue = focus.cue;
+    const call = vi.fn();
+    for (let i = 0; i < count; i++) call.mockResolvedValueOnce('{}');
+    call.mockResolvedValueOnce(JSON.stringify(data)).mockResolvedValueOnce(
+      JSON.stringify({
+        edits: [
+          { operation: 1, words: [1, 1] },
+          { operation: 2, words: [3, 3] },
+        ],
+      }),
+    );
+    const result = await generateClassroomWhiteboardEpisode(outline, call, opts);
+    expect(call).toHaveBeenCalledTimes(count + 2);
+    expect(call.mock.calls.at(-1)?.[2]).toContain('numberedWords');
+    expect(result.content.program.steps[0]?.ops).toMatchObject([
+      { id: 'right', cue: focus.cue },
+      { id: 'left', cue: laser.cue },
+    ]);
   });
 });
