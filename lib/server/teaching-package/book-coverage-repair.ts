@@ -927,7 +927,7 @@ export function placeExercisesBlock(
   if (book.bookPartPlacement !== true) return unchanged;
   const exerciseIds = new Set(
     book.units
-      .filter((unit) => unit.element === 'exercise')
+      .filter((unit) => unit.element === 'exercise' || unit.supplementalPractice)
       .map((unit) => String(unit.contentUnitId)),
   );
   if (exerciseIds.size === 0) return unchanged;
@@ -1403,7 +1403,11 @@ export async function repairBookCoverageGaps(
       };
       // A check's items share kind, unit and anchor: the item keeps ids distinct.
       const outlineId = `${anchor.id}-book-${gap.kind}-${unitId}${gap.itemLabel ? `-${gap.itemLabel}` : ''}-r${round}`;
-      const instruction = instructionFor(gap, context.book.teacherParity === true, oneSlideChecks);
+      const instruction =
+        instructionFor(gap, context.book.teacherParity === true, oneSlideChecks) +
+        (whiteboard && gap.kind === 'missing_teaching' && gap.unit.kind === 'LESSON_OPENER'
+          ? ' Revisit the textbook opening situation in the explanation. Show how it motivates the first concept with a concrete board action and matching narration. Do not repeat the greeting or reveal a pending answer.'
+          : '');
       const result = await (
         context.plan ?? (whiteboard ? planInsertedBookEpisode : planInsertedSlide)
       )({

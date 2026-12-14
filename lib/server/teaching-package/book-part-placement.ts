@@ -209,7 +209,7 @@ function bookParts(
   for (const [position, unit] of book.units.entries()) {
     const id = String(unit.contentUnitId);
     const partIndex = unit.partIndex;
-    if (unit.element === 'exercise') exerciseUnitIds.add(id);
+    if (unit.element === 'exercise' || unit.supplementalPractice) exerciseUnitIds.add(id);
     if (partIndex === undefined || !isPartUnit(unit)) continue;
     const owner = ownerOf.get(id);
     if (owner === undefined) continue;

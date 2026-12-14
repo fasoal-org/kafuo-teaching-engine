@@ -132,6 +132,7 @@ import {
   requireTaughtUnits,
   teacherParityBook,
   withTypedPracticeUnits,
+  bookStructureRequirement,
   type PlanWarning,
 } from '@/lib/server/teaching-package/book-coverage';
 import { intentPlanWarnings } from '@/lib/server/teaching-package/intent-preservation';
@@ -583,17 +584,39 @@ async function runKafuoAttempt(
   // subtype prints, so its guide answers resolve and the engine may select it. Every
   // reader of the book map below (facts, coverage, selection, attempts, guide) sees it.
   if (isGuideAnswerModel(kafuo.teachingModel) && kafuo.bookStructure && normalizedSource) {
-    kafuo = {
-      ...kafuo,
-      bookStructure: withTypedPracticeUnits(
-        kafuo.bookStructure,
-        normalizedSource.manifest.contentUnits.map((unit) => ({
-          id: String(unit.id),
-          role: unit.role,
-          subtype: unit.subtype ?? null,
-        })),
-      ),
-    };
+    const original = kafuo.bookStructure;
+    const bookStructure = withTypedPracticeUnits(
+      kafuo.bookStructure,
+      normalizedSource.manifest.contentUnits.map((unit) => ({
+        id: String(unit.id),
+        role: unit.role,
+        subtype: unit.subtype ?? null,
+      })),
+      kafuo.teachingModel,
+      resume?.sourceRefs,
+    );
+    let requirement = kafuo.requirement;
+    if (bookStructure !== original && isDevelopmentTeachingModel(kafuo.teachingModel)) {
+      // Admission composed the suffix before acquisition. Rebuild it from the same
+      // map used for selection and validation without changing the request digest.
+      const options = {
+        teacherParity: isTeacherParityModel(kafuo.teachingModel),
+        learnerFirst: isLearnerFirstModel(kafuo.teachingModel),
+        bookPartPlacement: isBookPartPlacementModel(kafuo.teachingModel),
+        lessonBudget: isLessonBudgetModel(kafuo.teachingModel),
+        subjectCode: kafuo.subjectCode,
+      };
+      const previous = bookStructureRequirement(original, options);
+      if (previous && requirement.endsWith(previous)) {
+        requirement =
+          requirement.slice(0, -previous.length) + bookStructureRequirement(bookStructure, options);
+      }
+    }
+    if (teachingMode === 'whiteboard' && kafuo.teachingFlow[0]?.stage === 'lesson_opener') {
+      requirement +=
+        '\nThe first episode uses teachingRole orientation and a permitted lesson_opener skill only. An opening hook alone never teaches a required LESSON_OPENER unit. Revisit its situation with the first explanation, cite it there, and connect it to the concept on the board without revealing an unanswered question.';
+    }
+    kafuo = { ...kafuo, bookStructure, requirement };
   }
   // g5.v12 (wave 1 review, M4): a book map whose parts cannot be laid on the objective
   // blocks fails the attempt closed, before any model call — without it no gate of the

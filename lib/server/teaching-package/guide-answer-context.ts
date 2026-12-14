@@ -141,6 +141,7 @@ export function guideAnswerContextOf(input: {
       role: unit.role,
       subtype: unit.subtype,
     })),
+    input.teachingModel,
   );
   if (!isGuideAnswerModel(input.teachingModel) || !guide || !book) return null;
   const facts = bookUnitFactsOf(

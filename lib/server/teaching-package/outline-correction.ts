@@ -511,7 +511,12 @@ export function correctionCoverageBook(
 ): CoverageBookStructure | undefined {
   // Lesson 2-5 (g5.v11): the run's typed practice units, from the pinned subtypes.
   const book = isGuideAnswerModel(teachingModel)
-    ? withTypedPracticeUnits(bookStructure, sourceRefs.contentUnits ?? [])
+    ? withTypedPracticeUnits(
+        bookStructure,
+        sourceRefs.contentUnits ?? [],
+        teachingModel,
+        sourceRefs,
+      )
     : bookStructure;
   const essential = sourceRefs.essentialContentUnitIds;
   // The run's own set when it pinned one (wave 1 review, H1: a listed unit without text
@@ -560,7 +565,12 @@ export function diagnosisContextFromCheckpoint(
     teachingModel,
     // The same typed book the coverage book reads, so both hold the same units.
     isGuideAnswerModel(teachingModel)
-      ? withTypedPracticeUnits(bookStructure, checkpoint.sourceRefs.contentUnits ?? [])
+      ? withTypedPracticeUnits(
+          bookStructure,
+          checkpoint.sourceRefs.contentUnits ?? [],
+          teachingModel,
+          checkpoint.sourceRefs,
+        )
       : bookStructure,
     learningObjectives,
     flow,

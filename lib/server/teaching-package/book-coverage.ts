@@ -778,19 +778,38 @@ export function findBookCoverageGaps(
         .filter((other) => other.partIndex !== undefined && other.partIndex === unit.partIndex)
         .map((other) => other.contentUnitId),
     );
+    // A closing recap can cite the opening concept again. Place the return
+    // to the book's hook next to its first explanation, never after the recap.
+    const hook = book.developmentModel && unit.kind === 'LESSON_OPENER' && unit.attachesToUnitId;
+    const firstExplanation = hook
+      ? outlines.findIndex(
+          (o) =>
+            o.type === 'whiteboard-episode' &&
+            teaches(o) &&
+            teachingRoleOf(o) === 'explanation' &&
+            cites(o, hook),
+        )
+      : -1;
     gaps.push({
       kind: 'missing_teaching',
       unit,
       message: `${describe(unit)} has no teaching slide`,
       anchorIndex:
-        earlier.size > 0
-          ? lastIndexWhere(
-              outlines,
-              (outline) =>
-                teaches(outline) &&
-                (outline.sourceContentUnitIds ?? []).some((id) => earlier.has(String(id))),
-            )
-          : undefined,
+        firstExplanation >= 0
+          ? firstExplanation
+          : earlier.size > 0
+            ? lastIndexWhere(
+                outlines,
+                (outline) =>
+                  teaches(outline) &&
+                  !(
+                    book.developmentModel &&
+                    outline.type === 'whiteboard-episode' &&
+                    teachingRoleOf(outline) === 'summary'
+                  ) &&
+                  (outline.sourceContentUnitIds ?? []).some((id) => earlier.has(String(id))),
+              )
+            : undefined,
     });
   });
 
@@ -986,6 +1005,11 @@ export function missingExampleGaps(
               outlines,
               (outline) =>
                 teaches(outline) &&
+                !(
+                  book.developmentModel &&
+                  outline.type === 'whiteboard-episode' &&
+                  teachingRoleOf(outline) === 'summary'
+                ) &&
                 (outline.sourceContentUnitIds ?? []).some((id) => earlier.has(String(id))),
             )
           : undefined;
@@ -1709,6 +1733,19 @@ function teacherParityDiagnostics(
   // On g5.v12, `lastTaught` ignores slides whose only cited units are summary
   // units (D2), and the exercises block must stay contiguous («تمارين» first,
   // then its solution slides).
+  const supplementary = new Set(
+    book.units.filter((u) => u.supplementalPractice).map((u) => u.contentUnitId),
+  );
+  const blockSlides = supplementary.size
+    ? outlines.flatMap((o, i) =>
+        exerciseSlides.includes(i) ||
+        (teaches(o) &&
+          teachingRoleOf(o) === 'worked_example' &&
+          (o.sourceContentUnitIds ?? []).some((id) => supplementary.has(String(id))))
+          ? [i]
+          : [],
+      )
+    : exerciseSlides;
   const lastTaught = lastIndexWhere(
     outlines,
     (outline) =>
@@ -1719,6 +1756,7 @@ function teacherParityDiagnostics(
         (unit) =>
           unit.partIndex !== undefined &&
           !PLACED_BY_RULE.has(String(unit.element)) &&
+          !(unit.supplementalPractice && teachingRoleOf(outline) === 'worked_example') &&
           !(book.bookPartPlacement === true && isSummaryUnit(unit)) &&
           cites(outline, unit.contentUnitId),
       ),
@@ -1726,19 +1764,18 @@ function teacherParityDiagnostics(
   const summary = lastIndexWhere(outlines, (outline) => teachingRoleOf(outline) === 'summary');
   const allowAfterSummary =
     book.bookPartPlacement === true && exercisesAfterSummaryInBook(book, cited);
-  const firstExercise = exerciseSlides[0];
+  const firstExercise = blockSlides[0];
   const exercisesTransitions =
     book.bookPartPlacement === true && exerciseSlides.length > 0
       ? outlines.flatMap((outline, index) =>
           isExercisesTransitionSlide(outline, exerciseIds) ? [index] : [],
         )
       : [];
-  for (let pos = 0; pos < exerciseSlides.length; pos += 1) {
-    const index = exerciseSlides[pos]!;
+  for (let pos = 0; pos < blockSlides.length; pos += 1) {
+    const index = blockSlides[pos]!;
     const early = lastTaught !== undefined && index < lastTaught;
     const late = !allowAfterSummary && summary !== undefined && index > summary;
-    const split =
-      book.bookPartPlacement === true && pos > 0 && index !== exerciseSlides[pos - 1]! + 1;
+    const split = book.bookPartPlacement === true && pos > 0 && index !== blockSlides[pos - 1]! + 1;
     if (!early && !late && !split) continue;
     const outline = outlines[index]!;
     diagnostics.push({
@@ -1834,18 +1871,95 @@ const PRACTICE_SUBTYPE_KIND: Readonly<Record<string, string>> = {
  * element the map's OWN rules give that kind (`exercise`). Only a `PRACTICE_SET` unit,
  * only a subtype listed above, only when the rules make it an exercise; every other unit
  * (an `ignore`d test-prep or cumulative review among them) is left as the map sent it.
+ * On g5.v16, additionally reconcile explicit source roles misclassified as checks,
+ * openers or supplemental explanations before the planner reads the map.
  * The SAME book when nothing changes.
  */
 export function withTypedPracticeUnits<T extends KafuoBookStructure>(
   book: T | undefined,
   units: ReadonlyArray<{ id: string; role?: string | null; subtype?: string | null }>,
+  model?: { key?: string | null; version?: string | null } | null,
+  checkpoint?: {
+    taughtContentUnitIds?: readonly string[] | null;
+    bookUnitFacts?: Record<string, BookUnitFacts> | null;
+  },
 ): T | undefined {
   if (!book) return book;
   const byId = new Map(units.map((unit) => [String(unit.id), unit] as const));
   let changed = false;
+  const reconcile = isDevelopmentTeachingModel(model);
+  const pinned = new Set(checkpoint?.taughtContentUnitIds ?? []);
+  // Preserve the template's parts and exclusions. Re-pair only checks following
+  // a recovered example in the same part, up to the next printed example.
+  const recovered = new Map<number, { id: string; previous?: string }>();
   const typed = book.units.map((unit) => {
-    if (unit.element !== null || unit.kind !== null) return unit;
     const source = byId.get(String(unit.contentUnitId));
+    if (reconcile && unit.partIndex !== undefined) {
+      const part = unit.partIndex;
+      const check = unit.kind === 'UNDERSTANDING_CHECK' && unit.element === 'try_it';
+      const supporting = unit.element === 'supporting';
+      const role = source?.role?.toUpperCase();
+      const subtype = source?.subtype?.toUpperCase();
+      if (unit.element === 'worked_example') recovered.delete(part);
+      const example = check && role === 'WORKED_EXAMPLE' && subtype === 'STANDARD_EXAMPLE';
+      const concept =
+        (check || (supporting && unit.kind === 'LESSON_OPENER')) &&
+        role === 'CONCEPT_EXPLANATION' &&
+        subtype === 'CORE_CONCEPT';
+      const practice =
+        supporting &&
+        unit.kind === 'CONCEPT_DEVELOPMENT' &&
+        role === 'PRACTICE_SET' &&
+        subtype === 'INDEPENDENT_PRACTICE' &&
+        !unit.required;
+      const target = example
+        ? 'WORKED_EXAMPLE'
+        : concept
+          ? 'KEY_CONCEPT'
+          : practice
+            ? 'PRACTICE'
+            : undefined;
+      const rule = target && book.rules.find((r) => r.kind === target);
+      if (
+        rule &&
+        rule.element === (example ? 'worked_example' : concept ? 'key_concept' : 'exercise')
+      ) {
+        changed = true;
+        if (example)
+          recovered.set(part, { id: unit.contentUnitId, previous: unit.pairedExampleUnitId });
+        // A pre-upgrade plan already reserved these applications as required
+        // teaching, without parsed items. Keep them outside the numbered sample
+        // so resuming cannot swap out questions the plan already assigned.
+        if (
+          practice &&
+          pinned.has(unit.contentUnitId) &&
+          checkpoint?.bookUnitFacts &&
+          !Object.hasOwn(checkpoint.bookUnitFacts, unit.contentUnitId)
+        ) {
+          return { ...unit, kind: rule.kind, required: true, supplementalPractice: true };
+        }
+        const next = {
+          ...unit,
+          kind: rule.kind,
+          element: rule.element,
+          required: unit.required || rule.required,
+        };
+        delete next.pairedExampleUnitId;
+        delete next.attachesToUnitId;
+        return next;
+      }
+      const prior = recovered.get(part);
+      if (
+        check &&
+        prior &&
+        role === 'UNDERSTANDING_CHECK' &&
+        (!unit.pairedExampleUnitId || unit.pairedExampleUnitId === prior.previous)
+      ) {
+        changed = true;
+        return { ...unit, pairedExampleUnitId: prior.id };
+      }
+    }
+    if (unit.element !== null || unit.kind !== null) return unit;
     if (source?.role?.toUpperCase() !== 'PRACTICE_SET') return unit;
     const kind = PRACTICE_SUBTYPE_KIND[source.subtype?.toUpperCase() ?? ''];
     if (!kind) return unit;
