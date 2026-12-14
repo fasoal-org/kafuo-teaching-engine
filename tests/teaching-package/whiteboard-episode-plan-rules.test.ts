@@ -395,3 +395,64 @@ describe('native episode book rules', () => {
     });
   });
 });
+
+it('plans a native return to the introductory fact without a model call and keeps real questions gated', async () => {
+  const anchor = { ...plan(true)[0]!, teachingRole: 'explanation' as const };
+  const book = {
+    ...BOOK,
+    developmentModel: true as const,
+    units: [
+      { ...BOOK.units[0]!, element: 'key_concept', kind: 'KEY_CONCEPT' },
+      {
+        contentUnitId: 'hook',
+        kind: 'LESSON_OPENER',
+        element: 'supporting',
+        required: true,
+        partIndex: 1,
+        attachesToUnitId: 'example',
+      },
+    ],
+  };
+  const diagnoseHook = (outlines: SceneOutline[]) => ({
+    outlines,
+    blocking: findBookCoverageDiagnostics(outlines, book),
+  });
+  const fact = 'يلزم أن تتطابق أبعاد الغطاء مع أبعاد الفتحة حتى يستقر الغطاء في مكانه بدقة.';
+  const source = {
+    id: 'hook',
+    order: 2,
+    role: 'CONCEPT_EXPLANATION',
+    subtype: 'LESSON_OPENER',
+    title: 'لماذا؟',
+    text: 'لماذا؟\n\n' + fact,
+  };
+  const ctx: BookCoverageRepairContext = {
+    teachingMode: 'whiteboard',
+    book,
+    flow: FLOW,
+    units: [source],
+    language: 'ar-SA',
+    languageDirective: '',
+    visuals: [],
+    skillOptions: null,
+    diagnose: diagnoseHook,
+  };
+  const model = vi.fn(async () => '{"outlines":[]}');
+  const run = () => repairBookCoverageGaps([anchor], diagnoseHook([anchor]).blocking, model, ctx);
+  const fixed = await run();
+  expect(model).not.toHaveBeenCalled();
+  expect(fixed.blocking).toEqual([]);
+  expect(fixed.outlines[1]).toMatchObject({
+    type: 'whiteboard-episode',
+    teachingRole: 'explanation',
+    sourceContentUnitIds: ['hook'],
+    narrationBeats: [fact],
+    predecessorEpisodeIds: [],
+  });
+  expect(fixed.outlines[1]?.boardNeeds?.length).toBeGreaterThan(0);
+  source.text = 'لماذا؟\n\nما العلاقة بين أبعاد الغطاء وأبعاد الفتحة، وهل يكفي تشابه الشكل؟';
+  const pending = await run();
+  expect(model).toHaveBeenCalled();
+  expect(pending.inserted).toBe(0);
+  expect(pending.blocking).not.toHaveLength(0);
+});
