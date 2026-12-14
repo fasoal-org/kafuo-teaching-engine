@@ -133,7 +133,7 @@ describe('inventory ↔ adapters (lib/audio/tts-providers.ts)', () => {
         const cell = family.controls[control];
         if (cell.requestField === null) continue;
         expect(at(body, cell.requestField) !== undefined, `${id}.${control}`).toBe(
-          cell.adapterSends,
+          cell.adapterSends && !cell.teachingOnly,
         );
       }
       expect(family.model.test(FAMILY_CONFIG[id].modelId!)).toBe(true);
@@ -207,4 +207,25 @@ describe('R-125: the inventory is not the runtime capability table', () => {
     expect(providerCapability('cartesia-tts', 'sonic-3.6')).not.toBeNull();
     expect(providerCapability('openai-tts', 'gpt-4o-mini-tts')).not.toBeNull();
   });
+});
+
+it('uses only named teaching controls, preserving the Arabic transcript and SSE timing', async () => {
+  const { teachingVoiceMode } = await import('@/lib/audio/delivery-mapping');
+  const extra = {
+    language: 'ar',
+    providerOptions: { episodeWordTimestamps: true, instruction: 'ignore', volume: 2 },
+    [teachingVoiceMode]: 'enthusiasm' as const,
+  };
+  const cartesia = await sentBody({ ...FAMILY_CONFIG['cartesia-sonic'], ...extra });
+  expect(cartesia).toMatchObject({
+    generation_config: { speed: 1.08, volume: 1.1 },
+    add_timestamps: true,
+  });
+  const qwen = await sentBody({ ...FAMILY_CONFIG['qwen-audio-synthesizer'], ...extra });
+  expect(qwen).toMatchObject({
+    input: { instruction: 'بحماس ودفء', word_timestamp_enabled: true },
+  });
+  expect(
+    await sentBody({ ...FAMILY_CONFIG['cartesia-sonic'], ...extra, language: 'en' }),
+  ).not.toHaveProperty('generation_config.volume');
 });

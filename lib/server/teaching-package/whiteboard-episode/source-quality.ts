@@ -100,13 +100,14 @@ export function localQuizIssues(
   if (
     q.type === 'single' &&
     /(?:اسم|تسمية) (?:هذا )?المضلع/u.test(stem) &&
-    !/عقارب|اتجاه|ابدا|بدءا|بداية/u.test(stem)
+    !/عقارب|باتجاه|اتجاه (?:محدد|موجب|سالب)|من [A-Z] (?:الي|ثم|باتجاه) [A-Z]/u.test(stem)
   ) {
-    const key = q.options?.find((o) => o.value === q.answer?.[0])?.label.trim();
+    const nameOf = (name: string) => name.replace(/[\s،,\u200e\u200f]/gu, '');
+    const key = nameOf(q.options?.find((o) => o.value === q.answer?.[0])?.label ?? '');
     if (key && /^[A-Z]{3,}$/u.test(key) && new Set(key).size === key.length) {
       const reverse = [...key].reverse().join('');
       const equivalent = q.options?.filter((o) => {
-        const name = o.label.trim();
+        const name = nameOf(o.label);
         return (
           name.length === key.length &&
           ((key + key).includes(name) || (reverse + reverse).includes(name))
@@ -155,10 +156,38 @@ export function localQuizIssues(
       }
     }
   }
-  const pair = /\b([A-Z]{3,})\s*(?:≅|\\cong|مطابقا?\s*(?:للمثلث|للمضلع)?)\s*([A-Z]{3,})\b/u.exec(
-    stem,
-  );
+  // Distinct option IDs do not make two identical labels different answers.
+  if (q.type === 'single' && q.options && q.answer?.length === 1) {
+    const key = q.options.find((o) => o.value === q.answer?.[0]);
+    if (
+      key &&
+      q.options.some((o) => o !== key && digits(o.label.trim()) === digits(key.label.trim()))
+    )
+      issues.push('ambiguous');
+  }
+  const pair =
+    /\b([A-Z]{3,})\s*(?:≅|\\cong|مطابقا?\s*(?:للمثلث|للمضلع)?)\s*[△Δ]?\s*([A-Z]{3,})\b/u.exec(stem);
   if (pair && pair[1]!.length === pair[2]!.length) {
+    // Compare unordered endpoints, allowing either direction of the correspondence.
+    const [left, right] = [pair[1]!, pair[2]!];
+    const mapsSide = (from: string, to: string, source: string, target: string) =>
+      from
+        .split('')
+        .map((c) => target[source.indexOf(c)])
+        .sort()
+        .join('') === to.split('').sort().join('');
+    for (const m of why.matchAll(
+      /\b([A-Z]{2})\s*(?:يناظر|يقابل|↔|⇔)\s*(?:الضلع\s+)?([A-Z]{2})\b/gu,
+    )) {
+      const from = m[1]!,
+        to = m[2]!;
+      if (
+        [...from, ...to].every((c) => left.includes(c) || right.includes(c)) &&
+        !mapsSide(from, to, left, right) &&
+        !mapsSide(from, to, right, left)
+      )
+        issues.push('side_order');
+    }
     for (const match of why.matchAll(
       /(?:الراس\s+)?\b([A-Z])\s*(?:يتطابق مع|يناظر|يقابل|↔|⇔)\s*(?:الراس\s+)?([A-Z])\b/gu,
     )) {
@@ -235,4 +264,31 @@ export async function auditMathQuiz(
   } catch {
     return ['unverified'];
   }
+}
+
+// The native bridge can focus a live object, not an arbitrary pixel inferred
+// from speech. A whole figure is fine for an overview. Opposing features
+// explicitly named on the same raster need distinct source-backed targets.
+export function conflictingFigureFocus(program: WhiteboardEpisodeContent['program']) {
+  const images = new Map<string, Set<string>>();
+  for (const [stepIndex, step] of program.steps.entries()) {
+    for (const [opIndex, op] of step.ops.entries()) {
+      if (op.op === 'image') images.set(op.id, new Set());
+      if (op.op !== 'laser' && op.op !== 'spotlight') continue;
+      if (!images.has(op.target)) continue;
+      // Treat rounding jitter as the same target. A full-size region is
+      // equivalent to highlighting the entire source image.
+      const { x, y, w, h } = op.focus ?? { x: 0, y: 0, w: 1, h: 1 };
+      const id = JSON.stringify([op.target, ...[x, y, w, h].map((n) => Math.round(n * 1000))]);
+      const features = images.get(id) ?? new Set<string>();
+      images.set(id, features);
+      const cue = plain(op.cue.text).toLowerCase();
+      const horizontal = /(?:الخط|المستقيم|المحور) الافقي|horizontal (?:line|axis)/u.test(cue);
+      const vertical = /(?:الخط|المستقيم|المحور) الراسي|vertical (?:line|axis)/u.test(cue);
+      if (horizontal === vertical) continue;
+      features.add(horizontal ? 'horizontal' : 'vertical');
+      if (features.size > 1) return '/program/steps/' + stepIndex + '/ops/' + opIndex + '/target';
+    }
+  }
+  return null;
 }

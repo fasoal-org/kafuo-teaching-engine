@@ -1,3 +1,4 @@
+import { validatedWords } from './validated-words';
 import {
   WHITEBOARD_TIME_MAP_FORMAT_VERSION,
   isWhiteboardSegmentMap,
@@ -36,14 +37,24 @@ export function matchesEpisodeAudioDuration(
 function sentenceRunFromSegments(segmentMap: unknown): WhiteboardAudioRun | null {
   if (!isWhiteboardSegmentMap(segmentMap)) return null;
   const sentences: WhiteboardSentenceTiming[] = [];
-  for (const { sentenceIds, startMs, endMs } of segmentMap.segments) {
+  for (const { sentenceIds, startMs, endMs, words, speechEndMs } of segmentMap.segments) {
     if (sentenceIds.length !== 1) return null;
     const sentenceId = sentenceIds[0]!;
     const last = sentences.at(-1);
     if (last?.sentenceId === sentenceId) {
       last.endMs = endMs;
+      delete last.words;
+      delete last.speechEndMs;
     } else {
-      sentences.push({ sentenceId, startMs, endMs, source: 'segment' });
+      const aligned = validatedWords(words, speechEndMs ?? endMs, Infinity, startMs);
+      sentences.push({
+        sentenceId,
+        startMs,
+        endMs,
+        source: 'segment',
+        ...(speechEndMs !== undefined ? { speechEndMs } : {}),
+        ...(aligned ? { words: aligned } : {}),
+      });
     }
   }
   return {

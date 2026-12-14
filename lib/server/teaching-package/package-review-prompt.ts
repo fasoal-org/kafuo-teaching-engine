@@ -635,7 +635,7 @@ function repeatedBoardText(slide: ReviewSlide) {
   if (
     slide.sceneType !== 'whiteboard-episode' ||
     !steps?.length ||
-    slide.whiteboardInputPartial ||
+    (slide.whiteboardInputPartial && !slide.restoredBoardEvidence) ||
     !steps.every((step, i) => slide.board?.[i + 1] === JSON.stringify(step))
   )
     return {};
@@ -724,7 +724,14 @@ export function renderSlidesBlock(
   const guide = slides.some((slide) => slide.whiteboardEpisode)
     ? [
         'Within each step, cue "same" repeats the immediately preceding operation’s entire anchor including occurrence. A cue without sentenceId in a single-sentence step refers to its sole sentence.',
+        'When a board claims to review an attempt, match each requested task, givens and reasoning to the prerequisite items, including when split across boards. Report substituted tasks under S3. Distinguish new examples. For Q2 reject mixed worksheet headings, missing figures and ambiguous options. Under Q5 verify claimed correspondences independently of the numeric key.',
+        'Check whether the cue points to the precise feature named, including after resizing. Check each caption against its point and any clipped or unrelated text in the figure. Distinguish a deliberate overview from using the same whole image for different parts. Do not infer word precision from sentence timestamps.',
         'For a native attempt, check the timed activity against its textbook source, calculation, options and private key. Check speech and board ink through afterSentenceId. A verbal request to pause followed by a solution without an actual hold exposes the answer (AP5). Do not flag pure exposition or a separate prerequisite quiz for having no activity.',
+        'Compare the planned objective, narration beats and camera targets with the live objects and actual explanation. Look for distracting repeat cues, missed comparisons or callbacks, and unexplained substitutions. Reuse for a new inference is valid. Never require a tool count. Distinguish scheduled attention from observed playback.',
+        'For each objective check whether the chosen representation makes the distinction visible. Cite the step and cue when a comparison, transformation, demonstration or callback would resolve a specific ambiguity. Preserve subject methods. Static captures cannot prove motion, camera recovery or pronunciation.',
+        'Trace the question or story back to its payoff across the supplied material. Check optional humor for accuracy and dignity. A rubric, example, pause or key is not a student response. Never infer attention, confusion, correctness or mastery from silence, expiry or completion. Distinguish assisted work from independent success.',
+        'Use only applicable rubric checks for established errors. For uncertain or missing evidence, name the affected step and what the teacher should replay in the Arabic summary. Never turn a stylistic alternative into an error, disclose a private key or assume missing evidence means missing teaching.',
+        'At a change of idea, check whether a prediction would help before the answer. Distinguish recall from transfer to new givens. Preserve the textbook approach and intermediate reasoning. Duration alone is not a defect.',
         'For native boards, read ordered sentences[].text as NARRATION and ops as VISIBLE TEXT and drawings. Judge each against the other and the cited source.',
       ]
     : [];

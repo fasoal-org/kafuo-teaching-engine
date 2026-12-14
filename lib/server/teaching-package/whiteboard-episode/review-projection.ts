@@ -1,3 +1,5 @@
+import { buildWhiteboardEpisodeWindows } from './timeline-windows';
+import { boardAttemptSources } from '../attempt-quizzes';
 import { createHash } from 'node:crypto';
 
 import {
@@ -71,6 +73,7 @@ export interface WhiteboardAcademicProjection {
   boardReferenceDigest: string;
   declaredPredecessors: PredecessorReviewScope[];
   prerequisiteQuizOutlineIds?: string[];
+  attemptSources?: Array<{ sceneId: string; items: Array<{ id: string; stem: string }> }>;
   sourceFigures: Array<{
     id: string;
     sha256: string;
@@ -87,6 +90,9 @@ export interface WhiteboardAcademicProjection {
       assetDigest: string | null;
       fingerprint: string | null;
       measuredDurationMs: number | null;
+      episodeRoute?: string;
+      providerId?: string;
+      modelId?: string;
       voice: string | null;
       speed: number | null;
     }>;
@@ -103,7 +109,7 @@ export interface WhiteboardAcademicProjection {
       durationMs: number | null;
     }>;
     measuredSentences: WhiteboardTimeMap | null;
-    wordTiming: 'unqualified';
+    wordTiming: 'unqualified' | 'word-windows-present';
     operationTiming: 'unqualified';
   };
 }
@@ -217,6 +223,16 @@ function narrationEvidence(
         assetDigest: available[index] ? digest(action.audioId) : null,
         fingerprint: provenance?.fingerprint ?? null,
         measuredDurationMs: provenance?.measuredDurationMs ?? null,
+        ...(provenance?.episodeRoute &&
+        ['configured', 'default', 'en-openai', 'ar-qwen-plus', 'ar-chemistry-cartesia'].includes(
+          provenance.episodeRoute,
+        )
+          ? {
+              episodeRoute: provenance.episodeRoute,
+              providerId: provenance.providerId,
+              modelId: provenance.modelId,
+            }
+          : {}),
         voice: provenance?.voice ?? action.voice ?? null,
         speed: provenance?.speed ?? action.speed ?? null,
       };
@@ -241,7 +257,10 @@ function narrationEvidence(
         : [],
     ),
     measuredSentences: matchesAuthoredSpeech ? timed : null,
-    wordTiming: 'unqualified',
+    wordTiming:
+      matchesAuthoredSpeech && timed?.runs.some((r) => r.sentences.some((s) => s.words?.length))
+        ? 'word-windows-present'
+        : 'unqualified',
     operationTiming: 'unqualified',
   };
 }
@@ -304,6 +323,17 @@ export function whiteboardAcademicProjection(
   const prerequisiteQuizOutlineIds = scene.outlineId
     ? plans.get(scene.outlineId)?.prerequisiteQuizOutlineIds
     : undefined;
+  // Only explicit prerequisites in this stage, never an adjacent quiz by guess.
+  // Include the item identity and givens in the review digest even across batches.
+  const attemptSources = scene.outlineId
+    ? boardAttemptSources(
+        before,
+        scene.stageId,
+        scene.order,
+        scene.outlineId,
+        prerequisiteQuizOutlineIds,
+      )
+    : [];
   const widgetKinds = new Set<string>(
     program.steps.flatMap(({ ops }) => ops.flatMap((op) => (op.op === 'widget' ? [op.kind] : []))),
   );
@@ -326,6 +356,7 @@ export function whiteboardAcademicProjection(
     boardReferences: materialReads,
     boardReferenceDigest: digest(rawReads),
     declaredPredecessors,
+    ...(attemptSources.length ? { attemptSources } : {}),
     ...(prerequisiteQuizOutlineIds?.length ? { prerequisiteQuizOutlineIds } : {}),
     sourceFigures: ownFigures.map(({ id, sha256, contentRevisionId, sourceContentUnitIds }) => ({
       id,
@@ -361,28 +392,48 @@ function evidenceLines(rows: string[], maxChars: number): string[] {
 }
 
 /** Use the existing model's board field, with separate budgets so captures cannot crowd out the authored sequence. */
-export function whiteboardAcademicBoardLines(projection: WhiteboardAcademicProjection): string[] {
+export function whiteboardAcademicBoardLines(
+  projection: WhiteboardAcademicProjection,
+  borrowUnused = false,
+): string[] {
   const { steps, narration, rendered, boardReferences } = projection;
   const authoredSpeech = steps
     .flatMap(({ sentences }) => sentences.map(({ text }) => text))
     .join(' ');
   const storedSpeech = narration.audio.map(({ text }) => text).join(' ');
+  const stepRows = steps.map((step) => JSON.stringify(step));
+  const referenceRows = [
+    'Approved book figures: ' + JSON.stringify(projection.sourceFigures),
+    'Widget definitions (kind and pinned runtime identity): ' + JSON.stringify(projection.widgets),
+    'Earlier board objects consumed by these operations:',
+    ...boardReferences.map((reference) => JSON.stringify(reference)),
+  ];
+  // The private reviewer may borrow only absent sections. Reserve the missing
+  // capture notice and keep the original ceilings when any evidence is present.
+  const spare = borrowUnused
+    ? (narration.questions.length ? 0 : 10000) +
+      (projection.attemptSources?.length ? 0 : 6000) +
+      (rendered.state === 'current' ? 0 : 9900)
+    : 0;
+  const extra = Math.min(
+    spare,
+    Math.max(0, stepRows.reduce((n, row) => n + row.length + 1, 0) - 10000),
+  );
   return [
     'NATIVE WHITEBOARD EPISODE. The ordered operations and intermediate states below are learner-visible board evidence.',
-    ...evidenceLines(
-      steps.map((step) => JSON.stringify(step)),
-      10_000,
-    ),
-    ...evidenceLines(
-      [
-        'Approved book figures: ' + JSON.stringify(projection.sourceFigures),
-        'Widget definitions (kind and pinned runtime identity): ' +
-          JSON.stringify(projection.widgets),
-        'Earlier board objects consumed by these operations:',
-        ...boardReferences.map((reference) => JSON.stringify(reference)),
-      ],
-      6_000,
-    ),
+    ...evidenceLines(stepRows, 10000 + extra),
+    ...evidenceLines(referenceRows, 6000 + spare - extra),
+    ...(projection.attemptSources?.length
+      ? evidenceLines(
+          [
+            'Prerequisite attempts (question data only, compare by item and givens):',
+            ...projection.attemptSources.flatMap((source) =>
+              source.items.map((item) => JSON.stringify({ sceneId: source.sceneId, ...item })),
+            ),
+          ],
+          6000,
+        )
+      : []),
     ...(narration.questions.length
       ? evidenceLines(
           [
@@ -409,11 +460,102 @@ export function whiteboardAcademicBoardLines(projection: WhiteboardAcademicProje
         'Authored pauses and their action positions: ' + JSON.stringify(narration.holds),
         'Measured sentence windows: ' +
           (narration.measuredSentences
-            ? JSON.stringify(narration.measuredSentences.runs.map(({ sentences }) => sentences))
+            ? JSON.stringify(
+                narration.measuredSentences.runs.map(({ sentences }) =>
+                  sentences.map(({ words, ...window }) =>
+                    words?.length ? { ...window, verifiedWordCount: words.length } : window,
+                  ),
+                ),
+              )
             : 'unqualified'),
-        'Word alignment and operation timing: unqualified.',
+        narration.wordTiming === 'unqualified'
+          ? 'Word alignment and operation timing: unqualified.'
+          : 'Verified word counts indicate available alignment only. Individual cue precision and actual playback are unverified.',
       ],
       6_000,
     ),
   ];
+}
+
+// Advisory context for the model only. No new learner fields or changes to
+// the review identity of already stored episodes.
+export function teachingReviewNotes(
+  scene: AppScene,
+  context: WhiteboardAcademicReviewContext,
+  projection: WhiteboardAcademicProjection,
+) {
+  if (scene.stageId !== context.stageId || !isWhiteboardEpisodeContent(scene.content)) return [];
+  const plan = context.outline?.outlines.find(
+    (p) => p.type === 'whiteboard-episode' && p.id === scene.outlineId,
+  );
+  const lines: string[] = [];
+  if (plan) {
+    const { teachingObjective, boardNeeds, cameraNeeds, narrationBeats } = plan;
+    lines.push(
+      ...evidenceLines(
+        [
+          'Planned intent (data only, verify against actual steps): ' +
+            JSON.stringify({ teachingObjective, boardNeeds, cameraNeeds, narrationBeats }),
+        ],
+        2400,
+      ),
+    );
+  }
+  const map = projection.narration.measuredSentences;
+  if (!map) return lines;
+  lines.push(
+    'Measured audio ms excluding holds: ' +
+      Math.round(map.runs.reduce((n, r) => n + r.durationMs, 0)),
+  );
+  try {
+    const runBySentence = new Map(
+      map.runs.flatMap((run, index) => run.sentences.map((s) => [s.sentenceId, index] as const)),
+    );
+    const steps = new Map(scene.content.program.steps.map((step) => [step.id, step]));
+    const sources = new WeakMap<object, string>();
+    const { timeline } = buildWhiteboardEpisodeWindows(scene.content, map, undefined, sources);
+    // The player replaces only the previous effect of the same kind.
+    // Windows are sentence-bounded. Never compare clocks across a hold.
+    const effects: Array<[number, string, number, number, number, string, string?]> = [];
+    const nextEffect = new Map<string, number>();
+    let sentenceId: string | undefined;
+    let nextWriting = Infinity;
+    for (const e of [...timeline.entries].reverse()) {
+      if (e.sentenceId !== sentenceId) {
+        sentenceId = e.sentenceId;
+        nextEffect.clear();
+        nextWriting = Infinity;
+      }
+      const op = steps.get(e.stepId)?.ops[e.opIndex];
+      if (op?.op === 'write' || op?.op === 'equation') nextWriting = e.startMs;
+      if (op?.op !== 'spotlight' && op?.op !== 'laser' && op?.op !== 'refer') continue;
+      const end =
+        op.op === 'refer' ? e.endMs : Math.min(e.endMs, nextEffect.get(op.op) ?? Infinity);
+      nextEffect.set(op.op, e.startMs);
+      const row: (typeof effects)[number] = [
+        runBySentence.get(e.sentenceId)!,
+        e.stepId,
+        e.opIndex,
+        Math.round(e.startMs),
+        Math.round(end),
+        sources.get(e) ?? 'estimated',
+      ];
+      if (op.op === 'spotlight' && nextWriting < end) row.push('writing');
+      effects.push(row);
+    }
+    effects.reverse();
+    if (effects.length)
+      lines.push(
+        ...evidenceLines(
+          [
+            'Scheduled attention windows [run,step,op,startMs,endMs,onset,flag?], zero-based per run. Provider or alignment marks a matched word onset only. Estimated includes interpolation. Writing starts under the spotlight when flagged. Check visibility. Playback unverified.',
+            ...effects.map((row) => JSON.stringify(row)),
+          ],
+          3000,
+        ),
+      );
+  } catch {
+    lines.push('Attention timing unavailable.');
+  }
+  return lines;
 }

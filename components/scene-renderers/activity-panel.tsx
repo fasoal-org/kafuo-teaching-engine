@@ -22,6 +22,7 @@
  * invalid → asked again; pending review / unavailable → "not graded yet"; acknowledged →
  * acknowledgement only), and recognition gets the replay and help facts.
  */
+import { BoardHelpOffer, answerHelpReason } from './board-help-offer';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Clock, HelpCircle, Lightbulb, SkipForward, Timer } from 'lucide-react';
 
@@ -132,6 +133,7 @@ interface ActivityPanelProps {
   /** The lecture is paused (or live): the timer stops with it. */
   lecturePaused: boolean;
   nativeQuestion?: boolean;
+  autoContinueReward?: boolean;
   /**
    * GTP fix-plan V1.1 D1: `{ recheck: true }` (only when the decision targets this
    * activity's authored recheck) asks the engine to play it next.
@@ -230,6 +232,7 @@ function ActivityPanelBody({
   stageId,
   lecturePaused,
   nativeQuestion = false,
+  autoContinueReward = false,
   onDone,
   onRecap,
   recheckId = null,
@@ -260,6 +263,7 @@ function ActivityPanelBody({
   const reaskOf = (code: string | null | undefined) =>
     code === 'MISSING_UNIT' ? ('missing_unit' as const) : ('unreadable' as const);
   // GT-08: help rungs opened AFTER an incorrect answer (an offer; not assistance).
+  const [offerClosed, setOfferClosed] = useState(false);
   const [helpAfter, setHelpAfter] = useState(0);
   const action = useMemo(
     () =>
@@ -1105,6 +1109,11 @@ function ActivityPanelBody({
 
   const submit = () => {
     if (!submittable || (widgetInput && !widgetInput.matches(state.widgetDraft))) return;
+    const submittedAt = Date.now();
+    if (state.timer && remainingMs(state.timer, submittedAt) === 0) {
+      dispatch({ type: 'tick', now: submittedAt });
+      return;
+    }
     const draft = state.draft;
     const prior = ledgerRef.current;
     setReasked(false);
@@ -1137,7 +1146,7 @@ function ActivityPanelBody({
       previousIncorrect: prior.lastStatus === 'incorrect',
       recheckAfterIncorrect: recheckAfterIncorrect(),
     });
-    dispatch({ type: 'submit', now: Date.now() });
+    dispatch({ type: 'submit', now: submittedAt });
     if (local) {
       updateLedger({
         attempts: prior.attempts + 1,
@@ -1426,8 +1435,62 @@ function ActivityPanelBody({
     ? 'quiz.feedbackShownWithAnswer'
     : 'quiz.feedbackShownAtSubmission';
   // incorrect → the explanation, then the existing help rungs, one at a time.
-  const helpOffer = status === 'incorrect' ? helpRungs : [];
+  const helpReason =
+    nativeQuestion && hasRemote && !restoredVerdict && !offerClosed && !helpAfter
+      ? answerHelpReason(
+          recordedFacts.recorded,
+          status,
+          state.timer?.extensionsUsed ?? 0,
+          !!reentered,
+        )
+      : null;
+  const [showLocalHint, setShowLocalHint] = useState(false);
+  const helpOffer =
+    status === 'incorrect'
+      ? nativeQuestion
+        ? helpRungs.filter((rung) => !state.helpShown.includes(rung))
+        : helpRungs
+      : [];
   const timeLeft = state.timer ? remainingMs(state.timer, now) : null;
+
+  // Only a fresh, recorded success with no instructional text to read can
+  // continue unattended. The parent still verifies the signed release.
+  const rewardTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const canFollowReward =
+    autoContinueReward &&
+    nativeQuestion &&
+    done &&
+    !lecturePaused &&
+    recordedFacts.recorded &&
+    status === 'correct' &&
+    !!reward &&
+    !restoredVerdict &&
+    !remoteFeedback &&
+    !explanation &&
+    decision.kind === 'continue';
+  const doneRef = useRef(onDone);
+  useEffect(() => {
+    doneRef.current = onDone;
+  }, [onDone]);
+  useEffect(() => {
+    if (
+      !canFollowReward ||
+      document.hidden ||
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    )
+      return;
+    const cancel = () => clearTimeout(rewardTimer.current);
+    rewardTimer.current = setTimeout(() => {
+      if (!document.hidden) doneRef.current(action.id);
+    }, 3000);
+    document.addEventListener('visibilitychange', cancel);
+    window.addEventListener('blur', cancel);
+    return () => {
+      cancel();
+      document.removeEventListener('visibilitychange', cancel);
+      window.removeEventListener('blur', cancel);
+    };
+  }, [action.id, canFollowReward, partition, sceneId, stageId]);
 
   return (
     <div
@@ -1725,6 +1788,17 @@ function ActivityPanelBody({
               )}
             </>
           )}
+          {helpReason && !helpRungs.length && !guidedRetry && decision.kind !== 'reenter' && (
+            <BoardHelpOffer
+              reason={helpReason}
+              dismiss={() => setOfferClosed(true)}
+              accept={() => {
+                setOfferClosed(true);
+                setShowLocalHint(true);
+              }}
+            />
+          )}
+          {showLocalHint && status === 'incorrect' && <p role="status">{reviewHint}</p>}
           {helpOffer.length > 0 && (
             <div className="space-y-1.5" data-testid="dg5-activity-help-offer">
               {helpOffer.slice(0, helpAfter).map((rung) => (
@@ -1736,7 +1810,17 @@ function ActivityPanelBody({
                   <span>{action.help?.[rung]}</span>
                 </p>
               ))}
-              {helpAfter < helpOffer.length && (
+              {helpReason && helpOffer.length > 0 && (
+                <BoardHelpOffer
+                  reason={helpReason}
+                  dismiss={() => setOfferClosed(true)}
+                  accept={() => {
+                    setOfferClosed(true);
+                    setHelpAfter(1);
+                  }}
+                />
+              )}
+              {!helpReason && helpAfter < helpOffer.length && (
                 <button
                   type="button"
                   onClick={() => setHelpAfter((count) => count + 1)}
@@ -1866,10 +1950,12 @@ function ActivityPanelBody({
             ) : (
               <button
                 type="button"
-                onClick={() =>
+                onClick={() => {
+                  clearTimeout(rewardTimer.current);
                   // D1: the authored recheck plays next only when the decision targets it.
-                  decision.target ? onDone(action.id, { recheck: true }) : onDone(action.id)
-                }
+                  if (decision.target) onDone(action.id, { recheck: true });
+                  else onDone(action.id);
+                }}
                 className="rounded-lg bg-violet-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-violet-700"
               >
                 {t('activity.continue')}

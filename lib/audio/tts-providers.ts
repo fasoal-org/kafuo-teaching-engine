@@ -96,6 +96,7 @@ import {
   evaluationTtsRedirect,
   type EvaluationDispatchPermit,
 } from '@/lib/server/teaching-package/evaluation-spend';
+import { teachingVoiceControls } from './delivery-mapping';
 import type { TTSModelConfig } from './types';
 import { isCustomTTSProvider } from './types';
 import {
@@ -119,6 +120,7 @@ import {
   normalizeVoxCPMBackend,
   type VoxCPMProviderOptions,
 } from './voxcpm';
+import { readCartesiaStream, readQwenStream } from './episode-word-timing';
 import { createLogger } from '@/lib/logger';
 
 const log = createLogger('TTSProviders');
@@ -127,6 +129,7 @@ const log = createLogger('TTSProviders');
  * Result of TTS generation
  */
 export interface TTSGenerationResult {
+  words?: import('@openmaic/dsl').WhiteboardWordTiming[];
   audio: Uint8Array;
   format: string;
   /** Exact provider usage (SSE mode only). */
@@ -1040,7 +1043,7 @@ async function downloadQwenTTSAudio(
  * Arabic route): DashScope's SpeechSynthesizer endpoint in the international
  * region (spike `scripts/spikes/satts/t12-qwen-accent.ts`). Request is
  * `{ model, input: { text, voice } }` — no `language_type` (the voice carries
- * the language), no rate, no instructions (the model ignores them).
+ * the language), no rate, optional input.instruction only for reviewed teaching modes.
  */
 async function generateQwenAudioSynthesizerTTS(
   config: TTSModelConfig,
@@ -1049,15 +1052,28 @@ async function generateQwenAudioSynthesizerTTS(
   signal: AbortSignal,
   redirect?: 'error',
 ): Promise<TTSGenerationResult> {
+  const timed =
+    config.providerOptions?.episodeWordTimestamps === true &&
+    modelId === 'qwen-audio-3.0-tts-plus' &&
+    config.voice === 'longanlufeng';
   const baseUrl = qwenAudioSynthesizerBaseUrl(config.baseUrl);
   const response = await fetch(`${baseUrl}${QWEN_AUDIO_SYNTHESIZER_PATH}`, {
     method: 'POST',
     redirect,
     headers: {
+      ...(timed ? { 'X-DashScope-SSE': 'enable' } : {}),
       Authorization: `Bearer ${config.apiKey}`,
       'Content-Type': 'application/json; charset=utf-8',
     },
-    body: JSON.stringify({ model: modelId, input: { text, voice: config.voice } }),
+    body: JSON.stringify({
+      model: modelId,
+      input: {
+        text,
+        voice: config.voice,
+        instruction: teachingVoiceControls(config).instruction,
+        ...(timed ? { word_timestamp_enabled: true } : {}),
+      },
+    }),
     signal,
   });
 
@@ -1067,6 +1083,15 @@ async function generateQwenAudioSynthesizerTTS(
     throw new QwenTTSError(`Qwen TTS request failed: ${errorText}`, response.status);
   }
 
+  if (timed && response.headers.get('content-type')?.includes('text/event-stream')) {
+    const { audio, words } = readQwenStream(await response.text(), text);
+    const validated = await validateTTSAudioResponse(
+      new Response(audio, { headers: { 'Content-Type': 'audio/mpeg' } }),
+      'Qwen',
+      'mp3',
+    );
+    return { ...validated, words };
+  }
   const data = await response.json().catch(() => null);
   const rawUrl = typeof data?.output?.audio?.url === 'string' ? data.output.audio.url.trim() : '';
   if (!rawUrl) {
@@ -1236,15 +1261,17 @@ async function generateCartesiaTTS(
     '',
   );
   const format = config.responseFormat === 'wav' || config.format === 'wav' ? 'wav' : 'mp3';
+  const delivery = teachingVoiceControls(config).cartesia;
   // Documented range 0.6–1.5 (generation_config.speed).
-  const speed = Math.min(1.5, Math.max(0.6, config.speed || 1.0));
+  const speed = Math.min(1.5, Math.max(0.6, (config.speed || 1.0) * (delivery?.speed ?? 1)));
   const language = config.language?.trim().split('-')[0]?.toLowerCase();
   const outputFormat =
     format === 'wav'
       ? { container: 'wav', encoding: 'pcm_s16le', sample_rate: 24000 }
       : { container: 'mp3', sample_rate: 24000, bit_rate: 128000 };
 
-  const response = await fetch(`${baseUrl}/tts/bytes`, {
+  const timed = format === 'mp3' && config.providerOptions?.episodeWordTimestamps === true;
+  const response = await fetch(`${baseUrl}/tts/${timed ? 'sse' : 'bytes'}`, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${config.apiKey}`,
@@ -1253,11 +1280,12 @@ async function generateCartesiaTTS(
     },
     body: JSON.stringify({
       model_id: config.modelId || TTS_PROVIDERS['cartesia-tts'].defaultModelId,
+      ...(timed ? { add_timestamps: true, use_normalized_timestamps: false } : {}),
       transcript: text,
       voice: { mode: 'id', id: config.voice },
       ...(language ? { language } : {}),
       output_format: outputFormat,
-      generation_config: { speed },
+      generation_config: { speed, volume: delivery?.volume },
     }),
     signal,
   });
@@ -1269,6 +1297,15 @@ async function generateCartesiaTTS(
     throw new Error(`Cartesia TTS API error (${response.status}): ${errorText.slice(0, 300)}`);
   }
 
+  if (timed) {
+    const { audio, words } = readCartesiaStream(await response.text(), text);
+    const validated = await validateTTSAudioResponse(
+      new Response(audio, { headers: { 'Content-Type': 'audio/mpeg' } }),
+      'Cartesia',
+      format,
+    );
+    return { ...validated, words };
+  }
   return await validateTTSAudioResponse(response, 'Cartesia', format);
 }
 

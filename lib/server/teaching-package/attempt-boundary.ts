@@ -222,6 +222,7 @@ const CUE_PATTERNS: readonly RegExp[] = [
     `${B}قبل\\s+(?:ما\\s+|ان\\s+)?(?:(?:ن|ت)\\S+\\s+(?:\\S+\\s+)?(?:ال)?حل|(?:ن|ت)حل)`,
     'u',
   ),
+  /\bpause\s+(?:(?:the|this|your)\s+)?(?:video|lesson|recording|playback)\b/iu,
 ];
 
 /**
@@ -234,6 +235,7 @@ const STRONG_CUE_PATTERNS: readonly RegExp[] = [
   CUE_PATTERNS[1]!,
   CUE_PATTERNS[2]!,
   CUE_PATTERNS[6]!,
+  CUE_PATTERNS[7]!,
 ];
 
 export function isStrongAttemptCue(text: unknown): boolean {

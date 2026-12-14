@@ -114,20 +114,24 @@ export async function rebuildCachedWhiteboardNarration(
         return sentences.length ? [{ ...step, sentences }] : [];
       }),
     };
-    const sentences = await prepareEpisodeNarration(program, {
-      stage,
-      stageId: scene.stageId,
-      config,
-      route,
-      fallback: {
-        providerId: route.providerId,
-        modelId: route.modelId,
-        voice: route.voiceId,
-        speed: action.speed ?? 1,
-        requestSpeed: action.speed,
+    const sentences = await prepareEpisodeNarration(
+      program,
+      {
+        stage,
+        stageId: scene.stageId,
+        config,
+        route,
+        fallback: {
+          providerId: route.providerId,
+          modelId: route.modelId,
+          voice: route.voiceId,
+          speed: action.speed ?? 1,
+          requestSpeed: action.speed,
+        },
+        actionSpeed: action.speed,
       },
-      actionSpeed: action.speed,
-    });
+      originalProvenance.episodeVoiceProfile === 'sa-board-b1',
+    );
     const plans = sentences.map(planEpisodeSentenceSegments);
     if (plans.some(({ plan }) => plan.blocking)) unavailable();
     return synthesizeEpisodeNarrationRun({

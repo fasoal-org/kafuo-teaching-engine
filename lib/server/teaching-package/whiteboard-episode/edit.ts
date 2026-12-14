@@ -1,3 +1,4 @@
+import { attemptReviewContext } from '../attempt-quizzes';
 import { episodeActions, nativeQuestionScope } from './questions';
 import type { WriterIssues } from '@/lib/server/teaching-package/whiteboard-episode/writer-repair';
 import type { WhiteboardEpisodeContent, WhiteboardOp } from '@openmaic/dsl';
@@ -318,6 +319,7 @@ export async function writeEditedWhiteboardEpisode(input: NativeSceneWriterInput
     mode: sacredPolicyModeFor({ subjectCode: stage.subjectCode, pins, texts: sourceTexts }),
   };
   const correctiveContext = [
+    attemptReviewContext(safe, stage.id, input.scenes),
     previous &&
       [
         'Current native program (editable only within the approved task):',

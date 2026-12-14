@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { reviewSentence } from '@/components/scene-renderers/board-help-offer';
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
@@ -174,3 +175,13 @@ it.each(['signed step', 'author playback', 'pause during authorization'])(
     }
   },
 );
+
+it('requires three replays and an observed sentence in the active signed step', () => {
+  const run = { audioId, stepId: 'step', timeline, windows: [sentenceWindow], canFinish: false };
+  const program = scene.content.program!;
+  expect(reviewSentence(2, 'first', run, program)).toBeNull();
+  expect(reviewSentence(3, null, run, program)).toBeNull();
+  expect(reviewSentence(3, 'first', { ...run, stepId: 'other' }, program)).toBeNull();
+  expect(reviewSentence(3, 'first', { ...run, windows: [] }, program)).toBeNull();
+  expect(reviewSentence(3, 'first', run, program)).toBe('Authorized narration.');
+});

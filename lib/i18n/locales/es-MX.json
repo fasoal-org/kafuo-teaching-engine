@@ -1124,6 +1124,15 @@
     "episodePlay": "Play",
     "episodePause": "Pause",
     "episodeNext": "Next step",
+    "helpOffer": {
+      "replay": "¿Quieres repasar este paso de otra manera?",
+      "extraTime": "Pediste más tiempo. ¿Quieres una pista?",
+      "retry": "¿Quieres una pista después del segundo intento?",
+      "review": "Repasemos juntos",
+      "dismiss": "Ahora no",
+      "guide": "Lee la última oración y busca en el pizarrón lo que describe. ¿Cómo lo explicarías con tus palabras?",
+      "close": "Cerrar"
+    },
     "episodeRestart": "Restart",
     "episodeFinish": "Finished board",
     "episodePdfDownload": "Download board PDF",

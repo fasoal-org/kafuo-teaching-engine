@@ -128,3 +128,43 @@ describe('Cartesia TTS', () => {
     expect(providerCapability('cartesia-tts', 'sonic-latest')).toBeNull();
   });
 });
+
+it('keeps Arabic word positions with the same MP3 request and rejects a truncated stream', async () => {
+  const config = {
+    providerId: 'cartesia-tts' as const,
+    apiKey: 'test',
+    voice: REEM,
+    providerOptions: { episodeWordTimestamps: true },
+  };
+  const frames = [
+    { type: 'chunk', data: Buffer.from(mp3Bytes()).toString('base64') },
+    {
+      type: 'timestamps',
+      word_timestamps: { words: ['الشجرة', 'والمصباح'], start: [0.12, 0.8], end: [0.51, 1.3] },
+    },
+  ];
+  const stream = (done: boolean) =>
+    new Response(
+      [...frames, ...(done ? [{ type: 'done', done: true }] : [])]
+        .map((frame) => 'data: ' + JSON.stringify(frame) + '\r\n\r\n')
+        .join(''),
+    );
+  mockFetch
+    .mockReset()
+    .mockResolvedValueOnce(stream(true))
+    .mockResolvedValueOnce(stream(true))
+    .mockResolvedValueOnce(stream(false));
+  const audio = await generateTTS(config, 'الشجرة، والمصباح.');
+  expect(mockFetch).toHaveBeenCalledTimes(1);
+  expect(mockFetch.mock.calls[0][0]).toMatch(/tts\/sse$/);
+  expect(JSON.parse(mockFetch.mock.calls[0][1].body).add_timestamps).toBe(true);
+  expect(audio.words?.[1]).toEqual({
+    start: 8,
+    end: 16,
+    startMs: 800,
+    endMs: 1300,
+    source: 'provider',
+  });
+  expect((await generateTTS(config, 'ضوء المصباح')).words).toBeUndefined();
+  await expect(generateTTS(config, 'الشجرة، والمصباح.')).rejects.toThrow(/Incomplete/);
+});

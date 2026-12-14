@@ -1124,6 +1124,15 @@
     "episodePlay": "Play",
     "episodePause": "Pause",
     "episodeNext": "Next step",
+    "helpOffer": {
+      "replay": "Разберём этот шаг по-другому?",
+      "extraTime": "Ты взял дополнительное время. Нужна подсказка?",
+      "retry": "Нужна подсказка после второй попытки?",
+      "review": "Разобрать вместе",
+      "dismiss": "Не сейчас",
+      "guide": "Прочитай последнее предложение и найди на доске то, что оно описывает. Как объяснить это своими словами?",
+      "close": "Закрыть"
+    },
     "episodeRestart": "Restart",
     "episodeFinish": "Finished board",
     "episodePdfDownload": "Download board PDF",

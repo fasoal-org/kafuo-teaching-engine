@@ -1124,6 +1124,15 @@
     "episodePlay": "Play",
     "episodePause": "Pause",
     "episodeNext": "Next step",
+    "helpOffer": {
+      "replay": "Bạn muốn ôn lại bước này theo cách khác không?",
+      "extraTime": "Bạn đã xin thêm thời gian. Bạn muốn xem gợi ý không?",
+      "retry": "Bạn muốn xem gợi ý sau lần thử thứ hai không?",
+      "review": "Cùng ôn lại",
+      "dismiss": "Để sau",
+      "guide": "Đọc câu cuối và tìm phần tương ứng trên bảng. Bạn sẽ giải thích phần đó bằng lời của mình như thế nào?",
+      "close": "Đóng"
+    },
     "episodeRestart": "Restart",
     "episodeFinish": "Finished board",
     "episodePdfDownload": "Download board PDF",

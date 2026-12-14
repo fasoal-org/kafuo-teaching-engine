@@ -99,6 +99,7 @@ import {
   reviewBaselineOf,
   reviewInputDigest,
   reviewSlidesOf,
+  teacherReviewSummary,
   sceneEditDigest,
   startsFromBaseline,
   withGuideAnswers,
@@ -1219,7 +1220,7 @@ export async function runPackageReview(
     if (native && !nativeReview) return await unavailable('STAGE_NOT_LIVE');
     const scenes = nativeReview?.scenes ?? liveScenes;
     const nativeContext = nativeReview?.context;
-    const slides = reviewSlidesOf(scenes, nativeContext);
+    const slides = reviewSlidesOf(scenes, nativeContext, true);
 
     // RV-1 (owner §2, 27 Nov 2026), g5.v12 only: the book figures of the units the slides
     // cite, read once per run through the existing crop reader. They are SENT only in a
@@ -1649,8 +1650,9 @@ export async function runPackageReview(
           );
         }
       }
+      const summary = teacherReviewSummary(answer.summary, slides);
       await recordUsage(call, {
-        summary: answer.summary,
+        summary,
         findings,
         provider: call.provider,
         model: call.modelString,
@@ -1666,7 +1668,7 @@ export async function runPackageReview(
       });
       review = {
         ...claimed,
-        summary: answer.summary,
+        summary,
         findings,
         provider: call.provider,
         model: call.modelString,

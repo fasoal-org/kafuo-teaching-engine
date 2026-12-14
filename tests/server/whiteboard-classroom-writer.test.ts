@@ -438,6 +438,28 @@ describe('native timed interaction contract', () => {
     });
     return JSON.stringify({ ...input, checks });
   }
+  it('rejects manual stops and solution disclosures in non-prose ink before a graded hold', async () => {
+    const { checkedQuestions } =
+      await import('@/lib/server/teaching-package/whiteboard-episode/questions');
+    const program = JSON.parse(response([check])).program;
+    const ask = program.steps[0];
+    ask.say = 'كم يكون المجموع؟';
+    expect(checkedQuestions(program, [check], questions).size).toBe(1);
+    for (const ink of [
+      { op: 'table', rows: [['الجواب', '19']] },
+      { op: 'transform', latex: 'x = 19' },
+      { op: 'image', alt: 'الجواب 19' },
+      { op: 'connector', label: 'الجواب 19' },
+    ]) {
+      ask.ops = [ink];
+      expect(() => checkedQuestions(program, [check], questions)).toThrow();
+    }
+    ask.ops = [];
+    for (const text of ['وقفوا المقطع الحين', 'Pause this recording']) {
+      ask.say = text;
+      expect(() => checkedQuestions(program, [], { items: [], required: false })).toThrow();
+    }
+  });
   it('splits measured speech runs and delivers the timer without a key', async () => {
     const call = vi.fn().mockResolvedValue(response([check]));
     const episode = await generateClassroomWhiteboardEpisode(outline, call, { ...opts, questions });
@@ -527,4 +549,34 @@ describe('native timed interaction contract', () => {
     });
     expect(episode.checks?.get('ask')).toMatchObject({ type: 'pause', resume: 'learner' });
   });
+});
+
+it('asks for distinct live targets for opposite lines on one raster, preserving overview cues', async () => {
+  const text = 'الخط الأفقي ثم الخط الرأسي';
+  const data = JSON.parse(reply(text));
+  const step = data.program.steps[0];
+  const image = { op: 'image', id: 'graph', x: 100, y: 100, w: 500, h: 500, src: 'figure' };
+  const cue = (target: string, text: string) => ({
+    op: 'spotlight',
+    target,
+    cue: { sentenceId: 'voice', text },
+  });
+  step.ops = [image, cue('graph', 'الخط الأفقي'), cue('graph', 'الخط الرأسي')];
+  const wrong = JSON.stringify(data);
+  step.ops = [
+    image,
+    { op: 'line', id: 'h', x1: 100, y1: 350, x2: 600, y2: 350 },
+    cue('h', 'الخط الأفقي'),
+    { op: 'line', id: 'v', x1: 270, y1: 100, x2: 270, y2: 600 },
+    cue('v', 'الخط الرأسي'),
+  ];
+  const call = vi.fn().mockResolvedValueOnce(wrong).mockResolvedValue(JSON.stringify(data));
+  const accepted = await generateClassroomWhiteboardEpisode(outline, call, {
+    ...opts,
+    approvedSourceAssets: [{ ref: 'figure' }],
+  });
+  expect(call).toHaveBeenCalledTimes(2);
+  expect(
+    accepted.content.program.steps[0]!.ops.filter((op) => op.op === 'spotlight'),
+  ).toMatchObject([{ target: 'h' }, { target: 'v' }]);
 });

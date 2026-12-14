@@ -134,7 +134,7 @@ describe('WP4-T1 mapping table: data only, plain while nothing is qualified', ()
         const cell = cells[mode];
         expect(cell.observed, `${family}/${mode}`).toBe('not-evaluated');
         const keys = JSON.stringify(cell.fields ?? {});
-        expect(keys).not.toMatch(/transcript|"text"|"input"|<break/);
+        expect(keys).not.toMatch(/transcript|"text"|<break/);
       }
     }
   });
@@ -151,13 +151,13 @@ describe('WP4-T1 mapping table: data only, plain while nothing is qualified', ()
     expect(deliveryRequestFields({ ...ROUTES.R3, mode: 'calmness' }, qualified)).toBeNull();
   });
 
-  it('Arabic Cartesia curiosity and every emphasis cell stay plain even when qualified', () => {
+  it('Arabic curiosity and whole-sentence emphasis use pacing without emotion tags', () => {
     expect(
       deliveryRequestFields({ ...ROUTES.R3, mode: 'curiosity' }, [qualifiedLayan('curiosity')]),
-    ).toBeNull();
+    ).toEqual({ generation_config: { speed: 1.03 } });
     expect(
       deliveryRequestFields({ ...ROUTES.R3, mode: 'emphasis' }, [qualifiedLayan('emphasis')]),
-    ).toBeNull();
+    ).toEqual({ generation_config: { speed: 0.93, volume: 1.08 } });
     expect(
       deliveryRequestFields({ ...ROUTES.R3, language: 'en', mode: 'curiosity' }, [
         { ...qualifiedLayan('curiosity'), language: 'en' },
@@ -202,10 +202,6 @@ describe('WP4-T3 fallback decision', () => {
   });
 
   it.each([
-    ['R3 enthusiasm (volume is not sent by the Cartesia adapter)', ROUTES.R3, 'enthusiasm'],
-    ['R3 curiosity (emotion English-only → no candidate)', ROUTES.R3, 'curiosity'],
-    ['R3 emphasis (needs a span)', ROUTES.R3, 'emphasis'],
-    ['R6 any mode (Qwen-Audio sends no instruction)', ROUTES.R6, 'calmness'],
     ['R7 ElevenLabs style/stability (fixed by the adapter)', ROUTES.R7, 'encouragement'],
     ['unknown mode id', ROUTES.R3, 'whisper'],
   ] as const)('unsupported-control: %s', (_name, route, mode) => {
@@ -217,6 +213,10 @@ describe('WP4-T3 fallback decision', () => {
   });
 
   it.each([
+    ['R3 enthusiasm', ROUTES.R3, 'enthusiasm'],
+    ['R3 curiosity', ROUTES.R3, 'curiosity'],
+    ['R3 emphasis', ROUTES.R3, 'emphasis'],
+    ['R6 calmness', ROUTES.R6, 'calmness'],
     ['R3 focused explanation (speed only)', ROUTES.R3, 'focused-explanation'],
     ['R3 definition pace (speed only)', ROUTES.R3, 'definition-pace'],
     ['R1 curiosity (OpenAI instructions are sent)', ROUTES.R1, 'curiosity'],
@@ -275,7 +275,7 @@ describe('WP4-T2 provenance: absent stays absent, today byte-identical', () => {
       ...provenance,
       deliveryMode: 'fallback',
       deliveryRequested: 'calmness',
-      deliveryFallbackReason: 'unsupported-control',
+      deliveryFallbackReason: 'unqualified',
     });
     expect(stamped.fingerprint).toBe(prepared.plan.fingerprint);
     // The material inputs did not change, so recomputing gives the same hash.

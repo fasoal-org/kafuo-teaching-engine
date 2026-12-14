@@ -1522,3 +1522,37 @@ describe('R1-09: nested payload validation, allowlist cloning and bounds', () =>
     expect(({} as Loose).polluted).toBeUndefined();
   });
 });
+
+it('retains bounded regions and refuses invalid crops and pointers', () => {
+  const region = { x: 0.3, y: 0.1, w: 0.05, h: 0.8 };
+  const load = (focus: unknown, crop: unknown) =>
+    host('load', {
+      episodes: [
+        {
+          episodeId: 'ep-1',
+          program: {
+            ...PROGRAM,
+            steps: [
+              {
+                ...PROGRAM.steps[0],
+                ops: [
+                  { op: 'image', id: 'plot', src: 'graph', x: 50, y: 40, w: 200, h: 200, crop },
+                  { op: 'laser', target: 'plot', focus },
+                ],
+              },
+            ],
+          },
+        },
+      ],
+    });
+  expect(parseWhiteboardHostMessage(load(region, region))).toEqual(load(region, region));
+  for (const other of [
+    { ...region, x: 1 },
+    { ...region, h: 0 },
+    { ...region, x: NaN },
+    { ...region, url: 'x' },
+  ]) {
+    expect(parseWhiteboardHostMessage(load(other, region))).toBeNull();
+    expect(parseWhiteboardHostMessage(load(region, other))).toBeNull();
+  }
+});

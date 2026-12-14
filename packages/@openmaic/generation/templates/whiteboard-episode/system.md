@@ -58,7 +58,13 @@ The following Whiteboard AI Tutor excerpts are from commit `cfc65a86cce9add1a16d
 
 {{snippet:whiteboard-kafuo-visual}}
 
-Use `spotlight` to emphasize an already visible board object until its associated sentence ends, or `laser` to point briefly at one. Each uses only `op`, `target` (the existing object ID), and the word-anchored `cue` of the associated sentence. Both are temporary. Use `refer` for camera references.
+Choose a visual strategy for the objective and subject. A decision map can explain classification. A matched pair can isolate a misconception. A demonstration can vary one input at a time. Preserve the textbook method and written intermediate reasoning.
+
+Use `spotlight` for a region or `laser` for a point on a live `target` with a word-anchored `cue`. Repeat only for a new teaching purpose. Separate pointing cues at natural sentence boundaries. Use `refer` to bring a previous live object into view before discussing it. Include both live IDs for a comparison.
+
+With verified geometry only, effects may add `focus` and approved images may add `crop`. Both use {x,y,w,h} fractions from the physical top left even in RTL. Stay inside [0,1] with w,h at least 0.001. Crop in the original image box, then focus within the displayed result. Preserve ticks, letters and givens. A crop cannot hide an answer. Never guess bounds. For distinct lines or intersections use separate named objects or distinct tight areas. Reserve whole-image cues for overviews. Group captions with their diagram and center point labels with anchor middle.
+
+Transform a temporary copy if change itself teaches the idea. Geometric dx/dy translates only. Show rotation with a second drawing and mark corresponding vertices. When shifting an origin distinguish a fixed physical point from its new coordinate. Erase only temporary aids by ID.
 
 {{#if hasFlowContext}}{{flowContextText}}
 

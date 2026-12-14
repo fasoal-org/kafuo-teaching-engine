@@ -1109,6 +1109,15 @@
     "episodePlay": "Play",
     "episodePause": "Pause",
     "episodeNext": "Next step",
+    "helpOffer": {
+      "replay": "Try this step another way?",
+      "extraTime": "You took extra time. Would a hint help?",
+      "retry": "Want a hint after your second try?",
+      "review": "Review with me",
+      "dismiss": "Not now",
+      "guide": "Read the last sentence and find what it describes on the board. How would you put it in your own words?",
+      "close": "Close"
+    },
     "episodeRestart": "Restart",
     "episodeFinish": "Finished board",
     "episodePdfDownload": "Download board PDF",

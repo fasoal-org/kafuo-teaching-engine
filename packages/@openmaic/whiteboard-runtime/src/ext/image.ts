@@ -43,6 +43,31 @@ export function drawWhiteboardImage(
     data += String.fromCharCode(...raster.bytes.subarray(offset, offset + 8192));
   }
   image.setAttribute('href', `data:${raster.mime};base64,${btoa(data)}`);
+  // native-regions:begin
+  if (op.crop) {
+    // Trim only a previously authorized picture. This cannot redact its bytes.
+    const { x, y, w, h } = op.crop;
+    const frame = drawing.group.ownerDocument.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    for (const name of ['x', 'y', 'width', 'height'])
+      frame.setAttribute(name, image.getAttribute(name)!);
+    frame.setAttribute('viewBox', [op.x + x * op.w, op.y + y * op.h, w * op.w, h * op.h].join(' '));
+    frame.setAttribute('preserveAspectRatio', 'xMidYMid meet');
+    frame.setAttribute('overflow', 'hidden');
+    const scale = Math.min(1 / w, 1 / h);
+    frame.setAttribute('width', String(w * op.w * scale));
+    frame.setAttribute('height', String(h * op.h * scale));
+    frame.setAttribute('x', String(op.x + ((1 - w * scale) * op.w) / 2));
+    frame.setAttribute('y', String(op.y + ((1 - h * scale) * op.h) / 2));
+    frame.setAttribute('data-cropped-image', '');
+    frame.append(image);
+    // Keep the animated reveal clip in board coordinates, outside the viewBox.
+    const group = drawing.group.ownerDocument.createElementNS('http://www.w3.org/2000/svg', 'g');
+    group.append(frame);
+    drawing.group.append(group);
+    drawing.reveal(group, 300);
+    return;
+  }
+  // native-regions:end
   drawing.group.append(image);
   drawing.reveal(image, 300);
 }

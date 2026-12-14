@@ -1109,6 +1109,15 @@
     "episodePlay": "播放",
     "episodePause": "暂停",
     "episodeNext": "下一步",
+    "helpOffer": {
+      "replay": "想换种方式复习这一步吗？",
+      "extraTime": "你延长了答题时间。需要提示吗？",
+      "retry": "第二次尝试后，需要提示吗？",
+      "review": "一起复习",
+      "dismiss": "暂时不用",
+      "guide": "读一读最后一句话，在白板上找到它描述的部分。你会怎样用自己的话来解释？",
+      "close": "关闭"
+    },
     "episodeRestart": "重新开始",
     "episodeFinish": "查看完成的白板",
     "episodePdfDownload": "下载白板 PDF",

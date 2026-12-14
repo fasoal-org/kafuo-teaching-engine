@@ -1,5 +1,6 @@
 'use client';
 
+import { BoardHelpOffer, reviewSentence } from './board-help-offer';
 import {
   createContext,
   useContext,
@@ -335,6 +336,10 @@ function EpisodePlayer({
     bands: NonNullable<Awaited<ReturnType<typeof fetchWhiteboardFallback>>>;
   } | null>(null);
   const fallbackRequest = useRef<AbortController | null>(null);
+  const replayCount = useRef(0);
+  const observed = useRef<string | null>(null);
+  const [reviewText, setReviewText] = useState<string | null>(null);
+  const [review, setReview] = useState<'idle' | 'offer' | 'guide' | 'closed'>('idle');
   const completedStep = useRef<CompletedWhiteboardStep | null>(null);
   const lesson = context.lesson;
   const [seconds, setSeconds] = useState(0);
@@ -374,6 +379,10 @@ function EpisodePlayer({
     failedDelivery !== delivery;
   const learnerKey = context.pdfExport?.learnerKey;
   useLayoutEffect(() => {
+    replayCount.current = 0;
+    observed.current = null;
+  }, [failureScope.sceneId, failureScope.stageId, learnerKey, run]);
+  useLayoutEffect(() => {
     completedStep.current = null;
     return () => fallbackRequest.current?.abort();
   }, [failureScope.sceneId, failureScope.stageId, learnerKey]);
@@ -410,6 +419,8 @@ function EpisodePlayer({
     previous.episode !== episode ||
     previous.profile !== profile
   ) {
+    setReviewText(null);
+    setReview('idle');
     setPrevious({ run, audio, authorPlayback, episode, profile });
     setSeconds(0);
     setExploring(false);
@@ -436,6 +447,7 @@ function EpisodePlayer({
       onPlayback: (next) => {
         camera.current?.setPaused(next === 'paused' || next === 'finished');
         if (next === 'playing') {
+          setReview((old) => (old === 'idle' ? old : 'closed'));
           setExploring(false);
           setSettings(false);
         }
@@ -480,7 +492,19 @@ function EpisodePlayer({
   const interactive = episode.program.steps.some((step) =>
     step.ops.some((op) => op.op === 'widget'),
   );
+  const restart = () => {
+    if (player.current && mode !== 'idle') replayCount.current++;
+    player.current?.restart();
+  };
   const playPause = () => {
+    if (mode === 'finished') replayCount.current++;
+    if (mode === 'playing' && review === 'idle' && lesson && !reviewing && !authorPlayback) {
+      const text = reviewSentence(replayCount.current, observed.current, run, episode.program);
+      if (text) {
+        setReviewText(text);
+        setReview('offer');
+      }
+    }
     setAudioFailed(false);
     player.current?.playPause();
   };
@@ -638,6 +662,8 @@ function EpisodePlayer({
                             audioUrl: run.audioId,
                             sentenceId,
                           };
+                        if (!sentenceId) setReviewText(null);
+                        observed.current = sentenceId;
                         context.onObservedSentence?.(sentenceId);
                       }
                     : undefined
@@ -716,6 +742,28 @@ function EpisodePlayer({
           </Button>
         )}
       </div>
+      {!reviewing &&
+        lesson &&
+        mode === 'paused' &&
+        !!reviewText &&
+        (review === 'offer' ? (
+          <BoardHelpOffer
+            reason="replay"
+            accept={() => setReview('guide')}
+            dismiss={() => setReview('closed')}
+          />
+        ) : review === 'guide' ? (
+          <aside
+            className="max-h-32 overflow-y-auto rounded-xl bg-muted px-3 py-2 text-sm"
+            aria-live="polite"
+          >
+            <p dir="auto">{reviewText}</p>
+            <p>{t('whiteboard.helpOffer.guide')}</p>
+            <button type="button" className="p-2 underline" onClick={() => setReview('closed')}>
+              {t('whiteboard.helpOffer.close')}
+            </button>
+          </aside>
+        ) : null)}
       {audioFailed && <div role="status">{t('whiteboard.episodeAudioUnavailable')}</div>}
       {!reviewing && (
         <div className="relative flex shrink-0 flex-wrap items-center justify-center gap-2 border-t bg-background px-3 py-2 sm:gap-4 sm:px-6">
@@ -738,7 +786,7 @@ function EpisodePlayer({
                 title={t('whiteboard.episodeRestart')}
                 aria-label={t('whiteboard.episodeRestart')}
                 disabled={waitingForBoard}
-                onClick={() => player.current?.restart()}
+                onClick={restart}
               >
                 <RotateCcw />
               </Button>
@@ -834,7 +882,7 @@ function EpisodePlayer({
                     type="button"
                     variant="ghost"
                     size="sm"
-                    onClick={() => player.current?.restart()}
+                    onClick={restart}
                     disabled={waitingForBoard}
                   >
                     {t('whiteboard.episodeRestart')}

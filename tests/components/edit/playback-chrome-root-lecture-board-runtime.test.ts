@@ -13,6 +13,8 @@
  * that keep their constructor arguments; what a real engine does with the provider is
  * covered by `tests/playback/expandable-board-runtime-selection.test.ts`.
  */
+import * as signedModule from '@/lib/playback/signed-whiteboard-step';
+import type { WhiteboardEpisodePlaybackContextValue } from '@/components/scene-renderers/whiteboard-episode-renderer';
 import * as previewModule from '@/lib/playback/comparison-whiteboard-preview';
 import { WhiteboardEpisodePlaybackContext } from '@/components/scene-renderers/whiteboard-episode-renderer';
 import type { LessonFlow } from '@/components/whiteboard/lesson-flow';
@@ -111,9 +113,13 @@ vi.mock('@/lib/contexts/scene-context', () => ({
   SceneProvider: ({ children }: { children: React.ReactNode }) => children,
 }));
 let lesson: LessonFlow | undefined;
+let playback: WhiteboardEpisodePlaybackContextValue | null;
+let finishActivity: ((id: string) => void) | undefined;
+let learner: string | null = null;
 vi.mock('@/components/stage/scene-renderer', () => ({
   SceneRenderer: ({ scene }: { scene: { id: string } }) => {
-    lesson = useContext(WhiteboardEpisodePlaybackContext)?.lesson;
+    playback = useContext(WhiteboardEpisodePlaybackContext);
+    lesson = playback?.lesson;
     return createElement('span', { 'data-scene': scene.id }, scene.id);
   },
 }));
@@ -156,7 +162,12 @@ vi.mock('@/components/chat/chat-area', async () => {
     }),
   };
 });
-vi.mock('@/components/scene-renderers/activity-panel', () => ({ ActivityPanel: () => null }));
+vi.mock('@/components/scene-renderers/activity-panel', () => ({
+  ActivityPanel: ({ onDone }: { onDone: (id: string) => void }) => {
+    finishActivity = onDone;
+    return null;
+  },
+}));
 vi.mock('@/components/scene-renderers/held-scene-panel', () => ({ HeldScenePanel: () => null }));
 vi.mock('@/lib/playback', () => ({
   PlaybackEngine: class {
@@ -232,7 +243,7 @@ vi.mock('@/lib/config/feature-flags', () => ({
 vi.mock('@/lib/classroom/learner-binding', () => ({
   noteLearnerChanged: vi.fn(),
   stageLearnerKey: () => null,
-  useStageLearnerKey: () => null,
+  useStageLearnerKey: () => learner,
 }));
 
 import { PlaybackChromeRoot } from '@/components/edit/PlaybackChromeRoot';
@@ -352,6 +363,91 @@ describe('PlaybackChromeRoot hands the session’s runtime selection to its engi
     const provider = await mountedProvider();
     expect(provider()).toBe('expandable');
   });
+
+  it.each(['approved', 'held', 'stale', 'disabled'])(
+    'signed activity follows exactly one authorized clip: %s',
+    async (mode) => {
+      learner = 'tp:learner';
+      finishActivity = undefined;
+      const board = {
+        ...scene,
+        type: 'whiteboard-episode',
+        content: { type: 'whiteboard-episode', program: { steps: [] } },
+      };
+      const position = { cursorVersion: 3, versionId: 'v16', lastVisibleSentenceId: 's' };
+      const step = {
+        scene: board,
+        position,
+        run: { audioId: 'clip', windows: [], timeline: { entries: [] } },
+        predecessors: [],
+      };
+      const held = {
+        ...step,
+        activeHold: {
+          kind: 'activity',
+          action: { id: 'a', type: 'activity', inputType: 'numeric' },
+        },
+      };
+      let delivery: unknown = held;
+      const recheck = vi.fn(async () => (mode === 'held' ? held : step));
+      const read = vi
+        .spyOn(signedModule, 'useSignedWhiteboardStep')
+        .mockImplementation(
+          () =>
+            ({ delivery, leadingPause: null, recheck }) as unknown as ReturnType<
+              typeof signedModule.useSignedWhiteboardStep
+            >,
+        );
+      const advance = vi
+        .spyOn(signedModule, 'requestSignedWhiteboardAdvance')
+        .mockImplementation(async () =>
+          Response.json({
+            checkpoint: {
+              kind: 'native-step-v2',
+              stageId: scene.stageId,
+              currentSceneId: scene.id,
+              versionId: 'v16',
+              nativeEpisode: { cursorVersion: 4 },
+            },
+          }),
+        );
+      try {
+        noteStageOwnership(scene.stageId, true, {
+          isOwner: false,
+          learnerDelivery: true,
+          learnerKey: learner,
+        });
+        store.setState({
+          stage: { id: scene.stageId, teachingMode: 'whiteboard' },
+          scenes: [board],
+        });
+        await act(async () => {
+          root.render(createElement(PlaybackChromeRoot));
+          await settle();
+        });
+        if (mode === 'disabled') act(() => lesson?.setAuto(false));
+        act(() => playback?.onPlayback('finished'));
+        expect(finishActivity).toBeDefined();
+        expect(advance).not.toHaveBeenCalled();
+        await act(async () => {
+          finishActivity?.('a');
+          await settle();
+        });
+        expect(advance).toHaveBeenCalledTimes(mode === 'held' ? 0 : 1);
+        delivery = { ...step, position: { ...position, cursorVersion: mode === 'stale' ? 5 : 4 } };
+        await act(async () => {
+          root.render(createElement(PlaybackChromeRoot));
+          await settle();
+        });
+        expect(lesson?.consumeStart()).toBe(mode === 'approved');
+        expect(lesson?.consumeStart()).toBe(false);
+      } finally {
+        read.mockRestore();
+        advance.mockRestore();
+        learner = null;
+      }
+    },
+  );
 
   it('starts each next board once, holds at a quiz with the board still mounted, then resumes', async () => {
     const board = { ...scene, type: 'whiteboard-episode', content: { type: 'whiteboard-episode' } };

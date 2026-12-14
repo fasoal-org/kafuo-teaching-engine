@@ -94,6 +94,10 @@ void _timingSourcesExhaustive;
 
 /** One provider segment of an audio asset: its place in the joined asset and what it voices. */
 export interface WhiteboardAudioSegment {
+  /** End of spoken content before a rendered thinking pause, in run milliseconds. */
+  speechEndMs?: number;
+  /** Optional verified word offsets, on the joined run clock. */
+  words?: WhiteboardWordTiming[];
   /** Where the segment starts in the asset; the first starts at 0, every other where the previous ends. */
   startMs: number;
   /** Where it ends; after its start. The last ends at the asset's `durationMs`. */
@@ -135,6 +139,8 @@ export interface WhiteboardWordTiming {
 
 /** The window of one sentence on the clock of its run. */
 export interface WhiteboardSentenceTiming {
+  /** End of spoken content before a rendered thinking pause, in run milliseconds. */
+  speechEndMs?: number;
   /** A sentence id of the program. */
   sentenceId: string;
   startMs: number;
@@ -387,6 +393,19 @@ function checkSegmentMap(
       });
     }
     if (startMs !== undefined) summary.boundaries.add(startMs);
+    if (
+      segment.speechEndMs !== undefined &&
+      (!isMs(segment.speechEndMs) ||
+        startMs === undefined ||
+        endMs === undefined ||
+        segment.speechEndMs <= startMs ||
+        segment.speechEndMs > endMs)
+    ) {
+      issues.push({
+        path: segmentPath + '/speechEndMs',
+        message: 'speech must end within its segment',
+      });
+    }
     if (endMs !== undefined) summary.boundaries.add(endMs);
     previousEnd = endMs;
 
@@ -639,6 +658,15 @@ function checkRun(
           message: 'a sentence window ends within its run (`durationMs`)',
         });
       } else {
+        if (
+          timing.speechEndMs !== undefined &&
+          (!isMs(timing.speechEndMs) || timing.speechEndMs <= startMs || timing.speechEndMs > endMs)
+        ) {
+          issues.push({
+            path: sentencePath + '/speechEndMs',
+            message: 'speech must end within its sentence',
+          });
+        }
         window = { startMs, endMs };
       }
       if (previousEnd !== undefined && startMs < previousEnd) {
@@ -676,7 +704,7 @@ function checkRun(
         timing.words,
         `${sentencePath}/words`,
         known?.text,
-        window,
+        window && isMs(timing.speechEndMs) ? { ...window, endMs: timing.speechEndMs } : window,
         summary?.boundaries,
         issues,
       );
@@ -990,7 +1018,7 @@ export function whiteboardTimelineIssues(
       windows.set(sentence.sentenceId, {
         run: runIndex,
         startMs: sentence.startMs,
-        endMs: sentence.endMs,
+        endMs: sentence.speechEndMs ?? sentence.endMs,
       });
     }
   });

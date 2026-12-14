@@ -474,6 +474,8 @@ export interface WhiteboardTransformOp extends WhiteboardOpBase {
  * through the protected media route, never a URL.
  */
 export interface WhiteboardImageOp extends WhiteboardObjectOpBase {
+  /** Normalized visible portion of the original image box. Presentation only. */
+  crop?: WhiteboardRegion;
   op: 'image';
   x: number;
   y: number;
@@ -497,6 +499,8 @@ export interface WhiteboardReferOp extends WhiteboardOpBase {
 
 /** A transient effect on an object already visible on the board. */
 export type WhiteboardNativeEffectOp = {
+  /** Normalized rectangle in the measured target box. */
+  focus?: WhiteboardRegion;
   target: string;
   cue: WhiteboardCue;
 } & ({ op: 'spotlight' } | { op: 'laser' });
@@ -703,10 +707,29 @@ function tableRowsError(rows: unknown): string | null {
 }
 
 /** The Kafuo extension ops. Messages follow the upstream wording. */
+function isUnitArea(value: unknown): value is { x: number; y: number; w: number; h: number } {
+  if (!isPlainObject(value) || Object.keys(value).length !== 4) return false;
+  const { x, y, w, h } = value;
+  return (
+    [x, y, w, h].every((v) => typeof v === 'number' && Number.isFinite(v)) &&
+    typeof x === 'number' &&
+    typeof y === 'number' &&
+    typeof w === 'number' &&
+    typeof h === 'number' &&
+    x >= 0 &&
+    y >= 0 &&
+    w >= 0.001 &&
+    h >= 0.001 &&
+    x + w <= 1 &&
+    y + h <= 1
+  );
+}
+
 function extensionOpError(op: Fields, kind: WhiteboardExtensionOpKind): string | null {
   if (kind === 'spotlight' || kind === 'laser') {
-    if (Object.keys(op).some((key) => !['op', 'target', 'cue'].includes(key)))
+    if (Object.keys(op).some((key) => !['op', 'target', 'cue', 'focus'].includes(key)))
       return 'an effect accepts only its target and narration cue';
+    if (op.focus !== undefined && !isUnitArea(op.focus)) return 'invalid normalized focus';
     if (!nonEmptyText(op.target)) return 'an effect needs a live object target';
     if (op.cue === undefined) return 'an effect needs a narration cue';
     return null;
@@ -741,6 +764,7 @@ function extensionOpError(op: Fields, kind: WhiteboardExtensionOpKind): string |
       if (!isNum(op[field])) return `field ${field} must be a number`;
     }
     if ((op.w as number) <= 0 || (op.h as number) <= 0) return 'w and h must be positive';
+    if (op.crop !== undefined && !isUnitArea(op.crop)) return 'invalid normalized crop';
     if (typeof op.src !== 'string' || !op.src) return 'missing src';
     if (URL_LIKE.test(op.src)) return 'src must be a protected asset reference, not a URL';
     if (op.alt !== undefined && typeof op.alt !== 'string') return 'alt must be a string';

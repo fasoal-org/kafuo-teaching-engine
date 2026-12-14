@@ -1124,6 +1124,15 @@
     "episodePlay": "Play",
     "episodePause": "Pause",
     "episodeNext": "Next step",
+    "helpOffer": {
+      "replay": "Möchtest du diesen Schritt anders wiederholen?",
+      "extraTime": "Du hast dir mehr Zeit genommen. Möchtest du einen Hinweis?",
+      "retry": "Möchtest du nach dem zweiten Versuch einen Hinweis?",
+      "review": "Gemeinsam wiederholen",
+      "dismiss": "Jetzt nicht",
+      "guide": "Lies den letzten Satz und finde die passende Stelle an der Tafel. Wie würdest du sie mit eigenen Worten erklären?",
+      "close": "Schließen"
+    },
     "episodeRestart": "Restart",
     "episodeFinish": "Finished board",
     "episodePdfDownload": "Download board PDF",

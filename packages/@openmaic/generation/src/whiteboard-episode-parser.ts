@@ -69,10 +69,10 @@ const OP_FIELDS = {
   table: ['id', 'x', 'y', 'rows', 'size', 'color'],
   connector: ['id', 'from', 'to', 'relation', 'label', 'color', 'width', 'arrow', 'dash'],
   transform: ['target', 'kind', 'text', 'latex', 'dx', 'dy'],
-  image: ['id', 'x', 'y', 'w', 'h', 'src', 'alt'],
+  image: ['id', 'x', 'y', 'w', 'h', 'src', 'alt', 'crop'],
   refer: ['ids'],
-  spotlight: ['target'],
-  laser: ['target'],
+  spotlight: ['target', 'focus'],
+  laser: ['target', 'focus'],
 } as const satisfies Record<WhiteboardOpKind, readonly string[]>;
 
 function invalid(path: string, detail: string): never {
