@@ -19,7 +19,12 @@ import {
   teachingFigureIdsOf,
   teachingRoleOf,
 } from '@/lib/server/teaching-package/teaching-scene';
-import { scenePolicyFor, type AICallFn, type OutlineDiagnostic } from '@openmaic/generation';
+import {
+  stampableSkillRefs,
+  scenePolicyFor,
+  type AICallFn,
+  type OutlineDiagnostic,
+} from '@openmaic/generation';
 
 import { createLogger } from '@/lib/logger';
 import {
@@ -71,7 +76,7 @@ import {
   buildEpisodeDependencyGraph,
   WhiteboardEpisodeDependencyError,
 } from '@/lib/server/teaching-package/whiteboard-episode/dependencies';
-import { withoutSacredItems } from '@/lib/server/teaching-package/sacred-text';
+import { findSacredSpans, withoutSacredItems } from '@/lib/server/teaching-package/sacred-text';
 
 import type { SceneOutline } from '@/lib/types/generation';
 import type { TeachingFlowEntry } from '@/lib/types/teaching-package';
@@ -1403,6 +1408,65 @@ export async function repairBookCoverageGaps(
       };
       // A check's items share kind, unit and anchor: the item keeps ids distinct.
       const outlineId = `${anchor.id}-book-${gap.kind}-${unitId}${gap.itemLabel ? `-${gap.itemLabel}` : ''}-r${round}`;
+      // A short declarative hook already contains the book's explanation.
+      // Construct its outline from that evidence, then let the native writer
+      // teach it. The scene and the entire candidate still pass the usual gates.
+      if (
+        whiteboard &&
+        context.book.developmentModel &&
+        role === 'explanation' &&
+        gap.kind === 'missing_teaching' &&
+        gap.unit.kind === 'LESSON_OPENER' &&
+        gap.unit.attachesToUnitId &&
+        anchor.type === 'whiteboard-episode' &&
+        teachingRoleOf(anchor) === 'explanation' &&
+        anchor.sourceContentUnitIds?.includes(gap.unit.attachesToUnitId) &&
+        unitIds.length === 1 &&
+        units.length === 1 &&
+        !linked.length &&
+        /^ar(?:[-_]|$)/i.test(context.language) &&
+        !anchor.prerequisiteQuizOutlineIds?.length
+      ) {
+        const source = units[0]!;
+        const body = source.text.trim();
+        const title = source.title?.trim();
+        const fact =
+          title && body.startsWith(title + '\n') ? body.slice(title.length).trim() : body;
+        const sacred = findSacredSpans(fact);
+        const primary = context.skillOptions ? stampableSkillRefs([flowEntry]).get(0) : undefined;
+        if (
+          source.role === 'CONCEPT_EXPLANATION' &&
+          source.subtype === 'LESSON_OPENER' &&
+          fact.length >= 40 &&
+          fact.length <= 500 &&
+          /\p{Script=Arabic}/u.test(fact) &&
+          !/[؟?]|\[\[|(?:أوجد|استنتج|احسب|فسّر|نشاط|تمرين|تحقق من فهمك)/u.test(fact) &&
+          !sacred.unbalanced &&
+          !sacred.spans.length &&
+          (!context.skillOptions || primary)
+        ) {
+          const checked = check({
+            id: outlineId,
+            type: 'whiteboard-episode',
+            order: gap.anchorIndex! + 2,
+            title: title || 'العودة إلى موقف البداية',
+            description:
+              'اربط موقف البداية بالمفهوم السابق. وضّح بالرسم كيف يفسّر المفهوم ما ورد في الكتاب، من دون إعادة التحية أو اختراع قياسات.',
+            teachingRole: 'explanation',
+            teachingStage: { ...stage },
+            ...(primary ? { teachingSkills: { classification: 'instructional', primary } } : {}),
+            sourceContentUnitIds: [unitId],
+            predecessorEpisodeIds: [],
+            keyPoints: [fact],
+            narrationBeats: [fact],
+            boardNeeds: [
+              'مثّل الموقف في مساحة جديدة، ثم حدّد على الرسم العلاقة التي تفسّر النتيجة المذكورة في الكتاب.',
+            ],
+            cameraNeeds: ['أظهر الموقف كاملًا ثم ركّز على موضع العلاقة عند شرح السبب.'],
+          });
+          if (checked.ok) return checked.outline;
+        }
+      }
       const instruction =
         instructionFor(gap, context.book.teacherParity === true, oneSlideChecks) +
         (whiteboard && gap.kind === 'missing_teaching' && gap.unit.kind === 'LESSON_OPENER'
