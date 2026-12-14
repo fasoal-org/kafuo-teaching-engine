@@ -145,6 +145,81 @@ export function preparePatch(raw: string, error: WhiteboardWriterError, episodeI
     return;
   const step: unknown = root.program.steps[Number(match[1])];
   if (!record(step) || !Array.isArray(step.ops) || !Array.isArray(step.sentences)) return;
+  // Cue order is a constraint on the whole step. A one-field fix can just
+  // move an inversion to the next op. Keep authored "same" groups intact.
+  if (error.code === 'WHITEBOARD_NARRATION_ORDER') {
+    const ops: unknown[] = step.ops;
+    const failed = Number(match[2]);
+    const editable = new Map<number, Record<string, unknown>>();
+    const rows = ops.flatMap((op, i) => {
+      if (!record(op) || !(record(op.cue) || op.cue === 'same')) return [];
+      if (record(op.cue)) editable.set(i + 1, op);
+      return [
+        {
+          operation: i + 1,
+          op: op.op,
+          id: op.id,
+          target: op.target,
+          text: op.text,
+          latex: op.latex,
+          cue: op.cue,
+        },
+      ];
+    });
+    if (!editable.has(failed + 1)) return;
+    const invalid = () =>
+      new WhiteboardWriterError(
+        'WHITEBOARD_WRITER_INVALID_PROGRAM',
+        error.path,
+        'Invalid field correction',
+      );
+    return {
+      system: patchSystem,
+      user: [
+        'Episode ID: ' + episodeId,
+        error.code + ' at ' + error.path + ' — ' + reason,
+        'Repair all cue inversions in this step together. Read operations in their original order. Return only {"edits":[{"operation":2,"cue":{"sentenceId":"...","text":"...","occurrence":1}}]} for the minimum necessary changes. Use the supplied one-based operation numbers. Never edit "same" followers or uncued operations.',
+        'Choose exact words matching each action. Both start and end must never go backwards in sentence order. Occurrence is one-based within its sentence. Equal spans only for simultaneous actions. Do not collapse separate ideas onto a single cue. If narration must change, return an empty edits array for a complete rewrite.',
+        JSON.stringify({ sentences: step.sentences, operations: rows }),
+      ].join('\n'),
+      apply(response: string) {
+        let patch: unknown;
+        try {
+          patch = decode(response);
+        } catch {
+          throw invalid();
+        }
+        if (!record(patch) || Object.keys(patch).length !== 1) throw invalid();
+        // Existing single-cue responses still pass the full episode parser.
+        const edits: unknown = record(patch.cue)
+          ? [{ operation: failed + 1, cue: patch.cue }]
+          : patch.edits;
+        if (!Array.isArray(edits) || !edits.length || edits.length > editable.size) throw invalid();
+        const changes = new Map<Record<string, unknown>, Record<string, unknown>>();
+        for (const edit of edits) {
+          if (
+            !record(edit) ||
+            Object.keys(edit).length !== 2 ||
+            typeof edit.operation !== 'number' ||
+            !record(edit.cue)
+          )
+            throw invalid();
+          const item = editable.get(edit.operation);
+          if (
+            !item ||
+            changes.has(item) ||
+            typeof edit.cue.text !== 'string' ||
+            typeof edit.cue.sentenceId !== 'string' ||
+            Object.keys(edit.cue).some((k) => !['text', 'sentenceId', 'occurrence'].includes(k))
+          )
+            throw invalid();
+          changes.set(item, edit.cue);
+        }
+        for (const [item, cue] of changes) item.cue = cue;
+        return JSON.stringify(root);
+      },
+    };
+  }
   // Freeze shared anchors before a single-field patch so it cannot retime siblings.
   for (const [i, item] of step.ops.entries()) {
     if (!record(item) || item.cue !== 'same') continue;

@@ -99,6 +99,7 @@ import {
 import { materializeSourcePages } from '@/lib/server/teaching-package/source-pages';
 import { createTeachingPackagePersistenceSink } from '@/lib/server/teaching-package/stage-persistence-sink';
 import { readCheckpointByAttemptId } from '@/lib/persistence/generation-checkpoint';
+import { readCheckpoint } from '@/lib/persistence/generation-checkpoint';
 import { readAttemptById } from '@/lib/persistence/teaching-package';
 import { getOwnerScopedDocumentStore } from '@/lib/server/agent-runtime/owner-scoped-documents';
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
@@ -579,6 +580,22 @@ async function runKafuoAttempt(
   const normalizedSource = kafuo.normalizedContentResource
     ? (source as import('@/lib/server/teaching-package/normalized-content-resource').AcquiredNormalizedSource)
     : null;
+  const attemptRow = await readAttemptById(pool, attemptId);
+  const previous = attemptRow?.inputSnapshot.resumeFailedAttemptId;
+  // Recovered admin-corrected plans must keep the exact selection facts
+  // used before the scene failure. Never reapply an older outline revision.
+  const priorCheckpoint =
+    !resume && previous && teachingMode === 'whiteboard'
+      ? await readCheckpoint(pool, previous, { tenantId: kafuo.aggregate.tenantId })
+      : null;
+  const pinnedRefs =
+    resume?.sourceRefs ??
+    (priorCheckpoint?.state === 'resumed' &&
+    attemptRow?.requestDigest &&
+    priorCheckpoint.sourceRefs.requestDigest === attemptRow.requestDigest &&
+    priorCheckpoint.sourceRefs.measuredSha256 === source.measuredSha256
+      ? priorCheckpoint.sourceRefs
+      : undefined);
   // Lesson 2-5 (17 Nov 2026, g5.v11 only): a practice unit the book map left untyped
   // («تأكد», a «تدرب» part without its title) is read as the exercise its normalized
   // subtype prints, so its guide answers resolve and the engine may select it. Every
@@ -593,7 +610,7 @@ async function runKafuoAttempt(
         subtype: unit.subtype ?? null,
       })),
       kafuo.teachingModel,
-      resume?.sourceRefs,
+      pinnedRefs,
     );
     let requirement = kafuo.requirement;
     if (bookStructure !== original && isDevelopmentTeachingModel(kafuo.teachingModel)) {
@@ -751,8 +768,8 @@ async function runKafuoAttempt(
   // A resume reads the facts its checkpoint pinned, so the engine's exercise
   // selection (`selectExercises`) stays the set the run was planned with.
   const bookFacts =
-    teacherParity && kafuo.bookStructure && resume?.sourceRefs.bookUnitFacts
-      ? resume.sourceRefs.bookUnitFacts
+    teacherParity && kafuo.bookStructure && pinnedRefs?.bookUnitFacts
+      ? pinnedRefs.bookUnitFacts
       : teacherParity && kafuo.bookStructure && normalizedSource
         ? bookUnitFactsOf(
             kafuo.bookStructure,
@@ -920,10 +937,10 @@ async function runKafuoAttempt(
     // g5.v13: slide outlines may carry narrationPoints (W3, decision D-4).
     ...(isLessonBudget ? { allowNarrationPoints: true } : {}),
   };
-  const attemptRow = await readAttemptById(pool, attemptId);
+
   // An admin-corrected recovery keeps its hash-checked scene cache, but the
   // reviewed outline revision always takes precedence over the old plan.
-  const previous = attemptRow?.inputSnapshot.resumeFailedAttemptId;
+
   const recoveryRoute = (policy: ResolvedSubjectPolicy | null | undefined) =>
     policy && [
       policy.policyVersion,
