@@ -128,7 +128,7 @@ describe('whiteboard episode op timeline', () => {
     expect(whiteboardTimelineIssues(result.timeline, content, map)).toEqual([]);
   });
 
-  it('uses authored operation order even if a compatible stored map contains word evidence', () => {
+  it('anchors the second occurrence to verified Arabic word timing and interpolates surrounding ink', () => {
     const text = 'نربط فكرتين، ونربط النتيجة.';
     const content = episode(
       step(
@@ -147,6 +147,10 @@ describe('whiteboard episode op timeline', () => {
     map.runs[0]!.sentences[0]!.words = [
       { start, end: start + 'ونربط'.length, startMs: 515.125, endMs: 677.25, source: 'alignment' },
     ];
+    expect(
+      buildWhiteboardEpisodeTimeline(content, map).timeline.entries.map((e) => e.startMs),
+    ).toEqual([0, 515.125, 707.5625]);
+    map.runs[0]!.sentences[0]!.words![0]!.source = 'approximate';
     expect(buildWhiteboardEpisodeTimeline(content, map)).toEqual(expected);
     expect(expected.timeline.entries.map(({ startMs, endMs }) => [startMs, endMs])).toEqual([
       [0, 300],
@@ -199,4 +203,52 @@ describe('whiteboard episode op timeline', () => {
       }),
     );
   });
+});
+
+it('points at two objects on their own measured words and preserves the unaligned fallback', () => {
+  const text = 'من الشجرة إلى العمود';
+  const content = episode(
+    step(
+      's',
+      [{ id: 'spoken', text }],
+      [
+        write('tree'),
+        write('lamp'),
+        { op: 'laser', target: 'tree', cue: { sentenceId: 'spoken', text: 'الشجرة' } },
+        { op: 'laser', target: 'lamp', cue: { sentenceId: 'spoken', text: 'العمود' } },
+      ],
+    ),
+  );
+  const map = timeMap(content, [['spoken', 3500]]);
+  const starts = () =>
+    buildWhiteboardEpisodeTimeline(content, map).timeline.entries.map((e) => e.startMs);
+  expect(starts()).toEqual([0, 875, 1750, 2625]);
+  map.runs[0]!.sentences[0]!.words = ['الشجرة', 'العمود'].map((word, i) => ({
+    start: text.indexOf(word),
+    end: text.indexOf(word) + word.length,
+    startMs: i ? 2650 : 520,
+    endMs: i ? 3220 : 1000,
+    source: 'provider' as const,
+  }));
+  expect(starts()).toEqual([0, 260, 520, 2650]);
+});
+
+it('keeps writing out of the thinking pause even without word anchors', () => {
+  const content = episode(
+    step('s', [{ id: 'spoken', text: 'وش تلاحظ؟' }], [write('a'), write('b')]),
+  );
+  const map = episodeSentenceTimeMap(content, [
+    {
+      durationMs: 3500,
+      segments: [{ startMs: 0, endMs: 3500, speechEndMs: 2000, sentenceIds: ['spoken'] }],
+    },
+  ])!;
+  expect(
+    buildWhiteboardEpisodeTimeline(content, map).timeline.entries.map((e) => [e.startMs, e.endMs]),
+  ).toEqual([
+    [0, 1000],
+    [1000, 2000],
+  ]);
+  map.runs[0]!.sentences[0]!.speechEndMs = 4000;
+  expect(() => buildWhiteboardEpisodeTimeline(content, map)).toThrow();
 });

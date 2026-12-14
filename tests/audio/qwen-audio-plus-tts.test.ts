@@ -149,3 +149,36 @@ describe('Qwen3 TTS is unchanged', () => {
     expect(result.format).toBe('wav');
   });
 });
+
+it('times two Arabic cues in one request and refuses partial audio', async () => {
+  const words = [
+    { text: 'الشجرة', begin_time: 10, end_time: 240 },
+    { text: 'العمود', begin_time: 800, end_time: 1170 },
+  ];
+  const frames = [
+    { type: 'sentence-begin' },
+    { type: 'sentence-synthesis', audio: { data: '/v8=' }, sentence: { index: 0, words } },
+    { type: 'sentence-end', sentence: { index: 0, words } },
+  ];
+  frames[1]!.audio!.data = Buffer.from([255, 243, ...Array(30).fill(0)]).toString('base64');
+  const reply = (done: boolean) =>
+    new Response(
+      [...frames, ...(done ? [{ finish_reason: 'stop' }] : [])]
+        .map((output) => 'event:result\ndata:' + JSON.stringify({ output }) + '\n\n')
+        .join(''),
+      { headers: { 'Content-Type': 'text/event-stream' } },
+    );
+  const cfg = { ...plus, providerOptions: { episodeWordTimestamps: true } };
+  fetchMock.mockResolvedValueOnce(reply(true)).mockResolvedValueOnce(reply(false));
+  const result = await generateTTS(cfg, 'الشجرة، العمود.');
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(fetchMock.mock.calls[0][1].body).input.word_timestamp_enabled).toBe(true);
+  expect(result.words?.[1]).toEqual({
+    start: 8,
+    end: 14,
+    startMs: 800,
+    endMs: 1170,
+    source: 'provider',
+  });
+  await expect(generateTTS(cfg, 'الشجرة، العمود.')).rejects.toThrow(/Incomplete/);
+});

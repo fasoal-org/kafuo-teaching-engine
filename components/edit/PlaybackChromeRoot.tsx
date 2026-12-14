@@ -47,6 +47,7 @@ import {
   createComparisonWhiteboardAudio,
   createSignedStepAudio,
   requestSignedWhiteboardAdvance,
+  signedContinuationCursor,
   signedWhiteboardPauseReached,
   startSignedWhiteboardAutoPause,
   useSignedWhiteboardRuntime,
@@ -438,6 +439,16 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
         automaticPause.position.cursorVersion,
         automaticPause.action.id,
       ]);
+    const signedContinuation = useRef<{
+      stageId: string;
+      sceneId: string;
+      versionId: string;
+      cursor: number;
+      learner: string;
+    } | null>(null);
+    useEffect(() => {
+      signedContinuation.current = null;
+    }, [learnerStageId, boardReadId, stageLearnerKeyNow, reviewing, lessonAuto]);
     const latestAutomaticPause = useRef({
       automaticPause,
       reachedPause,
@@ -458,19 +469,23 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
           automaticPause,
           stageLearnerKeyNow,
           reachedPause,
-          () => void recheckSignedStep(),
+          (cursor) => {
+            if (cursor !== undefined)
+              signedContinuation.current = {
+                stageId: automaticPause.stageId,
+                sceneId: automaticPause.sceneId,
+                versionId: automaticPause.position.versionId,
+                cursor,
+                learner: stageLearnerKeyNow,
+              };
+            void recheckSignedStep();
+          },
         );
     }, [automaticPauseKey]);
     const nativeHold = useRef<{
       actionId: string;
       resume: (options?: { recheck?: boolean }) => void;
       signedAudioUrl?: string;
-    } | null>(null);
-    const signedContinuation = useRef<{
-      sceneId: string;
-      versionId: string;
-      cursor: number;
-      learner: string;
     } | null>(null);
     const signedAdvance = useRef<{
       partition: string;
@@ -548,13 +563,21 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
           activeWidget.current = null;
           setWidgetDraftInput(undefined);
         }
-        if (follow && !actionId && signedStep?.position && !signedStep.activeHold) {
-          signedContinuation.current = {
+        if (follow || afterActivity || actionId) {
+          const cursor = signedContinuationCursor(await response.json().catch(() => null), {
+            stageId,
             sceneId,
-            versionId: position.versionId,
-            cursor: position.cursorVersion,
-            learner: stageLearnerKeyNow,
-          };
+            position,
+          });
+          if (!sameScene()) return;
+          if (cursor !== undefined)
+            signedContinuation.current = {
+              stageId,
+              sceneId,
+              versionId: position.versionId,
+              cursor,
+              learner: stageLearnerKeyNow,
+            };
         }
         void recheckSignedStep();
       } catch {
@@ -2713,6 +2736,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
                 stageId={stage?.id ?? currentScene?.stageId ?? ''}
                 // A native hold pauses narration while the question clock runs.
                 nativeQuestion={currentScene?.content.type === 'whiteboard-episode'}
+                autoContinueReward={Boolean(boardLesson && lessonAuto && signedStep && !reviewing)}
                 lecturePaused={
                   currentScene?.content.type !== 'whiteboard-episode' && engineMode !== 'playing'
                 }
@@ -3210,9 +3234,10 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
                     !reviewing &&
                     currentSceneId === follow.sceneId &&
                     useStageStore.getState().currentSceneId === follow.sceneId &&
+                    follow.stageId === learnerStageId &&
                     follow.learner === stageLearnerKeyNow &&
                     follow.versionId === signedBoard.position.versionId &&
-                    signedBoard.position.cursorVersion > follow.cursor
+                    signedBoard.position.cursorVersion === follow.cursor
                   ) {
                     signedContinuation.current = null;
                     return lessonAuto;

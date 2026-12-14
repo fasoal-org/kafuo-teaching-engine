@@ -38,6 +38,7 @@ import {
   reviewBaselineOf,
   reviewInputDigest,
   reviewSlidesOf,
+  teacherReviewSummary,
   sceneEditDigest,
   sceneToReviewSlide,
   slideInputDigest,
@@ -482,6 +483,11 @@ describe('native academic review projection', () => {
       'Review input is partial because additional rows exceeded its limit.',
     );
     expect(input.whiteboardEpisode?.steps[0]?.ops).toHaveLength(13);
+    const recovered = reviewSlidesOf([long], reviewContext([long]), true);
+    expect(renderSlidesBlock(recovered)).toContain('long-12');
+    expect(recovered[0]?.whiteboardInputPartial).toBe(true);
+    expect(teacherReviewSummary('ok', recovered)).toBe('ok');
+    expect(teacherReviewSummary('ok', [input])).toContain('راجع المشاهد 1');
     const changed = changeOp(long, 12, (op) => {
       if (op.op === 'write') op.text += 'amended';
     });
@@ -1075,4 +1081,102 @@ it('keeps every unit ID and all divergent or truncated text', () => {
     4,
   );
   expect(renderBookBlock(units).split(text)).toHaveLength(4);
+});
+
+it('binds only earlier same-stage prerequisite stems to review without private keys or explanations', () => {
+  const ctx = reviewContext([target]);
+  ctx.outline!.outlines[0]!.prerequisiteQuizOutlineIds = ['quiz-outline'];
+  const review = (q: AppScene) => renderSlidesBlock([sceneToReviewSlide(target, ctx, [q, target])]);
+  const block = review(quiz(1));
+  expect(block).toContain('slope-check');
+  expect(block).toContain('Which intercept is printed?');
+  expect(block).not.toContain('The printed equation ends in +3.');
+  expect(review(quiz(3))).not.toContain('slope-check');
+  expect(review({ ...quiz(1), stageId: 'elsewhere' })).not.toContain('slope-check');
+});
+
+it('matches the engine-created attempt by exact outline suffix even with no planned prerequisite', async () => {
+  const { attemptReviewContext } = await import('@/lib/server/teaching-package/attempt-quizzes');
+  const q = { ...quiz(1), outlineId: 'target-attempt' };
+  const writer = attemptReviewContext(planned(target), stageId, [q]);
+  expect(writer).toContain('Which intercept is printed?');
+  expect(writer).not.toContain('The printed equation ends');
+  expect(writer).not.toContain('"answer"');
+  expect(attemptReviewContext(planned(target), stageId, [quiz(1)])).toBe('');
+  expect(sceneToReviewSlide(target, reviewContext(), [q, target]).board?.join(' ')).toContain(
+    'slope-check',
+  );
+});
+
+it('keeps scoped plan and measured attention evidence in the private prompt only', () => {
+  const voice = action('aim');
+  const segment = voice.audioProvenance!.episodeSegmentMap!.segments[0]!;
+  segment.words = [
+    { start: 9, end: 14, startMs: 200, endMs: 360, source: 'provider' },
+    { start: 22, end: 26, startMs: 500, endMs: 620, source: 'provider' },
+  ];
+  const scene = episode(
+    'aim',
+    1,
+    [
+      { op: 'line', id: 'axis', x1: 10, x2: 50, y1: 20, y2: 100 },
+      { op: 'spotlight', target: 'axis', cue: { sentenceId: 'aim-sentence', text: 'slope' } },
+      { op: 'write', id: 'label', text: 'Slope', x: 150, y: 150 },
+      { op: 'spotlight', target: 'label', cue: { sentenceId: 'aim-sentence', text: 'line' } },
+    ],
+    [voice],
+  );
+  const context = reviewContext([scene]);
+  Object.assign(context.outline!.outlines[0]!, {
+    teachingObjective: 'Compare slopes',
+    boardNeeds: ['Decision map'],
+    cameraNeeds: ['Both axes'],
+  });
+  const baseline = reviewSlidesOf([scene], context);
+  const notes = reviewSlidesOf([scene], context, true);
+  const prompt = renderSlidesBlock(notes);
+  expect(notes[0]!.whiteboardEpisode?.narration.wordTiming).toBe('word-windows-present');
+  for (const value of [
+    'Never infer attention',
+    'stylistic alternative',
+    'Compare slopes',
+    'Decision map',
+    'Both axes',
+    'Read the slope',
+    'Measured audio ms excluding holds: 650',
+    '[0,"aim-step",1,200,500,"provider","writing"]',
+    '[0,"aim-step",3,500,650,"provider"]',
+  ])
+    expect(prompt).toContain(value);
+  expect(renderSlidesBlock(baseline)).not.toContain('Compare slopes');
+  expect(
+    renderSlidesBlock(reviewSlidesOf([scene], { ...context, stageId: 'foreign' }, true)),
+  ).not.toContain('Compare slopes');
+  expect(reviewSlidesOf([scene], context)).toEqual(baseline);
+});
+
+it('keeps rows that fit and refers incomplete evidence without inferring student outcomes', () => {
+  const scene = episode(
+    'attention',
+    1,
+    [
+      writeForTest(),
+      ...Array.from({ length: 105 }, () => ({
+        op: 'spotlight' as const,
+        target: 'focus',
+        cue: { sentenceId: 'attention-sentence', text: 'slope' },
+      })),
+    ],
+    [action('attention')],
+  );
+  function writeForTest(): WhiteboardOp {
+    return { op: 'write', id: 'focus', text: 'موضع', x: 100, y: 100 };
+  }
+  const review = reviewSlidesOf([scene], reviewContext([scene]), true);
+  const prompt = renderSlidesBlock(review);
+  expect(prompt).toContain('"estimated"');
+  expect(prompt).toContain('Review input is partial');
+  expect(teacherReviewSummary('ok', review)).toContain('يدويًا');
+  expect(prompt).toContain('independent success');
+  expect(prompt).not.toContain('audioUrl');
 });

@@ -1109,6 +1109,15 @@
     "episodePlay": "Play",
     "episodePause": "Pause",
     "episodeNext": "Next step",
+    "helpOffer": {
+      "replay": "想換個方式複習這個步驟嗎？",
+      "extraTime": "你延長了答題時間。需要提示嗎？",
+      "retry": "第二次嘗試後，需要提示嗎？",
+      "review": "一起複習",
+      "dismiss": "暫時不用",
+      "guide": "讀一讀最後一句話，在白板上找出它描述的部分。你會如何用自己的話解釋？",
+      "close": "關閉"
+    },
     "episodeRestart": "Restart",
     "episodeFinish": "Finished board",
     "episodePdfDownload": "Download board PDF",

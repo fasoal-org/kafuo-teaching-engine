@@ -1,6 +1,7 @@
 import {
   WHITEBOARD_TIMELINE_FORMAT_VERSION,
   whiteboardTimeMapIssues,
+  whiteboardCueSpans,
   whiteboardTimelineIssues,
   type WhiteboardEpisodeContent,
   type WhiteboardOpTimelineEntry,
@@ -70,17 +71,61 @@ function distributeStepOps(step: WhiteboardProgramStep, stepIndex: number): numb
   return assigned;
 }
 
-/**
- * Use measured sentence windows and preserve authored operation order. Authored
- * cue text identifies the reference; the sentence ID gives its time window.
- * Silent steps keep the upstream durations.
- */
+// Preserve the old distribution exactly unless the authored cue has a
+// trustworthy onset. Interpolate only the gaps between ordered anchors.
+function operationStarts(
+  step: WhiteboardProgramStep,
+  sentenceIndex: number,
+  assigned: number[],
+  timing: WhiteboardSentenceTiming,
+  report?: (index: number, source: string) => void,
+) {
+  const { startMs, words } = timing;
+  const endMs = timing.speechEndMs ?? timing.endMs;
+  const fallback = assigned.map((_, i) => startMs + (endMs - startMs) * (i / assigned.length));
+  if (!words?.length) return fallback;
+  const text = step.sentences[sentenceIndex]!.text;
+  const starts = [...fallback];
+  const anchors: [number, string][] = [];
+  let previous = 0;
+  let time = startMs;
+  for (const [i, opIndex] of assigned.entries()) {
+    const cue = step.ops[opIndex]!.cue;
+    if (!cue) continue;
+    const spans = whiteboardCueSpans(text, cue.text);
+    if (!cue.occurrence && spans.length !== 1) continue;
+    const span = spans[(cue.occurrence ?? 1) - 1];
+    const word = span && words.find((w) => w.start === span.start && w.end <= span.end);
+    if (
+      !word ||
+      (word.source !== 'alignment' && word.source !== 'provider') ||
+      word.endMs <= word.startMs
+    )
+      continue;
+    // Conflicting evidence must never reorder ink or collapse an earlier draw.
+    if (word.startMs < time || (i > previous && word.startMs === time)) return fallback;
+    for (let j = previous; j < i; j++)
+      starts[j] = time + (word.startMs - time) * ((j - previous) / (i - previous));
+    if (report) anchors.push([i, word.source]);
+    starts[i] = word.startMs;
+    previous = i;
+    time = word.startMs;
+  }
+  if (time === startMs) return fallback;
+  for (let i = previous + 1; i < starts.length; i++)
+    starts[i] = time + (endMs - time) * ((i - previous) / (starts.length - previous));
+  // Discard all tentative matches if the scheduler took a fallback above.
+  for (const [i, source] of anchors) report?.(i, source);
+  return starts;
+}
+
 export function buildWhiteboardEpisodeWindows(
   content: WhiteboardEpisodeContent,
   timeMap: WhiteboardTimeMap,
   resolveParticipation?: (
     entries: readonly WhiteboardOpTimelineEntry[],
   ) => WhiteboardParticipationEntry[] | undefined,
+  onsetSources?: WeakMap<WhiteboardOpTimelineEntry, string>,
 ): WhiteboardEpisodeTimelineBuild {
   const inputIssues = whiteboardTimeMapIssues(timeMap, content);
   if (inputIssues.length) throw new WhiteboardTimelineBuildError('time-map', inputIssues);
@@ -98,21 +143,35 @@ export function buildWhiteboardEpisodeWindows(
     for (const [sentenceIndex, assigned] of assignedBySentence.entries()) {
       const sentenceId = step.sentences[sentenceIndex]!.id;
       const timing = timings.get(sentenceId)!;
-      const duration = timing.endMs - timing.startMs;
+      const speechEnd = timing.speechEndMs ?? timing.endMs;
+      const sources: string[] = [];
+      const starts = operationStarts(
+        step,
+        sentenceIndex,
+        assigned,
+        timing,
+        onsetSources
+          ? (i, source) => {
+              sources[i] = source;
+            }
+          : undefined,
+      );
       assigned.forEach((opIndex, index) => {
         const op = step.ops[opIndex]!;
-        const startMs = Math.min(
-          timing.endMs,
-          timing.startMs + duration * (index / assigned.length),
-        );
-        const nextBoundary =
-          index + 1 === assigned.length
-            ? timing.endMs
-            : Math.min(timing.endMs, timing.startMs + duration * ((index + 1) / assigned.length));
-        let endMs = nextBoundary;
-        if (op.op === 'spotlight') endMs = timing.endMs;
-        if (op.op === 'laser') endMs = Math.min(timing.endMs, startMs + LASER_MAX_MS);
-        entries.push({ kind: 'op', stepId: step.id, opIndex, sentenceId, startMs, endMs });
+        const startMs = starts[index]!;
+        let endMs = starts[index + 1] ?? speechEnd;
+        if (op.op === 'spotlight') endMs = speechEnd;
+        if (op.op === 'laser') endMs = Math.min(speechEnd, startMs + LASER_MAX_MS);
+        const entry: WhiteboardOpTimelineEntry = {
+          kind: 'op',
+          stepId: step.id,
+          opIndex,
+          sentenceId,
+          startMs,
+          endMs,
+        };
+        entries.push(entry);
+        if (sources[index]) onsetSources?.set(entry, sources[index]!);
       });
     }
   }

@@ -1,0 +1,37 @@
+--- a/player/index.html
++++ b/player/index.html
+@@ -245,3 +245,6 @@
+ function measureBoardText(t,hide){
+-  t._bb=t.getBBox();
++  // getBBox includes clipped pixels. Use the visible viewport in board units.
++  const frame=t.querySelector('svg[data-cropped-image]');
++  const read=name=>Number(frame.getAttribute(name));
++  t._bb=frame?{x:read('x'),y:read('y'),width:read('width'),height:read('height')}:t.getBBox();
+   if(!hide)return;
+@@ -401,3 +404,3 @@
+ }
+-function effectBox(target){
++function effectBox(target,focus){
+   const boxes=cameraBoxes({op:'transform',target},256);
+@@ -408,2 +411,7 @@
+   const bottom=Math.max(...boxes.map(box=>box.y+box.h));
++  if(focus){
++    const w=right-left,h=bottom-top;
++    if(w<=0||h<=0)return null;
++    return {left:left+w*focus.x,right:left+w*(focus.x+focus.w),top:top+h*focus.y,bottom:top+h*(focus.y+focus.h)};
++  }
+   return {left,right,top,bottom};
+@@ -419,6 +427,6 @@
+     const box=effect && state?.episodeId===effect.episodeId &&
+-      time>=effect.startMs && time<effect.endMs && effectBox(effect.target);
++      time>=effect.startMs && time<effect.endMs && effectBox(effect.target,effect.focus);
+     if(!box){
+       node.setAttribute('visibility','hidden');
+-      if(effect && (time>=effect.endMs || state?.episodeId!==effect.episodeId || !effectBox(effect.target)))
++      if(effect && (time>=effect.endMs || state?.episodeId!==effect.episodeId || !effectBox(effect.target,effect.focus)))
+         nativeEffects.delete(kind);
+@@ -445,3 +453,3 @@
+   nativeEffects.delete(op.op);
+-  if(effectBox(op.target))nativeEffects.set(op.op,{episodeId,target:op.target,...window});
++  if(effectBox(op.target,op.focus))nativeEffects.set(op.op,{episodeId,target:op.target,focus:op.focus,...window});
+   paintNativeEffects();

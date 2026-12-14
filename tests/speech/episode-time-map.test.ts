@@ -144,6 +144,10 @@ describe('measured episode sentence timing', () => {
           },
           route: null,
         });
+        const words =
+          expected === 'qwen-tts'
+            ? [{ start: 0, end: 6, startMs: 1, endMs: 4, source: 'provider' as const }]
+            : undefined;
         const synthesizeSentence = vi.fn(async (request: SynthesisRequest) => ({
           outcome: 'generated' as const,
           reason: request.reason,
@@ -153,6 +157,7 @@ describe('measured episode sentence timing', () => {
             format: 'wav',
             durationSeconds: 0.009,
             segmentDurationsSeconds: [0.009],
+            words,
           },
           warnings: [],
           usage: { segments: 1, preparedChars: request.action.text.length },
@@ -178,7 +183,18 @@ describe('measured episode sentence timing', () => {
           config,
           synthesizeSentence,
         };
+        await expect(
+          synthesizeEpisodeNarrationRun({
+            ...input,
+            sentences: [
+              sentences[0]!,
+              { ...sentences[1]!, profile: { ...sentences[1]!.profile, voice: 'different' } },
+            ],
+          }),
+        ).rejects.toThrow('speech identity');
+        expect(synthesizeSentence).not.toHaveBeenCalled();
         const { timeMapRun, provenance } = await synthesizeEpisodeNarrationRun(input);
+        expect(provenance.episodeRoute).toBe('default');
         expect(synthesizeSentence).toHaveBeenCalledExactlyOnceWith(
           expect.objectContaining({
             measureSegments: true,
@@ -193,10 +209,17 @@ describe('measured episode sentence timing', () => {
         expect(restored.timeMapRun).toEqual(timeMapRun);
         expect(synthesizeSentence).toHaveBeenCalledOnce();
         parts.clear();
-        expect(provenance.episodeSegmentMap).toEqual(afterHold);
+        expect(provenance.episodeSegmentMap).toEqual({
+          ...afterHold,
+          segments: [{ ...afterHold.segments[0], words }],
+        });
+        expect(
+          episodeSentenceTimeMap(episode, [beforeHold, provenance.episodeSegmentMap])?.runs[1]
+            ?.sentences[0]?.words,
+        ).toEqual(words);
         expect(timeMapRun).toEqual({
           ...afterHold,
-          sentences: [{ sentenceId: 'answer', startMs: 0, endMs: 9, source: 'segment' }],
+          sentences: [{ sentenceId: 'answer', startMs: 0, endMs: 9, source: 'segment', words }],
         });
 
         synthesizeSentence.mockImplementationOnce(async (request) => ({
@@ -208,6 +231,7 @@ describe('measured episode sentence timing', () => {
             format: 'wav',
             durationSeconds: 0.009,
             segmentDurationsSeconds: [0.004],
+            words,
           },
           warnings: [],
           usage: { segments: 1, preparedChars: request.action.text.length },
@@ -224,4 +248,17 @@ describe('measured episode sentence timing', () => {
       }
     },
   );
+});
+
+it('keeps provider timings only for a single measured sentence with ordered words', () => {
+  const word = { start: 0, end: 6, startMs: 1, endMs: 4, source: 'provider' as const };
+  const probe = (words: unknown[]) =>
+    probeEpisodeAudioRun({
+      bytes: wav(9),
+      format: 'wav',
+      segmentMap: { durationMs: 9, segments: [{ ...afterHold.segments[0], words }] },
+    })?.sentences[0];
+  expect(probe([word])?.words).toEqual([word]);
+  for (const bad of [[word, word], [{ ...word, endMs: 10 }], [{ ...word, source: 'estimate' }]])
+    expect(probe(bad)).toEqual({ sentenceId: 'answer', startMs: 0, endMs: 9, source: 'segment' });
 });

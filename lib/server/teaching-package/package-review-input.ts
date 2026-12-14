@@ -34,6 +34,7 @@ import { readSourceVisualDataUrl } from '@/lib/server/teaching-package/source-vi
 import type { ReviewBaseline } from '@/lib/server/teaching-package/package-review-store';
 import type { SourceVisualManifestEntry } from '@/lib/types/teaching-package';
 import {
+  teachingReviewNotes,
   whiteboardAcademicBoardLines,
   whiteboardAcademicProjection,
   WHITEBOARD_REVIEW_INPUT_PARTIAL,
@@ -94,6 +95,8 @@ export interface ReviewSlide {
   /** Exact native artifact inputs. The existing board block presents this evidence. */
   whiteboardEpisode?: WhiteboardAcademicProjection;
   whiteboardInputPartial?: true;
+  /** Only for a complete private prompt restored from unused section space. */
+  restoredBoardEvidence?: true;
   /** A bank quiz cannot be regenerated (`BANK_QUIZ_NOT_REGENERABLE`). */
   bankQuiz: boolean;
   /**
@@ -1012,14 +1015,52 @@ export function figureRoomFor(
   return tokens <= tokensLeft || cheapest <= tokensLeft;
 }
 
+// Never turn evidence gaps into academic errors or automated rewrites.
+export function teacherReviewSummary(summary: string, slides: readonly ReviewSlide[]) {
+  const partial = slides
+    .filter((s) => s.whiteboardEpisode && s.board?.includes(WHITEBOARD_REVIEW_INPUT_PARTIAL))
+    .map((s) => s.order);
+  if (!partial.length) return summary;
+  const notice =
+    'للمعلّم — راجع المشاهد ' +
+    partial.slice(0, 30).join('، ') +
+    (partial.length > 30 ? ' وغيرها' : '') +
+    ' يدويًا. لم تصل كل الأدلة إلى المراجع الآلي.';
+  return notice + '\n' + summary;
+}
+
 /** Scenes in display order. */
 export function reviewSlidesOf(
   scenes: readonly AppScene[],
   context?: WhiteboardAcademicReviewContext,
+  includeTeachingNotes = false,
 ): ReviewSlide[] {
   return [...scenes]
     .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
-    .map((scene) => sceneToReviewSlide(scene, context, scenes));
+    .map((scene) => {
+      const slide = sceneToReviewSlide(scene, context, scenes);
+      if (includeTeachingNotes && context && slide.whiteboardEpisode && slide.board) {
+        const notes = teachingReviewNotes(scene, context, slide.whiteboardEpisode);
+        const board = [
+          ...(slide.whiteboardInputPartial
+            ? whiteboardAcademicBoardLines(slide.whiteboardEpisode, true)
+            : slide.board),
+          ...notes,
+        ];
+        return {
+          ...slide,
+          // Keep auto-repair eligibility conservative even if the private prompt fits.
+          board,
+          ...(slide.whiteboardInputPartial && !board.includes(WHITEBOARD_REVIEW_INPUT_PARTIAL)
+            ? { restoredBoardEvidence: true as const }
+            : {}),
+          ...(notes.includes(WHITEBOARD_REVIEW_INPUT_PARTIAL)
+            ? { whiteboardInputPartial: true as const }
+            : {}),
+        };
+      }
+      return slide;
+    });
 }
 
 /**

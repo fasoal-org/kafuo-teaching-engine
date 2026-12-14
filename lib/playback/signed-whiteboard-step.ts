@@ -528,12 +528,35 @@ export function requestSignedWhiteboardAdvance(
   });
 }
 
-/** Poll an already reached pause; the server alone moves the cursor. */
+/** Bind playback to the exact server-approved step, never to a later seek. */
+export function signedContinuationCursor(
+  body: unknown,
+  source: Pick<SignedWhiteboardPause, 'stageId' | 'sceneId' | 'position'>,
+): number | undefined {
+  const cp = isObject(body) ? body.checkpoint : null;
+  if (
+    !isObject(cp) ||
+    cp.kind !== 'native-step-v2' ||
+    cp.stageId !== source.stageId ||
+    cp.currentSceneId !== source.sceneId ||
+    cp.versionId !== source.position.versionId ||
+    !isObject(cp.nativeEpisode)
+  )
+    return;
+  const cursor = cp.nativeEpisode.cursorVersion;
+  if (
+    typeof cursor === 'number' &&
+    Number.isSafeInteger(cursor) &&
+    cursor > source.position.cursorVersion
+  )
+    return cursor;
+}
+
 export function startSignedWhiteboardAutoPause(
   pause: SignedWhiteboardPause,
   learnerKey: string,
   reached: boolean,
-  recheck: () => void,
+  recheck: (advancedCursor?: number) => void,
 ): () => void {
   if (pause.action.resume !== 'auto' || (!reached && pause.autoPauseRemainingMs === null))
     return () => {};
@@ -580,13 +603,9 @@ export function startSignedWhiteboardAutoPause(
       )
         return;
       const position = checkpoint.nativeEpisode;
-      if (
-        operation === 'resume' &&
-        typeof position.cursorVersion === 'number' &&
-        Number.isSafeInteger(position.cursorVersion) &&
-        position.cursorVersion > pause.position.cursorVersion
-      ) {
-        recheck();
+      const advanced = signedContinuationCursor(body, pause);
+      if (operation === 'resume' && advanced !== undefined) {
+        recheck(advanced);
       } else if (
         position.cursorVersion === pause.position.cursorVersion &&
         position.activeHoldActionId === pause.action.id &&

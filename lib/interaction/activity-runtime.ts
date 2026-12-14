@@ -150,6 +150,10 @@ export function reduceActivity(
   event: ActivityRuntimeEvent,
 ): ActivityRuntimeState {
   const answering = state.phase === 'answering';
+  // A click or background transition can beat the next display tick.
+  if (answering && state.timer && 'now' in event && remainingMs(state.timer, event.now) === 0) {
+    return { ...state, phase: 'timed_out', timer: { ...state.timer, remainingMs: 0, since: null } };
+  }
   switch (event.type) {
     case 'edit': {
       if (!answering || (event.draft === state.draft && event.widgetDraft === state.widgetDraft)) {
@@ -160,16 +164,8 @@ export function reduceActivity(
       else delete next.widgetDraft;
       return next;
     }
-    case 'tick': {
-      if (!answering || !state.timer || state.timer.since === null) return state;
-      if (remainingMs(state.timer, event.now) > 0) return state;
-      // Expiry: no answer, never a wrong one; the draft stays visible but is not submitted.
-      return {
-        ...state,
-        phase: 'timed_out',
-        timer: { ...state.timer, remainingMs: 0, since: null },
-      };
-    }
+    case 'tick':
+      return state;
     case 'stopTimer':
       return answering && state.timer?.since !== null && state.timer
         ? { ...state, timer: stopped(state.timer, event.now) }
@@ -330,7 +326,12 @@ export function restoreActivityState(
       : null;
   return {
     ...state,
-    phase: state.phase === 'submitting' ? 'answering' : state.phase,
+    phase:
+      state.phase === 'answering' && timer?.remainingMs === 0
+        ? 'timed_out'
+        : state.phase === 'submitting'
+          ? 'answering'
+          : state.phase,
     response: state.phase === 'submitting' ? null : (state.response ?? null),
     helpShown: Array.isArray(state.helpShown) ? state.helpShown : [],
     interruptions: typeof state.interruptions === 'number' ? state.interruptions : 0,

@@ -497,6 +497,9 @@ describe('slide-try — a pause-and-try on any slide (R-120)', () => {
   it('R-140: «جرّب تقرأ الرسم وتصف التغير بنفسك قبل ما نحل» on any slide is a candidate', () => {
     expect(isStrongAttemptCue('جرّب تقرأ الرسم وتصف التغير بنفسك قبل ما نحل.')).toBe(true);
     expect(isStrongAttemptCue('خلونا نتأكد قبل ما نحل المسألة.')).toBe(true);
+    expect(isStrongAttemptCue('Pause this recording and solve it.')).toBe(true);
+    expect(isAttemptCue('Pause playback.')).toBe(true);
+    expect(isStrongAttemptCue('a pause in the motion')).toBe(false);
     expect(isStrongAttemptCue('جرّبنا القراءة فطلع التركيز يزيد.')).toBe(false);
     const graph = example([
       'كيف تغيرت الكمية بين العامين؟ جرّب تقرأ الرسم وتصف التغير بنفسك قبل ما نحل.',

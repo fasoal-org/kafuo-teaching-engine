@@ -141,6 +141,51 @@ describe('DG5 activity panel', () => {
     expect(onDone).not.toHaveBeenCalled();
   });
 
+  it.each(['dismiss', 'accept'])(
+    'offers help only after extra time and recorded error (%s)',
+    async (choice) => {
+      const action = numeric({
+        key: undefined,
+        timer: { durationMs: 60000, extensionMs: 20000, maxExtensions: 1 },
+        help: { hint: 'FIRST-HINT', help: 'SECOND-HINT' },
+      });
+      const gradeRemote = vi.fn().mockResolvedValue({
+        recorded: true,
+        status: 'incorrect',
+        recordState: 'recorded',
+        feedback: null,
+      });
+      const onDone = vi.fn();
+      const host = render(
+        createElement(ActivityPanel, {
+          event: { id: action.id, sceneId: 'board', action },
+          stageId: 's',
+          nativeQuestion: true,
+          lecturePaused: false,
+          onDone,
+          gradeRemote,
+        }),
+      );
+      act(() => buttonByText(host, 'activity.moreTime').click());
+      expect(host.textContent).not.toContain('whiteboard.helpOffer.extraTime');
+      typeInto(host.querySelector('input')!, '4');
+      await act(async () => buttonByText(host, 'activity.submit').click());
+      expect(host.textContent).toContain('whiteboard.helpOffer.extraTime');
+      expect(host.textContent).not.toContain('FIRST-HINT');
+      act(() =>
+        buttonByText(
+          host,
+          choice === 'dismiss' ? 'whiteboard.helpOffer.dismiss' : 'activity.helpHint',
+        ).click(),
+      );
+      expect(host.textContent).not.toContain('whiteboard.helpOffer.extraTime');
+      expect(host.textContent?.includes('FIRST-HINT')).toBe(choice === 'accept');
+      expect(host.textContent).not.toContain('SECOND-HINT');
+      expect(onDone).not.toHaveBeenCalled();
+      expect(gradeRemote).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it('a reload restores the draft', () => {
     const first = render(panel(numeric()));
     typeInto(first.querySelector('input')!, '٧');
@@ -226,6 +271,40 @@ describe('DG5 activity panel', () => {
     );
     expect(host.textContent).toContain('+5 XP');
   });
+
+  it.each(['follow', 'manual', 'hidden', 'feedback', 'disabled'])(
+    'native reward continuation %s',
+    async (mode) => {
+      vi.useFakeTimers();
+      const action = numeric({ key: undefined });
+      const onDone = vi.fn();
+      const host = render(
+        createElement(ActivityPanel, {
+          event: { id: action.id, sceneId: 'scene-1', action },
+          stageId: 'stage-1',
+          lecturePaused: false,
+          nativeQuestion: true,
+          autoContinueReward: mode !== 'disabled',
+          onDone,
+          gradeRemote: vi.fn().mockResolvedValue({
+            recorded: true,
+            recordState: 'recorded',
+            status: 'correct',
+            reward: { total: 5, earned: 5, bonus: 0, retry: false },
+            feedback: mode === 'feedback' ? 'Read this' : null,
+          }),
+        }),
+      );
+      typeInto(host.querySelector('input')!, '5');
+      await act(async () => buttonByText(host, 'activity.submit').click());
+      act(() => vi.advanceTimersByTime(2999));
+      expect(onDone).not.toHaveBeenCalled();
+      if (mode === 'hidden') document.dispatchEvent(new Event('visibilitychange'));
+      if (mode === 'manual') act(() => buttonByText(host, 'activity.continue').click());
+      act(() => vi.advanceTimersByTime(3001));
+      expect(onDone).toHaveBeenCalledTimes(mode === 'manual' || mode === 'follow' ? 1 : 0);
+    },
+  );
 
   it('gradeRemote: a failure falls back to today’s rule (no key: grading unavailable, never a guess)', async () => {
     const gradeRemote = vi.fn(async () => null);

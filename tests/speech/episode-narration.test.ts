@@ -14,7 +14,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AppStage } from '@/lib/document-store/persistence-types';
 import { readSpeechConfig } from '@/lib/server/speech/config';
 import { episodeSentenceTimeMap } from '@/lib/server/speech/episode-alignment';
-import { prepareEpisodeNarration } from '@/lib/server/speech/episode-narration';
+import {
+  prepareTeachingVoice,
+  prepareEpisodeNarration,
+} from '@/lib/server/speech/episode-narration';
 import { prepareNarration } from '@/lib/server/speech/prepare';
 import { planEpisodeSentenceSegments } from '@/lib/server/speech/narration-synthesis';
 import { rewriteSavedWhiteboardSentence } from '@/lib/server/teaching-package/whiteboard-episode/narration-edit';
@@ -925,4 +928,32 @@ describe('TC-04 episode narration assets', () => {
     expect(first.audioId).toBeUndefined();
     expect(first.audioInvalidated).toBe(true);
   });
+});
+
+it('binds delivery to the exact teaching voice before caching without touching narration', async () => {
+  const route = {
+    routeId: 'configured',
+    providerId: 'cartesia-tts',
+    voiceId: 'teacher',
+    modelId: 'sonic-3.6',
+    language: 'ar',
+    settingKey: 'teaching_tts.route.MATH',
+  } as const;
+  const original = { id: 'test', text: 'لاحظ وش صار؟' };
+  const [base] = await prepareEpisodeNarration(program([original], []), { ...input, route });
+  const [pending] = await prepareEpisodeNarration(
+    program([{ ...original, delivery: { mode: 'discovery' } }], []),
+    { ...input, route },
+  );
+  expect(pending?.deliveryDecision).toMatchObject({ kind: 'fallback', reason: 'unqualified' });
+  expect(pending?.plan.fingerprint).toBe(base?.plan.fingerprint);
+  const row = { ...route, voice: route.voiceId, mode: 'discovery' } as const;
+  const mapped = prepareTeachingVoice(base!, 'discovery', [row]);
+  expect(mapped.deliveryDecision?.kind).toBe('mapped');
+  expect(mapped.plan.sentText).toBe(base!.plan.sentText);
+  expect(mapped.plan.fingerprint).not.toBe(base!.plan.fingerprint);
+  expect(prepareTeachingVoice(base!, 'discovery', [{ ...row, voice: 'another' }]).plan).toBe(
+    base!.plan,
+  );
+  expect(prepareTeachingVoice(base!, 'arbitrary instruction', [row])).toBe(base);
 });

@@ -5,8 +5,7 @@
  * Phase B (owner batch a-DG3-2); every cell is Not Evaluated. `deliveryRequestFields`
  * returns `null` (plain, today's exact request) for every mode while
  * `QUALIFIED_DELIVERY_ROUTES` is empty, and it is empty until the owner signs the WP2
- * qualification report (b-DG3-4) and DEC-15. No adapter, prompt or synthesis path reads
- * this module today, so production narration is unchanged.
+ * qualification report (b-DG3-4) and DEC-15. Only the listening preview can use candidates before qualification.
  *
  * Constraints (prep §5.3):
  * - a mapping never alters `SpeechAction.text`: no tag (`<break>`, `<emotion>` …) is ever
@@ -76,10 +75,10 @@ const openai = (instructions: string): DeliveryMappingCell => ({
 });
 
 const qwen = (instruction: string): DeliveryMappingCell => ({
-  fields: { instruction },
+  fields: { input: { instruction } },
   controls: ['emotion-style'],
   observed: NE,
-  note: 'Only if the a-DG3-2 probe shows an effect (F-4); body placement is not documented on the fetched page.',
+  note: 'Only if the a-DG3-2 probe shows an effect (F-4); verify model and voice support.',
 });
 
 const eleven = (settings: Record<string, number>): DeliveryMappingCell => ({
@@ -93,17 +92,17 @@ const EMPHASIS_NEEDS_SPAN =
   'Needs a span (which phrase); not representable without a span field → plain.';
 
 /**
- * Candidate table (prep §5.3). Cartesia curiosity is `null` for Arabic because the vendor
+ * Candidate table (prep §5.3). Arabic curiosity uses pacing because the vendor
  * documents emotion for English only [V-C3]; `CARTESIA_ENGLISH_ONLY` holds the English cell.
  */
 export const DELIVERY_MAPPING_CANDIDATES: Readonly<
   Record<DeliveryMappingFamily, Readonly<Record<DeliveryMode, DeliveryMappingCell>>>
 > = Object.freeze({
   'cartesia-sonic': {
-    curiosity: plain('emotion "curious" is English-only [V-C3]; Arabic voices → plain.'),
+    curiosity: cartesia(1.03),
     enthusiasm: cartesia(1.08, 1.1),
     'focused-explanation': cartesia(0.9),
-    emphasis: plain(EMPHASIS_NEEDS_SPAN),
+    emphasis: cartesia(0.93, 1.08), // Whole sentence only, never a guessed word span.
     calmness: cartesia(0.88, 0.95),
     encouragement: cartesia(1.0, 1.05),
     discovery: {
@@ -128,7 +127,7 @@ export const DELIVERY_MAPPING_CANDIDATES: Readonly<
     curiosity: qwen('بنبرة فضول وتساؤل'),
     enthusiasm: qwen('بحماس ودفء'),
     'focused-explanation': qwen('بهدوء ووضوح وببطء'),
-    emphasis: plain(EMPHASIS_NEEDS_SPAN),
+    emphasis: qwen('أكّد الفكرة بوضوح دون مبالغة'),
     calmness: qwen('بهدوء وطمأنينة'),
     encouragement: qwen('بتشجيع ولطف'),
     discovery: qwen('بدهشة واكتشاف'),
@@ -260,4 +259,27 @@ export function deliveryRequestFields(
 ): Readonly<Record<string, unknown>> | null {
   if (!isQualifiedDelivery(input, qualified)) return null;
   return deliveryCandidate(input)?.fields ?? null;
+}
+
+// Symbol keys cannot be supplied via JSON providerOptions. The adapter resolves
+// only reviewed constants, never strings taken from a lesson as instructions.
+export const teachingVoiceMode = Symbol('teachingVoiceMode');
+
+export function teachingVoiceControls(config: {
+  providerId: string;
+  modelId?: string;
+  language?: string;
+  [teachingVoiceMode]?: DeliveryMode;
+}) {
+  const mode = config[teachingVoiceMode];
+  if (!isDeliveryMode(mode) || languageFamily(config.language) !== 'ar') return {};
+  const fields = deliveryCandidate({
+    ...config,
+    modelId: config.modelId ?? '',
+    language: config.language,
+    mode,
+  })?.fields;
+  const cartesia = fields?.generation_config as { speed: number; volume?: number } | undefined;
+  const instruction = (fields?.input as { instruction?: string } | undefined)?.instruction;
+  return { cartesia, instruction };
 }

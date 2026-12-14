@@ -111,6 +111,26 @@ interface BridgeObjectOpBase extends BridgeOpBase {
 }
 
 /** One validated board program op, matching the C1 contract by shape. */
+// native-regions:begin
+function isUnitArea(value: unknown): value is { x: number; y: number; w: number; h: number } {
+  if (!isPlainObject(value) || Object.keys(value).length !== 4) return false;
+  const { x, y, w, h } = value;
+  return (
+    [x, y, w, h].every((v) => typeof v === 'number' && Number.isFinite(v)) &&
+    typeof x === 'number' &&
+    typeof y === 'number' &&
+    typeof w === 'number' &&
+    typeof h === 'number' &&
+    x >= 0 &&
+    y >= 0 &&
+    w >= 0.001 &&
+    h >= 0.001 &&
+    x + w <= 1 &&
+    y + h <= 1
+  );
+}
+type UnitArea = { x: number; y: number; w: number; h: number };
+// native-regions:end
 export type WhiteboardBridgeOp =
   | (BridgeObjectOpBase & {
       op: 'write';
@@ -219,8 +239,14 @@ export type WhiteboardBridgeOp =
       h: number;
       src: string;
       alt?: string;
+      // native-regions:begin
+      crop?: UnitArea;
+      // native-regions:end
     })
   // native-effects:begin
+  // native-regions:begin
+  | (BridgeOpBase & { op: 'spotlight' | 'laser'; target: string; focus: UnitArea })
+  // native-regions:end
   | (BridgeOpBase & { op: 'spotlight' | 'laser'; target: string })
   // native-effects:end
   | (BridgeOpBase & {
@@ -952,6 +978,17 @@ function parseOp(raw: unknown): WhiteboardBridgeOp | null {
   }
   // native-effects:begin
   if (kind === 'spotlight' || kind === 'laser') {
+    // native-regions:begin
+    if (raw.focus !== undefined) {
+      if (
+        !isId(raw.target) ||
+        !isUnitArea(raw.focus) ||
+        Object.keys(raw).some((k) => !['op', 'target', 'cue', 'focus'].includes(k))
+      )
+        return null;
+      return { op: kind, target: raw.target, focus: raw.focus, ...(cue ? { cue } : {}) };
+    }
+    // native-regions:end
     if (!isId(raw.target) || Object.keys(raw).some((key) => !['op', 'target', 'cue'].includes(key)))
       return null;
     return { op: kind, target: raw.target, ...(cue ? { cue } : {}) };
@@ -1188,6 +1225,9 @@ function parseOp(raw: unknown): WhiteboardBridgeOp | null {
     ) {
       return null;
     }
+    // native-regions:begin
+    if (raw.crop !== undefined && !isUnitArea(raw.crop)) return null;
+    // native-regions:end
     if (raw.alt !== undefined && !isProgramString(raw.alt)) return null;
     return {
       op: 'image',
@@ -1197,6 +1237,9 @@ function parseOp(raw: unknown): WhiteboardBridgeOp | null {
       w: raw.w,
       h: raw.h,
       src: raw.src,
+      // native-regions:begin
+      ...(raw.crop !== undefined ? { crop: raw.crop } : {}),
+      // native-regions:end
       ...(raw.alt !== undefined ? { alt: raw.alt } : {}),
       ...base,
     };

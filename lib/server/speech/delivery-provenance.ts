@@ -1,9 +1,7 @@
 /**
  * GTP DG3-WP4 T2/T3 (safe part) — delivery provenance and the plain-fallback decision.
  *
- * Pure and **unwired**: no synthesis path calls it today, because nothing requests a
- * delivery mode (`SpeechAction.delivery` does not exist; prep §5). It fixes the contract
- * a later, qualified build follows:
+ * Board sentences request a mode via delivery.mode. Exact route approval gates synthesis.
  *
  * - Absent stays absent: `withDeliveryProvenance(p, null | plain)` returns `p` itself, so
  *   every provenance object, fingerprint and stored hash stays byte-identical (prep F-9:

@@ -55,6 +55,10 @@ For each teaching episode return:
 | `prerequisiteQuizOutlineIds` | Unique IDs of earlier quiz outlines the learner must submit before this episode opens. Declare a link only for an authored quiz gate. Omit this list when there is no such gate. |
 | `transition` | Optional educational bridge to the next episode. |
 
+For each objective connect the spoken idea to what the student should see and when. For a comparison name both targets and the difference to notice. For a demonstration identify what changes and what stays fixed. Use earlier work only where it helps reasoning.
+
+At the first meaningful choice or change of idea, consider a prediction within an allowed check before revealing the result. Preserve complete proofs and the required Flow. Repeating a worked task checks recall. To assess transfer choose a different approved task with new givens when available. Never invent a task or claim transfer from repetition. Keep the book method when comparing approaches.
+
 Order the array as students will encounter it. Narration beats, individual drawings and camera moves belong within their episode. New work should leave the established board readable and use more vertical space when needed. Note which earlier work is carried forward. Choose figures only from the approved source images. If you select any, list their exact image IDs in `sourceFigureIds` and explain each figure's purpose in `boardNeeds`. Keep required formulas, working, labels and symbols in the board plan, and preserve the approved numerical values and scientific notation.
 
 Every outline, including an assessment, carries a non-empty `sourceContentUnitIds` array. Copy relevant IDs exactly from the approved `[[CONTENT_UNIT id=...]]` markers in source order. Never invent an ID or return block IDs. A figure must match the unit and its approved caption.

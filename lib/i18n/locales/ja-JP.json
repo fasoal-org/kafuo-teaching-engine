@@ -1124,6 +1124,15 @@
     "episodePlay": "Play",
     "episodePause": "Pause",
     "episodeNext": "Next step",
+    "helpOffer": {
+      "replay": "別の方法でこのステップを復習しますか？",
+      "extraTime": "時間を延長しました。ヒントを見ますか？",
+      "retry": "2回目の挑戦を終えました。ヒントを見ますか？",
+      "review": "一緒に復習する",
+      "dismiss": "今はしない",
+      "guide": "最後の文を読んで、板書のどの部分を説明しているか探しましょう。自分の言葉でどう説明しますか？",
+      "close": "閉じる"
+    },
     "episodeRestart": "Restart",
     "episodeFinish": "Finished board",
     "episodePdfDownload": "Download board PDF",

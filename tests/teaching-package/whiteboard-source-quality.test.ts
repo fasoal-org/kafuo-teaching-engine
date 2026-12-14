@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import {
+  conflictingFigureFocus,
   auditMathQuiz,
   localQuizIssues,
   quizEvidence,
@@ -130,4 +131,68 @@ it('rejects a missing solution without substituting x for a different requested 
   expect(localQuizIssues({ ...q, options: [{ label: '٤', value: 'A' }, q.options[1]!] })).toEqual(
     [],
   );
+});
+
+it('distinguishes an unordered corresponding edge from a wrong pair', () => {
+  const question = '△RSV ≅ △TVS';
+  expect(localQuizIssues({ question, analysis: 'RS يناظر الضلع VT' })).toEqual([]);
+  expect(localQuizIssues({ question, analysis: 'RV يناظر الضلع TV' })).toContain('side_order');
+});
+it('a starting vertex alone does not specify direction and digits can duplicate the key', () => {
+  const q = {
+    type: 'single' as const,
+    answer: ['A'],
+    analysis: '',
+    question: 'اكتب اسم المضلع بدءًا من G',
+    options: [
+      { value: 'A', label: 'GFED' },
+      { value: 'B', label: 'G، D، E، F' },
+    ],
+  };
+  expect(localQuizIssues(q)).toContain('ambiguous');
+  expect(
+    localQuizIssues({
+      ...q,
+      question: 'كم مرة؟',
+      options: [
+        { value: 'A', label: '١٢' },
+        { value: 'B', label: '12' },
+      ],
+    }),
+  ).toContain('ambiguous');
+});
+
+it('separates a standalone theorem proof even with a plural example header and no colon', () => {
+  const stem = exerciseQuestionText(
+    'أوجد قيمة كل من المتغيرات الآتية:\nالأمثلة ١–٣ (١٧) اكتب برهانًا ذا عمودين للنظرية ٣.٣.',
+    17,
+    null,
+    true,
+  );
+  expect(stem).toContain('اكتب برهان');
+  expect(stem).not.toContain('المتغيرات');
+});
+
+it('requires distinct regions for opposite features of the same plot', () => {
+  const horizontal = { x: 0, y: 0.6, w: 1, h: 0.05 };
+  const vertical = { x: 0.3, y: 0, w: 0.05, h: 1 };
+  const check = (focus: typeof horizontal) =>
+    conflictingFigureFocus({
+      steps: [
+        {
+          ops: [
+            { op: 'image', id: 'plot' },
+            {
+              op: 'spotlight',
+              target: 'plot',
+              cue: { text: 'horizontal line' },
+              focus: horizontal,
+            },
+            { op: 'laser', target: 'plot', cue: { text: 'vertical line' }, focus },
+          ],
+        },
+      ],
+    } as unknown as WhiteboardEpisodeContent['program']);
+  expect(check(horizontal)).toBe('/program/steps/0/ops/2/target');
+  expect(check(vertical)).toBeNull();
 });

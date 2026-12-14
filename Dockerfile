@@ -96,7 +96,7 @@ RUN if [ -n "$ALPINE_MIRROR" ]; then \
   cp /etc/apk/repositories /tmp/apk.repositories; \
   sed -i "s|dl-cdn.alpinelinux.org|$ALPINE_MIRROR|g" /etc/apk/repositories; \
   fi && \
-  apk add --no-cache libc6-compat cairo pango jpeg giflib librsvg chromium font-noto font-noto-arabic && \
+  apk add --no-cache libc6-compat cairo pango jpeg giflib librsvg ffmpeg chromium font-noto font-noto-arabic && \
   if [ -n "$ALPINE_MIRROR" ]; then \
   mv /tmp/apk.repositories /etc/apk/repositories; \
   fi

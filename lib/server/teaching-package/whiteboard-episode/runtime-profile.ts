@@ -14,6 +14,12 @@ export async function whiteboardRuntimeDocumentForScenes(scenes: readonly AppSce
   const { getRuntimeDocument } =
     await import('@/packages/@openmaic/whiteboard-runtime/scripts/build-document.mjs');
   if (
+    ops.some((op) =>
+      op.op === 'image' ? op.crop : (op.op === 'spotlight' || op.op === 'laser') && op.focus,
+    )
+  )
+    return getRuntimeDocument('native-regions', rtlLayout);
+  if (
     scenes.some(({ actions }) =>
       actions?.some(
         (action) => action.type === 'activity' && action.whiteboardWidgetInput !== undefined,

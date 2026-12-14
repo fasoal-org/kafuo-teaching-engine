@@ -192,7 +192,26 @@ export function alignArabicRows(drawings: Drawing[]) {
   });
   // Treat raster figures and grouped graphics as fixed obstacles. Only
   // ungrouped text may flow; do not move individual graph labels or arrows.
+  // A multi-word caption directly beside a point is just as spatial as
+  // a single-letter label. Do not detach it in either RTL layout pass.
+  const pointLabels = new Set<Drawing>();
+  const points = drawings.filter((op) => op.op === 'ellipse');
+  for (const { op, x, y, width: w, height: h } of boxes) {
+    if (op.op !== 'write' || op.anchor !== 'middle' || op.text.includes('\n')) continue;
+    if (
+      points.some(
+        (dot) =>
+          dot.op === 'ellipse' &&
+          dot.rx <= h / 2 &&
+          dot.ry <= h / 2 &&
+          Math.abs(dot.cx - (x + w / 2)) <= Math.max(2, dot.rx) &&
+          Math.min(Math.abs(dot.cy - y), Math.abs(dot.cy - (y + h))) <= h,
+      )
+    )
+      pointLabels.add(op);
+  }
   const movable = (op: Drawing) =>
+    !pointLabels.has(op) &&
     textOp(op) &&
     !op.groupId &&
     (op.op === 'table' ||
@@ -211,7 +230,7 @@ export function alignArabicRows(drawings: Drawing[]) {
   );
   for (const row of boxes) {
     const { op } = row;
-    if (!textOp(op) || op.groupId) continue;
+    if (!textOp(op) || op.groupId || pointLabels.has(op)) continue;
     const prose = op.op === 'write' && /[ء-ي]{2,}\s+[^\n]*[ء-ي]/u.test(op.text);
     // Figure labels, graphs and math symbols have physical coordinates.
     if (op.op === 'write' && !prose) continue;

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   parseLeadingWhiteboardPause,
+  signedContinuationCursor,
   signedWhiteboardPauseReached,
   startSignedWhiteboardAutoPause,
   type SignedWhiteboardPause,
@@ -91,6 +92,7 @@ describe('G2-11 protected native pauses', () => {
     expect(commands.map(({ autoPause }) => autoPause)).toEqual(['arrive', 'resume', 'resume']);
     expect(new Set(commands.map(({ idempotencyKey }) => idempotencyKey)).size).toBe(3);
     expect(recheck).toHaveBeenCalledTimes(1);
+    expect(recheck).toHaveBeenCalledWith(4);
     stop();
   });
 
@@ -128,4 +130,23 @@ describe('G2-11 protected native pauses', () => {
     expect(send).toHaveBeenCalledTimes(1);
     expect(recheck).not.toHaveBeenCalled();
   });
+});
+
+it('only follows a newer checkpoint in the same signed board scope', async () => {
+  const result = await response(4, null).json();
+  expect(signedContinuationCursor(result, pause)).toBe(4);
+  for (const change of [
+    { kind: 'legacy' },
+    { stageId: 'other' },
+    { currentSceneId: 'other' },
+    { versionId: 'other' },
+    { nativeEpisode: null },
+  ]) {
+    expect(
+      signedContinuationCursor({ checkpoint: { ...result.checkpoint, ...change } }, pause),
+    ).toBeUndefined();
+  }
+  for (const cursor of [3, 2, 3.5]) {
+    expect(signedContinuationCursor(await response(cursor, null).json(), pause)).toBeUndefined();
+  }
 });

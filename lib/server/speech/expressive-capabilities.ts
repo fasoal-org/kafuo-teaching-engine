@@ -48,6 +48,7 @@ export interface ControlCapability {
   documented: string;
   /** Prep §8 vendor refs, e.g. `V-C1`; empty when the vendor page was not fetched. */
   vendorRefs: readonly string[];
+  teachingOnly?: boolean;
   adapterSends: boolean;
   /**
    * The request-body path (dot-separated) of this control: the field the adapter writes
@@ -172,11 +173,12 @@ export const EXPRESSIVE_CAPABILITY_INVENTORY: readonly ExpressiveAdapterFamily[]
       volume: {
         documented: '`generation_config.volume` 0.5–2.0 and a `<volume ratio>` tag',
         vendorRefs: ['V-C1', 'V-C4'],
-        adapterSends: false,
+        adapterSends: true,
+        teachingOnly: true,
         requestField: 'generation_config.volume',
         routeReaches: 'no',
         observed: NE,
-        source: 'tts-providers.ts generateCartesiaTTS: not sent',
+        source: 'tts-providers.ts: gated Arabic teaching delivery only',
       },
       'emotion-style': {
         documented:
@@ -260,13 +262,12 @@ export const EXPRESSIVE_CAPABILITY_INVENTORY: readonly ExpressiveAdapterFamily[]
         documented:
           '"Voice Instructions: Supported"; "Emotion and Paralinguistic Tags: Supported"; the SDK passes `instruction`',
         vendorRefs: ['V-Q1'],
-        adapterSends: false,
-        requestField: 'instruction',
+        adapterSends: true,
+        teachingOnly: true,
+        requestField: 'input.instruction',
         routeReaches: 'no',
         observed: NE,
-        source:
-          'tts-providers.ts generateQwenAudioSynthesizerTTS: not sent; its comment says the model ignores instructions',
-        note: 'Vendor page and code comment disagree (F-4); the a-DG3-2 probe decides. Body placement of `instruction` is not documented on the fetched page.',
+        source: 'tts-providers.ts: gated Arabic teaching delivery only',
       },
       'pauses-ssml': none(
         'Not documented for this model; CosyVoice enable_ssml does not cover it',

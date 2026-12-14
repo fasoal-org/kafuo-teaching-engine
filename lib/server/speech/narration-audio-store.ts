@@ -72,6 +72,7 @@ export async function writeNarrationAudio(input: NarrationAudioWrite): Promise<N
 }
 
 export interface EpisodeSentenceAudio {
+  words?: import('@openmaic/dsl').WhiteboardWordTiming[];
   format: 'mp3' | 'wav';
   bytes: Uint8Array;
   segmentDurationsSeconds: number[];
@@ -116,7 +117,7 @@ export async function readEpisodeSentenceAudio(
     ) {
       return null;
     }
-    return { format: entry.format, bytes, segmentDurationsSeconds: durations };
+    return { format: entry.format, bytes, segmentDurationsSeconds: durations, words: entry.words };
   } catch {
     return null;
   }

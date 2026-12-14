@@ -1124,6 +1124,15 @@
     "episodePlay": "Play",
     "episodePause": "Pause",
     "episodeNext": "Next step",
+    "helpOffer": {
+      "replay": "이 단계를 다른 방법으로 복습할까요?",
+      "extraTime": "시간을 연장했어요. 힌트를 볼까요?",
+      "retry": "두 번째 시도를 마쳤어요. 힌트를 볼까요?",
+      "review": "함께 복습하기",
+      "dismiss": "나중에",
+      "guide": "마지막 문장을 읽고 칠판에서 해당 부분을 찾아보세요. 자신의 말로 어떻게 설명할 수 있을까요?",
+      "close": "닫기"
+    },
     "episodeRestart": "Restart",
     "episodeFinish": "Finished board",
     "episodePdfDownload": "Download board PDF",

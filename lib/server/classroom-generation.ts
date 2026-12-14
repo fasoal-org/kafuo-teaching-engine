@@ -1,3 +1,4 @@
+import { boardVoiceEnabled, BOARD_VOICE } from './speech/board-performance';
 import {
   SAUDI_BOARD_GUIDANCE,
   whiteboardRegisterDrift,
@@ -110,6 +111,7 @@ import {
   type WhiteboardEpisodeContent,
   type WhiteboardProgram,
 } from '@openmaic/dsl';
+import { attemptReviewContext } from './teaching-package/attempt-quizzes';
 import type { SceneOutline, UserRequirements } from '@/lib/types/generation';
 import {
   makeScene,
@@ -239,6 +241,7 @@ import {
 import {
   auditMathQuiz,
   completeProofStem,
+  conflictingFigureFocus,
   mathQuestionRules,
   missingNoteFacts,
   proofStatements,
@@ -770,6 +773,8 @@ export function currencyConflict(reference: string, candidate: string): boolean 
 function whiteboardRetryHint(path: string): string {
   if (path === '/checks')
     return ' Repair the checks array. Use exact step IDs, no manual pause instructions, and only verified keys. Put the solution in a later step.';
+  if (path.endsWith('/target'))
+    return '. Use a separate live object for each indicated feature. Mark its exact location from verified source geometry, or draw a separate labelled comparison when the location is unknown. Do not point to the same image for different lines.';
   if (path.endsWith('/say')) return '. Omit say. Keep all speech in sentences in spoken order.';
   if (path.includes('/cue/')) {
     return '. Anchor to an exact whole word or phrase in the same step, using its sentence ID and a valid one-based occurrence.';
@@ -930,6 +935,13 @@ export async function generateClassroomWhiteboardEpisode(
           }
         }
       }
+      const focusConflict = conflictingFigureFocus(result.content.program);
+      if (focusConflict)
+        throw new WhiteboardWriterError(
+          'WHITEBOARD_WRITER_INVALID_PROGRAM',
+          focusConflict,
+          'Distinct lines cannot target the same whole image',
+        );
       if (options.questions) {
         result.checks = checkedQuestions(result.content.program, sidecar, options.questions);
       }
@@ -4481,7 +4493,15 @@ export async function generateClassroom(
             flowContext: prepared[index]!.flowContext,
             resolvedSkills,
             sacredText: sacredPrompt,
-            spokenLanguagePolicy: registerPolicy?.directive,
+            spokenLanguagePolicy:
+              boardVoiceEnabled() &&
+              input.ttsRoute?.voiceId === BOARD_VOICE &&
+              registerPolicy?.register === 'saudi-white-spoken'
+                ? [
+                    registerPolicy.directive,
+                    'Use natural punctuation to invite a prediction and give the key observation room to land. Prefer an existing sentence boundary after a genuine thinking question. Keep the reasoning intact, never simulate student answers or add speech for pacing.',
+                  ].join('\n')
+                : registerPolicy?.directive,
             spokenScript,
             registerPolicy,
             learnerFirst: input.learnerFirst,
@@ -4492,12 +4512,13 @@ export async function generateClassroom(
               includeCitations: scientificIssueReporting,
             }),
             predecessorBoard: prefix.board,
-            ...(independent
-              ? {
-                  correctiveContext:
-                    'All required predecessors are complete. Other episodes may be written concurrently. Prefix new drawing IDs with this episode ID. Read only the supplied prior ink and your own drawings. Leave prior ink intact. Erase and transform only objects created within this episode.',
-                }
-              : {}),
+            correctiveContext: [
+              attemptReviewContext(safeOutline, stageId, store.getState().scenes),
+              independent &&
+                'All required predecessors are complete. Other episodes may be written concurrently. Prefix new drawing IDs with this episode ID. Read only the supplied prior ink and your own drawings. Leave prior ink intact. Erase and transform only objects created within this episode.',
+            ]
+              .filter(Boolean)
+              .join('\n\n'),
             approvedSourceAssets: allowedFigures.map((figure) => ({
               ref: figure.servingPath,
               alt: figure.caption ?? figure.description,

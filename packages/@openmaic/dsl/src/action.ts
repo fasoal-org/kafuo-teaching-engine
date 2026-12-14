@@ -344,6 +344,10 @@ export interface ActivityAction extends ActionBase {
  * so it may pass through learner delivery unchanged.
  */
 export interface SpeechAudioProvenance {
+  /** Selection at preparation time. Absent on legacy audio with unknown routing. */
+  /** Reapply the same rendering policy during a scoped narration repair. */
+  episodeVoiceProfile?: 'sa-board-b1';
+  episodeRoute?: 'configured' | 'en-openai' | 'ar-qwen-plus' | 'ar-chemistry-cartesia' | 'default';
   /** `'fp1:' + base64url(sha256(canonical material inputs))`. */
   fingerprint: string;
   /** `null` = general path (no scientific policy applied). */

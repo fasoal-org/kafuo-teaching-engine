@@ -370,6 +370,21 @@ describe('WP2 — activity timer, extension, persist/restore, expiry', () => {
     expect(outcomeClassOf(state)).toBe('timed_out');
   });
 
+  it('expires before late submit, extension or suspension even between display ticks', () => {
+    const state = reduceActivity(startActivity(timed, 0), { type: 'edit', draft: '5' });
+    for (const type of ['submit', 'extend', 'stopTimer'] as const) {
+      expect(reduceActivity(state, { type, now: 10_000 })).toMatchObject({
+        phase: 'timed_out',
+        response: null,
+        draft: '5',
+      });
+    }
+    expect(reduceActivity(state, { type: 'submit', now: 9999 }).phase).toBe('submitting');
+    expect(restoreActivityState(persistableActivityState(state, 10_000), 'a1')?.phase).toBe(
+      'timed_out',
+    );
+  });
+
   it('the timer stops with the lecture and with a question to the teacher', () => {
     let state = startActivity(timed, 0);
     state = reduceActivity(state, { type: 'stopTimer', now: 3_000 });

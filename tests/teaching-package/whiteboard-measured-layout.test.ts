@@ -133,3 +133,29 @@ it('keeps parallel headings in their own columns and axis labels fixed on repeat
   alignArabicRows(rows);
   expect(rows).toEqual(once);
 });
+
+it('keeps ungrouped Arabic multiword captions at small plotted points across RTL reflow', () => {
+  const dots = [220, 550, 1030].map((cx) => ({
+    op: 'ellipse' as const,
+    id: 'dot' + cx,
+    cx,
+    cy: 370,
+    rx: 7,
+    ry: 7,
+  }));
+  const labels = dots.map(({ cx }, i) => ({
+    op: 'write' as const,
+    id: 'label' + cx,
+    x: cx,
+    y: 390,
+    anchor: 'middle' as const,
+    text: ['الأصل', 'الموقع الابتدائي', 'الموقع النهائي'][i]!,
+  }));
+  for (const label of labels) registerBoardMeasurement(label, { width: 180, height: 39 });
+  for (let i = 0; i < 2; i++) alignArabicRows([...dots, ...labels]);
+  expect(labels.map((l) => [l.x, l.y])).toEqual([
+    [220, 390],
+    [550, 390],
+    [1030, 390],
+  ]);
+});

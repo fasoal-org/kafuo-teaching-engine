@@ -65,6 +65,11 @@ const SRC_DIRECTORY = join(PACKAGE_ROOT, 'src');
 const DOCTYPE = '<!DOCTYPE html>\n';
 const PATCH_NAME = /^(\d{3})-[a-z0-9]+(?:[.-][a-z0-9]+)*\.patch$/;
 const MANIFEST_ROW = /^\| `([^`]+)` \| (\d+) \| `([0-9a-f]{64})` \| `([0-9a-f]{40})` \|$/;
+const withoutRegions = (source) =>
+  source.replace(
+    /^[ \t]*\/\/ native-regions:begin\n[\s\S]*?^[ \t]*\/\/ native-regions:end\n/gm,
+    '',
+  );
 const NATIVE_EFFECTS_PATCH = '070-native-effects.patch';
 
 /** @param {string | Buffer} data */
@@ -322,9 +327,10 @@ function inlineElement(element, path, content) {
  * @param {boolean} widgetInput
  * @returns {string}
  */
-function buildBridgeScript(nativeEffects, nativeRasters, widgetInput) {
+function buildBridgeScript(nativeEffects, nativeRasters, widgetInput, regions = false) {
   const readSource = (name) => {
     let source = readFileSync(join(SRC_DIRECTORY, name), 'utf8');
+    if (!regions) source = withoutRegions(source);
     if (!widgetInput)
       source = source.replace(
         /^[ \t]*\/\/ widget-input:begin\n[\s\S]*?^[ \t]*\/\/ widget-input:end\n/gm,
@@ -402,10 +408,11 @@ function verifiedAsset(path, expected) {
   return bytes;
 }
 
-function buildWhiteboardExtensions(rtlLayout) {
+function buildWhiteboardExtensions(rtlLayout, regions = false) {
   const modules = ['cues', 'equation', 'table', 'connector', 'transform', 'image'];
   const sources = modules.map((name) => {
     let ts = readFileSync(join(SRC_DIRECTORY, 'ext', name + '.ts'), 'utf8');
+    if (!regions) ts = withoutRegions(ts);
     if (!rtlLayout) {
       ts = ts.replace(/^[ \t]*\/\/ rtl-layout:begin\n[\s\S]*?^[ \t]*\/\/ rtl-layout:end\n/gm, '');
     }
@@ -433,7 +440,7 @@ function buildWhiteboardExtensions(rtlLayout) {
 }
 
 /** @param {string} page @param {boolean} rtlLayout */
-function extensionResources(page, rtlLayout) {
+function extensionResources(page, rtlLayout, regions = false) {
   const fontTag = '<link rel="stylesheet" href="kafuo-arabic-font.css">';
   const katexTag = '<script src="kafuo-katex.js"></script>';
   const extensionTag = '<script src="kafuo-extensions.js"></script>';
@@ -489,7 +496,7 @@ function extensionResources(page, rtlLayout) {
         at: page.indexOf(extensionTag),
         path: EXTENSION_SOURCE_PATH,
         element: 'script',
-        content: buildWhiteboardExtensions(rtlLayout),
+        content: buildWhiteboardExtensions(rtlLayout, regions),
       },
     ],
     licenses: (
@@ -503,7 +510,7 @@ function extensionResources(page, rtlLayout) {
 
 /**
  * Builds the runtime document.
- * @param {{ patches?: Patch[], nativeEffects?: boolean, nativeRasters?: boolean, widgetInput?: boolean, rtlLayout?: boolean }} [options] `patches` replaces the contents of `patches/`
+ * @param {{ patches?: Patch[], regions?:boolean, nativeEffects?: boolean, nativeRasters?: boolean, widgetInput?: boolean, rtlLayout?: boolean }} [options] `patches` replaces the contents of `patches/`
  *   (used by the tests to exercise ordering and refusal without writing patch files).
  * @returns {BuiltDocument}
  */
@@ -514,7 +521,11 @@ export function buildDocument(options = {}) {
   const nativeEffects = nativeRasters || options.nativeEffects === true;
   const patches = orderPatches(
     options.patches ??
-      readPatchDirectory().filter(({ name }) => nativeEffects || name !== NATIVE_EFFECTS_PATCH),
+      readPatchDirectory().filter(({ name }) =>
+        name === '080-regions.patch'
+          ? options.regions
+          : nativeEffects || name !== NATIVE_EFFECTS_PATCH,
+      ),
   );
   for (const patch of patches) applyPatch(files, patch);
 
@@ -535,7 +546,7 @@ export function buildDocument(options = {}) {
 
   const hasBridge = page.includes(BRIDGE_TAG);
   const inlined = INLINED_RESOURCES.map((resource) => resource.path);
-  const extensions = extensionResources(page, options.rtlLayout === true);
+  const extensions = extensionResources(page, options.rtlLayout === true, options.regions);
   located.push(...extensions.resources);
   inlined.push(...extensions.resources.map((resource) => resource.path));
   const helpers = [
@@ -578,7 +589,12 @@ export function buildDocument(options = {}) {
       path: 'src/bridge.ts',
       element: 'script',
       at,
-      content: buildBridgeScript(nativeEffects, nativeRasters, options.widgetInput === true),
+      content: buildBridgeScript(
+        nativeEffects,
+        nativeRasters,
+        options.widgetInput === true,
+        options.regions,
+      ),
     });
   }
   located.sort((a, b) => a.at - b.at);
@@ -627,11 +643,20 @@ const rtlDocuments = new Map();
 
 /**
  * Returns the cached approved runtime profile.
- * @param {'default' | 'native-effects' | 'native-rasters' | 'native-widget-input'} [profile]
+ * @param {'default' | 'native-effects' | 'native-rasters' | 'native-widget-input' | 'native-regions'} [profile]
  * @param {boolean} [rtlLayout]
  * @returns {BuiltDocument}
  */
 export function getRuntimeDocument(profile = 'default', rtlLayout = false) {
+  if (profile === 'native-regions') {
+    const key = profile + String(rtlLayout);
+    if (!rtlDocuments.has(key))
+      rtlDocuments.set(
+        key,
+        buildDocument({ rtlLayout, nativeRasters: true, widgetInput: true, regions: true }),
+      );
+    return rtlDocuments.get(key);
+  }
   if (rtlLayout) {
     if (!rtlDocuments.has(profile)) {
       rtlDocuments.set(
