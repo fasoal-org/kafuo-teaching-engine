@@ -131,7 +131,12 @@ export async function checkSubmitBookRules(
   const book = isGuideAnswerModel(version.teachingModel)
     ? withTypedPracticeUnits(
         snapshot.bookStructure,
-        retained.units.map((unit) => ({ id: unit.unitId, role: unit.role, subtype: unit.subtype })),
+        retained.units.map((unit) => ({
+          id: unit.unitId,
+          order: unit.orderIndex,
+          role: unit.role,
+          subtype: unit.subtype,
+        })),
         version.teachingModel,
       )
     : snapshot.bookStructure;

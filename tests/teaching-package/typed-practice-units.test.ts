@@ -184,3 +184,49 @@ describe('g5.v16 book and source role reconciliation', () => {
     expect(findBookCoverageGaps(plan, coverage)).toEqual([]);
   });
 });
+
+describe('printed order of attached opener units (lesson 200)', () => {
+  const model = { key: 'g5', version: 'g5.v16' };
+  const idea = {
+    contentUnitId: '4480',
+    partIndex: 1,
+    element: 'key_concept',
+    kind: 'KEY_CONCEPT',
+    required: true,
+  };
+  const hook = {
+    contentUnitId: '4479',
+    partIndex: 1,
+    element: 'supporting',
+    kind: 'LESSON_OPENER',
+    required: false,
+    attachesToUnitId: '4480',
+  };
+  const book: KafuoBookStructure = {
+    templateVersionId: '1',
+    rules: [{ kind: 'KEY_CONCEPT', element: 'key_concept', required: true }],
+    units: [idea, hook, { ...hook, contentUnitId: '4512' }],
+  };
+  const source = [
+    { id: '4480', order: 6 },
+    { id: '4479', order: 4 },
+    { id: '4512', order: 5, role: 'CONCEPT_EXPLANATION', subtype: 'CORE_CONCEPT' },
+  ];
+  it('uses printed positions even when role recovery removes the attachment', () => {
+    const fixed = withTypedPracticeUnits(book, source, model)!;
+    expect(fixed.units.map((u) => u.contentUnitId)).toEqual(['4479', '4512', '4480']);
+    expect(fixed.units[1]).toMatchObject({ element: 'key_concept', required: true });
+    expect(withTypedPracticeUnits(fixed, source, model)).toBe(fixed);
+    expect(book.units[0]).toBe(idea);
+  });
+  it('preserves older models, other parts and unverified positions', () => {
+    const ids = (b: KafuoBookStructure) => b.units.map((u) => u.contentUnitId);
+    expect(withTypedPracticeUnits(book, source, { ...model, version: 'g5.v12' })).toBe(book);
+    expect(ids(withTypedPracticeUnits(book, source.slice(0, 2), model)!)).toEqual(ids(book));
+    expect(
+      ids(withTypedPracticeUnits(book, [...source, { id: '4480', order: 3 }], model)!),
+    ).toEqual(ids(book));
+    const other = { ...book, units: [idea, { ...hook, partIndex: 2 }] };
+    expect(withTypedPracticeUnits(other, source, model)).toBe(other);
+  });
+});

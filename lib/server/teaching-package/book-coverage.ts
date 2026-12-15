@@ -781,15 +781,16 @@ export function findBookCoverageGaps(
     // A closing recap can cite the opening concept again. Place the return
     // to the book's hook next to its first explanation, never after the recap.
     const hook = book.developmentModel && unit.kind === 'LESSON_OPENER' && unit.attachesToUnitId;
-    const firstExplanation = hook
-      ? outlines.findIndex(
-          (o) =>
-            o.type === 'whiteboard-episode' &&
-            teaches(o) &&
-            teachingRoleOf(o) === 'explanation' &&
-            cites(o, hook),
-        )
-      : -1;
+    const firstExplanation =
+      hook && earlier.has(hook)
+        ? outlines.findIndex(
+            (o) =>
+              o.type === 'whiteboard-episode' &&
+              teaches(o) &&
+              teachingRoleOf(o) === 'explanation' &&
+              cites(o, hook),
+          )
+        : -1;
     gaps.push({
       kind: 'missing_teaching',
       unit,
@@ -1877,7 +1878,12 @@ const PRACTICE_SUBTYPE_KIND: Readonly<Record<string, string>> = {
  */
 export function withTypedPracticeUnits<T extends KafuoBookStructure>(
   book: T | undefined,
-  units: ReadonlyArray<{ id: string; role?: string | null; subtype?: string | null }>,
+  units: ReadonlyArray<{
+    id: string;
+    order?: number;
+    role?: string | null;
+    subtype?: string | null;
+  }>,
   model?: { key?: string | null; version?: string | null } | null,
   checkpoint?: {
     taughtContentUnitIds?: readonly string[] | null;
@@ -1968,6 +1974,45 @@ export function withTypedPracticeUnits<T extends KafuoBookStructure>(
     changed = true;
     return { ...unit, kind, element };
   });
+  // Older wire maps group the opener after the idea that answers it. In v16
+  // the question is posed in printed order. Only undo that specific inversion,
+  // with explicit source evidence, keeping each episode and its live-board links.
+  if (reconcile) {
+    for (let i = 0; i < typed.length; i++) {
+      const idea = typed[i]!;
+      if (idea.element !== 'key_concept' || idea.partIndex === undefined) continue;
+      const order = byId.get(idea.contentUnitId)?.order;
+      if (order === undefined || !Number.isSafeInteger(order)) continue;
+      let end = i + 1;
+      let previous = -1;
+      while (end < typed.length) {
+        // Read original attachments: role reconciliation above may already
+        // have recovered this entry as a standalone core concept.
+        const hook = book.units[end]!;
+        if (
+          hook.kind !== 'LESSON_OPENER' ||
+          hook.element !== 'supporting' ||
+          hook.partIndex !== idea.partIndex ||
+          hook.attachesToUnitId !== idea.contentUnitId
+        )
+          break;
+        const printed = byId.get(hook.contentUnitId)?.order;
+        if (printed === undefined || !Number.isSafeInteger(printed) || printed <= previous) {
+          end = i + 1;
+          break;
+        }
+        if (printed >= order) break;
+        previous = printed;
+        end++;
+      }
+      if (end > i + 1) {
+        typed.splice(i, 1);
+        typed.splice(end - 1, 0, idea);
+        changed = true;
+        i = end - 1;
+      }
+    }
+  }
   return changed ? { ...book, units: typed } : book;
 }
 

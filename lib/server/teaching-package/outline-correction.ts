@@ -1212,7 +1212,19 @@ export function applyCorrectionOperations(
   }
   if (outlines.some((outline) => outline.type === 'whiteboard-episode')) {
     const [issue] = episodeDependencyDiagnostics(next);
-    if (issue) invalid(issue.message, { code: issue.code });
+    if (issue) {
+      const dependent = next[issue.outlineIndex ?? -1];
+      const prior = dependent?.predecessorEpisodeIds
+        ?.map((id) => next.findIndex((o) => o.id === id))
+        .find((i) => i > (issue.outlineIndex ?? -1));
+      if (issue.message.includes('forward_predecessor') && prior !== undefined && dependent) {
+        invalid(
+          `مشهد «${dependent.title}» يحتاج السبورة من «${next[prior]!.title}». ضع «${next[prior]!.title}» قبله ثم أعد المحاولة. (forward_predecessor)`,
+          { code: issue.code },
+        );
+      }
+      invalid(issue.message, { code: issue.code });
+    }
     if (!next.some((outline) => outline.type === 'whiteboard-episode')) {
       invalid('the last whiteboard episode cannot be removed');
     }
@@ -1479,7 +1491,7 @@ export function buildCorrectionView(
   const reviewStatus = checkpointPlanReviewStatus(checkpoint);
   // The run's own coverage book: read for the outline phase's book slides, as before, and
   // on g5.v12 for which findings may be ignored. Never read otherwise.
-  const runCoverageBook =
+  const viewContext =
     checkpoint.phase === 'outline' || isBookPartPlacementModel(attempt.teachingModel)
       ? diagnosisContextFromCheckpoint(
           checkpoint,
@@ -1490,8 +1502,26 @@ export function buildCorrectionView(
           attempt.inputSnapshot.teacherGuide,
           attempt.inputSnapshot.learningObjectives,
           attempt.inputSnapshot.subjectCode,
-        ).bookStructure
+        )
       : undefined;
+  const runCoverageBook = viewContext?.bookStructure;
+  // Old pauses may contain an order finding from the wire map. Only refresh
+  // order-only pauses, using the same complete validation as resume (no write).
+  const diagnostics =
+    checkpoint.phase === 'outline' &&
+    checkpoint.state === 'awaiting' &&
+    reviewStatus !== 'reviewing' &&
+    viewContext?.bookParts &&
+    runCoverageBook?.developmentModel &&
+    checkpoint.diagnostics.length > 0 &&
+    checkpoint.diagnostics.every(
+      (issue) => issue.code === SLIDE_OUT_OF_BOOK_ORDER && issue.field === 'order',
+    )
+      ? withoutIgnoredIssues(
+          diagnoseCandidateOutlines(checkpoint.outlines, viewContext).blocking,
+          ignoredIssueKeys(checkpoint.editLog),
+        )
+      : checkpoint.diagnostics;
   return {
     attemptId: attempt.id,
     attemptStatus: attempt.status,
@@ -1507,9 +1537,7 @@ export function buildCorrectionView(
       checkpoint.state === 'awaiting' &&
       attempt.status === 'awaiting_admin_correction' &&
       reviewStatus !== 'reviewing' &&
-      checkpoint.diagnostics.every((diagnostic) =>
-        isResolvedByResume(diagnostic, checkpoint.phase),
-      ),
+      diagnostics.every((diagnostic) => isResolvedByResume(diagnostic, checkpoint.phase)),
     pausedAt: checkpoint.pausedAt,
     updatedAt: checkpoint.updatedAt,
     pendingOutlineIds: checkpoint.pendingOutlineIds,
@@ -1548,7 +1576,7 @@ export function buildCorrectionView(
       teachingSkills: outline.teachingSkills ?? null,
       editable: checkpoint.phase === 'outline' || pending.has(outline.id),
     })),
-    blockingIssues: checkpoint.diagnostics.map((diagnostic) => ({
+    blockingIssues: diagnostics.map((diagnostic) => ({
       ...diagnostic,
       key: diagnosticKey(diagnostic),
       // The ignore op's own rule (g5.v12: a gap Submit refuses again is not ignorable),

@@ -780,7 +780,9 @@ export function findBookOrderDiagnostics(
               index,
               SLIDE_OUT_OF_BOOK_ORDER,
               'order',
-              `${label(outline, index)} teaches ${unitLabel(anchor)} after ${label(outlines[before.index]!, before.index)}, which teaches ${unitLabel(before.place.anchor)}: the book prints it first. Move it before that slide`,
+              outline.type === 'whiteboard-episode'
+                ? `حسب ترتيب المصدر، ضع مشهد «${outline.title}» قبل «${outlines[before.index]!.title}» (الموضع ${before.index + 1}) مع الحفاظ على ترتيب المشاهد التي يعتمد عليها. [${anchor.id}، ${before.place.anchor.id}]`
+                : `${label(outline, index)} teaches ${unitLabel(anchor)} after ${label(outlines[before.index]!, before.index)}, which teaches ${unitLabel(before.place.anchor)}: the book prints it first. Move it before that slide`,
             );
           }
         }

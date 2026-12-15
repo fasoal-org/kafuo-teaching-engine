@@ -606,6 +606,7 @@ async function runKafuoAttempt(
       kafuo.bookStructure,
       normalizedSource.manifest.contentUnits.map((unit) => ({
         id: String(unit.id),
+        order: unit.orderIndex,
         role: unit.role,
         subtype: unit.subtype ?? null,
       })),

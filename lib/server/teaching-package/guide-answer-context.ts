@@ -126,6 +126,7 @@ export function guideAnswerContextOf(input: {
     | undefined;
   units: ReadonlyArray<{
     unitId: string;
+    orderIndex?: number;
     normalizedText: string;
     role?: string | null;
     subtype?: string | null;
@@ -138,6 +139,7 @@ export function guideAnswerContextOf(input: {
     input.snapshot?.bookStructure,
     input.units.map((unit) => ({
       id: String(unit.unitId),
+      order: unit.orderIndex,
       role: unit.role,
       subtype: unit.subtype,
     })),

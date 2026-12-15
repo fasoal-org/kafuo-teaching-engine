@@ -37,6 +37,7 @@ export interface VersionFactBookInput {
 
 /** The retained units a version resolves to, as the typed book and the rule read them. */
 export interface RetainedUnitShape {
+  orderIndex?: number;
   unitId: string;
   role: string;
   subtype: string | null;
@@ -58,7 +59,12 @@ export async function versionCoverageBook(
   const book = isGuideAnswerModel(version.teachingModel)
     ? withTypedPracticeUnits(
         snapshot.bookStructure,
-        retainedUnits.map((unit) => ({ id: unit.unitId, role: unit.role, subtype: unit.subtype })),
+        retainedUnits.map((unit) => ({
+          id: unit.unitId,
+          order: unit.orderIndex,
+          role: unit.role,
+          subtype: unit.subtype,
+        })),
         version.teachingModel,
       )
     : snapshot.bookStructure;
