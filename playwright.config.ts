@@ -2,6 +2,9 @@ import { defineConfig, devices } from '@playwright/test';
 
 export default defineConfig({
   testDir: './e2e/tests',
+  // pnpm resolves the workspace symlink outside node_modules. Let Node load
+  // storage's compiled ESM instead of rewriting it as CommonJS in test fixtures.
+  build: { external: ['**/packages/@openmaic/storage/dist/**'] },
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 2 : 0,
