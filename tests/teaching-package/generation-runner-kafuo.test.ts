@@ -5,7 +5,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 import { PGlite } from '@electric-sql/pglite';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ConnectableQueryable } from '@openmaic/storage/server/reference';
 import type { OutlineDiagnostic } from '@openmaic/generation';
@@ -102,10 +102,6 @@ class PGlitePool {
       query: (text: string, params?: unknown[]) => this.db.query(text, params),
       release() {},
     };
-  }
-
-  async end() {
-    await this.db.close();
   }
 }
 
@@ -387,6 +383,19 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
     return started.attempt.id;
   }
 
+  // Repeated WASM allocations can outlive close() and exhaust a CI runner.
+  // Only the in-memory engine is shared. Each test gets an empty schema, a
+  // fresh pool wrapper and the full application bootstrap on its own URL.
+  let db: PGlite;
+  beforeAll(async () => {
+    db = new PGlite();
+    await db.waitReady;
+  });
+
+  afterAll(async () => {
+    await db.close();
+  });
+
   beforeEach(async () => {
     vi.resetModules();
     vi.unstubAllEnvs();
@@ -436,15 +445,16 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
     });
     mockValidRun();
 
-    const db = new PGlite();
-    await db.waitReady;
     pool = new PGlitePool(db);
     const { getServerPersistenceProvider } = await import('@/lib/persistence/server-provider');
     await getServerPersistenceProvider(process.env.DATABASE_URL!, () => pool as never);
   });
 
   afterEach(async () => {
-    await pool.end();
+    await db.exec('ROLLBACK');
+    await db.exec('DISCARD ALL');
+    // Restore the initial public search path after DISCARD sets it to pg_catalog.
+    await db.exec('DROP SCHEMA public CASCADE; CREATE SCHEMA public; SET search_path TO public');
     await fs.rm(tmp, { recursive: true, force: true }).catch(() => {});
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
