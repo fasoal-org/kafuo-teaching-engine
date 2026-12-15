@@ -38,6 +38,7 @@ import { whiteboardAcademicReviewContext } from '@/lib/server/teaching-package/w
 import { readRenditionCapture } from '@/lib/server/teaching-package/whiteboard-episode/rendition-capture';
 import {
   currentWhiteboardRenderedEvidence,
+  parseWhiteboardEvidenceCapture,
   readWhiteboardEvidenceCapture,
   saveWhiteboardRenderedEvidence,
   whiteboardEvidenceInput,
@@ -45,12 +46,14 @@ import {
 } from '@/lib/server/teaching-package/whiteboard-episode/rendered-evidence';
 import {
   whiteboardRenderedEvidenceWarnings,
+  refuseMissingWhiteboardRenderedEvidence,
   WHITEBOARD_RENDER_DEFECT,
   WHITEBOARD_RENDER_EVIDENCE_MISSING,
 } from '@/lib/server/teaching-package/whiteboard-episode/warning-source';
 import { makeScene, type AppScene } from '@/lib/types/stage';
 import type { LegacySpeechAction } from '@/lib/types/action';
 import {
+  compactBoardEvidence,
   MAX_WHITEBOARD_EVIDENCE_BYTES,
   whiteboardEvidenceDeliveryDigest,
 } from '@/lib/whiteboard/whiteboard-evidence-capture';
@@ -63,6 +66,7 @@ import {
 import { WHITEBOARD_EVIDENCE_CONTENT_TYPE } from '@/lib/whiteboard/whiteboard-evidence-capture';
 import { useDisposableGrantSecret } from '../../e2e/fixtures/signed-grants';
 import { ensureDocumentSchema, ensureStageMetaSchema } from './helpers';
+import { collectFixtureEvidence } from '../fixtures/whiteboard-episode/geometry';
 import { makeDocument, makeSlideScene } from '../agent-runtime/_stage-fixtures';
 
 const stageId = 'native-stage-ck02';
@@ -156,6 +160,29 @@ function reply(hard = false) {
   });
 }
 
+it('round trips repeated snapshot objects without accepting missing prior slots', () => {
+  const evidence = reply();
+  const second = structuredClone(evidence.snapshots[0]!);
+  second.stepId = 'later-step';
+  second.state.stepId = second.stepId;
+  second.state.atStep = 3;
+  second.state.objects[1]!.text = 'new';
+  evidence.snapshots.push(second);
+  const compact = compactBoardEvidence(evidence);
+  expect(compact.snapshots[1]!.state.objects[0]).toBeNull();
+  const parse = (e: unknown) =>
+    parseWhiteboardEvidenceCapture({
+      stageRev: 1,
+      sceneRev: 1,
+      runtimeSha256: 'a'.repeat(64),
+      deliveryDigest: 'sha256:' + 'b'.repeat(64),
+      evidence: e,
+    });
+  expect(parse(compact)).toEqual(parse(evidence));
+  compact.snapshots[0]!.state.objects[0] = null;
+  expect(() => parse(compact)).toThrow();
+});
+
 describe('native authoring rendered evidence and freshness', () => {
   let db: PGlite;
   let pool: ConnectableQueryable;
@@ -194,6 +221,7 @@ describe('native authoring rendered evidence and freshness', () => {
       version: 1,
       status: 'draft',
       currentStageId: stageId,
+      teachingMode: 'whiteboard',
       teachingModel: LESSON_BUDGET_V16_TEACHING_MODEL,
       now: 1,
     });
@@ -226,6 +254,132 @@ describe('native authoring rendered evidence and freshness', () => {
       runtimeSha256,
     );
   }
+
+  async function browserEvidence() {
+    const { whiteboardRuntimeDocumentForScenes } =
+      await import('@/lib/server/teaching-package/whiteboard-episode/runtime-profile');
+    const scenes = await readStageScenesOn(pool, stageId);
+    const runtime = await whiteboardRuntimeDocumentForScenes(scenes);
+    runtimeSha256 = runtime.sha256;
+    const { delivery } = whiteboardEvidenceInput(stageId, target.id, scenes, runtimeSha256)!;
+    return collectFixtureEvidence(runtime.html, delivery);
+  }
+
+  it('accepts reuse of a moved label’s former location and intersecting geometry', async () => {
+    const content = structuredClone(target.content) as WhiteboardEpisodeContent;
+    const first = content.program.steps[0]!;
+    first.ops = [{ op: 'write', id: 'alpha', x: 100, y: 200, text: 'First' }];
+    content.program.steps.push({
+      ...first,
+      id: 'next',
+      sentences: [{ id: 'next-s', text: first.say }],
+      ops: [
+        { op: 'transform', target: 'alpha', kind: 'geometric', dx: 650, dy: 0 },
+        { op: 'write', id: 'beta', x: 100, y: 200, text: 'Second' },
+        { op: 'line', id: 'cross1', x1: 100, y1: 400, x2: 400, y2: 600 },
+        { op: 'line', id: 'cross2', x1: 400, y1: 400, x2: 100, y2: 600 },
+      ],
+    });
+    await store.putScene(stageId, { ...target, content } as AppScene);
+    const proof = await browserEvidence();
+    expect(proof.lint.hard).toEqual([]);
+    await saveWhiteboardRenderedEvidence(pool, grant, target.id, await capture(proof));
+    expect((await fresh())?.lint.hard).toEqual([]);
+    const tampered = structuredClone(proof);
+    tampered.snapshots[0]!.state.objects.find((o) => o.id === 'alpha')!.bbox = [20, 20, 1, 1];
+    await expect(
+      saveWhiteboardRenderedEvidence(pool, grant, target.id, await capture(tampered)),
+    ).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  });
+
+  it('verifies stationary text even without transforms or widgets', async () => {
+    const content = structuredClone(target.content) as WhiteboardEpisodeContent;
+    content.program.steps[0]!.ops = [
+      { op: 'write', id: 'alpha', x: 100, y: 200, text: 'Visible' },
+      { op: 'write', id: 'beta', x: 100, y: 200, text: 'Hidden' },
+    ];
+    await store.putScene(stageId, { ...target, content } as AppScene);
+    const proof = await browserEvidence();
+    expect(proof.lint.hard[0]?.code).toBe('TEXT_OVERLAP');
+    const submit = async () =>
+      saveWhiteboardRenderedEvidence(pool, grant, target.id, await capture(proof));
+    proof.lint.hard = [];
+    await expect(submit()).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+    proof.snapshots[0]!.state.objects.find((o) => o.id === 'beta')!.bbox = [750, 550, 2, 2];
+    Object.assign(proof.boxes.find((b) => b.id === 'beta')!, { x: 750, y: 550, w: 2, h: 2 });
+    await expect(submit()).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+    expect(await fresh()).toBeNull();
+  });
+
+  it.each(['widget', 'move', 'widget-region', 'rtl-move'])(
+    'blocks visible overlap after %s',
+    async (kind) => {
+      const content = structuredClone(target.content) as WhiteboardEpisodeContent;
+      const step = content.program.steps[0]!;
+      const widget = kind.startsWith('widget');
+      const rtl = kind === 'rtl-move';
+      if (rtl) content.program.lang = 'ar';
+      step.ops = widget
+        ? [
+            { op: 'widget', id: 'axes', kind: 'supply-demand', params: { show: ['axes'] } },
+            { op: 'write', id: 'alpha', x: 153, y: 122, text: 'Teacher label', size: 34 },
+          ]
+        : [
+            {
+              op: 'write',
+              id: 'alpha',
+              x: rtl ? 510 : 200,
+              y: 120,
+              text: rtl ? 'حساب المثلثات' : 'alpha example one',
+            },
+            {
+              op: 'write',
+              id: 'beta',
+              x: rtl ? 1115 : 805,
+              y: 123,
+              text: rtl ? 'لوحة التمارين' : 'beta example two',
+            },
+          ];
+      if (kind !== 'widget')
+        content.program.steps.push({
+          ...step,
+          id: 'next',
+          sentences: [{ id: 'next-s', text: step.say }],
+          ops: widget
+            ? [{ op: 'erase', region: { x: 1250, y: 720, w: 10, h: 10 } }]
+            : [{ op: 'transform', target: 'beta', kind: 'geometric', dx: -605, dy: -3 }],
+        });
+      await store.putScene(stageId, { ...target, content } as AppScene);
+      const proof = await browserEvidence();
+      expect(proof.lint.hard).toContainEqual(
+        expect.objectContaining({
+          code: 'TEXT_OVERLAP',
+          step: widget ? 2 : 3,
+          ids: expect.arrayContaining(['alpha', widget ? 'axes.ylab' : 'beta']),
+        }),
+      );
+      const submit = async (value: ReturnType<typeof reply>) =>
+        saveWhiteboardRenderedEvidence(
+          pool,
+          grant,
+          target.id,
+          parseWhiteboardEvidenceCapture(await capture(value)),
+        );
+      await submit(proof);
+      const version = (await readVersionById(pool, grant.versionId))!;
+      await expect(
+        refuseMissingWhiteboardRenderedEvidence(version, await readStageScenesOn(pool, stageId)),
+      ).rejects.toMatchObject({
+        code: 'SCENE_RUNTIME_UNAVAILABLE',
+        details: { reason: WHITEBOARD_RENDER_DEFECT, sceneIds: [target.id] },
+      });
+      // A previous verification must never authorize a second payload stripped of lint.
+      const stripped = structuredClone(proof);
+      stripped.lint.hard = [];
+      await expect(submit(stripped)).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+      expect((await fresh())?.lint.hard.length).toBeGreaterThan(0);
+    },
+  );
 
   it('hashes exact authored order, pinned runtime and predecessor ink, regardless of formatting or an unrelated later edit', async () => {
     const scenes = [lead, target, later];
@@ -279,6 +433,179 @@ describe('native authoring rendered evidence and freshness', () => {
     expect(await saveWhiteboardRenderedEvidence(pool, grant, target.id, await capture())).toEqual(
       result,
     );
+  });
+
+  it('rejects missing measurements even when every submitted ID and cursor is valid', async () => {
+    const original = await capture();
+    for (const corrupt of [
+      (proof: typeof original) => {
+        proof.evidence.snapshots[0]!.state.objects = [];
+        proof.evidence.boxes = [];
+      },
+      (proof: typeof original) => {
+        proof.evidence.snapshots[0]!.state.objects.pop();
+        proof.evidence.boxes.pop();
+      },
+      (proof: typeof original) => {
+        proof.evidence.boxes = [];
+      },
+      (proof: typeof original) => {
+        delete proof.evidence.snapshots[0]!.state.objects[0]!.bbox;
+      },
+      (proof: typeof original) => {
+        proof.evidence.boxes[0]!.w = 0;
+        proof.evidence.snapshots[0]!.state.objects[0]!.bbox = [40, 40, 0, 0];
+      },
+      (proof: typeof original) => {
+        proof.evidence.boxes[0]!.x += 10;
+      },
+    ]) {
+      const bad = structuredClone(original);
+      corrupt(bad);
+      await expect(
+        saveWhiteboardRenderedEvidence(pool, grant, target.id, bad),
+      ).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+    }
+    expect(await fresh()).toBeNull();
+    await saveWhiteboardRenderedEvidence(pool, grant, target.id, original);
+    const scenes = await readStageScenesOn(pool, stageId);
+    const stored = scenes.find((s) => s.id === target.id)!.visualValidation!.whiteboardEpisode!;
+    stored.snapshots[0]!.objects = [];
+    stored.boxes = [];
+    const version = (await readVersionById(pool, grant.versionId))!;
+    await expect(refuseMissingWhiteboardRenderedEvidence(version, scenes)).rejects.toMatchObject({
+      code: 'SCENE_RUNTIME_UNAVAILABLE',
+      details: { sceneIds: expect.arrayContaining([target.id]) },
+    });
+    expect(
+      (
+        await whiteboardRenderedEvidenceWarnings({
+          version,
+          gate: 'submit',
+          queryable: pool,
+          scenes: async () => scenes,
+        })
+      ).some((w) => w.scope.sceneIds?.includes(target.id)),
+    ).toBe(true);
+  });
+
+  it('rejects ghost ink left in a capture after a clear', async () => {
+    const content = structuredClone(target.content) as WhiteboardEpisodeContent;
+    content.program.steps[0]!.ops.push({ op: 'erase', all: true });
+    await store.putScene(stageId, { ...target, content } as AppScene);
+    await expect(
+      saveWhiteboardRenderedEvidence(pool, grant, target.id, await capture()),
+    ).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  });
+
+  it('rejects a fabricated child instead of the widget expansion', async () => {
+    const content = structuredClone(target.content) as WhiteboardEpisodeContent;
+    content.program.steps[0]!.ops = [{ op: 'widget', id: 'abc', kind: 'supply-demand' }];
+    await store.putScene(stageId, { ...target, content } as AppScene);
+    runtimeSha256 = await whiteboardEvidenceRuntimeHash(await readStageScenesOn(pool, stageId));
+    const submission = await capture();
+    submission.evidence.snapshots[0]!.state.widgets = [{ id: 'abc', kind: 'supply-demand' }];
+    submission.evidence.snapshots[0]!.state.objects[1]!.id = 'abc.madeup';
+    submission.evidence.boxes[1]!.id = 'abc.madeup';
+    await expect(
+      saveWhiteboardRenderedEvidence(pool, grant, target.id, submission),
+    ).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  });
+
+  it('accepts the complete widget expansion once and keeps retries idempotent', async () => {
+    const content = structuredClone(target.content) as WhiteboardEpisodeContent;
+    content.program.steps[0]!.ops = [
+      { op: 'widget', id: 'abc', kind: 'supply-demand', params: { show: ['axes'] } },
+    ];
+    await store.putScene(stageId, { ...target, content } as AppScene);
+    const input = await browserEvidence();
+    const save = async () =>
+      saveWhiteboardRenderedEvidence(pool, grant, target.id, await capture(input));
+    const first = await save();
+    expect(await save()).toEqual(first);
+    expect((await fresh())?.replayDigest).toBeTruthy();
+    input.snapshots[0]!.state.objects.pop();
+    input.boxes.pop();
+    await expect(save()).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  });
+
+  it.each([
+    'distant erase',
+    'distant path erase',
+    'real erase',
+    'zero text height',
+    'zero intermediate line',
+  ])('checks visible evidence after %s', async (kind) => {
+    const content = structuredClone(target.content) as WhiteboardEpisodeContent;
+    const first = content.program.steps[0]!;
+    first.ops = [{ op: 'write', id: 'ink', text: 'Always here', x: 100, y: 110 }];
+    if (kind === 'distant path erase')
+      first.ops = [{ op: 'path', id: 'ink', d: 'M170 100 Q200 120 230 100' }];
+    const inside = kind === 'real erase';
+    const erased = inside || kind.startsWith('distant');
+    content.program.steps.push({
+      ...first,
+      id: 'erase',
+      sentences: [{ id: 'next-s', text: first.say }],
+      ops: [
+        {
+          op: 'erase',
+          region: inside ? { x: 90, y: 90, w: 400, h: 200 } : { x: 1250, y: 720, w: 10, h: 10 },
+        },
+      ],
+    });
+    await store.putScene(stageId, { ...target, content } as AppScene);
+    const submission = await capture();
+    const snapshot = submission.evidence.snapshots[0]!;
+    snapshot.state.objects[1] = { id: 'ink', type: 'write', step: 2, bbox: [100, 110, 102, 23] };
+    if (kind === 'distant path erase')
+      snapshot.state.objects[1] = { id: 'ink', type: 'path', step: 2, bbox: [170, 100, 60, 10] };
+    const next = structuredClone(snapshot);
+    next.stepId = next.state.stepId = 'erase';
+    next.state.atStep = 3;
+    submission.evidence.snapshots.push(next);
+    if (kind === 'zero intermediate line') snapshot.state.objects[0]!.bbox = [40, 40, 0, 0];
+    if (kind === 'zero text height') snapshot.state.objects[1]!.bbox = [100, 110, 102, 0];
+    if (erased) {
+      next.state.objects.pop();
+      submission.evidence.boxes.pop();
+    } else submission.evidence.boxes[1] = { id: 'ink', x: 100, y: 110, w: 102, h: 23 };
+    if (inside) submission.evidence = await browserEvidence();
+    const write = saveWhiteboardRenderedEvidence(
+      pool,
+      grant,
+      target.id,
+      parseWhiteboardEvidenceCapture(submission),
+    );
+    if (!inside) {
+      await expect(write).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+      return;
+    }
+    const saved = await write;
+    expect((await fresh())?.replayDigest).toBeTruthy();
+    expect(
+      await saveWhiteboardRenderedEvidence(
+        pool,
+        grant,
+        target.id,
+        await capture(submission.evidence),
+      ),
+    ).toEqual(saved);
+    const scenes = await readStageScenesOn(pool, stageId);
+    const current = scenes.find((scene) => scene.id === target.id)!;
+    current.visualValidation!.whiteboardEpisode!.snapshots[0]!.objects.pop();
+    expect(currentWhiteboardRenderedEvidence(stageId, current, scenes, runtimeSha256)).toBeNull();
+  });
+
+  it('allows an empty final board only after its visible predecessor and target ink are erased', async () => {
+    const content = structuredClone(target.content) as WhiteboardEpisodeContent;
+    content.program.steps[0]!.ops.push({ op: 'erase', all: true });
+    await store.putScene(stageId, { ...target, content } as AppScene);
+    const submission = await capture();
+    submission.evidence.snapshots[0]!.state.objects = [];
+    submission.evidence.boxes = [];
+    await saveWhiteboardRenderedEvidence(pool, grant, target.id, submission);
+    expect(await fresh()).not.toBeNull();
   });
 
   it('refuses a late write after predecessor editing even with a refreshed target scene revision', async () => {
@@ -671,6 +998,12 @@ describe('native authoring rendered evidence and freshness', () => {
       );
     }
     await saveWhiteboardRenderedEvidence(pool, grant, target.id, await capture(reply(true)));
+    await expect(
+      refuseMissingWhiteboardRenderedEvidence(version, await readStageScenesOn(pool, stageId)),
+    ).rejects.toMatchObject({
+      code: 'SCENE_RUNTIME_UNAVAILABLE',
+      details: { reason: WHITEBOARD_RENDER_DEFECT, sceneIds: [target.id] },
+    });
     for (const gate of ['submit', 'approve'] as const) {
       expect(await warnings(gate)).toContainEqual(
         expect.objectContaining({

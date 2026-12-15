@@ -296,3 +296,90 @@ describe('cloneStageForSuccessor', () => {
     ).rejects.toMatchObject({ code: 'STAGE_NOT_LIVE', status: 422 });
   });
 });
+
+describe('native successor media', () => {
+  it.each(['valid', 'symlink', 'wrong hash', 'missing audio', 'collision'] as const)(
+    'handles %s without touching the source',
+    async (fault) => {
+      vi.resetModules();
+      const { promises: fs } = await import('node:fs');
+      const { tmpdir } = await import('node:os');
+      const path = await import('node:path');
+      const { createHash } = await import('node:crypto');
+      const { whiteboardEpisodeScene } =
+        await import('../fixtures/whiteboard-episode/episode-scene');
+      const root = await fs.mkdtemp(path.join(tmpdir(), 'tp-clone-native-'));
+      vi.stubEnv('OPENMAIC_CLASSROOMS_DIR', root);
+      try {
+        const { cloneStageForSuccessor: clone } =
+          await import('@/lib/server/teaching-package/stage-clone');
+        const doc = richDocument(SOURCE_STAGE);
+        const board = whiteboardEpisodeScene('board', SOURCE_STAGE, 1);
+        const prefix = '/api/classroom-media/' + SOURCE_STAGE + '/';
+        const url = prefix + 'audio/tts-run-1.mp3';
+        Object.assign(board.actions![0]!, { audioId: url, audioUrl: url });
+        const visual = (doc.outline as AppDocumentOutline).sourceVisuals![0]!;
+        visual.servingPath = prefix + 'media/src_wb_1.png';
+        visual.sha256 =
+          fault === 'wrong hash'
+            ? '0'.repeat(64)
+            : createHash('sha256').update('img').digest('hex');
+        doc.scenes = [board];
+        const before = structuredClone(doc);
+        const src = path.join(root, SOURCE_STAGE);
+        await fs.mkdir(path.join(src, 'audio'), { recursive: true });
+        await fs.mkdir(path.join(src, 'media'));
+        if (fault !== 'missing audio')
+          await fs.writeFile(path.join(src, 'audio', 'tts-run-1.mp3'), 'speech');
+        const image = path.join(src, 'media', 'src_wb_1.png');
+        if (fault === 'symlink') {
+          await fs.writeFile(path.join(root, 'other'), 'img');
+          await fs.symlink(path.join(root, 'other'), image);
+        } else await fs.writeFile(image, 'img');
+        if (fault === 'collision') await fs.mkdir(path.join(root, 'existing'));
+        const saveDocument = vi.fn();
+        let n = 0;
+        const pending = clone(
+          { loadDocument: async () => doc, saveDocument } as never,
+          SOURCE_STAGE,
+          {
+            producerRef: 'parent',
+            createStageId: () => (fault === 'collision' && n++ === 0 ? 'existing' : 'stage-native'),
+          },
+        );
+        if (fault === 'valid' || fault === 'collision') {
+          await expect(pending).resolves.toEqual({ stageId: 'stage-native' });
+          const saved = saveDocument.mock.calls[0]![0];
+          const base = '/api/classroom-media/stage-native/';
+          expect(saved.scenes[0].actions[0]).toMatchObject({
+            audioUrl: base + 'audio/tts-run-1.mp3',
+            audioId: base + 'audio/tts-run-1.mp3',
+          });
+          expect(saved.scenes[0].content.program.steps[0].ops[1].src).toBe(
+            base + 'media/src_wb_1.png',
+          );
+          expect(saved.outline.sourceVisuals[0].servingPath).toBe(base + 'media/src_wb_1.png');
+          const dst = path.join(root, 'stage-native');
+          expect(await fs.readFile(path.join(dst, 'media', 'src_wb_1.png'), 'utf8')).toBe('img');
+          expect(await fs.readFile(path.join(dst, 'audio', 'tts-run-1.mp3'), 'utf8')).toBe(
+            'speech',
+          );
+          await fs.access(path.join(dst, '.native-narration-protected'));
+          if (fault === 'collision')
+            expect(await fs.readdir(path.join(root, 'existing'))).toEqual([]);
+        } else {
+          await expect(pending).rejects.toMatchObject({ code: 'SCENE_RUNTIME_UNAVAILABLE' });
+          expect(saveDocument).not.toHaveBeenCalled();
+          await expect(fs.stat(path.join(root, 'stage-native'))).rejects.toMatchObject({
+            code: 'ENOENT',
+          });
+        }
+        expect(doc).toEqual(before);
+        expect(await fs.readFile(image, 'utf8')).toBe('img');
+      } finally {
+        vi.unstubAllEnvs();
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    },
+  );
+});

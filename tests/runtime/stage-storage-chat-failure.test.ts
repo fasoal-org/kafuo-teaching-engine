@@ -66,9 +66,21 @@ vi.mock('@/lib/pbl/v2/runtime/drain', () => ({
   clearStageDrainWatermarks: vi.fn(),
 }));
 
+import { markClassroomPreview } from '@/lib/access-code/classroom-preview';
 import { loadStageData } from '@/lib/utils/stage-storage';
 
 describe('loadStageData chat failure isolation', () => {
+  it('does not request learner chat for a grant-only preview', async () => {
+    const clear = markClassroomPreview('stage-1');
+    loadChatSessions.mockClear();
+    try {
+      await expect(loadStageData('stage-1')).resolves.toMatchObject({ chats: [] });
+      expect(loadChatSessions).not.toHaveBeenCalled();
+    } finally {
+      clear();
+    }
+  });
+
   it('keeps document data and falls back from a stale persisted cursor', async () => {
     await expect(loadStageData('stage-1')).resolves.toMatchObject({
       stage: { id: 'stage-1', name: 'Persisted stage' },

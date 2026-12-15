@@ -10,7 +10,12 @@ import {
   writeJsonFileExclusive,
 } from '@/lib/server/classroom-storage';
 import { MAX_WHITEBOARD_RENDITION_CAPTURE_BYTES } from '@/lib/whiteboard/whiteboard-evidence-capture';
-import type { WhiteboardPdfStepCapture } from '@/lib/whiteboard/whiteboard-pdf-contract';
+import {
+  WHITEBOARD_BAND_HEIGHT,
+  WHITEBOARD_MAX_BANDS,
+  WHITEBOARD_MAX_CAPTURE_HEIGHT,
+  type WhiteboardPdfStepCapture,
+} from '@/lib/whiteboard/whiteboard-pdf-contract';
 import {
   whiteboardDerivedRenditionDigest,
   type WhiteboardDerivedRendition,
@@ -24,7 +29,7 @@ const MAX_STAGE_BYTES = 32 * 1024 * 1024;
 const MAX_STAGE_PACKS = 64;
 
 export function parseRenditionCapture(raw: unknown): WhiteboardPdfStepCapture[] | null {
-  if (!Array.isArray(raw) || !raw.length || raw.length > 64) return null;
+  if (!Array.isArray(raw) || !raw.length || raw.length > WHITEBOARD_MAX_BANDS) return null;
   let totalBands = 0;
   let encodedBytes = 0;
   const result: WhiteboardPdfStepCapture[] = [];
@@ -34,7 +39,7 @@ export function parseRenditionCapture(raw: unknown): WhiteboardPdfStepCapture[] 
       !step.stepId ||
       !Number.isSafeInteger(step.boardHeight) ||
       step.boardHeight <= 0 ||
-      step.boardHeight > 18000 ||
+      step.boardHeight > WHITEBOARD_MAX_CAPTURE_HEIGHT ||
       !Array.isArray(step.bands) ||
       !step.bands.length
     )
@@ -47,10 +52,10 @@ export function parseRenditionCapture(raw: unknown): WhiteboardPdfStepCapture[] 
         band.width !== 1600 ||
         !Number.isSafeInteger(band.height) ||
         band.height <= 0 ||
-        band.height > 900 ||
+        band.height > WHITEBOARD_BAND_HEIGHT ||
         typeof band.pngBase64 !== 'string' ||
         !band.pngBase64 ||
-        ++totalBands > 64
+        ++totalBands > WHITEBOARD_MAX_BANDS
       )
         return null;
       encodedBytes += band.pngBase64.length;
@@ -101,7 +106,7 @@ export function renditionManifest(
 
 async function readPackBytes(file: string, maxBytes: number): Promise<Buffer | null> {
   const handle = await fs.open(
-    file,
+    /* turbopackIgnore: true */ file,
     constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
   );
   try {
@@ -122,9 +127,12 @@ async function readPackBytes(file: string, maxBytes: number): Promise<Buffer | n
 
 async function privateStageDirectory(stageId: string): Promise<string | null> {
   if (!isValidClassroomId(stageId)) return null;
-  const root = await fs.realpath(process.env.OPENMAIC_CLASSROOMS_DIR ?? CLASSROOMS_DIR);
-  const stage = path.join(root, stageId);
-  return (await fs.realpath(stage)) === stage ? path.join(stage, 'whiteboard-renditions') : null;
+  const mediaRoot = process.env.OPENMAIC_CLASSROOMS_DIR ?? CLASSROOMS_DIR;
+  const root = await fs.realpath(/* turbopackIgnore: true */ mediaRoot);
+  const stage = path.join(/* turbopackIgnore: true */ root, stageId);
+  return (await fs.realpath(/* turbopackIgnore: true */ stage)) === stage
+    ? path.join(/* turbopackIgnore: true */ stage, 'whiteboard-renditions')
+    : null;
 }
 
 /** Only a server-selected manifest may name a private pack. Verify the full pack on each read. */
@@ -135,8 +143,12 @@ export async function readRenditionCapture(
   if (!digest) return null;
   try {
     const directory = await privateStageDirectory(rendition.scope.stageId);
-    if (!directory || (await fs.realpath(directory)) !== directory) return null;
-    const bytes = await readPackBytes(path.join(directory, `${digest}.json`), MAX_PACK_BYTES);
+    if (!directory || (await fs.realpath(/* turbopackIgnore: true */ directory)) !== directory)
+      return null;
+    const bytes = await readPackBytes(
+      path.join(/* turbopackIgnore: true */ directory, `${digest}.json`),
+      MAX_PACK_BYTES,
+    );
     if (!bytes) return null;
     const capture = parseRenditionCapture(JSON.parse(bytes.toString('utf8')));
     return capture &&
@@ -162,8 +174,8 @@ export async function storeRenditionCapture(
     await fs.mkdir(directory, { mode: 0o700 }).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== 'EEXIST') throw error;
     });
-    if ((await fs.realpath(directory)) !== directory) return false;
-    const file = path.join(directory, `${digest}.json`);
+    if ((await fs.realpath(/* turbopackIgnore: true */ directory)) !== directory) return false;
+    const file = path.join(/* turbopackIgnore: true */ directory, `${digest}.json`);
     const expected = Buffer.from(JSON.stringify(capture, null, 2));
     if (expected.length > MAX_PACK_BYTES) return false;
     const matches = async () =>
@@ -173,11 +185,18 @@ export async function storeRenditionCapture(
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return false;
     }
-    const files = (await fs.readdir(directory)).filter((entry) =>
+    const files = (await fs.readdir(/* turbopackIgnore: true */ directory)).filter((entry) =>
       /^[a-f0-9]{64}\.json$/.test(entry),
     );
     if (files.length >= MAX_STAGE_PACKS) return false;
-    const stats = await Promise.all(files.map((entry) => fs.lstat(path.join(directory, entry))));
+    // Both names come from the private media volume at runtime. Tracing
+    // this join as two build-time wildcards would bundle the whole checkout.
+    const stats = await Promise.all(
+      files.map((entry) => {
+        const pack = path.join(/* turbopackIgnore: true */ directory, entry);
+        return fs.lstat(/* turbopackIgnore: true */ pack);
+      }),
+    );
     if (stats.reduce((total, stat) => total + stat.size, expected.length) > MAX_STAGE_BYTES)
       return false;
     const checked = new Set<string>();

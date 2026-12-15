@@ -121,12 +121,12 @@ COPY --from=builder /app/packages/@openmaic/whiteboard-runtime/package.json ./pa
 USER nextjs
 
 # Verify that the complete Arabic runtime can be built from the shipped files.
-RUN node --input-type=module -e "import {getRuntimeDocument} from './packages/@openmaic/whiteboard-runtime/scripts/build-document.mjs'; getRuntimeDocument('native-rasters', true)"
+RUN node --input-type=module -e "import {getRuntimeDocument} from './packages/@openmaic/whiteboard-runtime/scripts/build-document.mjs'; getRuntimeDocument('native-rasters', true); getRuntimeDocument('native-regions', true, true)"
 
 # Exercise the installed browser as the runtime user before shipping the image.
 RUN node --input-type=module -e "import {chromium} from 'playwright-core'; const browser = await chromium.launch({executablePath:process.env.WHITEBOARD_CHROMIUM_PATH}); await browser.close()"
 
-EXPOSE 3005
+EXPOSE 3000
 
 # The commit the image was built from (S5.5 tracing): recorded on each generation
 # attempt as `input_snapshot.engineBuild`. Not a secret. Last, so a new commit only

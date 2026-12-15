@@ -7,14 +7,15 @@ const log = createLogger('UsageStorage');
 
 /** Base directory for usage logs; lands in the openmaic-data volume in Docker. */
 function usageDir(baseDir?: string): string {
-  return baseDir ?? path.join(process.cwd(), 'data', 'usage');
+  // Runtime logs live on the writable data volume, outside the build inputs.
+  return baseDir ?? path.join(/* turbopackIgnore: true */ process.cwd(), 'data', 'usage');
 }
 
 /** Current month's jsonl file name, e.g. usage/2026-06.jsonl. */
 function monthlyFile(dir: string, now: Date): string {
   const y = now.getUTCFullYear();
   const m = String(now.getUTCMonth() + 1).padStart(2, '0');
-  return path.join(dir, `${y}-${m}.jsonl`);
+  return path.join(/* turbopackIgnore: true */ dir, `${y}-${m}.jsonl`);
 }
 
 /** What kind of generation produced this usage. */
@@ -194,7 +195,7 @@ export async function readUsageRecords(opts: ReadOptions = {}): Promise<UsageRec
   const dir = usageDir(opts.baseDir);
   let files: string[];
   try {
-    files = (await fs.readdir(dir)).filter((f) => f.endsWith('.jsonl'));
+    files = (await fs.readdir(/* turbopackIgnore: true */ dir)).filter((f) => f.endsWith('.jsonl'));
   } catch {
     return [];
   }
@@ -206,7 +207,8 @@ export async function readUsageRecords(opts: ReadOptions = {}): Promise<UsageRec
   for (const file of files.sort()) {
     let content: string;
     try {
-      content = await fs.readFile(path.join(/* turbopackIgnore: true */ dir, file), 'utf-8');
+      const logFile = path.join(/* turbopackIgnore: true */ dir, file);
+      content = await fs.readFile(/* turbopackIgnore: true */ logFile, 'utf-8');
     } catch {
       continue;
     }

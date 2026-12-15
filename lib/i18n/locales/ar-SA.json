@@ -1094,6 +1094,7 @@
     "nextPart": "الجزء التالي",
     "checkpoint": "تحقق",
     "previewError": "تعذّر فتح السبورة. أعد المحاولة أو افتح المعاينة من صفحة الدرس.",
+    "evidenceSaveFailed": "تعذّر حفظ معاينة السبورة للمراجعة.",
     "resumeLesson": "متابعة الدرس",
     "returnToTeacher": "العودة للشرح",
     "playerSettings": "إعدادات التشغيل",

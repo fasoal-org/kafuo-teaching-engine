@@ -1,6 +1,7 @@
 import { PGlite } from '@electric-sql/pglite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { ensureDocumentSchema } from '@openmaic/storage/document/pg';
 import type { ConnectableQueryable } from '@openmaic/storage/server/reference';
 
 import {
@@ -240,7 +241,110 @@ describe('accounting sweeper', () => {
     }
   });
 
+  it('GET /api/health fails closed on missing document storage and recovers on the next request', async () => {
+    vi.stubEnv('DATABASE_URL', 'postgres://pglite/in-memory');
+    const { GET } = await import('@/app/api/health/route');
+    const failed = await GET();
+    expect(failed.status).toBe(503);
+    expect(failed.headers.get('cache-control')).toBe('no-store');
+    expect(await failed.text()).not.toContain('document_stages');
+    await ensureDocumentSchema(cq());
+    const recovered = await GET();
+    expect(recovered.status).toBe(200);
+    expect(recovered.headers.get('cache-control')).toBe('no-store');
+  });
+
+  it('GET /api/health requires a database for persistence builds only when no URL is set', async () => {
+    vi.stubEnv('DATABASE_URL', '');
+    vi.stubEnv('NEXT_PUBLIC_PERSISTENCE', '1');
+    const { GET } = await import('@/app/api/health/route');
+    expect((await GET()).status).toBe(503);
+    vi.stubEnv('NEXT_PUBLIC_PERSISTENCE', '0');
+    expect((await GET()).status).toBe(200);
+  });
+
+  it('GET /api/health times out a stalled database before the container deadline', async () => {
+    vi.stubEnv('DATABASE_URL', 'postgres://pglite/in-memory');
+    const { GET } = await import('@/app/api/health/route');
+    let releaseWait!: (value: unknown) => void;
+    const connect = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          releaseWait = resolve;
+        }),
+    );
+    mocks.pool = { connect };
+    vi.useFakeTimers();
+    try {
+      const response = GET();
+      const duplicate = GET();
+      await vi.advanceTimersByTimeAsync(3001);
+      expect((await response).status).toBe(503);
+      expect((await duplicate).status).toBe(503);
+      expect(connect).toHaveBeenCalledOnce();
+      const query = vi.fn().mockResolvedValue({ rows: [] });
+      const release = vi.fn();
+      releaseWait({ query, release });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(query.mock.calls.map(([sql]) => sql)).toEqual(['BEGIN READ ONLY', 'ROLLBACK']);
+      expect(release).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('GET /api/health stays available when only accounting is stalled', async () => {
+    vi.stubEnv('DATABASE_URL', 'postgres://pglite/in-memory');
+    vi.stubEnv('TEACHING_ENGINE_SERVICE_KEY', 'svc-key');
+    const { GET } = await import('@/app/api/health/route');
+    const query = vi.fn(async (sql: string) =>
+      sql.includes('teaching_model_attempts') ? new Promise(() => {}) : { rows: [] },
+    );
+    mocks.pool = { connect: async () => ({ query, release() {} }) };
+    vi.useFakeTimers();
+    try {
+      const response = GET();
+      await vi.advanceTimersByTimeAsync(1001);
+      expect(query).toHaveBeenCalledWith('SET LOCAL statement_timeout = 2500');
+      expect(query).toHaveBeenCalledWith('SET LOCAL statement_timeout = 800');
+      expect(
+        query.mock.calls.filter(([sql]) => sql.includes('teaching_model_attempts')),
+      ).toHaveLength(1);
+      expect((await (await response).json()).accounting.startedRowsOlderThanDeadline).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('GET /api/health bounds outbox telemetry on its own read-only transaction', async () => {
+    await ensureDocumentSchema(cq());
+    vi.stubEnv('DATABASE_URL', 'postgres://pglite/in-memory');
+    vi.stubEnv('TEACHING_ENGINE_SERVICE_KEY', 'svc-key');
+    const { registerMeterOutboxSweeper } =
+      await import('@/lib/server/teaching-model/sweep-registry');
+    const { GET } = await import('@/app/api/health/route');
+    let timeout = 0;
+    registerMeterOutboxSweeper({
+      runMeterOutboxSweepOnce: async () => ({ claimed: 0, delivered: 0 }),
+      readMeterOutboxHealth: async (tx) => {
+        const { rows } = await tx!.query<{ statement_timeout: string }>('SHOW statement_timeout');
+        timeout = parseInt(rows[0]!.statement_timeout, 10);
+        return { lastMeterSweepAt: 42, pendingFinalizes: 2, oldestPendingFinalizeAgeS: 1 };
+      },
+    });
+    try {
+      const response = await GET();
+      expect((await response.json()).accounting.pendingFinalizes).toBe(2);
+      expect(timeout).toBeGreaterThan(0);
+      expect(timeout).toBeLessThanOrEqual(800);
+      expect((await pool.query('SHOW statement_timeout')).rows[0]?.statement_timeout).toBe('0');
+    } finally {
+      registerMeterOutboxSweeper(undefined);
+    }
+  });
+
   it('GET /api/health reports the accounting block (nulls until the sweepers ran)', async () => {
+    await ensureDocumentSchema(cq());
     vi.stubEnv('TEACHING_ENGINE_SERVICE_KEY', 'svc-key');
     vi.stubEnv('DATABASE_URL', 'postgres://pglite/in-memory');
     const { INCOMPLETE_DEADLINE_S, runAccountingSweepOnce, resetAccountingSweeperStatusForTests } =

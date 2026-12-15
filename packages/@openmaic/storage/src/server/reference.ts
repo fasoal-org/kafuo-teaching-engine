@@ -33,7 +33,13 @@ import type {
 } from './index.js';
 
 export interface ConnectableQueryable extends Queryable {
-  connect(): Promise<Queryable & { release(): void }>;
+  connect(): Promise<
+    Queryable & {
+      release(destroy?: boolean): void;
+      on?(event: 'error', listener: (error: Error) => void): unknown;
+      removeListener?(event: 'error', listener: (error: Error) => void): unknown;
+    }
+  >;
 }
 
 export interface ReferenceRuntimeServerOptions<
@@ -64,19 +70,42 @@ export interface ReferenceRuntimeServerOptions<
  * Correct node-postgres transaction adapter: every invocation checks out one
  * client, pins BEGIN/body/COMMIT or ROLLBACK to it, and always releases it.
  */
-export function nodePostgresTransaction(pool: ConnectableQueryable): WithTransaction {
+export function nodePostgresTransaction(
+  pool: Pick<ConnectableQueryable, 'connect'>,
+  begin: 'BEGIN' | 'BEGIN READ ONLY' | 'BEGIN ISOLATION LEVEL READ COMMITTED' = 'BEGIN',
+): WithTransaction {
   return async <T>(body: (queryable: Queryable) => Promise<T>): Promise<T> => {
     const client = await pool.connect();
+    // While checked out, a pg client no longer has the pool's idle listener.
+    let disconnected: Error | undefined;
+    const onError = (error: Error) => {
+      disconnected = error;
+    };
+    client.on?.('error', onError);
+    let discard = true;
     try {
-      await client.query('BEGIN');
+      await client.query(begin);
+      discard = false;
       const result = await body(client);
+      if (disconnected) throw disconnected;
+      // A broken BEGIN or COMMIT leaves session state uncertain even if
+      // ROLLBACK subsequently returns. Never lend this client out again.
+      discard = true;
       await client.query('COMMIT');
+      discard = false;
       return result;
     } catch (error) {
-      await client.query('ROLLBACK');
+      try {
+        await client.query('ROLLBACK');
+      } catch {
+        // The original failure (including a lost COMMIT response) matters.
+        discard = true;
+      }
       throw error;
     } finally {
-      client.release();
+      client.removeListener?.('error', onError);
+      if (discard || disconnected) client.release(true);
+      else client.release();
     }
   };
 }

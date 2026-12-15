@@ -1109,6 +1109,7 @@
     "nextPart": "Next part",
     "checkpoint": "Quiz",
     "previewError": "Could not open the board. Retry or open the preview from the lesson page.",
+    "evidenceSaveFailed": "Impossible d’enregistrer l’aperçu du tableau pour la révision.",
     "resumeLesson": "Continue lesson",
     "returnToTeacher": "Return to explanation",
     "playerSettings": "Playback settings",

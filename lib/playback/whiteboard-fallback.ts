@@ -1,4 +1,9 @@
 import { readGrantLearnerKeyCookie } from '@/lib/persistence/grant-session';
+import { MAX_WHITEBOARD_RENDITION_CAPTURE_BYTES } from '@/lib/whiteboard/whiteboard-evidence-capture';
+import {
+  WHITEBOARD_BAND_HEIGHT,
+  WHITEBOARD_MAX_BANDS,
+} from '@/lib/whiteboard/whiteboard-pdf-contract';
 import {
   WHITEBOARD_EPISODE_CAPABILITY,
   whiteboardRuntimeCapability,
@@ -46,7 +51,12 @@ export async function fetchWhiteboardFallback(
   });
   if (!response.ok || readGrantLearnerKeyCookie() !== learnerKey) return null;
   const value = await response.json();
-  if (value?.stepId !== completion.stepId || !Array.isArray(value.bands) || !value.bands.length)
+  if (
+    value?.stepId !== completion.stepId ||
+    !Array.isArray(value.bands) ||
+    !value.bands.length ||
+    value.bands.length > WHITEBOARD_MAX_BANDS
+  )
     return null;
   let bottom = 0;
   let bytes = 0;
@@ -57,14 +67,14 @@ export async function fetchWhiteboardFallback(
       band.width !== 1600 ||
       !Number.isInteger(band.height) ||
       band.height <= 0 ||
-      band.height > 900 ||
+      band.height > WHITEBOARD_BAND_HEIGHT ||
       typeof band.pngBase64 !== 'string' ||
+      band.pngBase64.length > MAX_WHITEBOARD_RENDITION_CAPTURE_BYTES - bytes ||
       !/^iVBORw0KGgo[A-Za-z0-9+/=]+$/.test(band.pngBase64)
     )
       return null;
     bottom += band.height;
     bytes += band.pngBase64.length;
-    if (bytes > 6 * 1024 * 1024) return null;
   }
   return bottom === value.boardHeight ? value.bands : null;
 }

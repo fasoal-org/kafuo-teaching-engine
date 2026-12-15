@@ -172,11 +172,23 @@ export async function POST(req: NextRequest) {
         }
         start = { ...start, resumeFailedAttemptId: body.resumeFailedAttemptId };
       }
-      const { attempt, execution, created } = await startGenerationAttempt(pool, start);
-      // Only a newly inserted attempt is executed. An idempotency replay
-      // returns the existing attempt untouched — scheduling the runner for one
-      // would restart a terminal attempt (the ATTEMPT_RECLAIMED_STALE loop).
-      if (created) after(() => runGenerationAttempt(attempt.id, execution, kafuo));
+      const { attempt, execution, created, recoverQueued } = await startGenerationAttempt(
+        pool,
+        start,
+      );
+      if (recoverQueued && kafuo.routePin) {
+        const original = await resolveOriginalRoutePin(pool as never, kafuo);
+        if (
+          !original ||
+          original.routePin.sourceAttemptId !== attempt.inputSnapshot.routePin?.sourceAttemptId
+        )
+          throw new TeachingPackageError(
+            'ORIGINAL_ROUTE_UNAVAILABLE',
+            'The original route has changed',
+          );
+        kafuo = original.kafuo;
+      }
+      if (created || recoverQueued) after(() => runGenerationAttempt(attempt.id, execution, kafuo));
       // D-18: an honoured pin is echoed from the attempt's own snapshot (a replay too), so
       // a Backend that sent one can tell this Teaching Engine from one that ignored it.
       const routePinEcho = routePinEchoOf(attempt);
@@ -223,10 +235,12 @@ export async function POST(req: NextRequest) {
     };
 
     const { pool } = await getServerPersistenceProvider(process.env.DATABASE_URL ?? '');
-    const { attempt, execution, created } = await startGenerationAttempt(pool, request);
+    const { attempt, execution, created, recoverQueued } = await startGenerationAttempt(
+      pool,
+      request,
+    );
 
-    // Same rule on the legacy path: replays are returned, never re-executed.
-    if (created) after(() => runGenerationAttempt(attempt.id, execution));
+    if (created || recoverQueued) after(() => runGenerationAttempt(attempt.id, execution));
 
     // The 202 body echoes the attempt (snapshot) — never the execution input.
     return NextResponse.json({ attempt }, { status: 202 });

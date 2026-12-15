@@ -112,6 +112,54 @@ describe('createReviewCopy teaching_mode inheritance (R1-04)', () => {
     return (result.rows[0] as { teaching_mode?: string | null } | undefined)?.teaching_mode ?? null;
   }
 
+  it.each(['after commit', 'before commit', 'reconciliation unavailable'])(
+    'protects the isolated copy when a response is lost %s',
+    async (mode) => {
+      const source = await seedDraft('whiteboard');
+      let lost = false;
+      const failure = new Error('lost response');
+      const wrapped = {
+        query: pool.query.bind(pool),
+        connect: async () => {
+          if (lost && mode === 'reconciliation unavailable')
+            throw new Error('database unavailable');
+          return {
+            release() {},
+            query: async (sql: string, args?: unknown[]) => {
+              if (!lost && sql === 'COMMIT') {
+                lost = true;
+                if (mode !== 'before commit') await pool.query(sql);
+                throw failure;
+              }
+              return pool.query(sql, args);
+            },
+          };
+        },
+      };
+      const result = createReviewCopy(wrapped as never, {
+        tenantId: 'tenant-test',
+        versionId: source.versionId,
+        actorRef: 'staff-1',
+      });
+      if (mode === 'after commit') {
+        const saved = await result;
+        expect(saved.predecessorVersionId).toBe(source.versionId);
+        expect(await store().loadDocument(saved.currentStageId)).not.toBeNull();
+      } else {
+        await expect(result).rejects.toBe(failure);
+      }
+      expect(lost).toBe(true);
+      const copies = await pool.query(
+        'SELECT m.deleted_at IS NULL AS live, v.id IS NOT NULL AS linked FROM stage_meta m LEFT JOIN teaching_package_versions v ON v.current_stage_id = m.stage_id WHERE m.stage_id <> $1',
+        [source.stageId],
+      );
+      expect(copies.rows).toEqual([
+        { live: mode !== 'before commit', linked: mode !== 'before commit' },
+      ]);
+      expect(await store().loadDocument(source.stageId)).not.toBeNull();
+    },
+  );
+
   it('inherits teaching_mode = whiteboard from a whiteboard draft and leaves the original untouched', async () => {
     const source = await seedDraft('whiteboard');
     const copy = await createReviewCopy(txPool(), {

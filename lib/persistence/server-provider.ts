@@ -52,6 +52,8 @@ async function createServerPersistenceProvider(
   // store's own quota is what keeps it from growing without bound.
   const quotaBytes = resolveAssetQuotaBytes();
   const pool = poolFactory(connectionString);
+  // pg emits idle-client disconnects here. Do not log the client or its credentials.
+  pool.on?.('error', () => console.warn('persistence_connection_unavailable'));
   const queryable = pool as unknown as ConnectableQueryable;
   try {
     await ensureSchema(queryable);
@@ -111,7 +113,8 @@ async function createServerPersistenceProvider(
 /** Shared server bootstrap used by both HTTP persistence and Pi composition. */
 export function getServerPersistenceProvider(
   connectionString: string,
-  poolFactory: PersistencePoolFactory = (value) => new Pool({ connectionString: value }),
+  poolFactory: PersistencePoolFactory = (value) =>
+    new Pool({ connectionString: value, connectionTimeoutMillis: 10000 }),
 ): Promise<ServerPersistenceProvider> {
   if (providerState.providerPromise && providerState.connectionString === connectionString) {
     return providerState.providerPromise;

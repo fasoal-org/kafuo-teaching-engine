@@ -972,6 +972,39 @@ describe('the gates with fake warnings', () => {
     });
   });
 
+  it('rejects a hidden query failure before running another source or committing', async () => {
+    const { versionId } = await seed(V12);
+    WARNING_SOURCES.submit.push(async ({ queryable }) => {
+      await queryable.query('SELECT 1 / 0').catch(() => null);
+      return [];
+    }, countingSubmit);
+    await expect(submitForReview(txPool(), command(versionId))).rejects.toMatchObject({
+      code: '22012',
+    });
+    expect(asked.submit).toBe(0);
+    expect((await readVersion(qp(), versionId, { tenantId: TENANT }))!.status).toBe('draft');
+  });
+
+  it('runs the sources serially on the same transaction', async () => {
+    const { versionId } = await seed(V12);
+    const version = (await readVersion(qp(), versionId, { tenantId: TENANT }))!;
+    const order: string[] = [];
+    WARNING_SOURCES.submit.push(
+      async ({ scenes }) => {
+        order.push('reading');
+        await scenes();
+        order.push('done');
+        return [];
+      },
+      async () => {
+        order.push('next');
+        return [];
+      },
+    );
+    await resolveVersionWarnings(txPool(), version);
+    expect(order).toEqual(['reading', 'done', 'next']);
+  });
+
   describe('the resolve read', () => {
     it('answers both gates’ warnings, each with the acceptance in force', async () => {
       WARNING_SOURCES.submit.push(countingSubmit);

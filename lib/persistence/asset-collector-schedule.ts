@@ -120,6 +120,8 @@ export function startAssetCollectorSchedule(
   const pool = (deps.poolFactory ?? ((value) => new Pool({ connectionString: value, max: 2 })))(
     connectionString,
   );
+  // pg emits idle-client disconnects here. Do not log the client or its credentials.
+  pool.on?.('error', () => console.warn('asset_collector_connection_unavailable'));
   const queryable = pool as unknown as ConnectableQueryable;
 
   // Built on first use rather than now: PostgreSQL may still be starting (the

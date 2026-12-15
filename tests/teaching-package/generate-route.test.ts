@@ -1067,7 +1067,17 @@ describe('POST /api/teaching-packages/generate', () => {
     // The confirmed production failure: the Admin replayed one idempotency key,
     // Kafuo replayed the requestId, and the route re-ran the FAILED attempt —
     // which flipped it back to `running` and died as ATTEMPT_RECLAIMED_STALE.
-    // Every replayed status must schedule nothing, terminal or not.
+    // Without a verified queued recovery marker no status may schedule a worker.
+    it('redelivers a verified queued replay for the runner claim', async () => {
+      mocks.startGenerationAttempt.mockResolvedValue({
+        attempt: attempt(),
+        execution: fullBody.generation,
+        created: false,
+        recoverQueued: true,
+      });
+      expect((await post(kafuoBody)).status).toBe(202);
+      expect(mocks.afterCallbacks).toHaveLength(1);
+    });
     const statuses = ['queued', 'running', 'succeeded', 'failed'] as const;
     for (const shape of ['legacy', 'Kafuo-shaped'] as const) {
       it.each(statuses)(

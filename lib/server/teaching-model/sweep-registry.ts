@@ -1,3 +1,4 @@
+import type { Queryable } from '@openmaic/storage/document/pg';
 /**
  * Registration point for sweepers that later phases add (Kafuo R1 plan §9.4).
  *
@@ -25,7 +26,7 @@ export interface MeterOutboxHealth {
 
 export interface MeterOutboxSweeperHooks {
   runMeterOutboxSweepOnce(): Promise<MeterSweepResult>;
-  readMeterOutboxHealth(): Promise<MeterOutboxHealth>;
+  readMeterOutboxHealth(queryable?: Queryable): Promise<MeterOutboxHealth>;
 }
 
 /**

@@ -40,7 +40,7 @@ import {
   recordVersionTeachingMode,
   updateAttempt,
 } from '@/lib/persistence/teaching-package';
-import { tombstoneStageMeta } from '@/lib/persistence/stage-meta';
+import { retireUnboundStage } from './orphan-stage';
 import { removeStageMediaDir } from '@/lib/server/classroom-storage';
 import { enqueueWebhookEvent } from '@/lib/server/teaching-package/webhook-events';
 import { enqueueStageNarrationAudioFailures } from '@/lib/server/teaching-package/scene-webhook-events';
@@ -301,16 +301,15 @@ function validateStartRequest(request: StartGenerationAttemptRequest): void {
  *
  * `created` is the load-bearing bit: it says whether this transaction actually
  * INSERTED the attempt, or whether an existing one was handed back as an
- * idempotent replay. Callers schedule the runner on a newly created attempt and
- * on nothing else — a replay of a terminal attempt must stay terminal, and
- * re-running it is what turned a correct Kafuo idempotency replay into an
- * attempt reclaimed as stale.
+ * idempotent replay. A verified replay can redeliver a still-queued job if the
+ * original process missed its COMMIT reply or never reached after().
  */
 export interface GenerationAdmission {
   attempt: GenerationAttempt;
   execution: GenerationExecutionInput;
   /** True only when this call inserted the attempt row. */
   created: boolean;
+  recoverQueued?: true;
 }
 
 function reuseOrConflict(
@@ -344,8 +343,15 @@ export async function startGenerationAttempt(
 ): Promise<GenerationAdmission> {
   validateStartRequest(request);
   const evaluation = lesson214EvaluationPin(request);
+  // The legacy wire contract leaves requestDigest null. Bind a queued retry to
+  // the original execution input without retaining any inline materials.
+  const legacyReplayDigest =
+    request.requestId && !request.requestDigest
+      ? createHash('sha256').update(JSON.stringify(request)).digest('hex')
+      : undefined;
   const snapshot = {
     ...toGenerationInputSnapshot(request),
+    ...(legacyReplayDigest ? { legacyReplayDigest } : {}),
     ...(evaluation ? { evaluationSpend: createEvaluationSpendState(evaluation) } : {}),
   };
   const aggregate = aggregateOf(request);
@@ -383,6 +389,7 @@ export async function startGenerationAttempt(
   }
 
   const withTransaction = nodePostgresTransaction(pool);
+  let committingId: string | undefined;
   const admitted = await withTransaction(
     async (
       tx,
@@ -460,13 +467,13 @@ export async function startGenerationAttempt(
           await transferRecovery(tx, request.resumeFailedAttemptId, inserted.id);
         }
         await tx.query('RELEASE SAVEPOINT tpa_admission_insert');
+        committingId = inserted.id;
         return { attempt: inserted, created: true };
       } catch (error) {
         if (isPgUniqueViolation(error)) {
           await tx.query('ROLLBACK TO SAVEPOINT tpa_admission_insert');
           if (request.requestId) {
-            // Race recovery is a replay too: another request with this id won the
-            // insert, so this call created nothing and must not run the runner.
+            // Race recovery has the same validation as any other replay.
             const raced = await readAttemptByRequestId(tx, aggregate, request.requestId);
             if (raced) return { attempt: reuseOrConflict(raced, request), created: false };
           }
@@ -480,9 +487,37 @@ export async function startGenerationAttempt(
         throw error;
       }
     },
-  );
+  ).catch(async (error: unknown) => {
+    // A COMMIT reply can disappear even on a request with no idempotency key.
+    // Only this transaction could have inserted this freshly minted id.
+    if (!committingId) throw error;
+    const durable = await readAttemptById(pool, committingId).catch(() => null);
+    if (
+      !durable ||
+      durable.tenantId !== request.tenantId ||
+      durable.status !== 'queued' ||
+      durable.startedAt !== null
+    )
+      throw error;
+    return { attempt: reuseOrConflict(durable, request), created: true };
+  });
 
-  return { attempt: admitted.attempt, execution: request.generation, created: admitted.created };
+  const { attempt, created } = admitted;
+  const recoverQueued =
+    !created &&
+    attempt.status === 'queued' &&
+    attempt.startedAt === null &&
+    (request.requestDigest
+      ? attempt.requestDigest === request.requestDigest
+      : !!legacyReplayDigest &&
+        attempt.requestDigest === null &&
+        attempt.inputSnapshot.legacyReplayDigest === legacyReplayDigest);
+  return {
+    attempt,
+    execution: request.generation,
+    created,
+    ...(recoverQueued ? { recoverQueued: true } : {}),
+  };
 }
 
 /**
@@ -622,53 +657,58 @@ export async function failGenerationAttempt(
   pool: ConnectableQueryable,
   attemptId: string,
   message: string,
-  failure?: { code?: string; retryable?: boolean },
+  failure?: { code?: string; retryable?: boolean; runClaimId?: string },
 ): Promise<void> {
-  const before = await readAttemptById(pool, attemptId);
-  // A paused attempt waits for a person: no failure path may overwrite it (the
-  // only way out is a resume or an explicit abandon).
-  if (before?.status === 'awaiting_admin_correction') return;
-  await updateAttempt(pool, attemptId, {
-    status: 'failed',
-    error: message.slice(0, 2000),
-    ...(failure?.code !== undefined ? { errorCode: failure.code } : {}),
-    ...(failure?.retryable !== undefined ? { errorRetryable: failure.retryable } : {}),
-    completedAt: Date.now(),
+  // updateAttempt compares the current state in the UPDATE itself. A stale
+  // worker cannot overwrite success or announce a contradictory failure.
+  const failed = await updateAttempt(
+    pool,
+    attemptId,
+    {
+      status: 'failed',
+      error: message.slice(0, 2000),
+      ...(failure?.code !== undefined ? { errorCode: failure.code } : {}),
+      ...(failure?.retryable !== undefined ? { errorRetryable: failure.retryable } : {}),
+      completedAt: Date.now(),
+    },
+    failure?.runClaimId,
+  );
+  if (failed) await emitGenerationFailed(pool, failed, message, failure);
+}
+
+async function emitGenerationFailed(
+  pool: ConnectableQueryable,
+  before: GenerationAttempt,
+  message: string,
+  failure?: { code?: string; retryable?: boolean },
+) {
+  const recovery = await recoverySummary(pool, before.id).catch(() => undefined);
+  const aggregate: TeachingPackageAggregateKey = {
+    tenantId: before.tenantId,
+    learningItem: before.learningItem,
+  };
+  await enqueueWebhookEvent(pool as never, aggregate, 'teaching_package.generation_failed', () => ({
+    requestId: before.requestId ?? '',
+    attempt: {
+      id: before.id,
+      kind: before.kind,
+      status: 'failed',
+      ...(recovery ? { recovery } : {}),
+      versionId: before.versionId,
+      producedStageId: before.producedStageId,
+      startedAt: before.startedAt,
+      completedAt: Date.now(),
+      generationRuns: before.generationRuns,
+    },
+    error: {
+      code: failure?.code ?? 'CLASSROOM_GENERATION_FAILED',
+      message: message.slice(0, 500),
+      retryable: failure?.retryable ?? false,
+    },
+  })).catch(() => {
+    // Delivery rows may not exist yet (Phase 1 suite runs without them);
+    // the sweep still reports the failed attempt through polling reads.
   });
-  if (before) {
-    const recovery = await recoverySummary(pool, attemptId).catch(() => undefined);
-    const aggregate: TeachingPackageAggregateKey = {
-      tenantId: before.tenantId,
-      learningItem: before.learningItem,
-    };
-    await enqueueWebhookEvent(
-      pool as never,
-      aggregate,
-      'teaching_package.generation_failed',
-      () => ({
-        requestId: before.requestId ?? '',
-        attempt: {
-          id: before.id,
-          kind: before.kind,
-          status: 'failed',
-          ...(recovery ? { recovery } : {}),
-          versionId: before.versionId,
-          producedStageId: before.producedStageId,
-          startedAt: before.startedAt,
-          completedAt: Date.now(),
-          generationRuns: before.generationRuns,
-        },
-        error: {
-          code: failure?.code ?? 'CLASSROOM_GENERATION_FAILED',
-          message: message.slice(0, 500),
-          retryable: failure?.retryable ?? false,
-        },
-      }),
-    ).catch(() => {
-      // Delivery rows may not exist yet (Phase 1 suite runs without them);
-      // the sweep still reports the failed attempt through polling reads.
-    });
-  }
 }
 
 /** Patch the one runner-writable snapshot key: the resolved LLM model string. */
@@ -810,9 +850,13 @@ export async function completeGenerationAttempt(
   stageId: string,
   /**
    * AI reviewer layer: present for a Kafuo attempt, whose binding queues a
-   * package review. The legacy runner path passes nothing and is unchanged.
+   * package review. Both runner paths pass their claim.
    */
-  options: { review?: { subjectCode: string | null } } = {},
+  options: {
+    review?: { subjectCode: string | null };
+    preservedStageId?: string;
+    runClaimId?: string;
+  } = {},
 ): Promise<GenerationAttempt | null> {
   const attempt = await readAttemptById(pool, attemptId);
   if (!attempt) {
@@ -829,112 +873,160 @@ export async function completeGenerationAttempt(
   // inside a transaction that then rolls back would destroy the media of a
   // Stage that is still the version's live one.
   const retiredStageIds: string[] = [];
+  // Check ownership before any version writes, including on reconciliation
+  // after a lost COMMIT. The attempt row stays locked until commit.
+  const lockClaim = (tx: Queryable) =>
+    readAttemptForUpdate(tx, attemptId, {
+      tenantId: attempt.tenantId,
+      runClaimId: options.runClaimId ?? null,
+    });
   let committed: GenerationAttempt | null;
+  const bind = async (tx: Queryable) => {
+    await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [
+      itemLockKey(aggregate),
+    ]);
+    const locked = await lockClaim(tx);
+    // Reclaimed or already finished elsewhere: nothing to do.
+    if (!locked || locked.status !== 'running') return locked;
+    const now = Date.now();
+
+    // WB-C01: the version row is marked with the mode its new Stage was made in.
+    const usedMode = resolvedTeachingModeOfAttempt(locked);
+    if (locked.kind === 'initial') {
+      await lockLiveServiceStage(tx, stageId);
+      const created = await createInitialVersion(tx, { attempt: locked, stageId, now });
+      // A new row is NULL already: an attempt without a used mode writes nothing.
+      if (usedMode) {
+        await recordVersionTeachingMode(tx, created.id, usedMode);
+        if (!isReviewCopyItem(aggregate.learningItem)) {
+          const revision = await comparisonStageRevision(tx, stageId, usedMode);
+          await recordComparisonCandidate(tx, created, {
+            teachingMode: usedMode,
+            stageId,
+            revision,
+          });
+        }
+      }
+      const succeeded = await markAttemptSucceeded(tx, locked.id, {
+        runClaimId: options.runClaimId,
+        stageId,
+        versionId: created.id,
+        now,
+      });
+      if (!succeeded) throw new Error('The worker claim changed during binding');
+      const review = options.review
+        ? await queuePackageReview(tx, succeeded, created, stageId, options.review, now)
+        : null;
+      await emitGenerationSucceeded(tx, succeeded, created, now, usedMode, review);
+      return succeeded;
+    }
+
+    // The aggregate lock protects the observed pointer. Follow the lifecycle's
+    // Stage-before-version order, including the archived candidate being replaced.
+    const observed = await readVersion(tx, locked.versionId!, { tenantId: locked.tenantId });
+    if (!observed) throw new TeachingPackageError('NOT_FOUND', 'the version disappeared');
+    const existing = await readComparisonCandidates(tx, aggregate);
+    const comparisonMode = usedMode ?? (existing.length > 0 ? 'slide' : null);
+    const comparison =
+      comparisonMode && !isReviewCopyItem(aggregate.learningItem)
+        ? { teachingMode: comparisonMode, existing }
+        : undefined;
+    const replacedCandidate = comparison?.existing.find(
+      (candidate) => candidate.teachingMode === comparison.teachingMode,
+    );
+    const stageIds = new Set([stageId, observed.currentStageId]);
+    if (replacedCandidate) stageIds.add(replacedCandidate.stageId);
+    for (const id of [...stageIds].sort()) await lockLiveServiceStage(tx, id);
+    const version = await readVersionForUpdate(tx, locked.versionId!, {
+      tenantId: locked.tenantId,
+    });
+    if (!version || version.currentStageId !== observed.currentStageId) {
+      throw new TeachingPackageError('STALE_STATE', 'the version Stage changed during binding');
+    }
+    const replacement = await replaceStageAfterRegeneration(tx, {
+      attempt: locked,
+      version,
+      stageId,
+      now,
+      comparison,
+    });
+    if (replacement.retiredStageId) retiredStageIds.push(replacement.retiredStageId);
+    if (replacement.retiredComparisonStageId) {
+      retiredStageIds.push(replacement.retiredComparisonStageId);
+    }
+    // Always written on a regeneration (NULL when this attempt has no used mode), so a
+    // version never keeps the mark of the Stage it just retired.
+    await recordVersionTeachingMode(tx, version.id, usedMode);
+    // The version as the relink left it (new Stage, attempt, status `draft`): the
+    // webhook's `version` must name the Stage the version is now on, never the one it
+    // just retired (Kafuo's projection keeps `currentStageId` as the slot's stage).
+    const relinked =
+      (await readVersionForUpdate(tx, version.id, { tenantId: locked.tenantId })) ?? version;
+    const succeeded = await markAttemptSucceeded(tx, locked.id, {
+      runClaimId: options.runClaimId,
+      stageId,
+      versionId: version.id,
+      now,
+    });
+    if (!succeeded) throw new Error('The worker claim changed during binding');
+    const review = options.review
+      ? await queuePackageReview(tx, succeeded, relinked, stageId, options.review, now)
+      : null;
+    await emitGenerationSucceeded(tx, succeeded, relinked, now, usedMode, review);
+    return succeeded;
+  };
   try {
-    committed = await withTransaction(async (tx) => {
+    try {
+      committed = await withTransaction(bind);
+    } catch (error) {
+      // A fresh checkout first reacquires the item lock and reads the attempt.
+      // A lost COMMIT acknowledgement returns the durable result; a rollback
+      // replays only the local binding, never the classroom or provider calls.
+      if (error instanceof TeachingPackageError) throw error;
+      retiredStageIds.length = 0;
+      committed = await withTransaction(bind);
+    }
+  } catch (error) {
+    // The retry may itself have committed. Prove the reservation unbound
+    // before retiring it. An unavailable database means defer all cleanup.
+    const result = await withTransaction(async (tx) => {
       await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [
         itemLockKey(aggregate),
       ]);
-      const locked = await readAttemptForUpdate(tx, attemptId, { tenantId: attempt.tenantId });
-      // Reclaimed or already finished elsewhere: nothing to do.
-      if (!locked || locked.status !== 'running') return locked;
-      const now = Date.now();
-
-      // WB-C01: the version row is marked with the mode its new Stage was made in.
-      const usedMode = resolvedTeachingModeOfAttempt(locked);
-      if (locked.kind === 'initial') {
-        await lockLiveServiceStage(tx, stageId);
-        const created = await createInitialVersion(tx, { attempt: locked, stageId, now });
-        // A new row is NULL already: an attempt without a used mode writes nothing.
-        if (usedMode) {
-          await recordVersionTeachingMode(tx, created.id, usedMode);
-          if (!isReviewCopyItem(aggregate.learningItem)) {
-            const revision = await comparisonStageRevision(tx, stageId, usedMode);
-            await recordComparisonCandidate(tx, created, {
-              teachingMode: usedMode,
-              stageId,
-              revision,
-            });
-          }
-        }
-        const succeeded = await markAttemptSucceeded(tx, locked.id, {
-          stageId,
-          versionId: created.id,
-          now,
-        });
-        const review = options.review
-          ? await queuePackageReview(tx, succeeded!, created, stageId, options.review, now)
-          : null;
-        await emitGenerationSucceeded(tx, succeeded!, created, now, usedMode, review);
-        return succeeded;
-      }
-
-      // The aggregate lock protects the observed pointer. Follow the lifecycle's
-      // Stage-before-version order, including the archived candidate being replaced.
-      const observed = await readVersion(tx, locked.versionId!, { tenantId: locked.tenantId });
-      if (!observed) throw new TeachingPackageError('NOT_FOUND', 'the version disappeared');
-      const existing = await readComparisonCandidates(tx, aggregate);
-      const comparisonMode = usedMode ?? (existing.length > 0 ? 'slide' : null);
-      const comparison =
-        comparisonMode && !isReviewCopyItem(aggregate.learningItem)
-          ? { teachingMode: comparisonMode, existing }
-          : undefined;
-      const replacedCandidate = comparison?.existing.find(
-        (candidate) => candidate.teachingMode === comparison.teachingMode,
+      const locked = await lockClaim(tx);
+      if (!locked || locked.status !== 'running') return { attempt: locked, retired: false };
+      if (stageId === options.preservedStageId) return { attempt: locked, retired: false };
+      const retired = await retireUnboundStage(tx, stageId, attemptId);
+      if (!retired) return { attempt: locked, retired: false };
+      const failed = await updateAttempt(
+        tx,
+        attemptId,
+        {
+          status: 'failed',
+          error: (error instanceof Error ? error.message : String(error)).slice(0, 2000),
+          completedAt: Date.now(),
+        },
+        options.runClaimId,
       );
-      const stageIds = new Set([stageId, observed.currentStageId]);
-      if (replacedCandidate) stageIds.add(replacedCandidate.stageId);
-      for (const id of [...stageIds].sort()) await lockLiveServiceStage(tx, id);
-      const version = await readVersionForUpdate(tx, locked.versionId!, {
-        tenantId: locked.tenantId,
-      });
-      if (!version || version.currentStageId !== observed.currentStageId) {
-        throw new TeachingPackageError('STALE_STATE', 'the version Stage changed during binding');
-      }
-      const replacement = await replaceStageAfterRegeneration(tx, {
-        attempt: locked,
-        version,
-        stageId,
-        now,
-        comparison,
-      });
-      if (replacement.retiredStageId) retiredStageIds.push(replacement.retiredStageId);
-      if (replacement.retiredComparisonStageId) {
-        retiredStageIds.push(replacement.retiredComparisonStageId);
-      }
-      // Always written on a regeneration (NULL when this attempt has no used mode), so a
-      // version never keeps the mark of the Stage it just retired.
-      await recordVersionTeachingMode(tx, version.id, usedMode);
-      // The version as the relink left it (new Stage, attempt, status `draft`): the
-      // webhook's `version` must name the Stage the version is now on, never the one it
-      // just retired (Kafuo's projection keeps `currentStageId` as the slot's stage).
-      const relinked =
-        (await readVersionForUpdate(tx, version.id, { tenantId: locked.tenantId })) ?? version;
-      const succeeded = await markAttemptSucceeded(tx, locked.id, {
-        stageId,
-        versionId: version.id,
-        now,
-      });
-      const review = options.review
-        ? await queuePackageReview(tx, succeeded!, relinked, stageId, options.review, now)
-        : null;
-      await emitGenerationSucceeded(tx, succeeded!, relinked, now, usedMode, review);
-      return succeeded;
-    });
-  } catch (error) {
-    // The Stage was persisted but the version side cannot complete: tombstone
-    // the orphan (unreferenced, so the guard allows it), remove its never-bound
-    // media directory, and fail the attempt. This compensates the NEW Stage
-    // only — the version is still on its existing Stage, which the rolled-back
-    // transaction left live and current.
-    await tombstoneStageMeta(pool as Queryable, stageId).catch(() => {});
-    await removeStageMediaDir(stageId);
-    await failGenerationAttempt(
-      pool,
-      attemptId,
-      error instanceof Error ? error.message : String(error),
-    );
-    return readAttemptById(pool, attemptId);
+      if (!failed) throw new Error('The binding claim changed during compensation');
+      return { attempt: failed, retired };
+    }).catch(() => null);
+    if (!result || result.attempt?.status === 'running') {
+      if (result && stageId === options.preservedStageId) throw error;
+      console.warn(
+        'Generation binding outcome or ownership unavailable; cleanup deferred',
+        attemptId,
+      );
+      return null;
+    }
+    if (result.retired && result.attempt) {
+      await removeStageMediaDir(stageId).catch(() =>
+        console.warn('Stage cleanup deferred', stageId),
+      );
+      await emitGenerationFailed(pool, result.attempt, result.attempt.error ?? 'Binding failed');
+    }
+    committed = result.attempt;
+    retiredStageIds.length = 0;
   }
   // Committed: only the tombstoned Stages' media can go.
   // Failure here is logged, never fatal — the lifecycle is

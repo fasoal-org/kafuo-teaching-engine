@@ -5,9 +5,10 @@ import {
   parseWhiteboardHostMessage,
   whiteboardHostMessage,
   type WhiteboardBridgeEpisode,
+  type WhiteboardBridgeOp,
   type WhiteboardBridgeRaster,
 } from '@/packages/@openmaic/whiteboard-runtime/src/host-protocol';
-import { readLearnerRasters } from './learner-rasters';
+import { selectWhiteboardRasters } from './learner-rasters';
 
 interface SourceEpisode {
   readonly id: string;
@@ -25,45 +26,85 @@ export async function readRenditionRasterDelivery(
   runtimeSha256: string,
   scenes: readonly AppScene[],
   source: readonly SourceEpisode[],
+  mode: 'exact' | 'preview' = 'exact',
 ) {
+  const current = source.at(-1);
+  if (!current) return null;
   const programs = new Map(source.map(({ id, episode }) => [id, episode.program]));
-  const approved = await readLearnerRasters(pool, stageId, runtimeSha256, scenes, programs);
+  const { rasters: approved, overflow } = await selectWhiteboardRasters(
+    pool,
+    stageId,
+    runtimeSha256,
+    scenes,
+    programs,
+    { currentSceneId: current.id },
+  );
   const imageRefs = new Map<string, Map<string, string>>();
   const episodes: WhiteboardBridgeEpisode[] = [];
+  const omitted = new Set<string>();
+  const currentOpIndices = new Map<string, number[]>();
   for (const { id, episode } of source) {
     const assets = approved.get(id);
     const rasters = new Map<string, WhiteboardBridgeRaster>();
     const sceneRefs = new Map<string, string>();
-    for (const { ops } of episode.program.steps) {
-      for (const op of ops) {
-        if (op.op !== 'image') continue;
-        const raster = assets?.get(op.src);
-        if (!raster) return null;
-        rasters.set(raster.ref, raster);
-        sceneRefs.set(op.src, raster.ref);
+    const steps = [];
+    for (const step of episode.program.steps) {
+      const ops: WhiteboardBridgeOp[] = [];
+      const indices: number[] = [];
+      for (const [index, op] of step.ops.entries()) {
+        const keep = (drawing: WhiteboardBridgeOp) => {
+          indices.push(index);
+          ops.push(drawing);
+        };
+        if (op.op === 'image') {
+          const raster = assets?.get(op.src);
+          if (!raster) {
+            const visible = overflow.get(id)?.get(op.src);
+            // Preview may mirror the learner's bounded history. A published
+            // proof can lose only images already erased before this board.
+            if (visible === undefined || (visible && mode !== 'preview')) return null;
+            omitted.add(op.id);
+            continue;
+          }
+          rasters.set(raster.ref, raster);
+          sceneRefs.set(op.src, raster.ref);
+          omitted.delete(op.id);
+          keep({ ...op, src: raster.ref });
+          continue;
+        }
+        // Keep the learner's drawing and discard any dangling dependencies.
+        // An exact proof must never drop a current instruction.
+        if ('target' in op && omitted.has(op.target)) {
+          if (id === current.id && mode !== 'preview') return null;
+          continue;
+        }
+        if (op.op === 'connector' && (omitted.has(op.from) || omitted.has(op.to))) {
+          if (mode !== 'preview') return null;
+          omitted.add(op.id);
+          continue;
+        }
+        if ('ids' in op && op.ids.some((ref) => omitted.has(ref))) {
+          if (id === current.id && mode !== 'preview') return null;
+          const ids = op.ids.filter((ref) => !omitted.has(ref));
+          if (ids.length) keep({ ...op, ids });
+          continue;
+        }
+        if ('id' in op) omitted.delete(op.id);
+        keep(op);
       }
+      if (id === current.id && ops.length !== step.ops.length)
+        currentOpIndices.set(step.id, indices);
+      steps.push({ ...step, ops });
     }
-    if (!rasters.size) {
-      episodes.push(episode);
-      continue;
-    }
-    imageRefs.set(id, sceneRefs);
+    if (sceneRefs.size) imageRefs.set(id, sceneRefs);
     episodes.push({
       ...episode,
-      program: {
-        ...episode.program,
-        steps: episode.program.steps.map((step) => ({
-          ...step,
-          ops: step.ops.map((op) =>
-            op.op === 'image' ? { ...op, src: sceneRefs.get(op.src)! } : op,
-          ),
-        })),
-      },
-      rasters: [...rasters.values()],
+      program: { ...episode.program, steps },
+      ...(rasters.size && { rasters: [...rasters.values()] }),
     });
   }
   const load = parseWhiteboardHostMessage(whiteboardHostMessage('load', { episodes }));
-  return load?.kind === 'load' ? { episodes: load.episodes, imageRefs } : null;
+  return load?.kind === 'load' ? { episodes: load.episodes, imageRefs, currentOpIndices } : null;
 }
 
 /** Bind the visible drawing and only the source assets used up to this exact step. */

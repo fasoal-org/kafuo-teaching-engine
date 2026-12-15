@@ -118,7 +118,7 @@ export async function comparisonStageRequestAllowed(
   return meta?.ownerId === TEACHING_PACKAGE_STAGE_OWNER && meta.deletedAt ? false : null;
 }
 
-async function stageReferencesMedia(
+export async function stageReferencesMedia(
   pool: Queryable,
   sourceStageId: string,
   revision: number | undefined,

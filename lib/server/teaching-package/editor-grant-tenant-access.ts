@@ -10,8 +10,8 @@
  * `stage-meta` already applies to `isOwner`). Fails closed when persistence is
  * not configured or the lookup fails.
  *
- * D-O1-6 (owner, 19 Oct 2026), media only: a grant also reads the media of any
- * other Stage of the same lesson in the same tenant, because a successor Stage
+ * D-O1-6 (owner, 19 Oct 2026), media only: a grant also reads the referenced media of another
+ * Stage of the same lesson in the same tenant, because a successor Stage
  * keeps its predecessor's media links (`stage-clone.ts`).
  *
  * D-O1-5 (owner, 19 Oct 2026): a learner grant does not open the editor's GET
@@ -21,7 +21,10 @@ import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 
 import { verifyAccessToken } from '@/lib/server/access-token';
-import { editorGrantCoversStage } from '@/lib/server/teaching-package/comparison-candidate';
+import {
+  editorGrantCoversStage,
+  stageReferencesMedia,
+} from '@/lib/server/teaching-package/comparison-candidate';
 import {
   readEditorGrant,
   readEditorGrants,
@@ -123,7 +126,11 @@ export async function holdsTenantEditorGrant(headers: Headers, stageId: string):
  * tenant, or for another Stage of the same lesson and tenant whose media this
  * Stage's scenes may still reference.
  */
-export async function holdsLessonEditorGrant(headers: Headers, stageId: string): Promise<boolean> {
+export async function holdsLessonEditorGrant(
+  headers: Headers,
+  stageId: string,
+  segments: readonly string[],
+): Promise<boolean> {
   const grants = readEditorGrants(headers).filter(
     (grant: VerifiedEditorGrant) =>
       grant.purpose !== 'learner' && grant.comparisonRevision === undefined,
@@ -132,17 +139,21 @@ export async function holdsLessonEditorGrant(headers: Headers, stageId: string):
   const url = process.env.DATABASE_URL;
   if (!url) return false;
   try {
-    const [{ getServerPersistenceProvider }, { stageBelongsToVersionLesson }] = await Promise.all([
-      import('@/lib/persistence/server-provider'),
-      import('@/lib/persistence/teaching-package'),
-    ]);
+    const [{ getServerPersistenceProvider }, { readVersion, stageBelongsToVersionLesson }] =
+      await Promise.all([
+        import('@/lib/persistence/server-provider'),
+        import('@/lib/persistence/teaching-package'),
+      ]);
     const { pool } = await getServerPersistenceProvider(url);
     for (const grant of grants) {
-      if (grant.stageId === stageId) {
-        if (await editorGrantCoversStage(pool, grant)) return true;
+      const version = await readVersion(pool, grant.versionId, { tenantId: grant.tenantId });
+      if (!version || version.currentStageId !== grant.stageId || version.status === 'discarded')
         continue;
-      }
-      if (await stageBelongsToVersionLesson(pool, stageId, grant.versionId, grant.tenantId))
+      if (grant.stageId === stageId) return true;
+      if (
+        (await stageBelongsToVersionLesson(pool, stageId, grant.versionId, grant.tenantId)) &&
+        (await stageReferencesMedia(pool, grant.stageId, undefined, stageId, segments))
+      )
         return true;
     }
     return false;

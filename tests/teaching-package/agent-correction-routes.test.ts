@@ -301,6 +301,16 @@ describe('POST …/agent-resume', () => {
     expect(mocks.afterCallbacks).toHaveLength(0);
   });
 
+  it('redelivers a queued agent resume while preserving the replay response', async () => {
+    mocks.resumeGenerationAttempt.mockResolvedValue({
+      attempt: { ...attempt, status: 'queued' },
+      resumed: false,
+      recoverQueued: true,
+    });
+    await expect((await resume(resumeBody())).json()).resolves.toMatchObject({ resumed: false });
+    expect(mocks.afterCallbacks).toHaveLength(1);
+  });
+
   it('a real resume answers 202 and schedules exactly the winning run', async () => {
     mocks.resumeGenerationAttempt.mockResolvedValue({
       attempt: { ...attempt, status: 'queued' },

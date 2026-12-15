@@ -447,6 +447,67 @@ test('downloads two authorized PDF steps with Arabic, a fraction and a tall boar
   await testInfo.attach('bounded capture proof', { path: proof, contentType: 'application/json' });
 });
 
+test('captures a long step above 18000px and rejects oversized optional stills with a reason', async ({
+  page,
+}) => {
+  const origin = 'http://127.0.0.1:39128';
+  const { html, sha256, script } = captureFixtureBundle();
+  await page.route('**/*', (route) =>
+    route.request().url() === origin + '/'
+      ? route.fulfill({ contentType: 'text/html', body: '<!doctype html><body></body>' })
+      : route.abort(),
+  );
+  await page.goto(origin + '/');
+  await page.addScriptTag({ content: script });
+  const board = (y: number) =>
+    episode('long', [
+      {
+        text: 'آخر اللوحة',
+        ops: [{ op: 'rect', id: 'mark', x: 10, y, w: 100, h: 40, width: 5, color: 'blue' }],
+      },
+    ]);
+  const result = await page.evaluate(
+    async ({ artifact, valid, over }) => {
+      const { captureWhiteboardRendition } = (
+        window as unknown as {
+          WhiteboardPdfFixture: typeof import('../../lib/whiteboard/whiteboard-pdf-capture');
+        }
+      ).WhiteboardPdfFixture;
+      async function capture(current: WhiteboardBridgeEpisode, cap = 2 * 1024 * 1024) {
+        try {
+          const [step] = await captureWhiteboardRendition(
+            artifact,
+            {
+              formatVersion: 1,
+              episodeId: current.episodeId,
+              stepIds: current.program.steps.map(({ id }) => id),
+              episodes: [current],
+              runtimeSha256: artifact.sha256,
+            },
+            new AbortController().signal,
+            cap,
+          );
+          return { height: step!.boardHeight, bands: step!.bands.length };
+        } catch (error) {
+          return { reason: (error as { reason: string }).reason };
+        }
+      }
+      return {
+        valid: await capture(valid),
+        tooTall: await capture(over),
+        tooLarge: await capture(valid, 10),
+        frames: document.querySelectorAll('iframe').length,
+      };
+    },
+    { artifact: { html, sha256 }, valid: board(18500), over: board(60000) },
+  );
+  expect(result.valid.height).toBeGreaterThan(18000);
+  expect(result.valid.bands).toBeGreaterThan(20);
+  expect(result.tooTall.reason).toBe('band_limit');
+  expect(result.tooLarge.reason).toBe('byte_limit');
+  expect(result.frames).toBe(0);
+});
+
 test('captures a verified source raster only after its whiteboard step', async ({ page }) => {
   const origin = 'http://127.0.0.1:39128';
   const { html, sha256, script } = captureFixtureBundle('native-rasters');

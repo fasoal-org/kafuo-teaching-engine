@@ -40,6 +40,8 @@ import {
 } from '@/lib/persistence/teaching-package';
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
+import { queueFlaggedSlideRefix } from '@/lib/server/teaching-package/package-review-refix';
+import { insertQueuedReview } from '@/lib/server/teaching-package/package-review-store';
 import { teachingPackageStageGuardFence } from '@/lib/server/teaching-package/stage-guard';
 import {
   approve,
@@ -226,6 +228,148 @@ describe.skipIf(!contractUrl)('teaching package lifecycle on PostgreSQL', () => 
       });
       expect(updated.status).toBe('in_review');
       expect(updated.submittedStageRev).not.toBeNull();
+    },
+    TRANSITION_TIMEOUT_MS,
+  );
+
+  it(
+    'submit waiting on the evidence writer leaves the version share lock available',
+    async () => {
+      const { versionId, stageId } = await seedFlowBackedVersion();
+      const writer = await pool.connect();
+      let submit: ReturnType<typeof submitForReview> | undefined;
+      try {
+        await writer.query('BEGIN');
+        await writer.query('SELECT 1 FROM stage_meta WHERE stage_id = $1 FOR UPDATE', [stageId]);
+        submit = submitForReview(qp(), { tenantId: TENANT, versionId, actorRef: 'reviewer-1' });
+        // Wait for the submit to reach our locked row before requesting the
+        // second evidence lock. NOWAIT detects the inversion without a hang.
+        const deadline = Date.now() + 5000;
+        for (;;) {
+          await writer.query('SELECT pg_stat_clear_snapshot()');
+          const { rows } = await writer.query(
+            'SELECT 1 FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))',
+          );
+          if (rows.length) break;
+          if (Date.now() > deadline) throw new Error('submission did not reach the stage lock');
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        await writer.query(
+          'SELECT 1 FROM teaching_package_versions WHERE id = $1 FOR SHARE NOWAIT',
+          [versionId],
+        );
+      } finally {
+        await writer.query('ROLLBACK');
+        writer.release();
+        await submit;
+      }
+      expect((await submit)?.status).toBe('in_review');
+    },
+    TRANSITION_TIMEOUT_MS,
+  );
+
+  it(
+    'concurrent slide refix requests admit one press and replay its original key after a later press',
+    async () => {
+      const { versionId, stageId, learningItem } = await seedFlowBackedVersion();
+      await insertQueuedReview(qp(), {
+        id: unique('review'),
+        aggregate: { tenantId: TENANT, learningItem },
+        versionId,
+        stageId,
+        attemptId: unique('review-attempt'),
+        subjectCode: null,
+        now: 1,
+      });
+      const unavailable = () =>
+        pool.query(
+          `UPDATE teaching_package_reviews SET status = 'unavailable', error_code = 'REVIEW_FAILED',
+         completed_at = 3 WHERE version_id = $1`,
+          [versionId],
+        );
+      const press = (idempotencyKey: string) =>
+        queueFlaggedSlideRefix(qp(), { tenantId: TENANT, versionId, idempotencyKey });
+      await unavailable();
+      const first = await Promise.all([press('A'), press('A')]);
+      expect(first.filter((result) => !result.replayed)).toHaveLength(1);
+      expect(first[0]!.review.id).toBe(first[1]!.review.id);
+      await unavailable();
+      const next = await press('B');
+      expect(next.replayed).toBe(false);
+      await unavailable();
+      const repeats = await Promise.all([press('A'), press('B')]);
+      expect(repeats.map((r) => [r.replayed, r.review.status, r.review.id])).toEqual([
+        [true, 'unavailable', first[0]!.review.id],
+        [true, 'unavailable', next.review.id],
+      ]);
+      const stored = await pool.query(
+        'SELECT id, status FROM teaching_package_reviews WHERE version_id=$1',
+        [versionId],
+      );
+      expect(stored.rows).toEqual([{ id: next.review.id, status: 'unavailable' }]);
+    },
+    TRANSITION_TIMEOUT_MS,
+  );
+
+  it(
+    'slide refix waits for the editor before locking the version and uses one connection',
+    async () => {
+      const { versionId, stageId, learningItem } = await seedFlowBackedVersion();
+      const id = await insertQueuedReview(qp(), {
+        id: unique('review'),
+        aggregate: { tenantId: TENANT, learningItem },
+        versionId,
+        stageId,
+        attemptId: unique('review-attempt'),
+        subjectCode: null,
+        now: 1,
+      });
+      // A fresh finished review takes the full scene-read path, but has no work to run.
+      await pool.query(
+        `UPDATE teaching_package_reviews SET status = 'passed', reviewed_at = 2,
+                reviewed_stage_rev = (SELECT rev FROM document_stage_revision WHERE stage_id = $2),
+                reviewed_stage_digest = 'fresh' WHERE id = $1`,
+        [id, stageId],
+      );
+      const editor = await pool.connect();
+      let connections = 0;
+      const tracked: ConnectableQueryable = {
+        query: qp().query.bind(qp()),
+        connect: () => {
+          connections++;
+          return qp().connect();
+        },
+      };
+      let result: Promise<unknown> | undefined;
+      try {
+        await editor.query('BEGIN');
+        await editor.query('SELECT 1 FROM stage_meta WHERE stage_id = $1 FOR UPDATE', [stageId]);
+        result = queueFlaggedSlideRefix(tracked, {
+          tenantId: TENANT,
+          versionId,
+          idempotencyKey: unique('refix'),
+        }).catch((error: unknown) => error);
+        const deadline = Date.now() + 5000;
+        for (;;) {
+          await editor.query('SELECT pg_stat_clear_snapshot()');
+          const { rowCount } = await editor.query(
+            'SELECT 1 FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))',
+          );
+          if (rowCount) break;
+          if (Date.now() > deadline) throw new Error('refix did not wait for the editor');
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        await editor.query(
+          'SELECT 1 FROM teaching_package_versions WHERE id = $1 FOR SHARE NOWAIT',
+          [versionId],
+        );
+      } finally {
+        await editor.query('ROLLBACK');
+        editor.release();
+        await result;
+      }
+      expect(await result).toMatchObject({ code: 'NO_REGENERABLE_SLIDES' });
+      expect(connections).toBe(1);
     },
     TRANSITION_TIMEOUT_MS,
   );

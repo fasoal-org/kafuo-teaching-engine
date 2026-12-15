@@ -787,6 +787,11 @@ describe('D-O1-1 / D-O1-2: the teacher editor grant on stage-meta and classroom-
     async function seedLessonWithSuccessor() {
       const first = await seedStage({ status: 'approved' });
       const successor = await seedStage({ lessonId: first.lessonId, version: 2 });
+      // Only files actually inherited by the successor are delegated.
+      await pool.query(
+        "UPDATE document_scenes SET data=jsonb_set(data, '{actions,0,audioId}', to_jsonb($2::text)) WHERE stage_id=$1",
+        [successor.stageId, audioUrl(first.stageId)],
+      );
       return { first, successor };
     }
 
@@ -829,7 +834,13 @@ describe('D-O1-1 / D-O1-2: the teacher editor grant on stage-meta and classroom-
       expect(referenced.status).toBe(200);
       expect(await referenced.text()).toBe('mp3-bytes');
       expect(referenced.headers.get('cache-control')).toBe('private, no-store');
+      // This new active document has no inherited reference yet.
       const ordinary = grantCookie(grantToken(activeStage, clone.id, { purpose: 'edit' }));
+      expect((await media(audioUrl(approved.stageId), ordinary)).status).toBe(401);
+      await pool.query(
+        "UPDATE document_scenes SET data=jsonb_set(data, '{actions,0,audioId}', to_jsonb($2::text)) WHERE stage_id=$1",
+        [activeStage, audioUrl(approved.stageId)],
+      );
       const unchanged = await media(audioUrl(approved.stageId), ordinary);
       expect(unchanged.status).toBe(200);
       expect(await unchanged.text()).toBe('mp3-bytes');
@@ -875,6 +886,27 @@ describe('D-O1-1 / D-O1-2: the teacher editor grant on stage-meta and classroom-
           )
         ).status,
       ).toBe(404);
+    });
+
+    it('does not delegate unrelated media in either direction', async () => {
+      const { first, successor } = await seedLessonWithSuccessor();
+      writeFileSync(join(mediaDir, first.stageId, 'audio', 'unreferenced.mp3'), 'unreferenced');
+      expect(
+        (
+          await media(
+            '/api/classroom-media/' + first.stageId + '/audio/unreferenced.mp3',
+            grantCookie(grantToken(successor.stageId, successor.versionId)),
+          )
+        ).status,
+      ).toBe(401);
+      expect(
+        (
+          await media(
+            audioUrl(successor.stageId),
+            grantCookie(grantToken(first.stageId, first.versionId)),
+          )
+        ).status,
+      ).toBe(401);
     });
 
     it('serves Stage A media to an edit or preview grant for the successor Stage B', async () => {

@@ -1,5 +1,7 @@
 import type { AppScene } from '@/lib/types/stage';
 
+import { WHITEBOARD_RASTER_LIMITS } from '@/packages/@openmaic/whiteboard-runtime/src/host-protocol';
+
 /** Use a single runtime for the ordered programs of a saved Stage. */
 export async function whiteboardRuntimeDocumentForScenes(scenes: readonly AppScene[]) {
   const rtlLayout = scenes.some(
@@ -8,9 +10,28 @@ export async function whiteboardRuntimeDocumentForScenes(scenes: readonly AppSce
   );
   const ops = scenes.flatMap(({ content }) =>
     content?.type === 'whiteboard-episode'
-      ? (content.program?.steps.flatMap((step) => step.ops) ?? [])
+      ? (content.program?.steps?.flatMap((step) => step.ops) ?? [])
       : [],
   );
+  const stepInk = ops.some(({ op }) => op === 'transform' || op === 'widget');
+  const ordered = scenes
+    .filter((s) => s.content?.type === 'whiteboard-episode')
+    .sort((a, b) => a.order - b.order);
+  const longHistory =
+    ordered
+      .slice(0, -1)
+      .reduce(
+        (count, { content }) =>
+          count +
+          (content.type === 'whiteboard-episode'
+            ? new Set(
+                (content.program?.steps ?? []).flatMap((step) =>
+                  step.ops.flatMap((op) => (op.op === 'image' ? [op.src] : [])),
+                ),
+              ).size
+            : 0),
+        0,
+      ) > WHITEBOARD_RASTER_LIMITS.predecessors.count;
   const { getRuntimeDocument } =
     await import('@/packages/@openmaic/whiteboard-runtime/scripts/build-document.mjs');
   if (
@@ -18,7 +39,7 @@ export async function whiteboardRuntimeDocumentForScenes(scenes: readonly AppSce
       op.op === 'image' ? op.crop : (op.op === 'spotlight' || op.op === 'laser') && op.focus,
     )
   )
-    return getRuntimeDocument('native-regions', rtlLayout);
+    return getRuntimeDocument('native-regions', rtlLayout, longHistory, stepInk);
   if (
     scenes.some(({ actions }) =>
       actions?.some(
@@ -26,9 +47,10 @@ export async function whiteboardRuntimeDocumentForScenes(scenes: readonly AppSce
       ),
     )
   )
-    return getRuntimeDocument('native-widget-input', rtlLayout);
-  if (ops.some(({ op }) => op === 'image')) return getRuntimeDocument('native-rasters', rtlLayout);
+    return getRuntimeDocument('native-widget-input', rtlLayout, longHistory, stepInk);
+  if (ops.some(({ op }) => op === 'image'))
+    return getRuntimeDocument('native-rasters', rtlLayout, longHistory, stepInk);
   if (ops.some(({ op }) => op === 'spotlight' || op === 'laser'))
-    return getRuntimeDocument('native-effects', rtlLayout);
-  return getRuntimeDocument('default', rtlLayout);
+    return getRuntimeDocument('native-effects', rtlLayout, false, stepInk);
+  return getRuntimeDocument('default', rtlLayout, false, stepInk);
 }

@@ -32,7 +32,7 @@ import { readAttemptById, readVersionForUpdate } from '@/lib/persistence/teachin
 import { readProducingAttemptId } from '@/lib/server/teaching-package/successor-model';
 import type { TeachingPackageVersion } from '@/lib/types/teaching-package';
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
-import { loadLiveScenes } from '@/lib/server/teaching-package/package-review';
+import { lockStageThenVersion } from '@/lib/server/teaching-package/stage-version-lock';
 import {
   isReviewStaleOn,
   readStageScenesOn,
@@ -58,6 +58,7 @@ import {
   REFIX_REVIEW_ID_PREFIX,
   wasReasked,
   readPackageReview,
+  readPreviousRefix,
   readStageReviewForUpdate,
   requeueReviewForRefix,
   stageReviewAttemptId,
@@ -265,7 +266,7 @@ export interface QueuedRefix {
 
 export interface QueueRefixDeps {
   now?: () => number;
-  loadScenes?: (pool: ConnectableQueryable, stageId: string) => Promise<AppScene[] | null>;
+  loadScenes?: (tx: Queryable, stageId: string) => Promise<AppScene[] | null>;
 }
 
 async function generationInFlight(
@@ -311,8 +312,8 @@ async function queueStageReview(
   return readPackageReview(tx, storedId, { tenantId: version.tenantId });
 }
 
-/** Native refix already holds version and review locks. Read without taking a Stage lock. */
-async function requireLiveNativeRefixStage(tx: Queryable, stageId: string): Promise<void> {
+/** Check that the locked Stage still has a service-owned live document. */
+async function requireLiveRefixStage(tx: Queryable, stageId: string): Promise<void> {
   const { rows } = await tx.query(
     `SELECT stage.id FROM document_stages stage
        JOIN stage_meta meta ON meta.stage_id = stage.id
@@ -378,12 +379,14 @@ export async function queueFlaggedSlideRefix(
     );
   }
   const now = deps.now ?? Date.now;
-  const loadScenes = deps.loadScenes ?? loadLiveScenes;
+  const loadScenes = deps.loadScenes ?? readStageScenesOn;
   const newReviewId = refixReviewId(input.tenantId, input.versionId, input.idempotencyKey);
   const reaskId = reaskReviewId(input.tenantId, input.versionId, input.idempotencyKey);
 
   return nodePostgresTransaction(pool)(async (tx: Queryable): Promise<QueuedRefix> => {
-    const version = await readVersionForUpdate(tx, input.versionId, { tenantId: input.tenantId });
+    // Match the editor's stage → version lock order. A separate document-store
+    // connection would wait on our own stage lock while we awaited its read.
+    const { version } = await lockStageThenVersion(tx, input);
     if (!version) {
       throw new TeachingPackageError('NOT_FOUND', `teaching package ${input.versionId} not found`);
     }
@@ -392,16 +395,19 @@ export async function queueFlaggedSlideRefix(
       versionId: version.id,
       stageId: version.currentStageId,
     });
-    if (review && (review.id === newReviewId || review.id === reaskId)) {
+    await requireLiveRefixStage(tx, version.currentStageId);
+    const replay =
+      review && (review.id === newReviewId || review.id === reaskId)
+        ? review
+        : await readPreviousRefix(tx, version, [newReviewId, reaskId]);
+    if (replay) {
       return {
-        review,
+        review: replay,
         previousReviewId: null,
-        sceneIds: queuedSceneIds(review.findings),
+        sceneIds: queuedSceneIds(replay.findings),
         replayed: true,
       };
     }
-    const nativeRead = version.teachingMode === 'whiteboard' && !deps.loadScenes;
-    if (nativeRead) await requireLiveNativeRefixStage(tx, version.currentStageId);
     // A-34/A-34b: a verdict on what the reviewer no longer sees (a person changed the
     // slides it read since, or a row from before A-34) is asked again from the start: ONE
     // whole review that only reviews (`isPressedFirstReview`: its `tpr-rf-` id), never a
@@ -531,9 +537,7 @@ export async function queueFlaggedSlideRefix(
         'the AI review of this package is still running',
       );
     }
-    const scenes = nativeRead
-      ? await readStageScenesOn(tx, version.currentStageId)
-      : await loadScenes(pool, version.currentStageId);
+    const scenes = await loadScenes(tx, version.currentStageId);
     if (!scenes) {
       throw new TeachingPackageError('STAGE_NOT_LIVE', 'the package stage is not live');
     }

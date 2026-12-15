@@ -4,7 +4,8 @@
  * through the owner-bound store under the service owner — one atomic storage
  * transaction that claims `stage_meta`.
  *
- * Everything is copied by spread: scene ids are preserved (`document_scenes`
+ * Native episodes need their own verified files, as both the source manifest
+ * and measured audio are scoped to the new stage. Legacy slides are copied by spread: scene ids are preserved (`document_scenes`
  * PK is `(stage_id, id)`; `assertStorableScene` requires
  * `scene.stageId === stage.id`), and scene/stage media references — including
  * `/api/classroom-media/<sourceStageId>/…` paths — are copied verbatim. Server
@@ -63,13 +64,19 @@ export async function cloneStageForSuccessor(
       scenes: source.scenes.map((scene) => ({ ...scene, stageId, updatedAt: now })),
       outline: {
         ...(source.outline as AppDocumentOutline),
-        producer: 'server-job',
+        producer: 'server-job' as const,
         producerRef: options.producerRef,
         generationComplete: true,
         updatedAt: now,
       },
       // The store re-stamps dslVersion on save.
     };
+    if (clone.scenes.some((scene) => scene.type === 'whiteboard-episode')) {
+      const { cloneNativeMedia } = await import('./clone-native-media');
+      clone.scenes = structuredClone(clone.scenes);
+      clone.outline = structuredClone(clone.outline);
+      if ((await cloneNativeMedia(sourceStageId, stageId, clone)) === 'collision') continue;
+    }
     try {
       await store.saveDocument(clone);
       return { stageId };

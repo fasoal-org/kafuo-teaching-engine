@@ -201,6 +201,26 @@ describe('saveStageDataIncremental', () => {
     expect(putStage).not.toHaveBeenCalled();
   });
 
+  it('skips an untouched empty chat snapshot for a whiteboard grant', async () => {
+    const grants = await import('@/lib/persistence/grant-session');
+    const session = vi.spyOn(grants, 'isTeachingPackageGrantSession').mockReturnValue(true);
+    try {
+      await saveStageDataIncremental(
+        'stage-1',
+        [{ kind: 'chats' }],
+        {
+          ...data,
+          stage: { ...stage, teachingMode: 'whiteboard' },
+          chatSnapshot: { sessions: [], restoreMarker: undefined },
+        },
+        0,
+      );
+      expect(saveChatSessions).not.toHaveBeenCalled();
+    } finally {
+      session.mockRestore();
+    }
+  });
+
   it('reports an isolated chat failure without failing the document flush', async () => {
     saveChatSessions.mockRejectedValueOnce(new Error('runtime unavailable'));
 

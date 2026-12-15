@@ -199,6 +199,8 @@ describe('whiteboard Web transport', () => {
     expect(framed).toContain('.boardonly #frame > svg#board');
     expect(framed).toContain('padding: clamp(8px, 2%, 24px)');
     expect(framed).toContain('aspect-ratio: 16 / 9');
+    expect(framed).toContain('calc((100dvh - 2px) * 16 / 9)');
+    expect(framed).toContain('max-height: 100%');
     expect(framed.replace(/<style>[^<]+<\/style>/, '')).toBe(protectedHtml);
     expect(WHITEBOARD_IFRAME_SANDBOX).toBe('allow-scripts');
     await expect(verifyWhiteboardRuntimeArtifact({ html: html + 'x', sha256 })).rejects.toThrow(

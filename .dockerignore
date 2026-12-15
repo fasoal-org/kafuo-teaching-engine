@@ -7,6 +7,10 @@ node_modules
 out
 build
 dist
+packages/**/dist
+packages/**/node_modules
+outputs
+*.tsbuildinfo
 
 # git
 .git

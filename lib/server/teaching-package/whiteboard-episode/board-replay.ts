@@ -1,0 +1,82 @@
+import type { WhiteboardProgram } from '@openmaic/dsl';
+import type { WhiteboardWriterBoardObject } from '@openmaic/generation';
+
+/** The Writer sees authored ink. Exact measured geometry remains the runtime's authority. */
+export function foldWhiteboardWriterBoard(
+  board: Map<string, WhiteboardWriterBoardObject>,
+  program: WhiteboardProgram,
+): void {
+  const center = (object: WhiteboardWriterBoardObject): [number, number] | undefined => {
+    if (object.replacement || object.needsMeasurement) return undefined;
+    const { drawing } = object;
+    let position: [number, number] | undefined;
+    if (drawing.op === 'rect' || drawing.op === 'image') {
+      position = [drawing.x + drawing.w / 2, drawing.y + drawing.h / 2];
+    } else if (drawing.op === 'ellipse') {
+      position = [drawing.cx, drawing.cy];
+    } else if (drawing.op === 'line') {
+      position = [(drawing.x1 + drawing.x2) / 2, (drawing.y1 + drawing.y2) / 2];
+    }
+    return (
+      position && [position[0] + (object.offset?.x ?? 0), position[1] + (object.offset?.y ?? 0)]
+    );
+  };
+
+  const remove = (ids: Set<string>) => {
+    // Connectors can depend on other earlier connectors, so this pass is ordered.
+    for (const [id, { drawing }] of board) {
+      if (drawing.op === 'connector' && (ids.has(drawing.from) || ids.has(drawing.to))) ids.add(id);
+      if (ids.has(id)) board.delete(id);
+    }
+  };
+
+  for (const step of program.steps) {
+    for (const op of step.ops) {
+      if (op.op === 'erase') {
+        if ('all' in op) board.clear();
+        else if ('ids' in op) remove(new Set(op.ids));
+        else {
+          const { x, y, w, h } = op.region;
+          const removed = new Set<string>();
+          for (const [id, object] of board) {
+            const at = center(object);
+            if (!at) board.set(id, { ...object, needsMeasurement: true });
+            else if (at[0] >= x && at[0] <= x + w && at[1] >= y && at[1] <= y + h) removed.add(id);
+          }
+          remove(removed);
+        }
+      } else if (op.op === 'transform') {
+        const object = board.get(op.target);
+        if (!object) continue;
+        if (op.kind === 'geometric') {
+          const offset = {
+            x: (object.offset?.x ?? 0) + (op.dx ?? 0),
+            y: (object.offset?.y ?? 0) + (op.dy ?? 0),
+          };
+          board.set(op.target, { ...object, offset });
+        } else {
+          const replacement = op.text === undefined ? { latex: op.latex! } : { text: op.text };
+          board.set(op.target, { ...object, replacement });
+        }
+      } else if ('id' in op) {
+        const { cue: _cue, ...drawing } = op;
+        const prior = board.get(op.id);
+        if (!prior) board.set(op.id, { id: op.id, episodeId: program.episodeId, drawing });
+        else if (
+          drawing.op === 'widget' &&
+          prior.drawing.op === 'widget' &&
+          drawing.kind === prior.drawing.kind
+        ) {
+          board.set(op.id, {
+            ...prior,
+            drawing: {
+              ...prior.drawing,
+              ...drawing,
+              params: { ...prior.drawing.params, ...drawing.params },
+            },
+          });
+        }
+      }
+    }
+  }
+}

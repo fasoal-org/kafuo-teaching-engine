@@ -41,6 +41,7 @@
  */
 import type { ConnectableQueryable } from '@openmaic/storage/server/reference';
 
+import { isBoardReviewIssue } from '@/lib/server/teaching-package/whiteboard-episode/review-issues';
 import { isAdvisorySceneIssue } from '@/lib/server/teaching-package/definition-verbatim-guard';
 import { hasIntentDropMark } from '@/lib/server/teaching-package/intent-preservation';
 import { labelScriptChanged } from '@/lib/server/teaching-package/label-script-check';
@@ -1600,7 +1601,12 @@ export function createPackageReviewFixLoop(deps: FixLoopDeps = {}): FixLoop {
       // D2-rereview minor 2: a note-only issue (`isAdvisorySceneIssue`) is no kept generation
       // issue, so it never holds a G1 open for another paid press.
       const liveIssueCodes = (regenerated.generationIssues ?? [])
-        .filter((issue) => issue.code !== 'GUIDE_ANSWER_LEAK' && !isAdvisorySceneIssue(issue))
+        .filter(
+          (issue) =>
+            issue.code !== 'GUIDE_ANSWER_LEAK' &&
+            !isAdvisorySceneIssue(issue) &&
+            !(context.native && isBoardReviewIssue(regenerated, issue.code)),
+        )
         .map((issue) => issue.code);
       // D2: a G2 (label script) is decided from the live scene too — the regenerated
       // canvas either kept the book's Latin labels or rewrote them again.

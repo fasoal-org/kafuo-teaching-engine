@@ -9,7 +9,7 @@
  * never covers `contentResource.url`) must equal the attempt's stored digest,
  * and the fresh `contentResource.url` lives in memory only, handed to the
  * runner. A replay of an already-resumed revision answers `resumed: false`
- * and schedules NO worker. Answers `202 { attempt, resumed }`.
+ * and can recover a queued claim. Answers `202 { attempt, resumed }`.
  *
  * The body checks live in `parseCorrectionResumeBody`, shared with the Kafuo
  * Agent API's `agent-resume` route.
@@ -50,7 +50,7 @@ export async function POST(
     // before the attempt's state changes when that route can no longer run.
     const kafuo =
       (await resolveOriginalRoutePin(pool as never, parsed.kafuo))?.kafuo ?? parsed.kafuo;
-    const { attempt, resumed } = await resumeGenerationAttempt(pool, attemptId, {
+    const { attempt, resumed, recoverQueued } = await resumeGenerationAttempt(pool, attemptId, {
       tenantId,
       actorRef,
       expectedRevision,
@@ -58,11 +58,14 @@ export async function POST(
       requestDigest: start.requestDigest!,
       learningItem: aggregate.learningItem,
     });
-    // Only the resume that won the compare-and-set runs the attempt. A replay
-    // of an already-resumed revision returns the attempt untouched —
-    // scheduling a worker for it would race the one already started.
-    if (resumed) {
-      after(() => runGenerationAttempt(attempt.id, start.generation, kafuo, { resume: true }));
+    // Concurrent deliveries contend for the same revision-specific database claim.
+    if (resumed || recoverQueued) {
+      after(() =>
+        runGenerationAttempt(attempt.id, start.generation, kafuo, {
+          resume: true,
+          expectedRevision,
+        }),
+      );
     }
     // The 202 body echoes the attempt (snapshot) — never the fresh URL.
     return NextResponse.json({ attempt, resumed }, { status: 202 });

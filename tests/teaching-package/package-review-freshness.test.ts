@@ -53,6 +53,8 @@ import {
 import { runPackageReview } from '@/lib/server/teaching-package/package-review';
 import {
   queueFlaggedSlideRefix,
+  refixReviewId,
+  reaskReviewId,
   seedRefixFindings,
 } from '@/lib/server/teaching-package/package-review-refix';
 import {
@@ -300,6 +302,89 @@ describe('A-34b: a verdict is stale only when what the reviewer reads changed', 
       { now: () => 9 },
     );
   }
+
+  it.each(['unavailable', 'passed'] as const)(
+    'replays a delayed A after B without replacing B or paying again (%s)',
+    async (status) => {
+      await finished(status, 'none');
+      const first = await press('A');
+      const finish = async (id: string) => {
+        await claimReview(qp(), id, { workerId: 'worker', now: 10, leaseMs: 60_000 });
+        return finishReview(
+          qp(),
+          id,
+          'worker',
+          {
+            status,
+            findings: [],
+            fixes: [],
+            ...(status === 'unavailable' ? { errorCode: 'REVIEW_FAILED' } : {}),
+            reviewedStageRev: null,
+            reviewedStageDigest: null,
+          },
+          11,
+        );
+      };
+      const accepted = await finish(first.review.id);
+      const other = await press('B');
+      expect(other.replayed).toBe(false);
+      const latest = await finish(other.review.id);
+      expect(latest?.id).not.toBe(accepted?.id);
+
+      const delayed = await press('A');
+      expect(delayed.replayed).toBe(true);
+      expect(delayed.previousReviewId).toBeNull();
+      expect(delayed.review).toEqual(accepted);
+      expect(await readPackageReview(qp(), other.review.id, { tenantId: TENANT })).toEqual(latest);
+      expect(await press('B')).toMatchObject({ replayed: true, review: latest });
+
+      const next = await press('C');
+      expect(next.replayed).toBe(false);
+      expect(await press('A')).toMatchObject({ replayed: true, review: accepted });
+      expect(await readPackageReview(qp(), next.review.id, { tenantId: TENANT })).toEqual(
+        next.review,
+      );
+    },
+  );
+
+  it('uses an archived verdict before its completion event and refuses a legacy key with only an event', async () => {
+    await finished('passed', 'none', refixReviewId(TENANT, VERSION, 'old'));
+    const current = await press('next');
+    for (const [id, sequence] of [
+      [current.previousReviewId, 1],
+      [reaskReviewId(TENANT, VERSION, 'legacy'), 2],
+    ] as const) {
+      await pool.query(
+        `INSERT INTO teaching_package_webhook_deliveries
+         (id, tenant_id, learning_item_type, learning_item_id, sequence, event_type, occurred_at,
+          payload, status, next_attempt_at)
+         VALUES ($1, $2, $3, $4, $5, 'teaching_package.review_completed', 1, $6, 'delivered', 1)`,
+        [
+          `event-${sequence}`,
+          TENANT,
+          ITEM.type,
+          ITEM.id,
+          sequence,
+          { review: { id, versionId: VERSION } },
+        ],
+      );
+    }
+    expect(await press('old')).toMatchObject({
+      replayed: true,
+      review: { id: current.previousReviewId, status: 'passed' },
+    });
+    await expect(press('legacy')).rejects.toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
+    expect(await readPackageReview(qp(), current.review.id, { tenantId: TENANT })).toEqual(
+      current.review,
+    );
+  });
+
+  it('never reuses an accepted key from a different Stage or exposes its review', async () => {
+    await finished('passed', 'none', refixReviewId(TENANT, VERSION, 'other-stage'));
+    await pool.query(`UPDATE teaching_package_reviews SET stage_id = 'former-stage'`);
+    await expect(press('other-stage')).rejects.toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
+    await expect(press('fresh')).rejects.toMatchObject({ code: 'PACKAGE_REVIEW_NOT_READY' });
+  });
 
   it('a press on a stale verdict asks ONE fresh review that only reviews; then Submit waits for it', async () => {
     const done = await finished('passed');

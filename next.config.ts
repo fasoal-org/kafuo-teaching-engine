@@ -2,9 +2,24 @@ import type { NextConfig } from 'next';
 
 const nextConfig: NextConfig = {
   output: process.env.VERCEL ? undefined : 'standalone',
+  outputFileTracingExcludes: {
+    '/*': [
+      './assets/**/*',
+      './eval/**/*',
+      './tests/**/*',
+      './e2e/**/*',
+      './outputs/**/*',
+      './data/**/*',
+      './.env*',
+      './.git/**/*',
+      './coverage/**/*',
+    ],
+  },
   outputFileTracingIncludes: {
     '/*': [
-      'packages/@openmaic/whiteboard-runtime/assets/fonts/*.ttf',
+      'node_modules/playwright-core/**/*',
+      'packages/@openmaic/whiteboard-runtime/{assets,patches,scripts,src,vendor/upstream}/**/*',
+      'packages/@openmaic/whiteboard-runtime/{UPSTREAM.md,package.json}',
       'lib/server/agent-runtime/import-pptx-worker.mjs',
       'skills/openmaic/**',
       'skills/agent-runtime/**',

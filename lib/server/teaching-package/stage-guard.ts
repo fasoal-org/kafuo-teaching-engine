@@ -2,8 +2,8 @@
  * Teaching Package stage immutability guard (plan §6.1).
  *
  * The single authoritative "may this Stage change at all?" decision, evaluated
- * inside the owner-bound store's mutation transaction (the transaction already
- * holds `stage_meta FOR UPDATE`, so the guard runs after that lock and never
+ * inside the owner-bound store's mutation transaction (the fence acquires
+ * `stage_meta FOR UPDATE` before checking the version, and never
  * takes the lifecycle advisory lock — lock order stays `stage_meta →
  * versions`).
  *
@@ -131,8 +131,7 @@ const SCENE_DIGEST = `md5((data - 'order' - 'updatedAt')::text)`;
  * The scenes of an editable package stage, by content digest. `stage_meta` is locked
  * FIRST (`FOR UPDATE`, re-entrant with the owner-bound store's own lock), so a
  * concurrent writer cannot commit between this snapshot and the write: two writers
- * never attribute one change to both. Lock order stays versions (the guard's
- * `readStageReferences`) → `stage_meta` → the webhook advisory lock (at enqueue).
+ * never attribute one change to both. The fence holds the stage and version locks.
  */
 async function snapshotPackageScenes(
   queryable: Queryable,
@@ -140,7 +139,6 @@ async function snapshotPackageScenes(
   versionId: string,
   sceneId: string | undefined,
 ): Promise<SceneSnapshot> {
-  await queryable.query('SELECT 1 FROM stage_meta WHERE stage_id = $1 FOR UPDATE', [stageId]);
   const scenes = sceneId
     ? await queryable.query<{ id: string; digest: string }>(
         `SELECT id, ${SCENE_DIGEST} AS digest FROM document_scenes
@@ -196,6 +194,13 @@ export function teachingPackageStageGuardFence(
       operation.mode !== 'library' &&
       operation.scope !== 'library';
     if (phase === 'before' && operation.stageId && operation.mode !== 'read') {
+      // The owner-bound store invokes its fence before taking its own lock.
+      // Guard-only writes (including repair) need this even without events.
+      if (contentWrite) {
+        await queryable.query('SELECT 1 FROM stage_meta WHERE stage_id = $1 FOR UPDATE', [
+          operation.stageId,
+        ]);
+      }
       const { editableVersionId } = await assertStageWritable(queryable, {
         stageId: operation.stageId,
         mode: operation.mode === 'library' ? 'mutate' : operation.mode,

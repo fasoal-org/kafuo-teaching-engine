@@ -191,8 +191,8 @@ function notAwaiting(attempt: GenerationAttempt, checkpoint: GenerationCheckpoin
 /**
  * Persist the checkpoint and move `running → awaiting_admin_correction` in ONE
  * transaction with the `generation_awaiting_correction` webhook. Returns
- * `paused: false` — and writes nothing — when the attempt is no longer
- * `running` (reclaimed or finished elsewhere).
+ * `paused: false` when the attempt is no longer running, except on a replay
+ * of the same initial partial Stage, which returns the committed pause.
  */
 export async function pauseAttemptForCorrection(
   pool: ConnectableQueryable,
@@ -201,12 +201,41 @@ export async function pauseAttemptForCorrection(
   sourceRefs: GenerationCheckpointSourceRefs,
   /** The plan review's fixes since the run or resume began (§3b), kept on the pause entry. */
   planFixes: readonly PlanReviewFix[] = [],
+  options?: { runClaimId: string; expectedCheckpoint?: number | null | 'initial' },
 ): Promise<{ paused: boolean; checkpoint?: GenerationCheckpoint }> {
   const attempt = await readAttemptById(pool, attemptId);
   if (!attempt) return { paused: false };
   const withTransaction = nodePostgresTransaction(pool);
   return withTransaction(async (tx) => {
-    const locked = await lockAttempt(tx, attemptId, { tenantId: attempt.tenantId });
+    // Use the same item → attempt → checkpoint lock order as an admin resume.
+    await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [
+      itemLockKey(aggregateOf(attempt)),
+    ]);
+    const locked = await readAttemptForUpdate(tx, attemptId, {
+      tenantId: attempt.tenantId,
+      runClaimId: options?.runClaimId ?? null,
+    });
+    if (!locked) return { paused: false };
+    const expectedCheckpoint = options?.expectedCheckpoint;
+    if (expectedCheckpoint !== undefined) {
+      // A lost COMMIT reply can arrive after another worker has resumed.
+      // Check under the same lock as the upsert, before trusting 'running'.
+      const current = await readCheckpointForUpdate(tx, attemptId, { tenantId: locked.tenantId });
+      if (expectedCheckpoint === 'initial') {
+        if (
+          locked.status === 'awaiting_admin_correction' &&
+          current?.state === 'awaiting' &&
+          current.reservedStageId === candidate.reservedStageId
+        )
+          return { paused: true, checkpoint: current };
+        if (current) return { paused: false };
+      } else if (
+        expectedCheckpoint === null ||
+        current?.state !== 'resumed' ||
+        current.resumedRevision !== expectedCheckpoint
+      )
+        return { paused: false };
+    }
     if (locked.status !== 'running') return { paused: false };
     const now = Date.now();
     const checkpoint = await upsertCheckpointForPause(tx, {
@@ -702,16 +731,18 @@ export async function runCheckpointPlanReview(
             ...(book ? { bookStructure: book } : {}),
           },
         });
-      const reviewed = await withEvaluationSpendAttempt(
-        pool,
-        { tenantId: scope.tenantId, attemptId },
-        async () => {
-          const result = await review();
-          await assertEvaluationSpendNotStopped();
-          return result;
-        },
-        { requireMarker: isLesson214EvaluationLane() },
-      );
+      const reviewed = isLesson214EvaluationLane()
+        ? await withEvaluationSpendAttempt(
+            pool,
+            { tenantId: scope.tenantId, attemptId },
+            async () => {
+              const result = await review();
+              await assertEvaluationSpendNotStopped();
+              return result;
+            },
+            { requireMarker: true },
+          )
+        : await review();
       // A failed call (its route included) keeps nothing of the AI review: neither a
       // round kept before it nor the step 7 fallback, as a routed run that fails on
       // its route keeps none of it. The rule fixes stay.
@@ -838,16 +869,21 @@ export interface ResumeCorrectionCommand {
  * `awaiting_admin_correction → queued` for the SAME attempt, after proving the
  * re-sent request is the attempt's own (canonical digest), the revision is the
  * one the administrator validated, and the candidate has no open issue. A
- * replay of an already-resumed revision returns the attempt with
- * `resumed: false` and must not start a worker.
+ * replay of a still-queued revision may redeliver its claim after a lost COMMIT response.
  */
 export async function resumeGenerationAttempt(
   pool: ConnectableQueryable,
   attemptId: string,
   command: ResumeCorrectionCommand,
-): Promise<{ attempt: GenerationAttempt; resumed: boolean; wouldResume?: true }> {
+): Promise<{
+  attempt: GenerationAttempt;
+  resumed: boolean;
+  wouldResume?: true;
+  recoverQueued?: true;
+}> {
   const actorRef = assertActorRef(command.actorRef);
   const withTransaction = nodePostgresTransaction(pool);
+  let committing = false;
   return withTransaction(async (tx) => {
     const attempt = await lockAttempt(tx, attemptId, { tenantId: command.tenantId });
     if (
@@ -862,6 +898,15 @@ export async function resumeGenerationAttempt(
     const checkpoint = await readCheckpointForUpdate(tx, attemptId, { tenantId: command.tenantId });
     if (!checkpoint) notAwaiting(attempt, null);
     if (checkpoint.state === 'resumed' && checkpoint.resumedRevision === command.expectedRevision) {
+      if (!command.dryRun && attempt.status === 'queued') {
+        if (attempt.requestDigest === null || attempt.requestDigest !== command.requestDigest) {
+          throw new TeachingPackageError(
+            'CORRECTION_REQUEST_MISMATCH',
+            'The queued resume belongs to a different request',
+          );
+        }
+        return { attempt, resumed: false, recoverQueued: true as const };
+      }
       return { attempt, resumed: false };
     }
     if (checkpoint.state !== 'awaiting' || attempt.status !== 'awaiting_admin_correction') {
@@ -924,7 +969,7 @@ export async function resumeGenerationAttempt(
         { blockingIssues: blocking.slice(0, 20) },
       );
     }
-    if (command.dryRun) return { attempt, resumed: false, wouldResume: true };
+    if (command.dryRun) return { attempt, resumed: false, wouldResume: true as const };
     const now = Date.now();
     const marked = await markCheckpointResumed(tx, attemptId, {
       tenantId: command.tenantId,
@@ -945,7 +990,23 @@ export async function resumeGenerationAttempt(
     if (!requeued) {
       throw new TeachingPackageError('STALE_STATE', 'the attempt changed concurrently; reload it');
     }
+    committing = true;
     return { attempt: requeued, resumed: true };
+  }).catch(async (error: unknown) => {
+    if (!committing) throw error;
+    // Confirm the exact revision under the same locks before handing the in-memory URLs to a worker.
+    return withTransaction(async (tx) => {
+      const attempt = await lockAttempt(tx, attemptId, { tenantId: command.tenantId });
+      const cp = await readCheckpointForUpdate(tx, attemptId, { tenantId: command.tenantId });
+      if (
+        attempt.status !== 'queued' ||
+        attempt.requestDigest !== command.requestDigest ||
+        cp?.state !== 'resumed' ||
+        cp.resumedRevision !== command.expectedRevision
+      )
+        throw error;
+      return { attempt, resumed: true };
+    });
   });
 }
 

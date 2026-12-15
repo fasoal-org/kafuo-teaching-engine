@@ -14,6 +14,9 @@ import {
   whiteboardHostMessage,
 } from '@/packages/@openmaic/whiteboard-runtime/src/host-protocol';
 import {
+  WHITEBOARD_BAND_HEIGHT,
+  WHITEBOARD_MAX_BANDS,
+  WHITEBOARD_MAX_CAPTURE_HEIGHT,
   WHITEBOARD_PDF_QUERY,
   type WhiteboardPdfExport,
   type WhiteboardPdfStepCapture,
@@ -40,7 +43,6 @@ interface DownloadPorts {
   readonly save?: (pdf: Uint8Array) => void;
 }
 
-const MAX_BANDS = 64;
 const MAX_BASE64_BYTES = 32 * 1024 * 1024;
 const PAGE_WIDTH = 842;
 const PAGE_HEIGHT = 595;
@@ -135,7 +137,11 @@ export async function packWhiteboardPdf(
   let encodedBytes = 0;
   let maxBandHeight = 0;
   for (const [index, step] of captures.entries()) {
-    if (step.stepId !== stepIds[index] || !step.bands.length || step.boardHeight > 18_000)
+    if (
+      step.stepId !== stepIds[index] ||
+      !step.bands.length ||
+      step.boardHeight > WHITEBOARD_MAX_CAPTURE_HEIGHT
+    )
       throw new Error('Invalid Whiteboard step snapshot');
     let top = 0;
     for (const band of step.bands) {
@@ -146,8 +152,8 @@ export async function packWhiteboardPdf(
         band.top !== top ||
         !Number.isInteger(band.height) ||
         band.height < 1 ||
-        band.height > 900 ||
-        bandCount > MAX_BANDS ||
+        band.height > WHITEBOARD_BAND_HEIGHT ||
+        bandCount > WHITEBOARD_MAX_BANDS ||
         encodedBytes > MAX_BASE64_BYTES
       )
         throw new Error('Invalid Whiteboard snapshot band');

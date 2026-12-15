@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { markClassroomPreview } from '@/lib/access-code/classroom-preview';
 import { useCanvasStore } from '@/lib/store/canvas';
 import { useStageStore } from '@/lib/store/stage';
 
@@ -63,6 +64,18 @@ describe('Browser RuntimeStore whiteboard projection', () => {
       runtimeWhiteboardProjection: null,
       runtimeWhiteboardProjectionGeneration: 0,
     });
+  });
+
+  it('skips learner runtime reads only for the covered classroom', async () => {
+    const clear = markClassroomPreview('stage-1');
+    try {
+      await expect(refreshWhiteboardRuntimeProjection('stage-1')).resolves.toBe(false);
+      expect(mocks.read).not.toHaveBeenCalled();
+      await refreshWhiteboardRuntimeProjection('stage-2');
+      expect(mocks.read).toHaveBeenCalledWith('stage-2');
+    } finally {
+      clear();
+    }
   });
 
   it('drops an older response that arrives after a newer projection', async () => {

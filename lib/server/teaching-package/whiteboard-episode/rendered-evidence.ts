@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 
 import { isWhiteboardEpisodeContent, sanitizeAudioProvenance } from '@openmaic/dsl';
+import type { WhiteboardWriterBoardObject } from '@openmaic/generation';
 import { readStageFreshnessManifest } from '@openmaic/storage';
 import type { Queryable } from '@openmaic/storage/document/pg';
 import {
@@ -8,6 +9,8 @@ import {
   type ConnectableQueryable,
 } from '@openmaic/storage/server/reference';
 import {
+  WHITEBOARD_BRIDGE_MAX_BOXES,
+  WHITEBOARD_BRIDGE_MAX_SNAPSHOTS,
   parseWhiteboardHostMessage,
   parseWhiteboardRuntimeMessage,
   whiteboardHostMessage,
@@ -38,6 +41,8 @@ import {
   whiteboardDerivedRenditionDigest,
   type WhiteboardDerivedRendition,
 } from './derived-rendition';
+import { foldWhiteboardWriterBoard } from './board-replay';
+import { replayDigest, verifyInkReplay } from './ink-replay';
 import { projectWhiteboardEpisodeParticipation } from './participation';
 import {
   parseRenditionCapture,
@@ -116,6 +121,44 @@ export async function readWhiteboardEvidenceCapture(
   return capture;
 }
 
+// Storage keeps the validated, fully expanded snapshots for existing readers.
+const MAX_EXPANDED_EVIDENCE_BYTES = 2 * 1024 * 1024;
+
+// Expand only bounded same-slot copies, then require the normal runtime and
+// authored-step checks. Cache lengths so repeated large values cannot amplify work.
+function expandBoardEvidence(raw: unknown): unknown {
+  if (!raw || typeof raw !== 'object' || !('snapshotEncoding' in raw)) return raw;
+  const { snapshotEncoding, ...reply } = raw;
+  if (
+    snapshotEncoding !== 'same-slot-v1' ||
+    !('snapshots' in reply) ||
+    !Array.isArray(reply.snapshots) ||
+    reply.snapshots.length > WHITEBOARD_BRIDGE_MAX_SNAPSHOTS
+  )
+    return null;
+  let bytes = 0;
+  let previous: { value: object; size: number }[] = [];
+  const snapshots = [];
+  for (const snapshot of reply.snapshots) {
+    const objects: unknown = snapshot?.state?.objects;
+    if (!Array.isArray(objects) || objects.length > WHITEBOARD_BRIDGE_MAX_BOXES) return null;
+    const current: typeof previous = [];
+    for (const [i, value] of objects.entries()) {
+      if (typeof value !== 'object' || Array.isArray(value)) return null;
+      const item =
+        value === null ? previous[i] : { value, size: Buffer.byteLength(JSON.stringify(value)) };
+      if (!item || (bytes += item.size) > MAX_EXPANDED_EVIDENCE_BYTES) return null;
+      current.push(item);
+    }
+    previous = current;
+    snapshots.push({
+      ...snapshot,
+      state: { ...snapshot.state, objects: current.map((item) => item.value) },
+    });
+  }
+  return { ...reply, snapshots };
+}
+
 export function parseWhiteboardEvidenceCapture(raw: unknown): WhiteboardEvidenceCaptureBody {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw))
     throw invalid('The evidence must be an object');
@@ -150,14 +193,14 @@ export function parseWhiteboardEvidenceCapture(raw: unknown): WhiteboardEvidence
   ) {
     throw invalid('The evidence must include the rendered input, runtime and revisions');
   }
-  const parsed = parseWhiteboardRuntimeMessage(evidence);
-  if (parsed?.kind !== 'evidence') throw invalid('The runtime evidence is invalid');
   if (
     Buffer.byteLength(
       JSON.stringify({ stageRev, sceneRev, runtimeSha256, deliveryDigest, evidence }),
     ) > MAX_WHITEBOARD_EVIDENCE_BYTES
   )
     throw invalid('The rendered evidence is too large');
+  const parsed = parseWhiteboardRuntimeMessage(expandBoardEvidence(evidence));
+  if (parsed?.kind !== 'evidence') throw invalid('The runtime evidence is invalid');
   if (rendition === undefined)
     return { stageRev, sceneRev, runtimeSha256, deliveryDigest, evidence: parsed };
   if (Buffer.byteLength(JSON.stringify(rendition)) > MAX_WHITEBOARD_RENDITION_CAPTURE_BYTES)
@@ -181,6 +224,8 @@ interface EvidenceInput {
     content: Extract<AppScene['content'], { type: 'whiteboard-episode' }>;
   }[];
   readonly inputDigest: string;
+  readonly needsReplay: boolean;
+  readonly dynamicVisibility: boolean;
   /** The same normalized load the actual runtime receives. */
   readonly delivery: readonly WhiteboardBridgeEpisode[];
 }
@@ -229,7 +274,23 @@ export function whiteboardEvidenceInput(
       }),
     )
     .digest('hex');
-  return { prefix, inputDigest, delivery: load.episodes };
+  const dynamicVisibility = prefix.some(({ content }) =>
+    content.program.steps.some((step) =>
+      step.ops.some((op) => op.op === 'widget' || (op.op === 'erase' && 'region' in op)),
+    ),
+  );
+  // A client can hide a collision even for stationary text by sending
+  // matching fake boxes and an empty lint result.
+  const needsReplay =
+    dynamicVisibility ||
+    prefix.some(({ content }) =>
+      content.program.steps.some(({ ops }) =>
+        ops.some(
+          ({ op }) => op === 'transform' || op === 'write' || op === 'equation' || op === 'table',
+        ),
+      ),
+    );
+  return { prefix, inputDigest, delivery: load.episodes, needsReplay, dynamicVisibility };
 }
 
 /** Review may attach this exact private still only while its approved figure inputs still match. */
@@ -263,6 +324,76 @@ export async function readReviewRenditionCapture(
   return readRenditionCapture(rendition);
 }
 
+/** The runtime samples all surviving ink at each target step and reports the
+ * final set again as unrounded boxes. A matching input hash alone cannot prove
+ * that a capture observed that ink. Replay the same erasures as the writer. */
+function coversVisibleInk(
+  input: EvidenceInput,
+  { snapshots, boxes }: Pick<SceneWhiteboardRenderedEvidence, 'snapshots' | 'boxes'>,
+): boolean {
+  const target = input.prefix.at(-1);
+  if (!target || snapshots.length !== target.content.program.steps.length) return false;
+  const board = new Map<string, WhiteboardWriterBoardObject>();
+  for (const entry of input.prefix) {
+    const { program } = entry.content;
+    if (entry !== target) {
+      foldWhiteboardWriterBoard(board, program);
+      continue;
+    }
+    for (const [index, step] of program.steps.entries()) {
+      foldWhiteboardWriterBoard(board, { ...program, steps: [step] });
+      const snapshot = snapshots[index];
+      if (snapshot?.stepId !== step.id) return false;
+      const measured = new Map(snapshot.objects.map((object) => [object.id, object]));
+      if (measured.size !== snapshot.objects.length) return false;
+      for (const object of measured.values()) {
+        const { bbox } = object;
+        if (
+          !bbox ||
+          bbox.length !== 4 ||
+          !bbox.every(Number.isFinite) ||
+          bbox[2] < 0 ||
+          bbox[3] < 0 ||
+          (bbox[2] === 0 && bbox[3] === 0) ||
+          ((bbox[2] === 0 || bbox[3] === 0) && !['line', 'connector', 'path'].includes(object.type))
+        )
+          return false;
+      }
+      if (new Set(snapshot.widgets.map((w) => w.id)).size !== snapshot.widgets.length) return false;
+      // Ambiguous prefixes use the pinned browser replay and its stored stamp.
+      // Ordinary authored programs have an exact, synchronous visibility set.
+      if (!input.dynamicVisibility) {
+        if (board.size !== measured.size || snapshot.widgets.length) return false;
+        for (const { id, drawing, replacement } of board.values()) {
+          const type = replacement ? ('latex' in replacement ? 'equation' : 'write') : drawing.op;
+          if (measured.get(id)?.type !== type) return false;
+        }
+      }
+      if (index === snapshots.length - 1) {
+        if (
+          boxes.length !== measured.size ||
+          new Set(boxes.map((box) => box.id)).size !== boxes.length
+        )
+          return false;
+        for (const { id, x, y, w, h } of boxes) {
+          const bbox = measured.get(id)?.bbox;
+          if (
+            !bbox ||
+            w < 0 ||
+            h < 0 ||
+            !Number.isFinite(x + w) ||
+            !Number.isFinite(y + h) ||
+            (w === 0 && h === 0) ||
+            ![x, y, w, h].every((value, i) => Math.round(value) === bbox[i])
+          )
+            return false;
+        }
+      }
+    }
+  }
+  return true;
+}
+
 export function currentWhiteboardRenderedEvidence(
   stageId: string,
   scene: AppScene,
@@ -272,7 +403,10 @@ export function currentWhiteboardRenderedEvidence(
   const record = scene.visualValidation?.whiteboardEpisode;
   if (!record || record.runtimeSha256 !== runtimeSha256) return null;
   const input = whiteboardEvidenceInput(stageId, scene.id, scenes, runtimeSha256);
-  if (input?.inputDigest !== record.inputDigest) return null;
+  if (!input || input.inputDigest !== record.inputDigest || !coversVisibleInk(input, record))
+    return null;
+  if (input.needsReplay && record.replayDigest !== replayDigest(input.inputDigest, record))
+    return null;
   if (record.rendition && !renditionMatches(record.rendition, scene, input, runtimeSha256)) {
     const { rendition: _stale, ...current } = record;
     return current;
@@ -446,6 +580,8 @@ function checkedEvidence(input: EvidenceInput, evidence: WhiteboardEvidenceReply
     }
   }
   assertUniqueIds(evidence.boxes);
+  if (!coversVisibleInk(input, { snapshots, boxes: evidence.boxes }))
+    throw invalid('The rendered measurements do not cover the visible whiteboard objects');
   if (
     evidence.boxes.some(
       ({ id, x, y, w, h }) => !canShow(id) || !Number.isFinite(x + w) || !Number.isFinite(y + h),
@@ -477,7 +613,8 @@ export async function saveWhiteboardRenderedEvidence(
   if (grant.capability !== 'write' || grant.purpose === 'preview' || grant.purpose === 'learner') {
     throw new TeachingPackageError('READ_ONLY_GRANT', 'An authoring write grant is required');
   }
-  return nodePostgresTransaction(pool)(async (queryable) => {
+  const transaction = nodePostgresTransaction(pool);
+  const attempt = async (queryable: Queryable, verified?: string) => {
     const stageId = grant.stageId;
     const metadata = await queryable.query<{ owner_id: string; deleted_at: unknown }>(
       'SELECT owner_id, deleted_at FROM stage_meta WHERE stage_id = $1 FOR UPDATE',
@@ -520,32 +657,44 @@ export async function saveWhiteboardRenderedEvidence(
     const existing = freshness.scenes.find(({ id }) => id === sceneId);
     if (freshness.rev !== capture.stageRev || existing?.rev !== capture.sceneRev) throw stale();
     const scenes = await readStageScenesOn(queryable, stageId);
-    const runtimeSha256 = await whiteboardEvidenceRuntimeHash(scenes);
+    const runtime = await whiteboardRuntimeDocumentForScenes(scenes);
+    const runtimeSha256 = runtime.sha256;
     if (capture.runtimeSha256 !== runtimeSha256) throw stale();
     const input = whiteboardEvidenceInput(stageId, sceneId, scenes, runtimeSha256);
     if (!input) throw stale();
-    const rawDeliveryDigest = await whiteboardEvidenceDeliveryDigest(input.delivery);
     const hasRasters = input.delivery.some(whiteboardProgramHasRaster);
-    const rasterDelivery =
-      hasRasters && (capture.rendition || rawDeliveryDigest !== capture.deliveryDigest)
-        ? await readRenditionRasterDelivery(
-            queryable,
-            stageId,
-            runtimeSha256,
-            scenes,
-            input.prefix.map(({ id }, index) => ({ id, episode: input.delivery[index]! })),
-          )
-        : null;
+    // A digest of raw image URLs cannot attest to the approved pixels. Resolve
+    // every image even for a capture without the optional still rendition.
+    const rasterDelivery = hasRasters
+      ? await readRenditionRasterDelivery(
+          queryable,
+          stageId,
+          runtimeSha256,
+          scenes,
+          input.prefix.map(({ id }, index) => ({ id, episode: input.delivery[index]! })),
+        )
+      : null;
     if (
-      (hasRasters && capture.rendition && !rasterDelivery) ||
-      (rasterDelivery
-        ? await whiteboardEvidenceDeliveryDigest(rasterDelivery.episodes)
-        : rawDeliveryDigest) !== capture.deliveryDigest
+      (hasRasters && !rasterDelivery) ||
+      (await whiteboardEvidenceDeliveryDigest(rasterDelivery?.episodes ?? input.delivery)) !==
+        capture.deliveryDigest
     )
       throw stale();
     const scene = scenes.find(({ id }) => id === sceneId)!;
     const measured = checkedEvidence(input, capture.evidence);
     const previous = scene.visualValidation?.whiteboardEpisode;
+    const stamp = input.needsReplay ? replayDigest(input.inputDigest, measured) : undefined;
+    if (stamp && stamp !== previous?.replayDigest && stamp !== verified) {
+      if (verified) throw stale();
+      return {
+        replay: {
+          stamp,
+          html: runtime.html,
+          episodes: rasterDelivery?.episodes ?? input.delivery,
+          measured,
+        },
+      };
+    }
     let rendition = previous?.rendition;
     if (rendition && !renditionMatches(rendition, scene, input, runtimeSha256))
       rendition = undefined;
@@ -603,9 +752,18 @@ export async function saveWhiteboardRenderedEvidence(
           ? rendition
           : candidate;
       if (await storeRenditionCapture(exact, bands)) rendition = exact;
+      else
+        console.warn(
+          JSON.stringify({
+            event: 'whiteboard_rendition_skipped',
+            reason: 'storage',
+            steps: bands.length,
+          }),
+        );
     }
     if (
       previous?.inputDigest === input.inputDigest &&
+      previous.replayDigest === stamp &&
       canonicalJson([previous.boxes, previous.lint, previous.snapshots, previous.rendition]) ===
         canonicalJson([measured.boxes, measured.lint, measured.snapshots, rendition])
     ) {
@@ -617,10 +775,11 @@ export async function saveWhiteboardRenderedEvidence(
       captureStageRev: capture.stageRev,
       captureSceneRev: capture.sceneRev,
       ...measured,
+      ...(stamp && { replayDigest: stamp }),
       ...(rendition && { rendition }),
     };
     const stored = JSON.stringify(record);
-    if (Buffer.byteLength(stored) > MAX_WHITEBOARD_EVIDENCE_BYTES)
+    if (Buffer.byteLength(stored) > MAX_EXPANDED_EVIDENCE_BYTES)
       throw invalid('The rendered evidence is too large');
     await queryable.query(
       `UPDATE document_scenes SET data = jsonb_set(
@@ -635,5 +794,14 @@ export async function saveWhiteboardRenderedEvidence(
       sceneRev: after.scenes.find(({ id }) => id === sceneId)!.rev,
       stageRev: after.rev,
     };
-  });
+  };
+  const first = await transaction(attempt);
+  if (!first.replay) return first;
+  const { stamp, html, episodes, measured } = first.replay;
+  if (!(await verifyInkReplay(html, episodes, measured)))
+    throw invalid('The rendered geometry or layout findings do not match the whiteboard replay');
+  // Re-check authorization, revisions, raster verdicts and the exact proof after replay.
+  const saved = await transaction((tx) => attempt(tx, stamp));
+  if (saved.replay) throw stale();
+  return saved;
 }

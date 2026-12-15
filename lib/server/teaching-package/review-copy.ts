@@ -22,6 +22,9 @@
  *   slide regeneration or insertion on the copy writes one), and while any attempt or
  *   learner Help session names it.
  */
+import { lockStageThenVersion } from './stage-version-lock';
+import { retireUnboundStage } from './orphan-stage';
+import { itemLockKey } from './lifecycle';
 import { randomBytes } from 'node:crypto';
 
 import type { Queryable } from '@openmaic/storage/document/pg';
@@ -105,19 +108,25 @@ export async function createReviewCopy(
     producerRef: `review-copy:${source.id}`,
     now,
   });
+  const copyId = `tpv-${randomBytes(9).toString('base64url')}`;
+  const itemId = reviewCopyItemId(source.id, randomBytes(6).toString('base64url'));
+  const withTransaction = nodePostgresTransaction(pool);
+  const lockSource = (tx: Queryable) =>
+    tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [itemLockKey(source)]);
   try {
-    return await nodePostgresTransaction(pool)(async (tx: Queryable) => {
+    return await withTransaction(async (tx: Queryable) => {
+      await lockSource(tx);
       const locked = await readVersionForUpdate(tx, source.id, { tenantId: command.tenantId });
-      if (!locked || locked.status !== 'draft') {
+      if (!locked || locked.status !== 'draft' || locked.currentStageId !== source.currentStageId) {
         throw new TeachingPackageError('INVALID_TRANSITION', 'the source is no longer a draft');
       }
       const created = await insertVersion(tx, {
-        id: `tpv-${randomBytes(9).toString('base64url')}`,
+        id: copyId,
         aggregate: {
           tenantId: locked.tenantId,
           learningItem: {
             type: locked.learningItem.type,
-            id: reviewCopyItemId(locked.id, randomBytes(6).toString('base64url')),
+            id: itemId,
           },
         },
         version: 1,
@@ -132,8 +141,22 @@ export async function createReviewCopy(
       return created;
     });
   } catch (error) {
-    // The clone is unreferenced: removed whole, so a failed copy leaves nothing.
-    await deleteStageRows(pool, stageId);
+    // The insert may already have committed. Reconcile its exact identity on
+    // a fresh checkout, and never delete a stage on an uncertain outcome.
+    const recovered = await withTransaction(async (tx) => {
+      await lockSource(tx);
+      const saved = await readVersion(tx, copyId, { tenantId: command.tenantId });
+      if (saved) {
+        return saved.predecessorVersionId === source.id &&
+          saved.currentStageId === stageId &&
+          saved.learningItem.id === itemId
+          ? saved
+          : null;
+      }
+      await retireUnboundStage(tx, stageId, `review-copy:${source.id}`);
+      return null;
+    }).catch(() => null);
+    if (recovered) return recovered;
     throw error;
   }
 }
@@ -159,9 +182,7 @@ export async function removeReviewCopy(
 ): Promise<void> {
   assertTenant(command.tenantId);
   await nodePostgresTransaction(pool)(async (tx: Queryable) => {
-    const copy = await readVersionForUpdate(tx, command.versionId, {
-      tenantId: command.tenantId,
-    });
+    const { version: copy } = await lockStageThenVersion(tx, command);
     if (!copy) {
       throw new TeachingPackageError(
         'NOT_FOUND',

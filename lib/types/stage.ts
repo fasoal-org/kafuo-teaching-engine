@@ -303,6 +303,8 @@ export interface SceneWhiteboardRenderedEvidence {
   /** Stage, scene, ordered authored program prefix and runtime used to measure. */
   inputDigest: string;
   runtimeSha256: string;
+  /** Server replay stamp binding measured geometry and hard layout findings. */
+  replayDigest?: string;
   /** Revisions of the stored input before the evidence write advanced them. */
   captureStageRev: number;
   captureSceneRev: number;

@@ -1109,6 +1109,7 @@
     "nextPart": "Next part",
     "checkpoint": "Quiz",
     "previewError": "Could not open the board. Retry or open the preview from the lesson page.",
+    "evidenceSaveFailed": "Não foi possível salvar a prévia do quadro para revisão.",
     "resumeLesson": "Continue lesson",
     "returnToTeacher": "Return to explanation",
     "playerSettings": "Playback settings",

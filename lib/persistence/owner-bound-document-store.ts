@@ -1,3 +1,7 @@
+import {
+  nodePostgresTransaction,
+  type ConnectableQueryable,
+} from '@openmaic/storage/server/reference';
 import type { Scene, Stage } from '@openmaic/dsl';
 import {
   PgDocumentStore,
@@ -19,7 +23,7 @@ import { claimStageMeta, StageAccessError, tombstoneStageMeta } from './stage-me
 
 export interface PoolClientLike {
   query(text: string, params?: unknown[]): Promise<{ rows: unknown[] }>;
-  release(): void;
+  release(destroy?: boolean): void;
 }
 
 export interface TransactionSource {
@@ -271,68 +275,64 @@ export function createOwnerBoundDocumentStore<
 >(options: OwnerBoundDocumentStoreOptions): DocumentStore<TScene, TStage> & DocumentFolderStore {
   const pending: { operation?: PendingOperation } = {};
 
-  const withTransaction: WithTransaction = async (body) => {
-    const client = await options.pool.connect();
-    try {
-      await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
-      try {
-        const queryable = queryableFor(client);
-        const operation = pending.operation;
-        if (operation && operation.mode !== 'read') {
-          await options.mutationFence?.(queryable, operation, 'before');
-        }
-        if (operation?.stageId) {
-          const lock = operation.mode === 'read' ? 'FOR SHARE' : 'FOR UPDATE';
-          const result = await queryable.query<RawOwnershipRow>(
-            `SELECT owner_id, deleted_at FROM stage_meta WHERE stage_id = $1 ${lock}`,
+  const transaction = nodePostgresTransaction(
+    options.pool as unknown as Pick<ConnectableQueryable, 'connect'>,
+    'BEGIN ISOLATION LEVEL READ COMMITTED',
+  );
+  const withTransaction: WithTransaction = (body) =>
+    transaction(async (client) => {
+      const queryable = queryableFor(client);
+      const operation = pending.operation;
+      if (operation && operation.mode !== 'read') {
+        await options.mutationFence?.(queryable, operation, 'before');
+      }
+      if (operation?.stageId) {
+        const lock = operation.mode === 'read' ? 'FOR SHARE' : 'FOR UPDATE';
+        const result = await queryable.query<RawOwnershipRow>(
+          `SELECT owner_id, deleted_at FROM stage_meta WHERE stage_id = $1 ${lock}`,
+          [operation.stageId],
+        );
+        const row = result.rows[0];
+        if (row) {
+          if (operation.mode !== 'read' && row.owner_id !== options.ownerId) {
+            throw new StageAccessError(operation.stageId, options.ownerId, 'foreign');
+          }
+          if (row.deleted_at !== null && operation.mode !== 'delete') {
+            throw new StageAccessError(operation.stageId, options.ownerId, 'tombstoned');
+          }
+        } else if (operation.mode === 'create') {
+          const occupied = await queryable.query<{ exists: boolean } & Record<string, unknown>>(
+            'SELECT EXISTS(SELECT 1 FROM document_stages WHERE id = $1) AS exists',
             [operation.stageId],
           );
-          const row = result.rows[0];
-          if (row) {
-            if (operation.mode !== 'read' && row.owner_id !== options.ownerId) {
-              throw new StageAccessError(operation.stageId, options.ownerId, 'foreign');
-            }
-            if (row.deleted_at !== null && operation.mode !== 'delete') {
-              throw new StageAccessError(operation.stageId, options.ownerId, 'tombstoned');
-            }
-          } else if (operation.mode === 'create') {
-            const occupied = await queryable.query<{ exists: boolean } & Record<string, unknown>>(
-              'SELECT EXISTS(SELECT 1 FROM document_stages WHERE id = $1) AS exists',
-              [operation.stageId],
-            );
-            if (occupied.rows[0]?.exists) {
-              throw new StageAccessError(operation.stageId, options.ownerId, 'reserved-document');
-            }
-          } else {
-            throw new StageAccessError(operation.stageId, options.ownerId, 'unclaimed');
+          if (occupied.rows[0]?.exists) {
+            throw new StageAccessError(operation.stageId, options.ownerId, 'reserved-document');
           }
+        } else {
+          throw new StageAccessError(operation.stageId, options.ownerId, 'unclaimed');
         }
-
-        const result = await body(queryable);
-        if (operation?.mode === 'create') {
-          await claimStageMeta(queryable, operation.stageId!, options.ownerId);
-        }
-        if (operation && operation.mode !== 'read') {
-          await options.mutationFence?.(queryable, operation, 'after');
-        }
-        await client.query('COMMIT');
-        return result;
-      } catch (error) {
-        await client.query('ROLLBACK');
-        throw error;
       }
-    } finally {
-      client.release();
-    }
-  };
+
+      const result = await body(queryable);
+      if (operation?.mode === 'create') {
+        await claimStageMeta(queryable, operation.stageId!, options.ownerId);
+      }
+      if (operation && operation.mode !== 'read') {
+        await options.mutationFence?.(queryable, operation, 'after');
+      }
+      return result;
+    });
 
   const queryable: Queryable = {
     async query<TRow extends Record<string, unknown>>(text: string, params?: unknown[]) {
       const client = await options.pool.connect();
+      let failed = true;
       try {
-        return await queryableFor(client).query<TRow>(text, params);
+        const result = await queryableFor(client).query<TRow>(text, params);
+        failed = false;
+        return result;
       } finally {
-        client.release();
+        client.release(failed);
       }
     },
   };

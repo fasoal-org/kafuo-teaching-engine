@@ -15,9 +15,8 @@ import { join } from 'node:path';
 
 import { describe, expect, it, vi } from 'vitest';
 
-// An ordinary attempt, outside the capped evaluation lane.
 const reviewPool = {
-  query: async () => ({ rows: [{ has_spend: false }] }),
+  query: async () => ({ rows: [] }),
 } as unknown as import('@openmaic/storage/server/reference').ConnectableQueryable;
 const mocks = vi.hoisted(() => ({
   readAttemptById: vi.fn(),
@@ -38,6 +37,7 @@ vi.mock('@/lib/logger', () => ({
 }));
 vi.mock('@/lib/persistence/teaching-package', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/persistence/teaching-package')>()),
+  readAttempt: mocks.readAttemptById,
   readAttemptById: mocks.readAttemptById,
   readContentUnitsForAttempt: mocks.readContentUnitsForAttempt,
   readAllContentUnitsForVersion: mocks.readAllContentUnitsForVersion,

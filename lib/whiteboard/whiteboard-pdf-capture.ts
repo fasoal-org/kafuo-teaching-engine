@@ -1,9 +1,12 @@
 import { verifyWhiteboardRuntimeArtifact } from '@/components/scene-renderers/WhiteboardRuntimeHost';
 import type { WhiteboardWebRuntimeArtifact } from '@/lib/playback/whiteboard-episode-bridge';
-import type {
-  WhiteboardPdfBand,
-  WhiteboardPdfExport,
-  WhiteboardPdfStepCapture,
+import {
+  WHITEBOARD_BAND_HEIGHT,
+  WHITEBOARD_MAX_BANDS,
+  WHITEBOARD_MAX_CAPTURE_HEIGHT,
+  type WhiteboardPdfBand,
+  type WhiteboardPdfExport,
+  type WhiteboardPdfStepCapture,
 } from '@/lib/whiteboard/whiteboard-pdf-contract';
 import { whiteboardRenditionWidget } from '@/lib/whiteboard/whiteboard-rendition-widget';
 import {
@@ -18,11 +21,17 @@ import { whiteboardRasterSignature } from '@/packages/@openmaic/whiteboard-runti
 const CAPTURE = {
   channel: 'kafuo-whiteboard-pdf',
   width: 1600,
-  bandHeight: 900,
-  boardHeight: 18000,
-  maxBands: 64,
+  bandHeight: WHITEBOARD_BAND_HEIGHT,
+  boardHeight: WHITEBOARD_MAX_CAPTURE_HEIGHT,
+  maxBands: WHITEBOARD_MAX_BANDS,
   maxEncodedBytes: 32 * 1024 * 1024,
 };
+
+export class WhiteboardCaptureError extends Error {
+  constructor(readonly reason: 'band_limit' | 'byte_limit' | 'timeout' | 'unavailable') {
+    super('Whiteboard capture unavailable');
+  }
+}
 
 interface CaptureRequest {
   channel: string;
@@ -61,6 +70,8 @@ function installPdfCapture(limits: typeof CAPTURE): void {
     context.fillRect(0, 0, limits.width, height);
     context.drawImage(image, 0, 0);
     const png = canvas.toDataURL('image/png');
+    canvas.width = 0;
+    canvas.height = 0;
     if (!png.startsWith('data:image/png;base64,')) throw new Error('PNG capture failed');
     return png.slice('data:image/png;base64,'.length);
   }
@@ -126,20 +137,23 @@ function installPdfCapture(limits: typeof CAPTURE): void {
         state.midStep ||
         failed ||
         !Number.isFinite(boardHeight) ||
-        boardHeight <= 0 ||
-        boardHeight > limits.boardHeight
+        boardHeight <= 0
       )
         throw new Error('Step capture unavailable');
+      const remainingSteps = request.stepIds.length - index - 1;
+      if (
+        boardHeight > limits.boardHeight ||
+        bandsTaken + Math.ceil(boardHeight / limits.bandHeight) + remainingSteps > limits.maxBands
+      )
+        throw new Error('band_limit');
       const svg = cloneBoard(fontCss);
       const bands: WhiteboardPdfBand[] = [];
       for (let top = 0; top < boardHeight; top += limits.bandHeight) {
         bandsTaken++;
-        if (bandsTaken > limits.maxBands) throw new Error('Whiteboard capture is too large');
         const height = Math.min(limits.bandHeight, boardHeight - top);
         const pngBase64 = await rasterize(svg, top, height);
         encodedBytes += pngBase64.length;
-        if (encodedBytes > limits.maxEncodedBytes)
-          throw new Error('Whiteboard capture is too large');
+        if (encodedBytes > limits.maxEncodedBytes) throw new Error('byte_limit');
         bands.push({ top, width: limits.width, height, pngBase64 });
       }
       captures.push({ stepId, boardHeight, bands });
@@ -161,7 +175,13 @@ function installPdfCapture(limits: typeof CAPTURE): void {
       parent.postMessage(data, event.origin === 'null' ? '*' : event.origin);
     void takeCaptures(request).then(
       (captures) => send({ ...reply, kind: 'captured', captures }),
-      () => send({ ...reply, kind: 'failed' }),
+      (error) => {
+        const reason =
+          error?.message === 'band_limit' || error?.message === 'byte_limit'
+            ? error.message
+            : 'unavailable';
+        send({ ...reply, kind: 'failed', reason });
+      },
     );
   };
   window.addEventListener('message', receive);
@@ -237,6 +257,9 @@ async function captureWhiteboardSteps(
   allowRenditionAssets: boolean,
 ): Promise<readonly WhiteboardPdfStepCapture[]> {
   signal.throwIfAborted();
+  if (source.stepIds.length > CAPTURE.maxBands) throw new WhiteboardCaptureError('band_limit');
+  if (!Number.isSafeInteger(maxEncodedBytes) || maxEncodedBytes < 1)
+    throw new WhiteboardCaptureError('byte_limit');
   const load = parseWhiteboardHostMessage(
     whiteboardHostMessage('load', { episodes: [...source.episodes] }),
   );
@@ -247,7 +270,6 @@ async function captureWhiteboardSteps(
     source.runtimeSha256 !== artifact.sha256 ||
     active?.episodeId !== source.episodeId ||
     !source.stepIds.length ||
-    source.stepIds.length > CAPTURE.maxBands ||
     active.program.steps.length !== source.stepIds.length ||
     !active.program.steps.every(({ id }, index) => id === source.stepIds[index]) ||
     load.episodes.some(({ program, rasters }) =>
@@ -338,11 +360,18 @@ async function captureWhiteboardSteps(
         validCaptures(reply.captures, request.stepIds, limits.maxEncodedBytes)
       )
         resolve(reply.captures);
-      else reject(new Error('Whiteboard capture unavailable'));
+      else
+        reject(
+          new WhiteboardCaptureError(
+            reply.reason === 'band_limit' || reply.reason === 'byte_limit'
+              ? reply.reason
+              : 'unavailable',
+          ),
+        );
     };
     const timeout = window.setTimeout(() => {
       cleanup();
-      reject(new Error('Whiteboard capture timed out'));
+      reject(new WhiteboardCaptureError('timeout'));
     }, 30000);
     window.addEventListener('message', onMessage);
     signal.addEventListener('abort', onAbort, { once: true });

@@ -70,10 +70,13 @@ export function frameWebBoard(verifiedDocument: string): string {
   return verifiedDocument.replace(
     '</head>',
     `<style>
+.boardonly #wrap { box-sizing: border-box; height: 100dvh; padding-block: 0 !important; }
+.boardonly #frame { box-sizing: border-box; height: 100%; display: grid; place-items: center; }
 .boardonly #frame > svg#board {
   box-sizing: border-box;
   aspect-ratio: 16 / 9;
-  width: 100%;
+  width: min(100%, calc((100dvh - 2px) * 16 / 9));
+  max-height: 100%;
   height: auto;
   padding: clamp(8px, 2%, 24px);
 }
@@ -91,6 +94,7 @@ export function whiteboardRuntimeReply(
 
 export interface WhiteboardRuntimeEvidenceCapture {
   readonly key: string;
+  readonly retry?: () => void;
   readonly post: (
     episodes: readonly WhiteboardBridgeEpisode[],
     evidence: WhiteboardEvidenceReply,
@@ -164,6 +168,7 @@ export function WhiteboardRuntimeHost(props: WhiteboardRuntimeHostProps) {
   );
   const [phase, setPhase] = useState<'loading' | 'ready' | 'failed'>('loading');
   const [frameRevision, setFrameRevision] = useState(0);
+  const [evidenceFailure, setEvidenceFailure] = useState<string | null>(null);
   const delivery = useMemo(() => {
     const load = whiteboardPreviewLoad(episode, predecessors);
     return load && { load, key: JSON.stringify(load) };
@@ -242,7 +247,8 @@ export function WhiteboardRuntimeHost(props: WhiteboardRuntimeHostProps) {
     let state: 'booting' | 'idle' | 'failed' = 'booting';
     let inFlight: PreviewDelivery | null = null;
     let attached: PreviewDelivery | null = null;
-    let captureAttemptKey: string | null = null;
+    let captureAttempt: { key: string; delivery: PreviewDelivery } | null = null;
+    let evidenceTimeout: ReturnType<typeof setTimeout> | undefined;
     const sentenceTickets = new Map<string, { episodeId: string; sentenceId: string }>();
     const resetObservation = () => {
       sentenceTickets.clear();
@@ -254,6 +260,23 @@ export function WhiteboardRuntimeHost(props: WhiteboardRuntimeHostProps) {
       deliveryKey: string;
       capture: WhiteboardRuntimeEvidenceCapture;
     } | null = null;
+    const clearCapture = () => {
+      clearTimeout(evidenceTimeout);
+      pendingCapture = null;
+    };
+    const captureFailed = (attempt: typeof captureAttempt) => {
+      // A late reply from an old iframe must never interrupt the new selection.
+      if (
+        attempt &&
+        attempt === captureAttempt &&
+        attempt.delivery === attached &&
+        attempt.delivery.key === desired.current?.key &&
+        attempt.key === latest.current.evidenceCapture?.key
+      ) {
+        clearCapture();
+        setEvidenceFailure(attempt.key);
+      }
+    };
     let timeout: ReturnType<typeof setTimeout>;
     const conceal = () => {
       element.style.visibility = 'hidden';
@@ -265,7 +288,8 @@ export function WhiteboardRuntimeHost(props: WhiteboardRuntimeHostProps) {
       resetObservation();
       // Stop exposing the previous surface before React commits its removal.
       conceal();
-      pendingCapture = null;
+      clearCapture();
+      captureAttempt = null;
       inFlight = null;
       attached = null;
       clearTimeout(timeout);
@@ -313,12 +337,15 @@ export function WhiteboardRuntimeHost(props: WhiteboardRuntimeHostProps) {
     const requestEvidence = () => {
       const capture = latest.current.evidenceCapture;
       if (!capture || !attached || inFlight || attached.key !== desired.current?.key) return;
-      const key = capture.key + ':' + attached.key;
-      if (captureAttemptKey === key) return;
-      captureAttemptKey = key;
+      if (captureAttempt?.key === capture.key && captureAttempt.delivery === attached) return;
+      clearCapture();
+      const attempt = { key: capture.key, delivery: attached };
+      captureAttempt = attempt;
+      setEvidenceFailure(null);
       const requestId = crypto.randomUUID();
       const episodeId = latest.current.episode.episodeId;
       pendingCapture = { requestId, episodeId, capture, deliveryKey: attached.key };
+      evidenceTimeout = setTimeout(() => captureFailed(attempt), DOCUMENT_TIMEOUT_MS);
       send(whiteboardHostMessage('request-evidence', { requestId, episodeId }));
     };
     const update = (next: PreviewDelivery) => {
@@ -327,7 +354,8 @@ export function WhiteboardRuntimeHost(props: WhiteboardRuntimeHostProps) {
         requestEvidence();
         return;
       }
-      pendingCapture = null;
+      clearCapture();
+      captureAttempt = null;
       conceal();
       latest.current.onTransport(null);
       latest.current.onWidgetTransport?.(null);
@@ -380,8 +408,9 @@ export function WhiteboardRuntimeHost(props: WhiteboardRuntimeHostProps) {
           whiteboardEvidenceAcknowledged(pendingCapture, message)
         ) {
           const { capture } = pendingCapture;
-          pendingCapture = null;
-          void capture.post(attached.load.episodes, message).catch(() => {});
+          const attempt = captureAttempt;
+          clearCapture();
+          void capture.post(attached.load.episodes, message).catch(() => captureFailed(attempt));
         }
       } else if (
         message.kind === 'painted' &&
@@ -411,7 +440,7 @@ export function WhiteboardRuntimeHost(props: WhiteboardRuntimeHostProps) {
       } else if (message.kind === 'error') {
         const code = whiteboardRuntimeFailure(message.code);
         if (!code) {
-          pendingCapture = null;
+          if (pendingCapture) captureFailed(captureAttempt);
           return;
         }
         if (code === 'load_failed' && inFlight && inFlight.key !== desired.current?.key) {
@@ -457,6 +486,9 @@ export function WhiteboardRuntimeHost(props: WhiteboardRuntimeHostProps) {
     const documentError = () => fail('document_error');
     element.addEventListener('error', documentError);
     window.addEventListener('message', receive);
+    // Install the listener before navigation. A fast local document can signal
+    // readiness before React runs the parent layout effect.
+    if (element.srcdoc !== html) element.srcdoc = html;
     return () => {
       retire();
       element.removeEventListener('error', documentError);
@@ -470,12 +502,24 @@ export function WhiteboardRuntimeHost(props: WhiteboardRuntimeHostProps) {
     <div className="relative min-h-0 flex-1" data-whiteboard-host={phase}>
       {phase === 'loading' && <div role="status">{t('whiteboard.episodeLoading')}</div>}
       {phase === 'failed' && <div role="status">{t('whiteboard.episodeUnavailable')}</div>}
+      {phase === 'ready' && evidenceFailure === props.evidenceCapture?.key && (
+        <div
+          role="alert"
+          className="absolute inset-x-2 top-2 z-10 mx-auto flex w-fit items-center gap-3 rounded-md border bg-background px-3 py-2 text-sm shadow"
+        >
+          {t('whiteboard.evidenceSaveFailed')}
+          {props.evidenceCapture.retry && (
+            <button type="button" className="underline" onClick={props.evidenceCapture.retry}>
+              {t('common.retry')}
+            </button>
+          )}
+        </div>
+      )}
       {html && phase !== 'failed' && (
         <iframe
           key={frameRevision}
           ref={frame}
           title={t('whiteboard.episodeTitle')}
-          srcDoc={html}
           referrerPolicy="no-referrer"
           sandbox={WHITEBOARD_IFRAME_SANDBOX}
           className={`absolute inset-0 h-full w-full border-0 ${phase === 'ready' ? '' : 'invisible'}`}

@@ -51,6 +51,7 @@ const REVIEWED: ReadonlyArray<readonly [string, string]> = [
   ['GET', '/api/stages/:id/scene-regeneration'], // 4
   ['GET', '/api/stages/:id/scene-regenerations/:id'], // 5
   ['POST', '/api/stages/:id/scene-regenerations/:id/restore'], // 6
+  ['POST', '/api/stages/:id/whiteboard-repair'],
   ['GET', '/api/stages/:id/scene-revisions'], // 7
   ['POST', '/api/stages/:id/scenes/:id/regenerate'], // 8
   ['GET', '/api/stages/:id/scenes/:id/regenerate'], // 9
@@ -96,6 +97,7 @@ const STAGE_ROUTE_FILES: Readonly<Record<string, string>> = {
   '/api/stage-meta/:id': 'stage-meta/[stageId]/route.ts',
   '/api/stages/:id/scene-insertion': 'stages/[id]/scene-insertion/route.ts',
   '/api/stages/:id/content-units': 'stages/[id]/content-units/route.ts',
+  '/api/stages/:id/whiteboard-repair': 'stages/[id]/whiteboard-repair/route.ts',
   '/api/stages/:id/scene-insertions': 'stages/[id]/scene-insertions/route.ts',
   '/api/stages/:id/scene-insertions/:id': 'stages/[id]/scene-insertions/[insertionId]/route.ts',
   '/api/stages/:id/bank-quiz': 'stages/[id]/bank-quiz/route.ts',
@@ -504,6 +506,7 @@ describe('editor-grant exemption (O1)', () => {
       it('applies to exactly rows 6, 8, 10 and i3', () => {
         expect(POST_ROWS.map(([, path]) => path)).toEqual([
           `/api/stages/${S}/scene-regenerations/${CHILD}/restore`,
+          `/api/stages/${S}/whiteboard-repair`,
           `/api/stages/${S}/scenes/${CHILD}/regenerate`,
           `/api/stages/${S}/scenes/${CHILD}/narration-audio`,
           `/api/stages/${S}/scene-insertions`,

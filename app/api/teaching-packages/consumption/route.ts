@@ -1,3 +1,4 @@
+import { nodePostgresTransaction } from '@openmaic/storage/server/reference';
 import { packageCostReport } from '@/lib/server/consumption/package-cost';
 import { type NextRequest, NextResponse } from 'next/server';
 import { getServerPersistenceProvider } from '@/lib/persistence/server-provider';
@@ -73,27 +74,17 @@ export async function GET(req: NextRequest) {
     if (q.has('cursor_time')) f.cursor_time = Number(q.get('cursor_time'));
     const { pool } = await getServerPersistenceProvider(process.env.DATABASE_URL ?? '');
     // Local transaction timeout, released before the HTTP response. No DDL or writes.
-    const client = await pool.connect();
-    try {
-      await client.query('BEGIN READ ONLY');
+    const report = await nodePostgresTransaction(
+      pool,
+      'BEGIN READ ONLY',
+    )(async (client) => {
       await client.query("SET LOCAL statement_timeout = '5000ms'");
-      const report = byPackage
-        ? await packageCostReport(
-            client,
-            tenant,
-            attemptId!,
-            process.env.CARTESIA_USD_PER_1000_CHARS,
-          )
-        : await queryConsumptionReport(client, f);
-      await client.query('COMMIT');
-      if (!report) return NextResponse.json({ error: { code: 'NOT_FOUND' } }, { status: 404 });
-      return NextResponse.json(report, { headers: { 'Cache-Control': 'no-store' } });
-    } catch (error) {
-      await client.query('ROLLBACK');
-      throw error;
-    } finally {
-      client.release();
-    }
+      return byPackage
+        ? packageCostReport(client, tenant, attemptId!, process.env.CARTESIA_USD_PER_1000_CHARS)
+        : queryConsumptionReport(client, f);
+    });
+    if (!report) return NextResponse.json({ error: { code: 'NOT_FOUND' } }, { status: 404 });
+    return NextResponse.json(report, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) {
     const mapped = teachingPackageErrorResponse(error);
     if (mapped) return mapped;

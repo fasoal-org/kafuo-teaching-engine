@@ -11,8 +11,7 @@ import { PgUserSkillStore, ensureUserSkillSchema } from '@openmaic/storage/skill
 
 import { getServerPersistenceProvider } from '@/lib/persistence/server-provider';
 
-import type { Queryable, WithTransaction } from '@openmaic/storage/skill/pg';
-import type { Pool } from 'pg';
+import { nodePostgresTransaction } from '@openmaic/storage/server/reference';
 
 export type { Queryable, WithTransaction } from '@openmaic/storage/skill/pg';
 
@@ -27,26 +26,7 @@ const globalState = globalThis as typeof globalThis & {
 };
 const storeState = (globalState[USER_SKILL_STORE_STATE_KEY] ??= {});
 
-/**
- * Adapt a node-postgres pool to the storage package's transaction contract.
- * Every transaction uses one checked-out client for its entire lifetime.
- */
-export function nodePostgresTransaction(pool: Pool): WithTransaction {
-  return async <T>(body: (queryable: Queryable) => Promise<T>): Promise<T> => {
-    const client = await pool.connect();
-    try {
-      await client.query('BEGIN');
-      const result = await body(client);
-      await client.query('COMMIT');
-      return result;
-    } catch (error) {
-      await client.query('ROLLBACK');
-      throw error;
-    } finally {
-      client.release();
-    }
-  };
-}
+export { nodePostgresTransaction };
 
 async function createUserSkillStore(connectionString: string): Promise<PgUserSkillStore> {
   const { pool } = await getServerPersistenceProvider(connectionString);

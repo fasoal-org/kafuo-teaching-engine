@@ -159,6 +159,31 @@ describe('whiteboard episode op timeline', () => {
     ]);
   });
 
+  it.each([
+    ['«المبرر»', 2538],
+    ['المبرر:', 2538],
+    ['المبرر+٤', 0],
+    ['المبرر:كلمة', 0],
+  ] as const)('matches only punctuation around a measured cue in %s', (token, expected) => {
+    const text = 'نكتب الآن ' + token;
+    const content = episode(
+      step('s', [{ id: 'spoken', text }], [write('a', { sentenceId: 'spoken', text: 'المبرر' })]),
+    );
+    const map = timeMap(content, [['spoken', 4000]]);
+    map.runs[0]!.sentences[0]!.words = [
+      {
+        start: text.indexOf(token),
+        end: text.length,
+        startMs: 2538,
+        endMs: 3200,
+        source: 'provider',
+      },
+    ];
+    expect(buildWhiteboardEpisodeTimeline(content, map).timeline.entries[0]!.startMs).toBe(
+      expected,
+    );
+  });
+
   it('refuses a cue on an earlier sentence after a later cue across a hold', () => {
     const content = episode(
       step(

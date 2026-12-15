@@ -159,16 +159,34 @@ async function savedPreview(
   )
     return null;
   let delivery = input.delivery;
-  if (mode !== 'comparison' && input.delivery.some(whiteboardProgramHasRaster)) {
+  if (input.delivery.some(whiteboardProgramHasRaster)) {
     const resolved = await readRenditionRasterDelivery(
       pool,
       stageId,
       sha256,
       scenes,
       input.prefix.map(({ id }, index) => ({ id, episode: input.delivery[index]! })),
+      'preview',
     );
     if (!resolved) return null;
     delivery = resolved.episodes;
+    if (resolved.currentOpIndices.size) {
+      // The preview omits references to images outside the bounded history.
+      // Keep every retained op and widget on its original narration clock.
+      const reindex = <T extends { stepId: string; opIndex: number }>(entry: T) => {
+        const indices = resolved.currentOpIndices.get(entry.stepId);
+        return indices ? { ...entry, opIndex: indices.indexOf(entry.opIndex) } : entry;
+      };
+      const timeline = {
+        ...narration.timeline,
+        entries: narration.timeline.entries.map(reindex).filter(({ opIndex }) => opIndex >= 0),
+        participation: narration.timeline.participation?.map((hold) =>
+          hold.widgetInput ? { ...hold, widgetInput: reindex(hold.widgetInput) } : hold,
+        ),
+      };
+      narration = { ...narration, timeline };
+      run = { ...run, timeline };
+    }
   }
   const episode = delivery.at(-1);
   if (!episode || !validateWhiteboardWebRun({ ...episode, timeline: run.timeline }, run))

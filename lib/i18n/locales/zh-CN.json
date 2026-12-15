@@ -1094,6 +1094,7 @@
     "nextPart": "下一部分",
     "checkpoint": "测验",
     "previewError": "无法打开白板。请重试或从课程页面打开预览。",
+    "evidenceSaveFailed": "无法保存白板预览以供审核。",
     "resumeLesson": "继续课程",
     "returnToTeacher": "返回讲解",
     "playerSettings": "播放设置",

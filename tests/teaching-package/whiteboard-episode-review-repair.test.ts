@@ -304,6 +304,8 @@ describe('native academic review repair against the saved draft', () => {
       candidate: NonNullable<SceneRegenerationDeps['nativeReview']>,
     ) => Promise<void>;
     afterProgress?: () => Promise<void>;
+    beforeProgress?: () => Promise<void>;
+    loseRepairReply?: boolean;
     workerId?: string;
   }) {
     let attempts = 0;
@@ -313,9 +315,9 @@ describe('native academic review repair against the saved draft', () => {
       return options.writer?.(++attempts) ?? episode('y=2x+3');
     });
     const nativeFixLoop = createNativePackageReviewFixLoop({
-      regenerate: (grant, sceneId, request, deps) => {
+      regenerate: async (grant, sceneId, request, deps) => {
         const nativeReview = deps.nativeReview!;
-        return regenerateSlideScene(grant, sceneId, request, {
+        const reply = await regenerateSlideScene(grant, sceneId, request, {
           ...deps,
           createRoute: (input) => createRegenerationRoute({ ...input, mode: 'enforced' }),
           voice,
@@ -327,6 +329,8 @@ describe('native academic review repair against the saved draft', () => {
             },
           },
         });
+        if (options.loseRepairReply) throw Error('lost response');
+        return reply;
       },
     });
     return runPackageReview(reviewId, {
@@ -337,6 +341,7 @@ describe('native academic review repair against the saved draft', () => {
         nativeFixLoop({
           ...context,
           recordProgress: async (findings, fixes) => {
+            await options.beforeProgress?.();
             await context.recordProgress(findings, fixes);
             await options.afterProgress?.();
           },
@@ -504,6 +509,72 @@ describe('native academic review repair against the saved draft', () => {
       fixes: [{ outcome: 'stopped' }],
     });
     expect((await saved())?.content).toEqual(teacherContent);
+  });
+
+  it('retries an interrupted uncommitted repair once without repeating the first review', async () => {
+    const before = await manifest();
+    const lost = await execute({
+      reviewer: async (request) => {
+        if (!request.focusIds) return [originalFinding];
+        await releaseReviewLease(pool, reviewId, { workerId: 'repair-worker', now: Date.now() });
+        throw new Error('Interrupted during focused check');
+      },
+    });
+    expect(lost).toBeNull();
+    expect(await manifest()).toEqual(before);
+    const reviewer = vi.fn((request: ReviewCallRequest) => {
+      expect(request.focusIds).toEqual(new Set([sceneId]));
+      return [];
+    });
+    const resumed = await execute({ reviewer, workerId: 'resume-worker' });
+    expect(reviewer).toHaveBeenCalledTimes(1);
+    expect(writerStages).toHaveLength(2);
+    expect(resumed).toMatchObject({
+      status: 'fixed',
+      reviewedStageRev: null,
+      reviewedStageDigest: null,
+      fixes: [{ outcome: 'fixed' }],
+    });
+    expect((await saved())?.content).toEqual(episode('y=2x+3'));
+  });
+
+  it('survives a lost repair response without a repeat or an incorrect refusal', async () => {
+    const result = await execute({
+      reviewer: (request) => (request.focusIds ? [] : [originalFinding]),
+      loseRepairReply: true,
+    });
+    expect(result).toMatchObject({
+      status: 'fixed',
+      reviewedStageRev: null,
+      reviewedStageDigest: null,
+      fixes: [{ outcome: 'fixed' }],
+    });
+    expect(writerStages).toHaveLength(1);
+    expect((await saved())?.content).toEqual(episode('y=2x+3'));
+  });
+
+  it('recovers after the scene commit but before the worker reports progress', async () => {
+    const lost = await execute({
+      reviewer: (request) => (request.focusIds ? [] : [originalFinding]),
+      beforeProgress: async () => {
+        expect(
+          await releaseReviewLease(pool, reviewId, { workerId: 'repair-worker', now: Date.now() }),
+        ).toBe(true);
+      },
+    });
+    expect(lost).toBeNull();
+    const revision = await manifest();
+    const reviewer = vi.fn(() => []);
+    const resumed = await execute({ reviewer, workerId: 'resumed' });
+    expect(reviewer).not.toHaveBeenCalled();
+    expect(writerStages).toHaveLength(1);
+    expect(resumed).toMatchObject({
+      status: 'fixed',
+      reviewedStageRev: null,
+      reviewedStageDigest: null,
+      fixes: [{ outcome: 'fixed' }],
+    });
+    expect(await manifest()).toEqual(revision);
   });
 
   it('resumes a committed repair without repeating a call or turning it into a current verdict', async () => {

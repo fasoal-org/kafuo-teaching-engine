@@ -699,12 +699,15 @@ export async function generateTTSForClassroom(
     async function generateNarrationForJob(job) {
       if ('episode' in job) {
         const { episode, program } = job;
+        let code = 'WB_AUDIO_PROGRAM_INVALID';
         try {
           if (whiteboardEpisodeIssues(episode.content).length > 0) {
             throw new Error('invalid whiteboard episode for narration synthesis');
           }
+          code = 'WB_AUDIO_BINDING_INVALID';
           const runs = bindEpisodeRuns(episode, program);
           if (runs.length === 0) return;
+          code = 'WB_AUDIO_PREPARATION_FAILED';
           const prepared = [];
           // Bind and validate every sentence before any provider call.
           for (const run of runs) {
@@ -722,9 +725,13 @@ export async function generateTTSForClassroom(
               })
             ).map(planEpisodeSentenceSegments);
             const blocked = sentences.find((sentence) => sentence.plan.blocking)?.plan.blocking;
-            if (blocked) throw new Error(blocked.code);
+            if (blocked) {
+              code = blocked.code;
+              throw new Error(blocked.code);
+            }
             prepared.push({ run, sentences });
           }
+          code = 'WB_AUDIO_SYNTHESIS_FAILED';
           const completed = [];
           for (const { run, sentences } of prepared) {
             const audio = await synthesizeEpisodeNarrationRun({
@@ -738,6 +745,7 @@ export async function generateTTSForClassroom(
             });
             completed.push({ run, audio });
           }
+          code = 'WB_AUDIO_WRITE_FAILED';
           const nextActions = [...(episode.actions ?? [])];
           for (const { run, audio } of completed.toReversed()) {
             const ref = await writeNarrationAudio({
@@ -768,8 +776,24 @@ export async function generateTTSForClassroom(
         } catch (error) {
           invalidateEpisodeAudio(episode);
           summary.failed += 1;
-          const message = error instanceof Error ? loggableErrorMessage(error.message) : 'unknown';
-          log.warn(`TTS generation failed for whiteboard episode ${episode.id}: ${message}`);
+          const delivery =
+            'Remove delivery directions from the whiteboard episode narration before synthesis.';
+          const cue = error instanceof Error && error.message === delivery;
+          if (error instanceof Error && error.name === 'AudioConcatError')
+            code = 'WB_AUDIO_JOIN_FAILED';
+          if (
+            error instanceof Error &&
+            'code' in error &&
+            typeof error.code === 'string' &&
+            /^SATTS_E_[A-Z_]+$/.test(error.code)
+          )
+            code = error.code;
+          log.warn('WB_AUDIO_FAILED', {
+            code: cue ? 'WB_AUDIO_DELIVERY_CUE' : code,
+            attemptId: options.usageScope?.generationAttemptId,
+            order: episode.order,
+            ...(cue ? { message: delivery } : {}),
+          });
         }
         return;
       }

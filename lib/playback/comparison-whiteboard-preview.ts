@@ -7,7 +7,13 @@ import { isWhiteboardRuntimeDigest } from '@/lib/delivery/whiteboard-episode-cap
 import { comparisonWhiteboardAudioStage } from '@/lib/playback/signed-whiteboard-step';
 import { fetchSceneRevisions } from '@/lib/persistence/scene-revision-registry';
 import type { Scene } from '@/lib/types/stage';
-import type { WhiteboardEvidenceScope } from '@/lib/whiteboard/post-whiteboard-evidence';
+import {
+  afterEvidenceWrite,
+  observeStageEvidence,
+  trackAuthorEvidenceScope,
+  playbackEvidenceScope,
+  type WhiteboardEvidenceScope,
+} from '@/lib/whiteboard/post-whiteboard-evidence';
 import type { WhiteboardAuthorPlayback } from './whiteboard-author-player';
 import type {
   WhiteboardAuthorParticipation,
@@ -89,7 +95,7 @@ function parseStaffWhiteboardPreview(
         episodeId: program?.episodeId,
         program,
         timeline: run.timeline,
-        ...(author && data?.rasters !== undefined && { rasters: data.rasters }),
+        ...(data?.rasters !== undefined && { rasters: data.rasters }),
       },
     ],
   });
@@ -97,6 +103,12 @@ function parseStaffWhiteboardPreview(
   if (
     load?.kind !== 'load' ||
     !episode ||
+    // Generic load messages also accept unresolved authoring programs. Playback
+    // has no filesystem or network fallback for an unbound source image.
+    load.episodes.some(
+      ({ rasters, program }) =>
+        !rasters && program.steps.some(({ ops }) => ops.some(({ op }) => op === 'image')),
+    ) ||
     !run.windows.every((window) => window && typeof window === 'object') ||
     !validateWhiteboardWebRun(episode, run)
   )
@@ -107,7 +119,7 @@ function parseStaffWhiteboardPreview(
     teachingModel: { key: teachingModel.key, version: teachingModel.version },
     run,
     predecessors: load.episodes.slice(0, -1),
-    rasters: author ? episode.rasters : undefined,
+    rasters: episode.rasters,
     participation,
     versionId: author && typeof versionId === 'string' ? versionId : undefined,
   };
@@ -186,7 +198,6 @@ export function useAuthorPreviewState(scene: WhiteboardScene | null, readOnly = 
   const [loaded, setLoaded] = useState<{
     source: WhiteboardScene;
     readOnly: boolean;
-    revision: number | undefined;
     preview:
       | (NonNullable<ReturnType<typeof parseStaffWhiteboardPreview>> & {
           evidenceScope: WhiteboardEvidenceScope;
@@ -203,60 +214,76 @@ export function useAuthorPreviewState(scene: WhiteboardScene | null, readOnly = 
     if (!scene) return;
     const { stageId, id: sceneId } = scene;
     let active: AbortController | undefined;
+    let previous: NonNullable<typeof loaded>['preview'] = null;
+    let release: (() => void) | undefined;
     const load = () => {
       active?.abort();
       const request = new AbortController();
       active = request;
+      // If a sibling PUT commits between the manifest and the preview GET,
+      // discard the whole read and start again from the new saved manifest.
+      const stopWatching = !readOnly ? observeStageEvidence(stageId, load) : undefined;
+      if (stopWatching) request.signal.addEventListener('abort', stopWatching, { once: true });
       const read: typeof fetch = (input, init) =>
         fetch(input, { ...init, signal: request.signal, redirect: 'error' });
       void (async () => {
         let revision: number | undefined;
         let preview: NonNullable<typeof loaded>['preview'] = null;
         try {
-          const saved = await fetchSceneRevisions(stageId, read);
-          const savedScene = saved?.scenes.find(({ id }) => id === sceneId);
-          if (saved && savedScene) {
-            revision = saved.rev;
-            const query = new URLSearchParams({
-              [readOnly ? 'whiteboardStaffPreview' : 'whiteboardAuthorPreview']: '1',
-              revision: String(revision),
-            });
-            const route = `/api/persistence/documents/${encodeURIComponent(stageId)}/scenes/${encodeURIComponent(sceneId)}`;
-            const response = await read(`${route}?${query}`, {
-              credentials: 'same-origin',
-              cache: 'no-store',
-            });
-            if (response.ok) {
-              const parsed = parseStaffWhiteboardPreview(
-                await response.json(),
-                stageId,
-                sceneId,
-                true,
-              );
-              if (parsed)
-                preview = {
-                  ...parsed,
-                  evidenceScope: {
-                    stageId,
-                    sceneId,
-                    stageRev: saved.rev,
-                    sceneRev: savedScene.rev,
-                  },
-                };
+          for (let pass = 0; pass < 2; pass++) {
+            const saved = await fetchSceneRevisions(stageId, read);
+            if (pass && saved?.rev === revision) break;
+            if (request.signal.aborted) return;
+            const savedScene = saved?.scenes.find(({ id }) => id === sceneId);
+            if (saved && savedScene) {
+              revision = saved.rev;
+              const query = new URLSearchParams({
+                [readOnly ? 'whiteboardStaffPreview' : 'whiteboardAuthorPreview']: '1',
+                revision: String(revision),
+              });
+              const route = `/api/persistence/documents/${encodeURIComponent(stageId)}/scenes/${encodeURIComponent(sceneId)}`;
+              const response = await read(`${route}?${query}`, {
+                credentials: 'same-origin',
+                cache: 'no-store',
+              });
+              if (response.status === 404 && !pass) continue;
+              if (response.ok) {
+                const parsed = parseStaffWhiteboardPreview(
+                  await response.json(),
+                  stageId,
+                  sceneId,
+                  true,
+                );
+                if (parsed)
+                  preview = {
+                    ...parsed,
+                    evidenceScope: {
+                      stageId,
+                      sceneId,
+                      stageRev: saved.rev,
+                      sceneRev: savedScene.rev,
+                    },
+                  };
+              }
             }
+            break;
           }
         } catch {
           // The editor has no preview until the exact saved document and its media are verified.
         }
-        if (!request.signal.aborted)
-          setLoaded((previous) =>
-            previous?.source === scene &&
-            previous.readOnly === readOnly &&
-            previous.revision === revision &&
-            previous.preview?.artifact.sha256 === preview?.artifact.sha256
-              ? previous
-              : { source: scene, readOnly, revision, preview },
-          );
+        if (request.signal.aborted) return;
+        stopWatching?.();
+        if (
+          previous &&
+          preview &&
+          playbackEvidenceScope(previous.evidenceScope).stageRev === revision &&
+          previous.artifact.sha256 === preview.artifact.sha256
+        )
+          return;
+        release?.();
+        previous = preview;
+        if (preview && !readOnly) release = trackAuthorEvidenceScope(preview.evidenceScope, load);
+        setLoaded({ source: scene, readOnly, preview });
       })();
     };
     load();
@@ -264,6 +291,7 @@ export function useAuthorPreviewState(scene: WhiteboardScene | null, readOnly = 
     return () => {
       window.removeEventListener('focus', load);
       active?.abort();
+      release?.();
     };
   }, [scene, readOnly, attempt]);
   const result = loaded?.source === scene && loaded.readOnly === readOnly ? loaded : null;
@@ -284,16 +312,45 @@ export async function openAuthorWhiteboardRun(
   signal: AbortSignal,
   readOnly = false,
 ) {
-  const { stageId, sceneId, stageRev } = scope;
+  const { stageId, sceneId } = scope;
   const { identity, runIndex } = request;
   if (stageId !== identity.stageId || sceneId !== identity.sceneId) return null;
+  let { stageRev } = readOnly ? scope : playbackEvidenceScope(scope);
   const query = new URLSearchParams({
     [readOnly ? 'whiteboardStaffPreview' : 'whiteboardAuthorPreview']: '1',
     revision: String(stageRev),
     run: String(runIndex),
   });
   const route = `/api/persistence/documents/${encodeURIComponent(stageId)}/scenes/${encodeURIComponent(sceneId)}`;
-  return openPreviewRun(route, query, request, signal);
+  while (!signal.aborted) {
+    let stale = false;
+    const run = await openPreviewRun(route, query, request, signal, () => {
+      stale = true;
+    });
+    if (run || signal.aborted || !stale) return run;
+    if (readOnly) {
+      // Reopen only an unchanged scene after a sibling advanced the Stage.
+      const manifest = await fetchSceneRevisions(stageId, (url, init) =>
+        fetch(url, { ...init, signal, redirect: 'error' }),
+      );
+      if (
+        !manifest ||
+        signal.aborted ||
+        manifest.rev <= stageRev ||
+        manifest.scenes.find((s) => s.id === sceneId)?.rev !== scope.sceneRev
+      )
+        return null;
+      query.set('revision', String(manifest.rev));
+      return openPreviewRun(route, query, request, signal);
+    }
+    // A second save may overtake even the retry. Open a given revision at
+    // most once, advancing only along acknowledged evidence-only writes.
+    const saved = await afterEvidenceWrite(scope);
+    if (saved.stageRev <= stageRev) return null;
+    stageRev = saved.stageRev;
+    query.set('revision', String(stageRev));
+  }
+  return null;
 }
 
 export function openComparisonWhiteboardRun(
@@ -329,6 +386,7 @@ async function openPreviewRun(
   query: URLSearchParams,
   request: WhiteboardPreviewRunRequest,
   signal: AbortSignal,
+  onStale?: () => void,
 ) {
   const { identity, runIndex, speechActionId } = request;
   const response = await fetch(`${route}?${query}`, {
@@ -337,6 +395,7 @@ async function openPreviewRun(
     redirect: 'error',
     signal,
   });
+  if (response.status === 404) onStale?.();
   if (!response.ok) return null;
   const saved = await response.json();
   const run = saved?.run as WhiteboardWebNarrationRun | undefined;

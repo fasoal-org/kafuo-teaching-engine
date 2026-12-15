@@ -107,10 +107,11 @@ export function authorizedWhiteboardStateExport({
   if (!program || !stepId) return null;
 
   const scene = scenes.find(({ id }) => id === sceneId);
-  const evidence = scene?.visualValidation?.whiteboardEpisode;
-  if (evidence?.runtimeSha256 !== runtimeSha256) return null;
+  if (!scene) return null;
+  const evidence = currentWhiteboardRenderedEvidence(stageId, scene, scenes, runtimeSha256);
+  if (!evidence) return null;
   const input = whiteboardEvidenceInput(stageId, sceneId, scenes, runtimeSha256);
-  if (!input || input.inputDigest !== evidence.inputDigest) return null;
+  if (!input) return null;
   const snapshot = evidence.snapshots[program.steps.length - 1];
   if (snapshot?.stepId !== stepId) return null;
 

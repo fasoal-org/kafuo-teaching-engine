@@ -312,6 +312,23 @@ describe('teaching package generation', () => {
       expect(await second.replayQuizCall(['narration'])).toBeNull();
     });
 
+    it('isolates recovery by attempt when a transcript is malformed but storage errors stay fatal', async () => {
+      const { sceneRecovery } =
+        await import('@/lib/server/teaching-package/whiteboard-episode/recovery');
+      const store = { read: vi.fn(), save: vi.fn(), discard: vi.fn() };
+      for (const invalid of ['{broken', 'null', '[null]', '[{"key":null}]']) {
+        store.read.mockResolvedValueOnce(invalid);
+        const transcript = sceneRecovery(store, 1, 'stage');
+        expect(await transcript.reuse(['prompt'])).toBeNull();
+        expect(await transcript.reuse(['prompt'])).toBeNull();
+      }
+      expect(store.read).toHaveBeenCalledTimes(4);
+      store.read.mockRejectedValueOnce(new Error('storage unavailable'));
+      await expect(sceneRecovery(store, 1, 'stage').reuse(['prompt'])).rejects.toThrow(
+        'storage unavailable',
+      );
+    });
+
     it('isolates recovery by attempt, rejects drift, rebinds assets and expires checkpoints', async () => {
       const { generation } = await freshModules();
       const { openRecovery, sceneRecovery, recoverySummary, cleanRecovery } =
@@ -497,7 +514,9 @@ describe('teaching package generation', () => {
 
     it('creates v1 draft linked to the persisted stage, with the created event', async () => {
       const request = baseRequest();
+      const queries = vi.spyOn(pool, 'query');
       const { attempt } = await startAndRun(request);
+      expect(queries.mock.calls.some(([sql]) => sql.includes('evaluationSpend'))).toBe(false);
 
       const after = (await (
         await import('@/lib/persistence/teaching-package')
@@ -599,6 +618,151 @@ describe('teaching package generation', () => {
       );
       expect((live.rows[0] as { n: number }).n).toBe(0);
     });
+
+    it.each(['progress', 'failure', 'binding', 'cleanup'])(
+      'ignores stale worker %s after a new claim on the same attempt',
+      async (action) => {
+        const { generation } = await freshModules();
+        const { attempt } = await generation.startGenerationAttempt(txPool(), baseRequest());
+        const { claimQueuedAttemptForRun, readAttemptById, recordRunningProgress } =
+          await import('@/lib/persistence/teaching-package');
+        const owner = (await claimQueuedAttemptForRun(qp(), attempt.id, Date.now()))!;
+        const { createTeachingPackagePersistenceSink } =
+          await import('@/lib/server/teaching-package/stage-persistence-sink');
+        const sink = createTeachingPackagePersistenceSink(attempt.id);
+        const stage = await sink.reserve(
+          (id) => ({ id, name: 'fixture', createdAt: 1, updatedAt: 1 }) as never,
+        );
+        await sink.persist(
+          {
+            ...stage,
+            scenes: [slideSceneWithMedia(stage.id)] as never,
+            outlines: [OUTLINE] as never,
+          },
+          '',
+        );
+        await seedStageMediaDir(stage.id);
+        const next = randomUUID();
+        const takeOver = () =>
+          pool.query(
+            'UPDATE teaching_package_generation_attempts SET run_claim_id=$2 WHERE id=$1',
+            [attempt.id, next],
+          );
+        if (action !== 'cleanup') await takeOver();
+        if (action === 'progress') {
+          expect(
+            await recordRunningProgress(qp(), attempt.id, { progress: 99 }, owner.runClaimId),
+          ).toBe(false);
+        } else if (action === 'failure') {
+          await generation.failGenerationAttempt(txPool(), attempt.id, 'late', {
+            runClaimId: owner.runClaimId,
+          });
+        } else {
+          let rollbacks = 0;
+          const connect = pool.connect.bind(pool);
+          if (action === 'cleanup') {
+            vi.spyOn(pool, 'connect').mockImplementation(async () => {
+              const client = await connect();
+              return {
+                ...client,
+                query: async (sql: string, params?: unknown[]) => {
+                  if (sql === 'COMMIT' && rollbacks < 2) throw new Error('binding interrupted');
+                  const result = await client.query(sql, params);
+                  if (sql === 'ROLLBACK' && ++rollbacks === 2) await takeOver();
+                  return result;
+                },
+              };
+            });
+          }
+          await generation.completeGenerationAttempt(txPool(), attempt.id, stage.id, {
+            runClaimId: owner.runClaimId,
+          });
+          if (action === 'cleanup') expect(rollbacks).toBe(2);
+        }
+        expect(await readAttemptById(qp(), attempt.id)).toMatchObject({
+          status: 'running',
+          error: null,
+          versionId: null,
+        });
+        expect((await pool.query('SELECT id FROM teaching_package_versions')).rows).toEqual([]);
+        expect(
+          (await pool.query('SELECT event_type FROM teaching_package_webhook_deliveries')).rows,
+        ).toEqual([]);
+        expect(await liveStageIds()).toEqual([stage.id]);
+        expect(await mediaDirExists(stage.id)).toBe(true);
+        expect(await recordRunningProgress(qp(), attempt.id, { progress: 50 }, next)).toBe(true);
+        expect(
+          await generation.completeGenerationAttempt(txPool(), attempt.id, stage.id, {
+            runClaimId: next,
+          }),
+        ).toMatchObject({ status: 'succeeded' });
+      },
+    );
+
+    it.each(['lost reply', 'before commit', 'unavailable reconciliation', 'borrowed reservation'])(
+      'protects the binding and media on %s',
+      async (fault) => {
+        const { generation } = await freshModules();
+        const { attempt } = await generation.startGenerationAttempt(txPool(), baseRequest());
+        const { claimQueuedAttemptForRun, readAttemptById } =
+          await import('@/lib/persistence/teaching-package');
+        const owner = (await claimQueuedAttemptForRun(qp(), attempt.id, Date.now()))!;
+        const { createTeachingPackagePersistenceSink } =
+          await import('@/lib/server/teaching-package/stage-persistence-sink');
+        const sink = createTeachingPackagePersistenceSink(attempt.id);
+        const reserved = await sink.reserve(
+          (id) => ({ id, name: 'fixture', createdAt: 1, updatedAt: 1 }) as never,
+        );
+        const { id } = reserved;
+        await sink.persist(
+          { ...reserved, scenes: [slideSceneWithMedia(id)] as never, outlines: [OUTLINE] as never },
+          '',
+        );
+        await seedStageMediaDir(id);
+        let commits = 0;
+        const faulty = {
+          query: pool.query.bind(pool),
+          connect: async () => {
+            if (commits && fault === 'unavailable reconciliation') throw Error('offline');
+            return {
+              release() {},
+              query: async (sql: string, params?: unknown[]) => {
+                if (sql === 'COMMIT') {
+                  ++commits;
+                  if (commits === 1 || (fault === 'borrowed reservation' && commits === 2)) {
+                    if (fault === 'lost reply') await pool.query(sql, params);
+                    throw Error('interrupted');
+                  }
+                }
+                return pool.query(sql, params);
+              },
+            };
+          },
+        } as unknown as ConnectableQueryable;
+        const outcome = generation.completeGenerationAttempt(faulty, attempt.id, id, {
+          runClaimId: owner.runClaimId,
+          preservedStageId: fault === 'borrowed reservation' ? id : undefined,
+        });
+        if (fault === 'borrowed reservation') await expect(outcome).rejects.toThrow('interrupted');
+        else if (fault === 'unavailable reconciliation') await expect(outcome).resolves.toBeNull();
+        else {
+          await expect(outcome).resolves.toMatchObject({
+            status: 'succeeded',
+            producedStageId: id,
+          });
+          await generation.failGenerationAttempt(txPool(), attempt.id, 'late worker error');
+          expect(await readAttemptById(qp(), attempt.id)).toMatchObject({ status: 'succeeded' });
+          expect(
+            (await pool.query('SELECT current_stage_id FROM teaching_package_versions')).rows,
+          ).toEqual([{ current_stage_id: id }]);
+          expect(
+            (await pool.query('SELECT event_type FROM teaching_package_webhook_deliveries')).rows,
+          ).toEqual([{ event_type: 'teaching_package.generation_succeeded' }]);
+        }
+        expect(await liveStageIds()).toEqual([id]);
+        expect(await mediaDirExists(id)).toBe(true);
+      },
+    );
 
     it('tombstones the stage and fails the attempt when the completion transaction loses', async () => {
       const request = baseRequest();
@@ -1309,8 +1473,12 @@ describe('teaching package generation', () => {
       const first = await generation.startGenerationAttempt(txPool(), request);
       const second = await generation.startGenerationAttempt(txPool(), { ...request });
       expect(second.attempt.id).toBe(first.attempt.id);
-      // `created` is what the routes gate the runner on: the first call
-      // inserted the row, the replay did not.
+      expect(second.recoverQueued).toBe(true);
+      const changed = await generation.startGenerationAttempt(txPool(), {
+        ...request,
+        generation: { ...request.generation, requirement: 'different request' },
+      });
+      expect(changed.recoverQueued).toBeUndefined();
       expect(first.created).toBe(true);
       expect(second.created).toBe(false);
     });
@@ -1352,6 +1520,78 @@ describe('teaching package generation', () => {
       expect(second).toBeNull();
       const after = (await readAttempt(qp(), started.attempt.id, { tenantId: TENANT }))!;
       expect(after.startedAt).toBe(111);
+    });
+
+    it.each([
+      'before update',
+      'lost reply',
+      'lost readback',
+      'competing worker',
+      'reclaimed',
+      'double loss',
+    ])('reconciles a worker claim (%s) without admitting a second owner', async (fault) => {
+      const { claimQueuedAttemptForRun, readAttemptById, reclaimStaleAttempts } =
+        await import('@/lib/persistence/teaching-package');
+      const { generation } = await freshModules();
+      const { attempt } = await generation.startGenerationAttempt(txPool(), baseRequest());
+      // Equal timestamps cannot identify a worker.
+      const now = Date.now();
+      const claim = () => claimQueuedAttemptForRun(qp(), attempt.id, now);
+      const disconnected = Object.assign(new Error('lost claim response'), { code: 'ECONNRESET' });
+      let droppedReply = false;
+      let droppedRead = false;
+      let rivalClaimed = false;
+      const interrupted = {
+        async query(sql: string, params: unknown[]) {
+          if (
+            (!droppedReply || fault === 'double loss' || fault === 'competing worker') &&
+            sql.includes("SET status = 'running'")
+          ) {
+            droppedReply = true;
+            if (fault === 'competing worker' && !rivalClaimed) {
+              rivalClaimed = (await claim())?.status === 'running';
+            } else if (fault !== 'before update') {
+              await pool.query(sql, params);
+              if (fault === 'reclaimed') await reclaimStaleAttempts(qp(), null, now + 1);
+            }
+            throw disconnected;
+          }
+          if (fault === 'lost readback' && !droppedRead && sql.trim().startsWith('SELECT')) {
+            droppedRead = true;
+            throw disconnected;
+          }
+          return pool.query(sql, params);
+        },
+      };
+      const owner = await claimQueuedAttemptForRun(interrupted as never, attempt.id, now);
+      expect(droppedReply).toBe(true);
+      expect(droppedRead).toBe(fault === 'lost readback');
+      expect(rivalClaimed).toBe(fault === 'competing worker');
+      if (fault === 'competing worker' || fault === 'reclaimed') expect(owner).toBeNull();
+      else expect(owner).toMatchObject({ status: 'running', startedAt: now });
+      expect(await claim()).toBeNull();
+      expect(await readAttemptById(qp(), attempt.id)).toMatchObject({
+        status: fault === 'reclaimed' ? 'failed' : 'running',
+        startedAt: now,
+      });
+    });
+
+    it('keeps the queued worker claim replayable after two failed writes', async () => {
+      const { claimQueuedAttemptForRun } = await import('@/lib/persistence/teaching-package');
+      const { generation } = await freshModules();
+      const { attempt } = await generation.startGenerationAttempt(txPool(), baseRequest());
+      const interrupted = {
+        async query(sql: string, params: unknown[]) {
+          if (sql.includes("SET status = 'running'")) throw new Error('write unavailable');
+          return pool.query(sql, params);
+        },
+      };
+      await expect(
+        claimQueuedAttemptForRun(interrupted as never, attempt.id, Date.now()),
+      ).rejects.toThrow('write unavailable');
+      expect(await claimQueuedAttemptForRun(qp(), attempt.id, Date.now())).toMatchObject({
+        status: 'running',
+      });
     });
 
     it.each(['succeeded', 'failed'] as const)(
@@ -1598,6 +1838,26 @@ describe('teaching package generation', () => {
         generation.startGenerationAttempt(txPool(), baseRequest({ learningItem: item })),
       ).rejects.toMatchObject({ code: 'INVALID_TRANSITION' });
     });
+  });
+
+  it('matches a committed stage in storage order without ignoring actual scene changes', async () => {
+    const { stagePersistenceDigest } =
+      await import('@/lib/server/teaching-package/stage-persistence-sink');
+    const first = { id: 'a', order: 1, title: 'one' };
+    const second = { id: 'b', order: 2, title: 'two' };
+    const document = { stage: { id: 's' }, scenes: [second, first], outline: { createdAt: 1 } };
+    const expected = stagePersistenceDigest(document);
+    const digest = (scenes: typeof document.scenes) =>
+      stagePersistenceDigest({ ...document, scenes });
+    expect(document.scenes).toEqual([second, first]);
+    expect(digest([first, second])).toBe(expected);
+    expect(digest([first, { ...second, title: 'edited' }])).not.toBe(expected);
+    expect(
+      digest([
+        { ...first, order: 2 },
+        { ...second, order: 1 },
+      ]),
+    ).not.toBe(expected);
   });
 
   describe('sink id-collision retry', () => {

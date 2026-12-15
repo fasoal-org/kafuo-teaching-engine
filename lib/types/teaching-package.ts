@@ -531,6 +531,8 @@ export interface GenerationInputSnapshot {
     blockCount?: number;
     visualCount?: number;
   };
+  /** Match an exact legacy redelivery without retaining its execution input. */
+  legacyReplayDigest?: string;
   /** sha256 of the canonical Kafuo request (excludes the signed URL). */
   requestDigest?: string;
   /**
@@ -703,6 +705,8 @@ export interface CheckpointSourceImage {
  * source is the one the candidate was planned from.
  */
 export interface GenerationCheckpointSourceRefs {
+  /** Only when both the save reply and its verification were unavailable. */
+  unconfirmedStageSave?: { before: string; expected: string };
   /** Private to the unbound teacher correction. No model replies, keys or media URLs. */
   partialWhiteboard?: Array<{
     outlineId: string;

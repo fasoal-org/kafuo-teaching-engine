@@ -240,6 +240,15 @@ describe('GT-09: admission is server-side, by the pinned version (new content on
     quizGrades({ stageId: STAGE, sceneId: 'scene-q', answers: { q1: ['A'] } }),
   ];
 
+  it('refuses a stale stage binding and an unpublished version before forwarding', async () => {
+    for (const changed of [{ currentStageId: 'different' }, { status: 'draft' }]) {
+      mocks.readVersion.mockResolvedValue({ ...versionRow('g5.v16'), ...changed });
+      for (const response of await Promise.all(all())) expect(response.status).toBe(404);
+    }
+    expect(calls()).toBe(0);
+    expect(mocks.access).not.toHaveBeenCalled();
+  });
+
   it('a learner on an existing package cannot reach any route by declaring the capability', async () => {
     for (const pinned of ['g5.v15', 'g5.v12', 'g5.v1']) {
       mocks.readVersion.mockResolvedValue(versionRow(pinned));

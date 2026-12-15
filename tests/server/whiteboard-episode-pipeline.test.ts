@@ -370,7 +370,7 @@ describe('governed Whiteboard-Only episode pipeline', () => {
         const lease = Promise.withResolvers<void>();
         available = lease.promise;
         await preceding;
-        return { query: db.query.bind(db), release: lease.resolve };
+        return { query: db.query.bind(db), release: () => lease.resolve() };
       },
     };
     return <T>(work: () => Promise<T>) => withEvaluationSpendAttempt(spendPool, ledgerScope, work);
@@ -670,6 +670,122 @@ describe('governed Whiteboard-Only episode pipeline', () => {
     await expect(guarded(() => run())).rejects.toMatchObject({ reason: 'limit_exceeded' });
     expect(providerStages).toHaveLength(1);
   });
+
+  it.each([1, 2])(
+    'resumes only a missing source check and requires a blind match (choice %i)',
+    async (choice) => {
+      const first = await run();
+      const quiz = first.outlines[1]!;
+      quiz.sourceContentUnitIds = ['unit'];
+      quiz.checkQuizDropped = { reason: 'unverified_answer_key', sceneId: first.scenes[1]!.id };
+      const original = callLLM.getMockImplementation()!;
+      const calls: string[] = [];
+      callLLM.mockImplementation(async (params, stage) => {
+        if (stage !== 'scene-content:quiz') return original(params, stage);
+        const system = params.messages[0].content;
+        const usage = { inputTokens: 10, outputTokens: 10 };
+        calls.push(stage);
+        const text = system.includes('Blind mathematics solver')
+          ? { choice, reason: 'zero is the origin', unique: true, grounded: true }
+          : system.includes('Independent mathematics verifier')
+            ? [{ question: 1, issues: [] }]
+            : [
+                {
+                  id: 'derived',
+                  type: 'single',
+                  question: 'Which number marks the origin?',
+                  options: ['Zero', 'One', 'Two', 'Three'],
+                  answer: ['A'],
+                  analysis: 'Zero is the origin. Positive numbers are to its right.',
+                },
+              ];
+        return { text: JSON.stringify(text), finishReason: 'stop', usage, totalUsage: usage };
+      });
+      const retained = first.scenes.filter((s) => s.type !== 'quiz');
+      const result = await run(
+        {
+          sourceUnits: [{ id: 'unit', text: 'The origin is zero.' }],
+          bookGroundedQuestions: { checkUnitIds: ['unit'] },
+          checkQuizKeys: { referencesOf: (o) => (o.type === 'quiz' ? [] : null) },
+        },
+        {
+          resumeOutlines: {
+            outlines: first.outlines,
+            courseTitle: first.stage.name,
+            languageDirective: 'Use English.',
+          },
+          resumeScenes: {
+            stageId: first.stage.id,
+            stage: first.stage,
+            scenes: retained,
+            regenerateOutlineIds: [],
+            sourceServingMapping: {},
+            sourceManifest: [],
+          },
+        },
+      );
+      expect(calls).toHaveLength(3);
+      expect(result.scenes.filter((s) => s.type !== 'quiz').map((s) => s.id)).toEqual(
+        retained.map((s) => s.id),
+      );
+      expect(result.scenes.some((s) => s.type === 'quiz')).toBe(choice === 1);
+      expect(!!result.outlines[1]?.checkQuizDropped).toBe(choice !== 1);
+    },
+  );
+
+  it.each(['broken reference', 'bad equation'])(
+    'rejects a retained final episode with a %s before saving',
+    async (fault) => {
+      const first = await run();
+      const last = first.scenes[2]!;
+      if (last.type !== 'whiteboard-episode') throw new Error('Expected the final board');
+      if (fault === 'bad equation') {
+        for (const scene of first.scenes)
+          if (scene.type === 'whiteboard-episode') scene.content.program.lang = 'ar';
+        last.content.program.steps[0]!.ops = [
+          { op: 'equation', id: 'bad', x: 100, y: 100, latex: '\\unsupportedcommand' },
+        ];
+      } else last.content.program.steps[0]!.ops = [{ op: 'refer', ids: ['missing-line'] }];
+      providerStages = [];
+      persist.mockClear();
+      await expect(
+        run(
+          { language: last.content.program.lang },
+          {
+            resumeOutlines: {
+              outlines: first.outlines,
+              courseTitle: first.stage.name,
+              languageDirective: 'Use English.',
+            },
+            resumeScenes: {
+              stageId: first.id,
+              stage: first.stage,
+              scenes: first.scenes,
+              regenerateOutlineIds: [],
+              sourceServingMapping: {},
+              sourceManifest: [],
+            },
+          },
+        ),
+      ).rejects.toMatchObject(
+        fault === 'bad equation'
+          ? {
+              retainedOutlineId: 'positive-side',
+              fault: 'WB_TEX_UNSUPPORTED_COMMAND',
+            }
+          : {
+              code: 'SCENE_RUNTIME_UNAVAILABLE',
+              details: {
+                outlineId: 'positive-side',
+                findings: [{ code: 'WHITEBOARD_REFERENCE_NOT_LIVE' }],
+              },
+            },
+      );
+      expect(providerStages).toEqual([]);
+      expect(persist).not.toHaveBeenCalled();
+      expect(persistence.release).not.toHaveBeenCalled();
+    },
+  );
 
   it('keeps a retained short hold between speech actions and a separate quiz before the next Writer commit', async () => {
     const first = await run();
@@ -1291,6 +1407,13 @@ describe('governed Whiteboard-Only episode pipeline', () => {
     expect(partial.scenes.map((s) => s.outlineId)).toEqual(['axis', 'origin-check', 'grid-right']);
     const saved = partial.scenes.find((s) => s.outlineId === 'grid-right')!;
     expect(saved.actions?.length).toBeGreaterThan(0);
+    const pronunciation = { code: 'SYMBOL_READING_ARABIC_NAME', message: 'Review the symbol' };
+    saved.generationIssues = [
+      pronunciation,
+      { code: 'WHITEBOARD_LAYOUT_OVERLAP', message: 'Old placement' },
+    ];
+    saved.visualValidation = {};
+    const snapshot = structuredClone(saved);
     requested.length = 0;
     const faulty = callLLM.getMockImplementation()!;
     callLLM.mockImplementation(
@@ -1333,9 +1456,141 @@ describe('governed Whiteboard-Only episode pipeline', () => {
     );
     expect(requested).toEqual(['grid-left', 'positive-side']);
     expect(completed.pendingWhiteboard).toBeUndefined();
-    expect(completed.scenes.find((s) => s.outlineId === 'grid-right')).toEqual(saved);
+    expect(saved).toEqual(snapshot);
+    expect(completed.scenes[2]?.content).toMatchObject({
+      program: { steps: [{ ops: [{ id: 'grid-left-line', y1: 130, y2: 130 }] }] },
+    });
+    expect(completed.scenes[3]).toMatchObject({
+      id: saved.id,
+      actions: saved.actions,
+      generationIssues: [pronunciation],
+      content: { program: { steps: [{ ops: [{ id: 'grid-right-line', y1: 230, y2: 230 }] }] } },
+    });
+    expect(completed.scenes[3]?.visualValidation).toBeUndefined();
+    expect(completed.scenes[4]?.content).toMatchObject({
+      program: { steps: [{ ops: [{ id: 'positive-side-line', y1: 330, y2: 330 }] }] },
+    });
     expect(completed.scenes).toHaveLength(5);
+    const settled = structuredClone(completed.scenes);
+    providerStages = [];
+    const repeated = await run(
+      {},
+      {
+        resumeOutlines,
+        resumeScenes: {
+          stageId: completed.id,
+          stage: completed.stage,
+          scenes: structuredClone(settled),
+          regenerateOutlineIds: [],
+          sourceServingMapping: {},
+          sourceManifest: [],
+        },
+      },
+      recovery,
+      true,
+    );
+    expect(repeated.scenes).toEqual(settled);
+    expect(providerStages).toEqual([]);
   });
+
+  it.each([
+    ['WB_BROWSER_TIMEOUT', 'grid-left'],
+    ['WB_BROWSER_TIMEOUT', 'grid-right'],
+    ['WB_TEX_PARSE_FAILED', 'grid-left'],
+  ] as const)(
+    'isolates %s on %s, checkpoints independent scenes, and resumes only necessary work',
+    async (fault, failed) => {
+      const layout =
+        await import('@/lib/server/teaching-package/whiteboard-episode/measured-layout');
+      const original = layout.layoutEpisode;
+      const spy = vi.spyOn(layout, 'layoutEpisode').mockImplementation(async (content, ...args) => {
+        if (content.program.episodeId === failed)
+          throw new layout.BoardMeasurementError(
+            fault,
+            'evaluate',
+            2,
+            fault === 'WB_TEX_PARSE_FAILED' ? { kind: 'equation', position: 2 } : undefined,
+          );
+        return original(content, ...args);
+      });
+      const parts = new Map<string, string>();
+      const recovery = {
+        read: async (k: string) => parts.get(k) ?? null,
+        save: async (k: string, v: string) => {
+          parts.set(k, v);
+        },
+        discard: async (k: string) => {
+          parts.delete(k);
+        },
+      };
+      const regular = callLLM.getMockImplementation()!;
+      const outlines = independentPlan();
+      outlines[4]!.predecessorEpisodeIds = [failed];
+      const resumeOutlines = {
+        outlines,
+        courseTitle: 'Coordinate axes',
+        languageDirective: 'Use English.',
+      };
+      const requested: string[] = [];
+      callLLM.mockImplementation(
+        async (params: { messages: { content: string }[] }, stage: string) => {
+          const base = await regular(params, stage);
+          const id = [...independentEpisodeIds, 'positive-side'].find((id) =>
+            params.messages[1]?.content.includes('Episode ID: ' + id),
+          );
+          if (stage !== 'scene-actions' || !id) return base;
+          requested.push(id);
+          const result = writerContent(id);
+          result.program.steps[0]!.ops = [
+            { op: 'line', id: id + '-line', x1: 0, y1: 80, x2: 120, y2: 80 },
+          ];
+          return { ...base, text: JSON.stringify(result) };
+        },
+      );
+      const partial = await run({}, { resumeOutlines }, recovery, true).finally(() =>
+        spy.mockRestore(),
+      );
+      expect(partial.pendingWhiteboard?.map((p) => p.outlineId)).toEqual([failed, 'positive-side']);
+      expect(partial.pendingWhiteboard?.[0]?.reason).toContain(fault);
+      expect(partial.scenes.map((s) => s.outlineId)).toEqual([
+        'axis',
+        'origin-check',
+        failed === 'grid-left' ? 'grid-right' : 'grid-left',
+      ]);
+      expect(parts.has(failed === 'grid-left' ? 'scene:2' : 'scene:3')).toBe(
+        fault === 'WB_BROWSER_TIMEOUT',
+      );
+      expect(requested).not.toContain('positive-side');
+      requested.length = 0;
+      const completed = await run(
+        {},
+        {
+          resumeOutlines,
+          resumeScenes: {
+            stageId: partial.id,
+            stage: partial.stage,
+            scenes: partial.scenes,
+            regenerateOutlineIds: partial.pendingWhiteboard!.map((p) => p.outlineId),
+            sourceServingMapping: {},
+            sourceManifest: [],
+          },
+        },
+        recovery,
+        true,
+      );
+      expect(completed.pendingWhiteboard).toBeUndefined();
+      expect(completed.scenes).toHaveLength(5);
+      for (const [offset, id] of [...independentEpisodeIds, 'positive-side'].entries()) {
+        const y = 130 + offset * 100;
+        expect(completed.scenes[offset + 2]?.content).toMatchObject({
+          program: { steps: [{ ops: [{ id: id + '-line', y1: y, y2: y }] }] },
+        });
+      }
+      expect(requested).toEqual(
+        fault === 'WB_BROWSER_TIMEOUT' ? ['positive-side'] : ['grid-left', 'positive-side'],
+      );
+    },
+  );
 
   it('replays a saved plan and only the validated Writer after a later provider failure', async () => {
     const parts = new Map<string, string>();

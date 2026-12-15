@@ -9,6 +9,8 @@ import { NextRequest } from 'next/server';
 import type { AppScene } from '@/lib/types/stage';
 import type { GenerationAttempt } from '@/lib/types/teaching-package';
 import { makeSlideScene } from '../agent-runtime/_stage-fixtures';
+import { whiteboardEpisodeScene } from '../fixtures/whiteboard-episode/episode-scene';
+import { SYMBOL_REVIEW } from '@/lib/server/teaching-package/whiteboard-episode/review-issues';
 
 const mocks = vi.hoisted(() => ({
   loadDocument: vi.fn(),
@@ -118,6 +120,25 @@ beforeEach(() => {
 });
 
 describe('withLiveScenesNeedingReview', () => {
+  it('excludes decision-only issues only for a development whiteboard and keeps hard blockers', async () => {
+    const board = whiteboardEpisodeScene('board', 'stage-snr-1', 1);
+    board.generationIssues = [{ code: SYMBOL_REVIEW, message: 'listen' }];
+    const scenes = [board, flagged('s2', 2, 'NARRATION_MISSING')];
+    const current = attempt({ teachingModel: { key: 'g5', version: 'g5.v16' } });
+    mocks.loadDocument.mockResolvedValue({ stage: { teachingMode: 'whiteboard' }, scenes });
+    expect(countOf(await withLiveScenesNeedingReview(current))).toBe(1);
+    expect(countOf(await withLiveScenesNeedingReview(attempt()))).toBe(2);
+    mocks.loadDocument.mockResolvedValue({ stage: { teachingMode: 'slides' }, scenes });
+    expect(countOf(await withLiveScenesNeedingReview(current))).toBe(2);
+    mocks.loadDocument.mockResolvedValue({
+      stage: { teachingMode: 'whiteboard' },
+      scenes: [board],
+    });
+    expect(countOf(await withLiveScenesNeedingReview(current))).toBe(0);
+    board.generationIssues.push({ code: 'NARRATION_MISSING', message: 'missing' });
+    expect(countOf(await withLiveScenesNeedingReview(current))).toBe(1);
+  });
+
   it('reports the live Stage count (3) over the stored snapshot (1)', async () => {
     mocks.loadDocument.mockResolvedValue(liveStageWithThreeFlagged());
     const reported = await withLiveScenesNeedingReview(attempt());

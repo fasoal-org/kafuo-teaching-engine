@@ -38,12 +38,18 @@ function liveStageIdOf(attempt: GenerationAttempt): string | null {
  * `SLIDES_NEED_REGENERATION` gate refuses on — or null when the Stage cannot be read.
  * Must run outside any open transaction: the document store takes its own connection.
  */
-async function liveScenesNeedingReview(stageId: string): Promise<number | null> {
+async function liveScenesNeedingReview(
+  stageId: string,
+  teachingModel: GenerationAttempt['teachingModel'],
+): Promise<number | null> {
   try {
     const store = await getOwnerScopedDocumentStore(TEACHING_PACKAGE_STAGE_OWNER);
     const document = await store.loadDocument(stageId);
     return document
-      ? slidesNeedingRegeneration(document.scenes, planOutlinesOf(document)).length
+      ? slidesNeedingRegeneration(document.scenes, planOutlinesOf(document), {
+          teachingMode: document.stage?.teachingMode,
+          teachingModel,
+        }).length
       : null;
   } catch (error) {
     console.warn(
@@ -63,7 +69,7 @@ export async function withLiveScenesNeedingReview(
 ): Promise<GenerationAttempt> {
   const stageId = liveStageIdOf(attempt);
   if (!stageId) return attempt;
-  const live = await liveScenesNeedingReview(stageId);
+  const live = await liveScenesNeedingReview(stageId, attempt.teachingModel);
   if (live === null) return attempt;
   // The runner writes this key untyped (`patchSnapshot`); the response carries it the same way.
   const inputSnapshot = {

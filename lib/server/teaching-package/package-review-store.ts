@@ -17,6 +17,7 @@ import type {
   FindingSeverity,
 } from '@/lib/server/teaching-package/package-review-prompt';
 import type { TeachingPackageAggregateKey } from '@/lib/types/teaching-package';
+import { TeachingPackageError } from './errors';
 
 export type PackageReviewStatus =
   | 'queued'
@@ -636,6 +637,41 @@ export async function readStageReviewForUpdate(
   return row ? rowToReview(row) : null;
 }
 
+/** Called under the version lock. The current review is already checked, but
+ * an earlier press can have either deterministic id and may have been replaced
+ * or belong to a previous Stage. A pre-migration completion event can prove
+ * that a key was spent even when the original response no longer exists. */
+export async function readPreviousRefix(
+  tx: Queryable,
+  version: TeachingPackageAggregateKey & { id: string; currentStageId: string },
+  ids: readonly string[],
+): Promise<PackageReview | null> {
+  const { rows } = await tx.query<{ snapshot: Record<string, unknown> | null }>(
+    `SELECT snapshot, 1 AS priority FROM teaching_package_refix_history
+       WHERE tenant_id = $1 AND version_id = $2 AND review_id = ANY($3::text[])
+     UNION ALL
+     SELECT to_jsonb(r), 2 FROM teaching_package_reviews r
+       WHERE tenant_id = $1 AND version_id = $2 AND id = ANY($3::text[])
+     UNION ALL
+     SELECT NULL::jsonb, 3 FROM teaching_package_webhook_deliveries
+       WHERE tenant_id = $1 AND learning_item_type = $4 AND learning_item_id = $5
+         AND event_type = 'teaching_package.review_completed'
+         AND payload->'review'->>'versionId' = $2
+         AND payload->'review'->>'id' = ANY($3::text[])
+     ORDER BY priority LIMIT 1`,
+    [version.tenantId, version.id, ids, version.learningItem.type, version.learningItem.id],
+  );
+  if (!rows.length) return null;
+  const snapshot = rows[0]!.snapshot;
+  if (!snapshot || snapshot.stage_id !== version.currentStageId) {
+    throw new TeachingPackageError(
+      'IDEMPOTENCY_CONFLICT',
+      'This request already queued a review that is no longer available on this Stage',
+    );
+  }
+  return rowToReview(snapshot);
+}
+
 /** A-34: the newest review of a version's Stage, read without a row lock. */
 export async function readStageReview(
   queryable: Queryable,
@@ -683,7 +719,13 @@ export async function requeueReviewForRefix(
   },
 ): Promise<PackageReview | null> {
   const result = await tx.query<Record<string, unknown>>(
-    `UPDATE teaching_package_reviews
+    `WITH archived AS (
+       INSERT INTO teaching_package_refix_history (tenant_id, version_id, review_id, snapshot)
+       SELECT r.tenant_id, r.version_id, r.id, to_jsonb(r)
+         FROM teaching_package_reviews r
+        WHERE r.id = $1 AND r.status = ANY($5::text[]) AND starts_with(r.id, $7)
+     )
+     UPDATE teaching_package_reviews
         SET id = $2, status = 'queued', findings = $3::jsonb, fixes = '[]'::jsonb,
             error_code = NULL, input_tokens = NULL, output_tokens = NULL, cost_usd = NULL,
             run_attempts = 0, lease_owner = NULL, lease_until = NULL,
@@ -706,6 +748,7 @@ export async function requeueReviewForRefix(
       input.now,
       [...TERMINAL_REVIEW_STATUSES],
       input.freshFirstReview === true,
+      REFIX_REVIEW_ID_PREFIX,
     ],
   );
   const row = result.rows[0];

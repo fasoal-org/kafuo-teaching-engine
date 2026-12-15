@@ -22,6 +22,51 @@ import {
 import type { AppScene } from '@/lib/types/stage';
 import type { TeachingPackageVersion } from '@/lib/types/teaching-package';
 
+import { sceneMaterialFingerprint } from '../alignment';
+import { isBoardReviewIssue, SYMBOL_REVIEW } from './review-issues';
+
+export async function boardIssueWarnings({
+  gate,
+  version,
+  scenes: load,
+}: WarningContext): Promise<GateWarning[]> {
+  if (version.teachingMode !== 'whiteboard' || !isDevelopmentTeachingModel(version.teachingModel))
+    return [];
+  const scenes = await load();
+  const positions = scenePlayPositions(scenes);
+  const warnings: GateWarning[] = [];
+  for (const scene of scenes) {
+    const codes = new Set((scene.generationIssues ?? []).map((i) => i.code));
+    for (const code of codes) {
+      if (!isBoardReviewIssue(scene, code)) continue;
+      const position = positions.get(scene.id) ?? scene.order;
+      const title = scene.title ?? '';
+      const pronunciation = code === SYMBOL_REVIEW;
+      warnings.push({
+        code,
+        gate,
+        scope: {
+          kind: 'slides',
+          sceneIds: [scene.id],
+          unitIds: [],
+          digest: sceneMaterialFingerprint(scene),
+        },
+        messageKey: pronunciation
+          ? 'teachingPackage.warnings.boardSymbolReading'
+          : 'teachingPackage.warnings.boardDerivedKey',
+        message: pronunciation
+          ? `راجع نطق الرموز في المشهد ${position} «${title}» واستمع إلى الصوت قبل تأكيد صحته.`
+          : `تحقّق من السؤال ومفتاح التصحيح والتبرير في المشهد ${position} «${title}». اجتاز السؤال الحل المستقل من دون مفتاح من دليل المعلم.`,
+        params: { position, title },
+        scenes: [{ id: scene.id, position, title }],
+        accepterRole: gate === 'submit' ? 'teacher' : 'reviewer',
+        reasonRequired: true,
+      });
+    }
+  }
+  return warnings;
+}
+
 export const WHITEBOARD_RENDER_EVIDENCE_MISSING = 'WHITEBOARD_RENDER_EVIDENCE_MISSING';
 export const WHITEBOARD_RENDER_DEFECT = 'WHITEBOARD_RENDER_DEFECT';
 
@@ -48,11 +93,7 @@ export async function whiteboardRenderedEvidenceWarnings(
   const warnings: GateWarning[] = [];
   for (const scene of native) {
     const input = whiteboardEvidenceInput(stageId, scene.id, scenes, runtimeSha256);
-    const record = scene.visualValidation?.whiteboardEpisode;
-    const current =
-      record?.inputDigest === input?.inputDigest && record?.runtimeSha256 === runtimeSha256
-        ? record
-        : null;
+    const current = currentWhiteboardRenderedEvidence(stageId, scene, scenes, runtimeSha256);
     const findings = current
       ? [
           ...current.lint.hard,
@@ -98,7 +139,7 @@ export async function whiteboardRenderedEvidenceWarnings(
   return warnings;
 }
 
-/** Missing capture requires a preview. Measured render findings still use warning acceptance. */
+/** Missing or broken measured ink cannot be waived with a warning acceptance. */
 export async function refuseMissingWhiteboardRenderedEvidence(
   version: Pick<TeachingPackageVersion, 'teachingMode' | 'currentStageId'>,
   scenes: readonly AppScene[],
@@ -107,11 +148,20 @@ export async function refuseMissingWhiteboardRenderedEvidence(
   const native = scenes.filter(({ type }) => type === 'whiteboard-episode');
   if (native.length === 0) return;
   const runtime = await whiteboardEvidenceRuntimeHash(scenes).catch(() => null);
-  const missing = native.filter(
-    (scene) =>
-      !runtime ||
-      !currentWhiteboardRenderedEvidence(version.currentStageId, scene, scenes, runtime),
-  );
+  const missing: AppScene[] = [];
+  const broken: string[] = [];
+  for (const scene of native) {
+    const evidence =
+      runtime && currentWhiteboardRenderedEvidence(version.currentStageId, scene, scenes, runtime);
+    if (!evidence) missing.push(scene);
+    else if (evidence.lint.hard.length) broken.push(scene.id);
+  }
+  if (broken.length)
+    throw new TeachingPackageError(
+      'SCENE_RUNTIME_UNAVAILABLE',
+      'Correct the measured whiteboard layout defects and capture fresh preview evidence.',
+      { reason: WHITEBOARD_RENDER_DEFECT, sceneIds: broken },
+    );
   if (missing.length === 0) return;
   throw new TeachingPackageError(
     'SCENE_RUNTIME_UNAVAILABLE',

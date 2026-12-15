@@ -169,7 +169,9 @@ function virtualSkillFile(skill: {
 /** Load builtin filesystem skills once; database skills remain owner-scoped and live. */
 async function listBuiltinSkills(): Promise<LoadedSkill[]> {
   if (builtinCache) return builtinCache;
-  if (!existsSync(skillsDir)) return (builtinCache = []);
+  // next.config.ts ships the two built-in skill directories explicitly. The
+  // configured path and the paths discovered below are runtime inputs.
+  if (!existsSync(/* turbopackIgnore: true */ skillsDir)) return (builtinCache = []);
 
   const posixSkillsDir = toPosixPath(skillsDir);
   const env = new PosixNormalizingEnv({ cwd: posixSkillsDir });
@@ -185,9 +187,11 @@ async function listBuiltinSkills(): Promise<LoadedSkill[]> {
     // tweak edits the thing the model reads.
     const constraintsPath = join(dirname(skill.filePath), 'outline-constraints.json');
     let constraints: OutlineConstraints | null = null;
-    if (existsSync(constraintsPath)) {
+    if (existsSync(/* turbopackIgnore: true */ constraintsPath)) {
       try {
-        constraints = JSON.parse(readFileSync(constraintsPath, 'utf8')) as OutlineConstraints;
+        constraints = JSON.parse(
+          readFileSync(/* turbopackIgnore: true */ constraintsPath, 'utf8'),
+        ) as OutlineConstraints;
       } catch (err) {
         log.warn(`unparseable ${constraintsPath}: ${String(err)}`);
       }
@@ -246,7 +250,9 @@ export async function listSkills(ownerId?: string): Promise<LoadedSkill[]> {
  */
 function readSkillTitle(filePath: string): string | undefined {
   try {
-    const text = readFileSync(filePath, 'utf8').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+    const text = readFileSync(/* turbopackIgnore: true */ filePath, 'utf8')
+      .replace(/\r\n/g, '\n')
+      .replace(/\r/g, '\n');
     if (!text.startsWith('---')) return undefined;
     const end = text.indexOf('\n---', 3);
     if (end === -1) return undefined;
@@ -581,7 +587,7 @@ export const NATIVE_READ_DEFAULT_LINE_LIMIT = 2000;
  */
 export async function readSkillFileText(skill: LoadedSkill): Promise<string> {
   if (skill.source === 'user') return skill.virtualFileContent ?? skill.content;
-  return readFile(skill.filePath, 'utf8');
+  return readFile(/* turbopackIgnore: true */ skill.filePath, 'utf8');
 }
 
 /**
@@ -595,9 +601,9 @@ export function createNativeSkillReadTool(
 ): AgentTool<typeof NativeReadParams, unknown> {
   const roots = skills.map((skill) => dirname(skill.filePath));
   const assertAllowed = async (path: string): Promise<string> => {
-    const canonical = await realpath(path);
+    const canonical = await realpath(/* turbopackIgnore: true */ path);
     for (const root of roots) {
-      const canonicalRoot = await realpath(root);
+      const canonicalRoot = await realpath(/* turbopackIgnore: true */ root);
       const child = relative(canonicalRoot, canonical);
       if (child === '' || (!child.startsWith('..') && !isAbsolute(child))) return canonical;
     }
@@ -637,15 +643,17 @@ export function createNativeSkillReadTool(
       if (params.path.startsWith(USER_SKILL_VIRTUAL_ROOT)) {
         throw new Error('read is limited to the loaded user skill');
       }
-      const canonical = await assertAllowed(resolve(skillsDir, params.path));
-      await access(canonical, constants.R_OK);
-      const text = await readFile(canonical, 'utf8');
+      const canonical = await assertAllowed(
+        resolve(/* turbopackIgnore: true */ skillsDir, params.path),
+      );
+      await access(/* turbopackIgnore: true */ canonical, constants.R_OK);
+      const text = await readFile(/* turbopackIgnore: true */ canonical, 'utf8');
       const lines = text.split(/\r?\n/);
       const offset = Math.max(1, Math.floor(params.offset ?? 1));
       const limit = Math.max(1, Math.floor(params.limit ?? NATIVE_READ_DEFAULT_LINE_LIMIT));
       let selected: LoadedSkill | undefined;
       for (const skill of skills.filter((candidate) => candidate.source === 'builtin')) {
-        if ((await realpath(skill.filePath)) === canonical) {
+        if ((await realpath(/* turbopackIgnore: true */ skill.filePath)) === canonical) {
           selected = skill;
           break;
         }

@@ -114,6 +114,23 @@ describe('teaching package stage guard', () => {
     await expect(store.deleteScene(stageId, 'scene-2')).resolves.toBeUndefined();
   });
 
+  it('locks the stage before version references even for a guard-only repair', async () => {
+    const stageId = 'stage-guard-locks';
+    await seedStage(stageId);
+    await seedVersion(stageId, 'draft');
+    const locks: string[] = [];
+    const trace = {
+      query: async (sql: string, args?: unknown[]) => {
+        if (/FOR (UPDATE|SHARE)/.test(sql)) locks.push(sql);
+        return pool.query(sql, args);
+      },
+    };
+    const guard = teachingPackageStageGuardFence(undefined, { sceneEvents: false });
+    await guard(trace as never, { stageId, mode: 'mutate', scope: 'content' }, 'before');
+    expect(locks[0]).toContain('FROM stage_meta');
+    expect(locks[1]).toContain('FROM teaching_package_versions');
+  });
+
   it('allows the current draft stage even while its successful attempt retains it', async () => {
     const stageId = 'stage-current-retained';
     await seedStage(stageId);

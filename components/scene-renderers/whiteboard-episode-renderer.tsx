@@ -94,6 +94,7 @@ export interface WhiteboardEpisodePlaybackContextValue {
   readonly rasters?: readonly WhiteboardBridgeRaster[];
   readonly followCamera?: boolean;
   readonly evidenceScope?: WhiteboardEvidenceScope;
+  readonly onRetryEvidence?: () => void;
   readonly authorPlayback?: WhiteboardAuthorPlayback;
   readonly pdfExport?: { readonly learnerKey: string };
   readonly audio: WhiteboardWebAudio;
@@ -563,6 +564,7 @@ function EpisodePlayer({
                   evidenceScope
                     ? {
                         key: JSON.stringify(evidenceScope),
+                        retry: context.onRetryEvidence,
                         post: (episodes, evidence) =>
                           postWhiteboardEvidence(
                             evidenceScope,

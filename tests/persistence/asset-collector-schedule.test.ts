@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { AssetCollectorSchedule } from '@/lib/persistence/asset-collector-schedule';
@@ -104,6 +105,24 @@ describe('asset collector schedule', () => {
     schedule = undefined;
     vi.useRealTimers();
     vi.doUnmock('pg');
+  });
+
+  it('handles idle disconnects and keeps the collector available', async () => {
+    const harness = mockStorage(async () => 0);
+    vi.stubEnv('DATABASE_URL', 'postgres://collector-idle');
+    const { startAssetCollectorSchedule } =
+      await import('@/lib/persistence/asset-collector-schedule');
+    const pool = Object.assign(new EventEmitter(), { end: vi.fn().mockResolvedValue(undefined) });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      schedule = startAssetCollectorSchedule({ poolFactory: () => pool as never });
+      pool.emit('error', new Error('secret'), { connectionParameters: { password: 'secret' } });
+      expect(warn).toHaveBeenCalledExactlyOnceWith('asset_collector_connection_unavailable');
+      await schedule!.collectNow();
+      expect(harness.collect).toHaveBeenCalledOnce();
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('collects on an interval by default, with no operator configuration', async () => {

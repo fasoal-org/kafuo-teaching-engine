@@ -65,6 +65,10 @@ import {
   whiteboardEvidenceInput,
 } from '@/lib/server/teaching-package/whiteboard-episode/rendered-evidence';
 import {
+  DERIVED_KEY_REVIEW,
+  SYMBOL_REVIEW,
+} from '@/lib/server/teaching-package/whiteboard-episode/review-issues';
+import {
   WHITEBOARD_RENDER_DEFECT,
   WHITEBOARD_RENDER_EVIDENCE_MISSING,
 } from '@/lib/server/teaching-package/whiteboard-episode/warning-source';
@@ -72,6 +76,7 @@ import type { WhiteboardAcademicReviewContext } from '@/lib/server/teaching-pack
 import { makeScene, type AppScene } from '@/lib/types/stage';
 import type { SceneOutline } from '@/lib/types/generation';
 import { makeDocument, makeOutline, makeSlideScene } from '../agent-runtime/_stage-fixtures';
+import { fixtureGeometry } from '../fixtures/whiteboard-episode/geometry';
 import { cueRetimeScene, moveFixtureCue } from '../fixtures/whiteboard-episode/cue-retime';
 import { orderSaveScene, swapFixtureOrder } from '../fixtures/whiteboard-episode/order-save';
 import { ensureDocumentSchema, ensureStageMetaSchema } from './helpers';
@@ -291,21 +296,8 @@ function captured(scopes: AppScene[]): AppScene {
     runtimeSha256,
     captureStageRev: 1,
     captureSceneRev: 1,
-    boxes: [{ id: 'formula', x: 30, y: 55, w: 150, h: 40 }],
+    ...fixtureGeometry(input.prefix, input.inputDigest),
     lint: { hard: [], soft: [] },
-    snapshots: [
-      {
-        stepId: 'target-step',
-        objects: [
-          {
-            id: 'formula',
-            bbox: [30, 55, 150, 40] as [number, number, number, number],
-            type: 'equation',
-          },
-        ],
-        widgets: [{ kind: 'supply-demand', id: 'market', params: { demandShift: 2 } }],
-      },
-    ],
   };
   return { ...target, visualValidation: { whiteboardEpisode: evidence } };
 }
@@ -799,7 +791,7 @@ describe('native review lifecycle', () => {
               runtimeSha256: runtime,
               captureStageRev: rev,
               captureSceneRev: 1,
-              boxes: [],
+              ...fixtureGeometry(input.prefix, input.inputDigest),
               lint: {
                 hard: [],
                 soft:
@@ -807,7 +799,6 @@ describe('native review lifecycle', () => {
                     ? [{ code: 'OVERLAP', step: 1, ids: ['shared-axis'] }]
                     : [],
               },
-              snapshots: [],
             },
           },
         });
@@ -986,6 +977,47 @@ describe('native review lifecycle', () => {
         await finish(await beginReview());
         expect(await markedWarnings()).toEqual([]);
         expect(await manifest()).toEqual(beforeRereview);
+      },
+    );
+  });
+
+  it('requires distinct board symbol and derived key decisions at both gates', async () => {
+    await withSavedPackage(
+      async ({ pool, store, command, beginReview, finish, capture, warnings }) => {
+        await store.putScene(stageId, {
+          ...lead,
+          generationIssues: [{ code: SYMBOL_REVIEW, message: 'listen' }],
+        });
+        const check = quiz();
+        if (check.content.type !== 'quiz') throw new Error('Missing quiz fixture');
+        check.content.questions[0]!.options!.push({ value: 'C', label: '2' });
+        await store.putScene(stageId, {
+          ...check,
+          teachingStage: { key: 'outcome_check_understanding', flowIndex: 2 },
+          generationIssues: [{ code: DERIVED_KEY_REVIEW, message: 'verify key' }],
+        });
+        await capture();
+        await finish(await beginReview());
+        const decisions = (await warnings()).filter(
+          ({ code }) => code === SYMBOL_REVIEW || code === DERIVED_KEY_REVIEW,
+        );
+        for (const [gate, transition] of [
+          ['submit', submitForReview],
+          ['approve', approve],
+        ] as const) {
+          const acceptedWarnings = decisions.filter((w) => w.gate === gate).map(acceptance);
+          expect(acceptedWarnings).toHaveLength(2);
+          for (const single of acceptedWarnings) {
+            await expect(
+              transition(pool, { ...command, acceptedWarnings: [single] }),
+            ).rejects.toMatchObject({
+              code: 'WARNING_ACCEPTANCE_REQUIRED',
+            });
+          }
+          await expect(transition(pool, { ...command, acceptedWarnings })).resolves.toMatchObject({
+            status: gate === 'submit' ? 'in_review' : 'approved',
+          });
+        }
       },
     );
   });

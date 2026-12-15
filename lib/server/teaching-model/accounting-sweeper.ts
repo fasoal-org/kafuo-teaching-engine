@@ -1,3 +1,4 @@
+import type { Queryable } from '@openmaic/storage/document/pg';
 /**
  * Ledger accounting sweeper (Kafuo R1 plan §7.7 step 4, §9.4).
  *
@@ -141,8 +142,10 @@ export async function runAccountingSweepOnce(options?: SweepOptions): Promise<{ 
 }
 
 /** Health: `started` rows the sweeper should already have labelled. */
-export async function countStartedRowsPastDeadline(options?: SweepOptions): Promise<number> {
-  const pool = await poolFor(options);
+export async function countStartedRowsPastDeadline(
+  options?: SweepOptions & { queryable?: Queryable },
+): Promise<number> {
+  const pool = options?.queryable ?? (await poolFor(options));
   const nowS = (options?.now ?? Date.now)() / 1000;
   return countStartedRowsOlderThan(pool, nowS - INCOMPLETE_DEADLINE_S);
 }

@@ -4,6 +4,9 @@ import type { Queryable } from '@openmaic/storage/document/pg';
 import type { GenerationAttempt } from '@/lib/types/teaching-package';
 import type { SceneOutline } from '@/lib/types/generation';
 import { TeachingPackageError } from '../errors';
+import { createLogger } from '@/lib/logger';
+
+const log = createLogger('WhiteboardRecovery');
 
 export type RecoveryPlan = {
   outlines: SceneOutline[];
@@ -87,7 +90,11 @@ export async function openRecovery(
         'SELECT payload,checksum,scope_hash FROM teaching_whiteboard_recovery WHERE attempt_id=$1 AND part=$2 AND scope_hash=$3 AND expires_at>$4',
         [id, part, scope, Date.now()],
       );
-      return verified(rows[0], part);
+      const payload = verified(rows[0], part);
+      if (rows.length && payload === null) {
+        log.warn('WB_CHECKPOINT_CHECKSUM_FAILED', { attemptId: id, kind: part.split(':')[0] });
+      }
+      return payload;
     },
     async save(part, payload) {
       await db.query(
@@ -108,9 +115,15 @@ export async function openRecovery(
   let plan: RecoveryPlan | undefined;
   if (previous && !resumeCurrent) {
     const saved = await recovery.read('plan');
-    if (!saved)
+    try {
+      const candidate = saved && JSON.parse(saved);
+      if (!candidate || !Array.isArray(candidate.outlines) || !candidate.outlines.length)
+        throw new Error();
+      plan = candidate;
+    } catch {
+      log.warn('WB_RECOVERY_PLAN_INVALID', { attemptId: id });
       throw new TeachingPackageError('INVALID_REQUEST', 'Recovery plan failed integrity checks');
-    plan = JSON.parse(saved);
+    }
   }
   return { recovery, plan };
 }
@@ -170,7 +183,24 @@ function transcript(store: WhiteboardRecovery, index: number, stageId: string, s
       );
     },
     async reuse(input: unknown) {
-      loaded ??= store.read(part).then((text) => (text ? (JSON.parse(text) as Answer[]) : []));
+      loaded ??= store.read(part).then((text) => {
+        if (text === null) return [];
+        try {
+          const saved = JSON.parse(text);
+          if (
+            Array.isArray(saved) &&
+            saved.every((row) => typeof row?.key === 'string' && typeof row.text === 'string')
+          )
+            return saved;
+        } catch {
+          // Only discard the corrupt transcript. Store failures still propagate.
+        }
+        log.warn('WB_CHECKPOINT_TRANSCRIPT_INVALID', {
+          scene: index + 1,
+          section: section === undefined ? undefined : section + 1,
+        });
+        return [];
+      });
       const answer = (await loaded)[replies.length];
       return answer?.key === key(input) ? answer.text.replaceAll(neutral, prefix) : null;
     },

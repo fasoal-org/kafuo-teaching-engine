@@ -287,6 +287,13 @@ describe('host → runtime fields', () => {
     const load = (...episodes: unknown[]) => parseWhiteboardHostMessage(host('load', { episodes }));
     expect(load(makeEpisode('earlier', 10), makeEpisode('current', 5))?.kind).toBe('load');
     expect(load(makeEpisode('earlier', 16), makeEpisode('current', 8))?.kind).toBe('load');
+    expect(load(makeEpisode('a', 12), makeEpisode('b', 10), makeEpisode('current', 2))?.kind).toBe(
+      'load',
+    );
+    expect(load(makeEpisode('a', 12), makeEpisode('b', 10), makeEpisode('current', 3))).toBeNull();
+    expect(
+      load(makeEpisode('a', 12, 200000), makeEpisode('b', 10, 200000), makeEpisode('current', 1)),
+    ).toBeNull();
     expect(load(makeEpisode('earlier', 17), makeEpisode('current', 1))).toBeNull();
     expect(load(makeEpisode('earlier', 1), makeEpisode('current', 9))).toBeNull();
     expect(load(makeEpisode('earlier', 10), makeEpisode('current', 3, 700_000))).toBeNull();

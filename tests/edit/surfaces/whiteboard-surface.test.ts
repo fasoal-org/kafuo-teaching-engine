@@ -11,9 +11,12 @@ import { validateAppScene } from '@/lib/document-store/validators';
 import { sceneEditorRegistry } from '@/lib/edit/scene-editor-registry';
 import { preloadEditor } from '@/lib/edit/preload-editor';
 import {
+  acknowledgeSceneEvidence,
   bindStageSceneRevs,
   clearStageSceneRevs,
   EXPECTED_SCENE_REVS_HEADER,
+  markUnconfirmedEvidence,
+  needsEvidenceReadback,
   sceneRev,
   SCENE_REVS_RESULT_HEADER,
   setSceneRev,
@@ -460,6 +463,7 @@ describe('Whiteboard-Only draft surface', () => {
 
 describe('registered whiteboard visual Save', () => {
   const revision = 8;
+  let expectedRevision = revision;
   const draftText = 'An explicitly saved visual change';
   let serverRev = revision;
   let serverScene: WhiteboardEditScene;
@@ -491,6 +495,7 @@ describe('registered whiteboard visual Save', () => {
     bindStageSceneRevs('stage', { native: revision });
     serverScene = structuredClone(native);
     serverRev = revision;
+    expectedRevision = revision;
     serverPut = (candidate) => {
       serverScene = { ...candidate, updatedAt: 4000 };
       serverRev += 1;
@@ -499,7 +504,7 @@ describe('registered whiteboard visual Save', () => {
     fetchSpy.mockReset().mockImplementation(async (path: string, init?: RequestInit) => {
       if (path === url && init?.method === 'PUT') {
         const headers = new Headers(init.headers);
-        expect(headers.get(EXPECTED_SCENE_REVS_HEADER)).toBe(encoded({ native: revision }));
+        expect(headers.get(EXPECTED_SCENE_REVS_HEADER)).toBe(encoded({ native: expectedRevision }));
         expect(headers.get('x-learner-key')).toBe('tp:visual-save-fixture');
         expect(init.credentials).toBe('same-origin');
         expect(useStageStore.getState()).toMatchObject({ locked: true });
@@ -608,6 +613,70 @@ describe('registered whiteboard visual Save', () => {
       expect(container.textContent).toContain(en.edit.whiteboard.saveVisual.saved);
     });
   });
+
+  function loseEvidenceResponse() {
+    serverScene.visualValidation = {
+      whiteboardEpisode: {
+        captureStageRev: serverRev,
+        captureSceneRev: serverRev,
+        runtimeSha256: 'a'.repeat(64),
+        inputDigest: 'b'.repeat(64),
+        boxes: [],
+        lint: { hard: [], soft: [] },
+        snapshots: [],
+      },
+    };
+    serverRev += 1;
+    markUnconfirmedEvidence('stage', native.id);
+    acknowledgeSceneEvidence('stage', native.id, serverRev, serverRev);
+  }
+
+  it('saves the original draft after a lost evidence reply and a no-op retry', async () => {
+    await withDraft(async ({ container, save }) => {
+      loseEvidenceResponse();
+      expectedRevision = serverRev;
+      expect(sceneRev('stage', native.id)).toBe(revision);
+      await save();
+      expect(fetchSpy.mock.calls.map(([, init]) => init?.method ?? 'GET')).toEqual([
+        'GET',
+        'GET',
+        'GET',
+        'PUT',
+        'GET',
+        'GET',
+        'GET',
+      ]);
+      expect(serverScene.content.program.steps[0]?.ops[0]).toMatchObject({ text: draftText });
+      expect(container.textContent).toContain(en.edit.whiteboard.saveVisual.saved);
+      expect(sceneRev('stage', native.id)).toBe(revision + 2);
+      expect(needsEvidenceReadback('stage', native.id)).toBe(false);
+    });
+  });
+
+  it.each(['author edit', 'racing read'] as const)(
+    'retains the local draft after a lost evidence reply and a %s',
+    async (conflict) => {
+      loseEvidenceResponse();
+      if (conflict === 'author edit') serverScene.title = 'Updated elsewhere';
+      else {
+        const original = fetchSpy.getMockImplementation()!;
+        fetchSpy.mockImplementation(async (path: string, init?: RequestInit) => {
+          const response = await original(path, init);
+          if (path === url && init?.method === 'GET') serverRev++;
+          return response;
+        });
+      }
+      await withDraft(async ({ container, save }) => {
+        const local = edit().history;
+        await save();
+        expect(edit().history).toBe(local);
+        expect(container.textContent).toContain(en.edit.whiteboard.saveVisual.stale);
+        expect(fetchSpy.mock.calls.filter(([, init]) => init?.method === 'PUT')).toHaveLength(0);
+        expect(sceneRev('stage', native.id)).toBe(revision);
+        expect(fixture.replaceScene).not.toHaveBeenCalled();
+      });
+    },
+  );
 
   it('saves an eligible timeline cue through the registered timing control and reloads the measured run', async () => {
     vi.stubGlobal('Blob', Blob);

@@ -14,6 +14,15 @@ function episodeWith(...ops: { op: string }[]) {
 }
 
 describe('Whiteboard runtime negotiated from the exact Stage', () => {
+  it('negotiates a profile without crashing on incomplete programs before validation', async () => {
+    const partial = {
+      type: 'whiteboard-episode',
+      content: { type: 'whiteboard-episode', program: {} },
+    } as unknown as AppScene;
+    expect((await whiteboardRuntimeDocumentForScenes([partial, partial])).sha256).toBe(
+      existingDigest,
+    );
+  });
   it('keeps the previously reviewed artifact for an existing Stage', async () => {
     const document = await whiteboardRuntimeDocumentForScenes([
       episodeWith({ op: 'write' }, { op: 'refer' }),
@@ -36,6 +45,16 @@ describe('Whiteboard runtime negotiated from the exact Stage', () => {
     },
   );
 
+  it('selects the long history variant only above the predecessor budget', async () => {
+    const rows = Array.from({ length: 18 }, (_, i) => ({
+      ...episodeWith({ op: 'image' }),
+      order: i,
+    }));
+    const normal = await whiteboardRuntimeDocumentForScenes(rows.slice(0, 17));
+    expect(normal.sha256).toBe((await whiteboardRuntimeDocumentForScenes(rows.slice(0, 1))).sha256);
+    expect((await whiteboardRuntimeDocumentForScenes(rows)).sha256).not.toBe(normal.sha256);
+  });
+
   it('selects a third artifact with native effects and local raster resolution', async () => {
     const document = await whiteboardRuntimeDocumentForScenes([
       episodeWith({ op: 'spotlight' }),
@@ -51,7 +70,7 @@ it.each([
   ['default', '5c1f1dffe68158caf5b62e642bae892d313e27c5cda4f9f718e7bc364785f75f'],
   ['laser', 'ee036bb4f1f0c7e64eb0ffa6e547b7b4ceb2bee63c6cfa924c367574d326a699'],
   ['image', '5c0d094ae9da358580b5133aea11b48ce21f2c705150113ffafc64aecb80eefc'],
-  ['widget', 'dd21d3d3f17801cb194ab5ca920f488c27871f4320a4566968aa15409e749f28'],
+  ['widget', '340bc22d0eadf765b30fd258a7bb62f1eb7f677742724a2d8a3c708c1625f113'],
 ])(
   'selects the Arabic layout without replacing legacy runtime bytes for %s',
   async (op, digest) => {

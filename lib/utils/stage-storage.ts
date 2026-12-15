@@ -42,6 +42,7 @@ import {
 } from './chat-storage-lock';
 import { DocumentVersionError, type DocumentSummary } from '@openmaic/storage';
 import { isBrowserPersistenceEnabled } from '@/lib/persistence/bootstrap';
+import { isClassroomPreview } from '@/lib/access-code/classroom-preview';
 import { isTeachingPackageGrantSession } from '@/lib/persistence/grant-session';
 import { fetchSceneRevisions, manifestSceneRevs } from '@/lib/persistence/scene-revision-registry';
 import { preparePBLScenesForDocumentPersistence } from '@/lib/pbl/v2/runtime/document-persistence';
@@ -218,6 +219,15 @@ async function saveStageChats(
   data: StageStoreData,
   globalLockHeld = false,
 ): Promise<boolean> {
+  // Teaching-package previews have no chat runtime permission. A document-only
+  // autosave must not retry an empty chat snapshot that never changed.
+  if (
+    data.stage.teachingMode === 'whiteboard' &&
+    isTeachingPackageGrantSession() &&
+    data.chats.length === 0 &&
+    data.chatSnapshot?.sessions.length === 0
+  )
+    return true;
   try {
     await saveChatSessions(stageId, data.chats, {
       ...(globalLockHeld ? { globalLockHeld: true } : {}),
@@ -531,11 +541,13 @@ export async function loadStageData(stageId: string): Promise<StageStoreData | n
     let chats: ChatSession[] = [];
     let chatSnapshot: ChatStorageSnapshot = { sessions: [], restoreMarker: undefined };
     try {
-      chats = await loadChatSessions(stageId, {
-        onSnapshot: (snapshot) => {
-          chatSnapshot = snapshot;
-        },
-      });
+      if (!isClassroomPreview(stageId)) {
+        chats = await loadChatSessions(stageId, {
+          onSnapshot: (snapshot) => {
+            chatSnapshot = snapshot;
+          },
+        });
+      }
     } catch (error) {
       log.warn(`Failed to load chat sessions for stage ${stageId}:`, error);
     }

@@ -362,7 +362,15 @@ describe('redeem route', () => {
 
   it('release clears both cookies', async () => {
     const { POST } = await import('@/app/api/teaching-packages/editor-handoff/release/route');
-    const response = await POST();
+    const req = (site: string) =>
+      new NextRequest('https://editor.local/api/teaching-packages/editor-handoff/release', {
+        method: 'POST',
+        headers: { 'sec-fetch-site': site },
+      });
+    const denied = await POST(req('cross-site'));
+    expect(denied.status).toBe(403);
+    expect(denied.headers.getSetCookie()).toHaveLength(0);
+    const response = await POST(req('same-origin'));
     expect(response.status).toBe(200);
     const cookies = response.headers.getSetCookie();
     expect(cookies).toHaveLength(2);

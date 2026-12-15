@@ -126,6 +126,7 @@ vi.mock('@/components/stage/scene-renderer', () => ({
 vi.mock('@/components/header', () => ({ Header: () => null }));
 vi.mock('@/components/canvas/canvas-area', () => ({
   CanvasArea: (props: Record<string, unknown>) => {
+    playback = useContext(WhiteboardEpisodePlaybackContext);
     mocks.canvasProps = props;
     return null;
   },
@@ -500,6 +501,66 @@ describe('PlaybackChromeRoot hands the session’s runtime selection to its engi
       mock.mockRestore();
     }
   });
+
+  it.each([true, false])(
+    'binds comparison images only with authorized rasters (%s)',
+    async (bound) => {
+      const rasters = [
+        { ref: 'src-1', sha256: 'b'.repeat(64), mime: 'image/png', base64: 'iVBORw0KGgo=' },
+      ];
+      const board = {
+        ...scene,
+        type: 'whiteboard-episode',
+        content: {
+          type: 'whiteboard-episode',
+          formatVersion: 1,
+          program: {
+            episodeId: 'ep',
+            lang: 'ar',
+            title: 'Board',
+            steps: [
+              {
+                id: 'step',
+                title: 'Step',
+                say: 'hello',
+                sentences: [{ id: 's', text: 'hello' }],
+                ops: [{ op: 'image', id: 'img', x: 10, y: 20, w: 50, h: 50, src: 'src-1' }],
+              },
+            ],
+          },
+        },
+      };
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () =>
+          Response.json({
+            scene: board,
+            artifact: { html: '<html/>', sha256: 'a'.repeat(64) },
+            teachingModel: { key: 'g5', version: 'g5.v16' },
+            predecessors: [],
+            ...(bound && { rasters }),
+            run: {
+              audioId: '/api/classroom-media/stage-1/audio/tts-recorded.mp3',
+              canFinish: true,
+              timeline: { episodeId: 'ep', entries: [] },
+              windows: [{ sentenceId: 's', startMs: 0, endMs: 100 }],
+            },
+          }),
+        ),
+      );
+      store.setState({ stage: { id: scene.stageId, teachingMode: 'whiteboard' }, scenes: [board] });
+      await act(async () => {
+        root.render(
+          createElement(PlaybackChromeRoot, {
+            comparisonWhiteboard: { version: 'version', revision: '7' },
+          }),
+        );
+        await settle();
+      });
+      expect(playback?.rasters).toEqual(bound ? rasters : undefined);
+      expect(!!playback?.run).toBe(bound);
+    },
+  );
 
   it('hides the shared playback speed only for a trusted native whiteboard run', async () => {
     await mountedProvider();

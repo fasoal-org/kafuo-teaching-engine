@@ -515,7 +515,21 @@ describe('POST …/resume', () => {
       contentResource: { id: 'cs-1', url: FRESH_URL },
       subjectCode: 'BIOLOGY',
     });
-    expect(options).toEqual({ resume: true });
+    expect(options).toEqual({ resume: true, expectedRevision: 3 });
+  });
+  it('redelivers the exact queued resume revision after a lost response', async () => {
+    mocks.resumeGenerationAttempt.mockResolvedValue({
+      attempt: attempt({ status: 'queued' }),
+      resumed: false,
+      recoverQueued: true,
+    });
+    const response = await send(resumePost, '/resume', 'POST', resumeBody());
+    expect(response.status).toBe(202);
+    mocks.afterCallbacks[0]!();
+    expect(mocks.runGenerationAttempt.mock.calls[0]![3]).toEqual({
+      resume: true,
+      expectedRevision: 3,
+    });
   });
 
   it('schedules no worker for an idempotent replay (resumed=false)', async () => {

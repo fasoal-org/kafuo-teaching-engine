@@ -339,11 +339,17 @@ describe('independent episode placement', () => {
     });
     expect(second.program.steps[0]!.ops[0]).toMatchObject({ y: 30 });
   });
-  it('leaves separate drawings and references to shared ink untouched', () => {
+  it('moves only colliding local ink and keeps references to earlier ink intact', () => {
     const separate = episode('b', [rect('box', 400, 30)]);
     const shared = episode('c', [rect('label', 20, 30), { op: 'refer', ids: ['original'] }]);
-    for (const item of [separate, shared])
-      expect(placeIndependentEpisode(item, [first])).toBe(item);
+    expect(placeIndependentEpisode(separate, [first])).toBe(separate);
+    const placed = placeIndependentEpisode(shared, [first]);
+    expect(placed.program.steps[0]!.ops).toMatchObject([
+      { id: 'label', y: 170 },
+      { op: 'refer', ids: ['original'] },
+    ]);
+    expect(placeIndependentEpisode(placed, [first])).toBe(placed);
+    expect(first.program.steps[0]!.ops[0]).toMatchObject({ y: 30 });
   });
 });
 

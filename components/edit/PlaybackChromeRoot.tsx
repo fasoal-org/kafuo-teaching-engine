@@ -58,7 +58,10 @@ import type {
   WhiteboardWebPlayer,
   WhiteboardWebRuntimeArtifact,
 } from '@/lib/playback/whiteboard-episode-bridge';
-import type { WhiteboardEvidenceScope } from '@/lib/whiteboard/post-whiteboard-evidence';
+import {
+  playbackEvidenceScope,
+  type WhiteboardEvidenceScope,
+} from '@/lib/whiteboard/post-whiteboard-evidence';
 import {
   whiteboardHostMessage,
   type WhiteboardBridgeEpisode,
@@ -658,6 +661,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
           const widget = participation.timeline.participation?.find(
             ({ actionId }) => actionId === action.id,
           )?.widgetInput;
+          const { stageRev, sceneRev } = playbackEvidenceScope(evidenceScope);
           const input =
             widget && versionId
               ? bindWidgetInput(
@@ -668,8 +672,8 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
                     episodeId: program.episodeId,
                     activityId: action.id,
                     widgetInstanceRef: JSON.stringify([
-                      evidenceScope.stageRev,
-                      evidenceScope.sceneRev,
+                      stageRev,
+                      sceneRev,
                       program.steps.findIndex(({ id }) => id === widget.stepId),
                       widget.opIndex,
                     ]),
@@ -3209,9 +3213,10 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
             (!signedStep && !staffPreview && currentScene
               ? whiteboardPreview?.evidenceScopeForScene?.(currentScene.id)
               : undefined),
+          onRetryEvidence: isOwner && authorPreview ? retryPreview : undefined,
           authorPlayback,
           run: nativeRun,
-          rasters: signedBoard?.rasters ?? authorPreview?.rasters,
+          rasters: signedBoard ? signedBoard.rasters : staffPreview?.rasters,
           predecessors:
             signedBoard?.predecessors ??
             staffPreview?.predecessors ??

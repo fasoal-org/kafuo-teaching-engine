@@ -58,6 +58,7 @@ import { BOARD_RECIPE, renderPerformance } from './board-performance';
 import type { PreparedEpisodeSentence } from './episode-narration';
 import { computeFingerprint, episodeRunFingerprint, fingerprintPrefix } from './fingerprint';
 import {
+  decodeEpisodeSentenceAudio,
   readEpisodeSentenceAudio,
   writeEpisodeSentenceAudio,
   writeNarrationAudio,
@@ -858,27 +859,19 @@ export async function synthesizeEpisodeNarrationRun(input: {
     let cached = await readEpisodeSentenceAudio(input.stageId, plan.fingerprint);
     if (!cached && input.recovery) {
       const stored = await input.recovery.read(part).catch(() => {
-        log.warn('Sentence checkpoint unavailable, synthesizing the missing clip');
+        log.warn('WB_AUDIO_CHECKPOINT_READ_FAILED', {
+          attemptId: input.usageScope?.generationAttemptId,
+        });
         return null;
       });
       if (stored) {
-        const { format, bytes, words, segmentDurationsSeconds: durations } = JSON.parse(stored);
-        const audio = {
-          format,
-          words,
-          bytes: Buffer.from(bytes, 'base64'),
-          segmentDurationsSeconds: durations,
-        };
-        if (
-          (format === 'wav' || format === 'mp3') &&
-          Array.isArray(durations) &&
-          durations.length === plan.segments.length &&
-          durations.every((n) => Number.isFinite(n) && n > 0) &&
-          matchesEpisodeAudioDuration(
-            audio,
-            durations.reduce((sum, n) => sum + n, 0),
-          )
-        ) {
+        const audio = decodeEpisodeSentenceAudio(stored);
+        if (!audio || audio.segmentDurationsSeconds.length !== plan.segments.length) {
+          log.warn('WB_AUDIO_CHECKPOINT_INVALID', {
+            attemptId: input.usageScope?.generationAttemptId,
+            sentence: sentenceAudio.length + 1,
+          });
+        } else {
           cached = audio;
           await writeEpisodeSentenceAudio(input.stageId, plan.fingerprint, cached);
         }
@@ -948,7 +941,11 @@ export async function synthesizeEpisodeNarrationRun(input: {
     if (performance) entry = await renderPerformance(entry, performance.settings);
     await input.recovery
       ?.save(part, JSON.stringify({ ...entry, bytes: Buffer.from(entry.bytes).toString('base64') }))
-      .catch(() => log.warn('Could not checkpoint sentence audio'));
+      .catch(() =>
+        log.warn('WB_AUDIO_CHECKPOINT_WRITE_FAILED', {
+          attemptId: input.usageScope?.generationAttemptId,
+        }),
+      );
     await writeEpisodeSentenceAudio(input.stageId, plan.fingerprint, entry);
     sentenceAudio.push(entry);
   }

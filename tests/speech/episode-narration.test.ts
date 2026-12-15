@@ -906,6 +906,7 @@ describe('TC-04 episode narration assets', () => {
           expect(action.audioInvalidated).toBe(true);
         }
         const warning = warn.mock.calls.flat().join(' ');
+        expect(warning).toContain('WB_AUDIO_DELIVERY_CUE');
         expect(warning).toContain(
           'Remove delivery directions from the whiteboard episode narration before synthesis.',
         );

@@ -22,6 +22,7 @@ import { TEACHING_SKILLS_CONTRACT_V1 } from '@/lib/server/teaching-package/kafuo
 import { buildDeterministicKafuoRequirement } from '@/lib/server/teaching-package/kafuo-requirement';
 import { REQUIREMENT_ITEM } from './kafuo-requirement-fixture';
 import { makeSlideScene } from '../agent-runtime/_stage-fixtures';
+import { whiteboardEpisodeScene } from '../fixtures/whiteboard-episode/episode-scene';
 
 const mocks = vi.hoisted(() => ({
   generateClassroom: vi.fn(),
@@ -716,6 +717,40 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
       expect(teachingModeEchoOf(plain.attempt)).toBeNull();
     });
 
+    function loseNextCommitResponse() {
+      const connect = pool.connect.bind(pool);
+      let armed = true;
+      vi.spyOn(pool, 'connect').mockImplementation(async () => {
+        const client = await connect();
+        return {
+          ...client,
+          query: async (sql: string, params?: unknown[]) => {
+            const result = await client.query(sql, params);
+            if (sql === 'COMMIT' && armed) {
+              armed = false;
+              throw new Error('commit acknowledgement lost');
+            }
+            return result;
+          },
+        };
+      });
+    }
+
+    it('recovers a queued admission after a lost COMMIT without rerunning a claimed job', async () => {
+      const item = randomUUID(),
+        request = randomUUID();
+      loseNextCommitResponse();
+      await expect(admit(item, request, 'whiteboard', 'g5.v16')).resolves.toMatchObject({
+        created: true,
+      });
+      const retry = await admit(item, request, 'whiteboard', 'g5.v16');
+      expect(retry).toMatchObject({ created: false, recoverQueued: true });
+      const { claimQueuedAttemptForRun } = await import('@/lib/persistence/teaching-package');
+      expect(await claimQueuedAttemptForRun(qp(), retry.attempt.id, Date.now())).toBeTruthy();
+      expect(await claimQueuedAttemptForRun(qp(), retry.attempt.id, Date.now())).toBeNull();
+      expect((await admit(item, request, 'whiteboard', 'g5.v16')).recoverQueued).toBeUndefined();
+    });
+
     it('the same requestId with another mode is IDEMPOTENCY_CONFLICT; the same mode replays', async () => {
       const itemId = `li-mode-${randomUUID()}`;
       const requestId = `kafuo-mode-${randomUUID()}`;
@@ -783,6 +818,754 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
         expect(input.teachingMode).toBe(used);
       }
     });
+
+    function mockPartialWhiteboard(onSaved?: (stageId: string) => Promise<void>) {
+      mocks.generateClassroom.mockImplementationOnce(async (_, options) => {
+        const reserved = await options.persistence.reserve((id: string) => ({
+          id,
+          name: 'Fixture',
+          teachingMode: 'whiteboard',
+          createdAt: 1,
+          updatedAt: 1,
+        }));
+        const outlines = FLOW.map((_, i) => ({
+          ...flowOutline(i + 1, i),
+          id: 'episode-wb-' + (i + 1),
+          type: 'whiteboard-episode',
+          description: 'Equation',
+          keyPoints: ['equation'],
+          teachingRole: 'explanation',
+          narrationBeats: ['Explain'],
+          boardNeeds: ['Draw'],
+          cameraNeeds: [],
+          predecessorEpisodeIds: [],
+        }));
+        const saved = whiteboardEpisodeScene('kept', reserved.id, 1);
+        saved.outlineId = outlines[0]!.id;
+        await options.persistence.persist({ ...reserved, scenes: [saved], outlines }, '');
+        await onSaved?.(reserved.id);
+        await options.recovery.save('audio:fixture', 'saved clip');
+        await options.recovery.save('scene:0', 'original board');
+        await options.recovery.save('section:0:0', 'original section');
+        await options.recovery.save('section:1:0', 'unaffected section');
+        return {
+          ...reserved,
+          scenes: [saved],
+          outlines,
+          pendingWhiteboard: [
+            { outlineId: outlines[1]!.id, completedSections: [1], reason: 'Pending' },
+          ],
+        };
+      });
+    }
+
+    it.each([
+      { fault: 'before commit', rollbacks: 1, loseReply: false },
+      { fault: 'after commit', rollbacks: 0, loseReply: true },
+      { fault: 'retry reply lost', rollbacks: 1, loseReply: true },
+      { fault: 'final reply lost', rollbacks: 3, loseReply: true },
+      { fault: 'overtaken', rollbacks: 0, loseReply: true },
+      { fault: 'persistent outage', rollbacks: 4, loseReply: false },
+    ])(
+      'protects the first partial whiteboard checkpoint ($fault)',
+      async ({ fault, rollbacks, loseReply }) => {
+        const runner = await freshModules();
+        const layout =
+          await import('@/lib/server/teaching-package/whiteboard-episode/measured-layout');
+        vi.spyOn(layout, 'requireBoardRenderer').mockResolvedValue(undefined);
+        const { readCheckpoint } = await import('@/lib/persistence/generation-checkpoint');
+        const { readAttemptById, claimQueuedAttemptForRun } =
+          await import('@/lib/persistence/teaching-package');
+        const { resumeGenerationAttempt } =
+          await import('@/lib/server/teaching-package/generation-correction');
+        const started = await admit(randomUUID(), randomUUID(), 'whiteboard', 'g5.v16');
+        const { id, tenantId, learningItem, requestDigest } = started.attempt;
+        let stageId = '';
+        let clip = '';
+        mockPartialWhiteboard(async (reserved) => {
+          stageId = reserved;
+          clip = path.join(tmp, reserved, 'audio', 'original.mp3');
+          await fs.mkdir(path.dirname(clip), { recursive: true });
+          await fs.writeFile(clip, 'original audio');
+        });
+
+        let writes = 0;
+        let claimed = false;
+        const connect = pool.connect.bind(pool);
+        vi.spyOn(pool, 'connect').mockImplementation(async () => {
+          const client = await connect();
+          let saving = false;
+          return {
+            ...client,
+            query: async (sql: string, params?: unknown[]) => {
+              if (sql.includes('INSERT INTO teaching_package_generation_checkpoints'))
+                saving = true;
+              if (!saving || sql !== 'COMMIT') return client.query(sql, params);
+              writes++;
+              if (writes <= rollbacks)
+                throw Object.assign(new Error('connection reset'), { code: 'ECONNRESET' });
+              const result = await client.query(sql, params);
+              if (fault === 'overtaken' && writes === 1) {
+                await resumeGenerationAttempt(txPool(), id, {
+                  tenantId,
+                  learningItem,
+                  actorRef: 'teacher',
+                  requestDigest: requestDigest!,
+                  expectedRevision: 1,
+                });
+                claimed = !!(await claimQueuedAttemptForRun(qp(), id, Date.now(), {
+                  resume: true,
+                  expectedRevision: 1,
+                }));
+              }
+              if (loseReply && writes === rollbacks + 1) throw new Error('checkpoint reply lost');
+              return result;
+            },
+          };
+        });
+
+        await runner.runGenerationAttempt(id, started.execution, started.kafuo);
+        expect(mocks.generateClassroom).toHaveBeenCalledTimes(1);
+        expect(await fs.readFile(clip, 'utf8')).toBe('original audio');
+        const live = await pool.query(
+          `SELECT s.id FROM document_scenes s JOIN stage_meta m USING (stage_id)
+         WHERE s.stage_id = $1 AND m.deleted_at IS NULL`,
+          [stageId],
+        );
+        expect(live.rows).toEqual([{ id: 'kept' }]);
+        const checkpoint = await readCheckpoint(qp(), id, { tenantId });
+        const attempt = await readAttemptById(qp(), id);
+        const events = await pool.query(
+          "SELECT event_type FROM teaching_package_webhook_deliveries WHERE event_type IN ('teaching_package.generation_awaiting_correction', 'teaching_package.generation_failed')",
+        );
+        if (fault === 'persistent outage') {
+          expect(writes).toBe(4);
+          expect(attempt?.status).toBe('running');
+          expect(checkpoint).toBeNull();
+          expect(events.rows).toEqual([]);
+          return;
+        }
+        expect(writes).toBe(rollbacks + 1);
+        expect(claimed).toBe(fault === 'overtaken');
+        expect(attempt?.status).toBe(claimed ? 'running' : 'awaiting_admin_correction');
+        if (!claimed)
+          expect(mocks.logWarn).toHaveBeenCalledWith(
+            'WHITEBOARD_PARTIAL',
+            expect.objectContaining({ attemptId: id }),
+          );
+        expect(checkpoint).toMatchObject({
+          reservedStageId: stageId,
+          revision: 1,
+          pauseCount: 1,
+          state: claimed ? 'resumed' : 'awaiting',
+          pendingOutlineIds: ['episode-wb-2'],
+        });
+        expect(events.rows).toEqual([
+          { event_type: 'teaching_package.generation_awaiting_correction' },
+        ]);
+      },
+    );
+
+    it('runs and resumes a normal whiteboard without any evaluation budget query', async () => {
+      const runner = await freshModules();
+      const layout =
+        await import('@/lib/server/teaching-package/whiteboard-episode/measured-layout');
+      vi.spyOn(layout, 'requireBoardRenderer').mockResolvedValue(undefined);
+      const { readCheckpoint } = await import('@/lib/persistence/generation-checkpoint');
+      const { resumeGenerationAttempt } =
+        await import('@/lib/server/teaching-package/generation-correction');
+      const query = pool.query.bind(pool);
+      const budgetQueries: string[] = [];
+      vi.spyOn(pool, 'query').mockImplementation(async (sql: string, params?: unknown[]) => {
+        if (sql.includes('evaluationSpend')) {
+          budgetQueries.push(sql);
+          throw new Error('budget storage is offline');
+        }
+        return query(sql, params);
+      });
+      const started = await admit(randomUUID(), randomUUID(), 'whiteboard', 'g5.v16');
+      const { id, tenantId, learningItem, requestDigest } = started.attempt;
+      mockPartialWhiteboard();
+      await runner.runGenerationAttempt(id, started.execution, started.kafuo);
+      expect(budgetQueries).toEqual([]);
+      const checkpoint = (await readCheckpoint(qp(), id, { tenantId }))!;
+      await resumeGenerationAttempt(txPool(), id, {
+        tenantId,
+        learningItem,
+        actorRef: 'teacher',
+        requestDigest: requestDigest!,
+        expectedRevision: checkpoint.revision,
+      });
+      mocks.generateClassroom.mockRejectedValueOnce(
+        new layout.BoardMeasurementError('WB_BROWSER_TIMEOUT', 'evaluate', 2),
+      );
+      await runner.runGenerationAttempt(id, started.execution, started.kafuo, {
+        resume: true,
+        expectedRevision: checkpoint.revision,
+      });
+      expect(budgetQueries).toEqual([]);
+      expect(mocks.generateClassroom).toHaveBeenCalledTimes(2);
+      expect(await readCheckpoint(qp(), id, { tenantId })).toMatchObject({
+        state: 'awaiting',
+        revision: checkpoint.revision + 1,
+        reservedStageId: checkpoint.reservedStageId,
+      });
+    });
+
+    it.each([
+      'preflight',
+      'lost claim reply',
+      'isolated spend read',
+      'spend refused',
+      'pause overtaken',
+      'late failure while queued',
+      'late failure after claim',
+      'pause read',
+      'pause commit',
+      'pause rollback',
+      'lost resume response',
+      'retained read',
+      'lost stage save',
+      'lost stage readback',
+      'aborted stage readback',
+      'changed stage readback',
+      'checkpoint read',
+      'recordEngineBuild',
+      'recordSpeechRegister',
+      'readAttemptById',
+      'generating_outlines',
+      'generating_scenes',
+      'validation',
+      'lost checkpoint response',
+      'generating_media',
+      'generating_tts',
+      'persisting',
+      'measurement',
+      'source',
+      'provider',
+      'retained reference',
+      'retained TeX',
+      'retained dimensions',
+      'unscoped dimensions',
+      'terminal',
+    ] as const)(
+      'keeps the same whiteboard checkpoint and audio after a %s failure',
+      async (failure) => {
+        const runner = await freshModules();
+        const layout =
+          await import('@/lib/server/teaching-package/whiteboard-episode/measured-layout');
+        const { readCheckpoint } = await import('@/lib/persistence/generation-checkpoint');
+        const { readAttemptById } = await import('@/lib/persistence/teaching-package');
+        const { resumeGenerationAttempt } =
+          await import('@/lib/server/teaching-package/generation-correction');
+        const { TeachingModelUnavailableError } =
+          await import('@/lib/server/teaching-model/execute');
+        const { ContentResourceAcquisitionError } =
+          await import('@/lib/server/teaching-package/content-resource');
+        const { TeachingPackageError } = await import('@/lib/server/teaching-package/errors');
+        const renderer = vi.spyOn(layout, 'requireBoardRenderer').mockResolvedValue(undefined);
+        const started = await admit(randomUUID(), randomUUID(), 'whiteboard', 'g5.v16');
+        const { id, tenantId, learningItem, requestDigest } = started.attempt;
+        mockPartialWhiteboard();
+        const run = (resume = false) =>
+          runner.runGenerationAttempt(id, started.execution, started.kafuo, { resume });
+        let lost = false;
+        if (failure === 'lost checkpoint response') {
+          const connect = pool.connect.bind(pool);
+          vi.spyOn(pool, 'connect').mockImplementation(async () => {
+            const client = await connect();
+            let saving = false;
+            return {
+              ...client,
+              query: async (sql: string, params?: unknown[]) => {
+                if (sql.includes('INSERT INTO teaching_package_generation_checkpoints'))
+                  saving = true;
+                const response = await client.query(sql, params);
+                if (sql === 'COMMIT' && saving && !lost) {
+                  lost = true;
+                  throw new Error('checkpoint reply lost');
+                }
+                return response;
+              },
+            };
+          });
+        }
+        await run();
+        if (failure === 'lost checkpoint response') expect(lost).toBe(true);
+        const before = (await readCheckpoint(qp(), id, { tenantId }))!;
+        expect(before).toMatchObject({ state: 'awaiting', phase: 'scenes' });
+        const directory = path.join(tmp, before.reservedStageId!, 'audio');
+        await fs.mkdir(directory, { recursive: true });
+        const clip = path.join(directory, 'kept.mp3');
+        await fs.writeFile(clip, 'fixture audio');
+        const resume = (revision: number) =>
+          resumeGenerationAttempt(txPool(), id, {
+            tenantId,
+            learningItem,
+            actorRef: 'teacher',
+            requestDigest: requestDigest!,
+            expectedRevision: revision,
+          });
+        if (failure === 'lost resume response') {
+          loseNextCommitResponse();
+          await expect(resume(before.revision)).resolves.toMatchObject({ resumed: true });
+          await expect(
+            resumeGenerationAttempt(txPool(), id, {
+              tenantId,
+              learningItem,
+              actorRef: 'teacher',
+              requestDigest: '0'.repeat(64),
+              expectedRevision: before.revision,
+            }),
+          ).rejects.toMatchObject({ code: 'CORRECTION_REQUEST_MISMATCH' });
+          expect(await resume(before.revision)).toMatchObject({
+            resumed: false,
+            recoverQueued: true,
+          });
+          const { claimQueuedAttemptForRun } = await import('@/lib/persistence/teaching-package');
+          expect(await claimQueuedAttemptForRun(qp(), id, Date.now())).toBeNull();
+          expect(
+            await claimQueuedAttemptForRun(qp(), id, Date.now(), {
+              resume: true,
+              expectedRevision: before.revision + 1,
+            }),
+          ).toBeNull();
+          expect(
+            await claimQueuedAttemptForRun(qp(), id, Date.now(), {
+              resume: true,
+              expectedRevision: before.revision,
+            }),
+          ).toBeTruthy();
+          expect(
+            await claimQueuedAttemptForRun(qp(), id, Date.now(), {
+              resume: true,
+              expectedRevision: before.revision,
+            }),
+          ).toBeNull();
+          return;
+        }
+        await resume(before.revision);
+        const outage = new layout.BoardMeasurementError('WB_BROWSER_TIMEOUT', 'evaluate', 2);
+        const broken =
+          failure === 'retained TeX' ||
+          failure === 'retained dimensions' ||
+          failure === 'retained reference';
+        let injected = false;
+        if (failure === 'spend refused' || failure === 'isolated spend read') {
+          // A genuine refusal must never be retried or bypassed as a reconnect.
+          await pool.query(
+            "UPDATE teaching_package_generation_attempts SET input_snapshot = jsonb_set(input_snapshot, '{evaluationSpend}', $2::jsonb) WHERE id = $1",
+            [
+              id,
+              JSON.stringify({
+                evaluationId: 'fixture',
+                limitMicros: 100,
+                reservedMicros: 0,
+                requestBoundsMicros: {},
+                claims: {},
+                stopped: 'limit_exceeded',
+              }),
+            ],
+          );
+          if (failure === 'isolated spend read') {
+            const query = pool.query.bind(pool);
+            vi.spyOn(pool, 'query').mockImplementation(async (sql: string, params?: unknown[]) => {
+              if (!injected && sql.includes('AS has_spend')) {
+                injected = true;
+                throw Object.assign(new Error('interrupted connection'), { code: 'ECONNRESET' });
+              }
+              return query(sql, params);
+            });
+            await run(true);
+            expect(injected).toBe(true);
+            expect(await readCheckpoint(qp(), id, { tenantId })).toMatchObject({
+              state: 'awaiting',
+              revision: before.revision + 1,
+              reservedStageId: before.reservedStageId,
+            });
+            await resume(before.revision + 1);
+          }
+          await run(true);
+          expect(await readAttemptById(qp(), id)).toMatchObject({
+            status: 'failed',
+            errorCode: 'EVALUATION_SPEND_REFUSED',
+          });
+          expect(mocks.generateClassroom).toHaveBeenCalledTimes(1);
+          expect(await fs.readFile(clip, 'utf8')).toBe('fixture audio');
+          return;
+        }
+        const pauseFault =
+          failure === 'pause read' || failure === 'pause commit' || failure === 'pause rollback';
+        const disconnected = () =>
+          Object.assign(new Error('interrupted connection'), { code: 'ECONNRESET' });
+        if (failure === 'lost claim reply' || failure === 'pause read') {
+          const query = pool.query.bind(pool);
+          let pausing = false;
+          vi.spyOn(pool, 'query').mockImplementation(async (sql: string, params?: unknown[]) => {
+            if (!injected && pausing && sql.includes('teaching_package_generation_attempts')) {
+              injected = true;
+              throw disconnected();
+            }
+            const response = await query(sql, params);
+            if (
+              !injected &&
+              failure === 'lost claim reply' &&
+              sql.includes("SET status = 'running'")
+            ) {
+              injected = true;
+              throw disconnected();
+            }
+            return response;
+          });
+          if (failure === 'pause read')
+            mocks.generateClassroom.mockImplementationOnce(async () => {
+              pausing = true;
+              throw disconnected();
+            });
+        }
+        const lateFailure =
+          failure === 'late failure while queued' || failure === 'late failure after claim';
+        if (
+          lateFailure ||
+          failure === 'pause commit' ||
+          failure === 'pause rollback' ||
+          failure === 'pause overtaken'
+        ) {
+          const connect = pool.connect.bind(pool);
+          vi.spyOn(pool, 'connect').mockImplementation(async () => {
+            const client = await connect();
+            let saving = false;
+            return {
+              ...client,
+              query: async (sql: string, params?: unknown[]) => {
+                if (sql.includes('INSERT INTO teaching_package_generation_checkpoints'))
+                  saving = true;
+                if (!injected && saving && sql === 'COMMIT') {
+                  injected = true;
+                  if (failure !== 'pause rollback') await client.query(sql, params);
+                  if (failure === 'pause overtaken' || lateFailure) {
+                    // Another worker claims the NEXT revision before the old reply arrives.
+                    await resume(before.revision + 1);
+                    if (failure === 'late failure while queued')
+                      throw new Error('Query read timeout');
+                    const { claimQueuedAttemptForRun } =
+                      await import('@/lib/persistence/teaching-package');
+                    await claimQueuedAttemptForRun(qp(), id, Date.now(), {
+                      resume: true,
+                      expectedRevision: before.revision + 1,
+                    });
+                    if (lateFailure) throw new Error('Query read timeout');
+                  }
+                  throw disconnected();
+                }
+                return client.query(sql, params);
+              },
+            };
+          });
+        }
+        if (failure === 'checkpoint read') {
+          const cp = await import('@/lib/persistence/generation-checkpoint');
+          vi.spyOn(cp, 'readCheckpointByAttemptId').mockRejectedValueOnce(
+            Object.assign(new Error('connection reset'), { code: 'ECONNRESET' }),
+          );
+          await run(true);
+          expect(await readAttemptById(qp(), id)).toMatchObject({ status: 'queued' });
+          expect(await resume(before.revision)).toMatchObject({ recoverQueued: true });
+        }
+        const unavailableReadback = failure.endsWith('stage readback');
+        const aborted = failure === 'aborted stage readback';
+        const lostSave = failure === 'lost stage save' || unavailableReadback;
+        let readLost = false;
+        let recovered = false;
+        if (failure === 'retained read' || lostSave) {
+          const connect = pool.connect.bind(pool);
+          vi.spyOn(pool, 'connect').mockImplementation(async () => {
+            const client = await connect();
+            let writes = false;
+            return {
+              ...client,
+              query: async (sql: string, params?: unknown[]) => {
+                if (failure === 'retained read' && !injected && /FROM document_stages/.test(sql)) {
+                  injected = true;
+                  throw new Error('temporary stage read connection reset');
+                }
+                if (
+                  unavailableReadback &&
+                  !recovered &&
+                  injected &&
+                  /FROM document_stages/.test(sql)
+                ) {
+                  readLost = true;
+                  throw new Error('temporary stage read connection reset');
+                }
+                if (/INTO document_scenes/.test(sql)) writes = true;
+                if (aborted && writes && sql === 'COMMIT' && !injected) {
+                  injected = true;
+                  throw new Error('connection lost before COMMIT');
+                }
+                const result = await client.query(sql, params);
+                if (lostSave && writes && sql === 'COMMIT' && !injected) {
+                  injected = true;
+                  throw new Error('stage saved, ACK lost');
+                }
+                return result;
+              },
+            };
+          });
+          if (lostSave) {
+            mocks.generateClassroom.mockImplementationOnce(async (_, options) => {
+              await options.onProgress({
+                step: 'persisting',
+                progress: 98,
+                scenesGenerated: 2,
+                message: 'fixture',
+              });
+              const { stageId, stage, scenes } = options.correction.resumeScenes;
+              const second = whiteboardEpisodeScene('second', stageId, 2);
+              second.outlineId = before.pendingOutlineIds![0]!;
+              await options.recovery.save('scene:1', 'new board');
+              await options.persistence.persist(
+                { id: stageId, stage, scenes: [...scenes, second], outlines: before.outlines },
+                '',
+              );
+              throw outage;
+            });
+          }
+        } else if (
+          failure === 'recordEngineBuild' ||
+          failure === 'recordSpeechRegister' ||
+          failure === 'readAttemptById'
+        ) {
+          const interrupted = Object.assign(new Error('database unavailable'), { code: '57P01' });
+          if (failure === 'readAttemptById') {
+            const db = await import('@/lib/persistence/teaching-package');
+            vi.spyOn(db, 'readAttemptById').mockRejectedValueOnce(interrupted);
+          } else {
+            const generation = await import('@/lib/server/teaching-package/generation');
+            vi.spyOn(generation, failure).mockRejectedValueOnce(interrupted);
+          }
+        } else if (['generating_outlines', 'generating_scenes', 'validation'].includes(failure)) {
+          mocks.generateClassroom.mockImplementationOnce(async (_, options) => {
+            await options.onProgress({
+              step: failure,
+              progress: 62,
+              scenesGenerated: 1,
+              message: 'fixture',
+            });
+            throw Object.assign(new Error('database unavailable'), { code: '57P01' });
+          });
+        } else if (failure === 'pause read') {
+          // The connection faults above interrupt this run.
+        } else if (failure === 'preflight') renderer.mockRejectedValueOnce(outage);
+        else if (['generating_media', 'generating_tts', 'persisting'].includes(failure)) {
+          mocks.generateClassroom.mockImplementationOnce(async (_, options) => {
+            await options.onProgress({
+              step: failure,
+              progress: 85,
+              scenesGenerated: 1,
+              message: 'fixture',
+            });
+            throw new Error('Temporary storage interruption');
+          });
+        } else if (failure === 'terminal')
+          mocks.generateClassroom.mockRejectedValueOnce(
+            new TeachingPackageError('INVALID_REQUEST', 'Non-retryable failure'),
+          );
+        else if (failure === 'retained TeX')
+          mocks.generateClassroom.mockImplementationOnce(async (_, options) => {
+            const saved = options.correction.resumeScenes.scenes[0];
+            saved.content.program.steps[0].ops[0].latex = '\\unsupportedcommand';
+            await layout.measureSavedBoards([saved]);
+            throw new Error('Expected measurement to fail');
+          });
+        else if (failure === 'retained dimensions' || failure === 'unscoped dimensions')
+          mocks.generateClassroom.mockRejectedValueOnce(
+            new layout.BoardMeasurementError(
+              'WB_INVALID_DIMENSIONS',
+              'dimensions',
+              1,
+              { kind: 'equation', position: 1 },
+              broken ? 'episode-wb-1' : undefined,
+            ),
+          );
+        else if (failure === 'retained reference')
+          mocks.generateClassroom.mockRejectedValueOnce(
+            new TeachingPackageError('SCENE_RUNTIME_UNAVAILABLE', 'Technical screen failed', {
+              outlineId: 'episode-wb-1',
+              findings: [{ code: 'WHITEBOARD_REFERENCE_NOT_LIVE', path: '/program/steps/0/ops/0' }],
+            }),
+          );
+        else if (failure === 'source')
+          mocks.acquireContentResource.mockRejectedValueOnce(
+            new ContentResourceAcquisitionError(
+              'CONTENT_DOWNLOAD_FAILED',
+              true,
+              'Temporary outage',
+            ),
+          );
+        else
+          mocks.generateClassroom.mockRejectedValueOnce(
+            failure === 'measurement'
+              ? outage
+              : new TeachingModelUnavailableError('Temporary outage', {
+                  retryable: true,
+                  attemptIds: [],
+                  outcomes: [],
+                }),
+          );
+        await run(true);
+        expect(await fs.readFile(clip, 'utf8')).toBe('fixture audio');
+        if (failure === 'pause overtaken' || lateFailure) {
+          expect(injected).toBe(true);
+          expect(await readAttemptById(qp(), id)).toMatchObject({
+            status: failure === 'late failure while queued' ? 'queued' : 'running',
+            error: null,
+          });
+          expect(
+            (
+              await pool.query(
+                "SELECT id FROM teaching_package_webhook_deliveries WHERE event_type = 'teaching_package.generation_failed'",
+              )
+            ).rows,
+          ).toEqual([]);
+          expect(await readCheckpoint(qp(), id, { tenantId })).toMatchObject({
+            state: 'resumed',
+            resumedRevision: before.revision + 1,
+          });
+          return;
+        }
+        if (failure === 'terminal') {
+          expect(await readAttemptById(qp(), id)).toMatchObject({
+            status: 'failed',
+            errorCode: 'INVALID_REQUEST',
+            versionId: null,
+          });
+          return;
+        }
+        expect(await readAttemptById(qp(), id)).toMatchObject({
+          status: 'awaiting_admin_correction',
+          versionId: null,
+          generationRuns: 1,
+        });
+        const after = (await readCheckpoint(qp(), id, { tenantId }))!;
+        if (failure === 'retained read' || lostSave || failure === 'lost claim reply' || pauseFault)
+          expect(injected).toBe(true);
+        if (lostSave) {
+          if (unavailableReadback) {
+            expect(readLost).toBe(true);
+            expect(after.sourceRefs.unconfirmedStageSave).toMatchObject({
+              before: expect.stringMatching(/^[0-9a-f]{64}$/),
+              expected: expect.stringMatching(/^[0-9a-f]{64}$/),
+            });
+            recovered = true;
+          } else {
+            expect(after.pendingOutlineIds).toEqual([]);
+            expect(after.sourceRefs.partialWhiteboard?.every((row) => !row.pending)).toBe(true);
+          }
+          await resume(after.revision);
+          if (failure === 'changed stage readback') {
+            await pool.query(
+              `UPDATE document_scenes SET data = jsonb_set(data, '{title}', '"changed"') WHERE stage_id = $1 AND id = 'second'`,
+              [after.reservedStageId],
+            );
+            const calls = mocks.generateClassroom.mock.calls.length;
+            await run(true);
+            expect(mocks.generateClassroom.mock.calls).toHaveLength(calls);
+            expect(await readAttemptById(qp(), id)).toMatchObject({
+              status: 'failed',
+              errorCode: 'CORRECTION_SOURCE_DRIFT',
+            });
+            expect(await fs.readFile(clip, 'utf8')).toBe('fixture audio');
+            return;
+          }
+          let observed: unknown;
+          mocks.generateClassroom.mockImplementationOnce(async (_, options) => {
+            const { regenerateOutlineIds, scenes } = options.correction.resumeScenes;
+            observed = {
+              regenerateOutlineIds,
+              ids: scenes.map((s: AppScene) => s.id),
+              cache: await options.recovery.read('scene:1'),
+            };
+            throw outage;
+          });
+          await run(true);
+          expect(observed).toEqual({
+            regenerateOutlineIds: aborted ? before.pendingOutlineIds : [],
+            ids: aborted ? ['kept'] : ['kept', 'second'],
+            cache: 'new board',
+          });
+          const retried = (await readCheckpoint(qp(), id, { tenantId }))!;
+          expect(retried.sourceRefs.unconfirmedStageSave).toBeUndefined();
+          expect(retried.pendingOutlineIds).toEqual(aborted ? before.pendingOutlineIds : []);
+          return;
+        }
+        const pending = broken ? ['episode-wb-1', 'episode-wb-2'] : before.pendingOutlineIds;
+        expect(after).toMatchObject({
+          state: 'awaiting',
+          revision: before.revision + 1,
+          reservedStageId: before.reservedStageId,
+          pendingOutlineIds: pending,
+          outlines: before.outlines,
+        });
+        if (broken) {
+          const reason = {
+            'retained TeX': 'WB_TEX_UNSUPPORTED_COMMAND',
+            'retained dimensions': 'WB_INVALID_DIMENSIONS',
+            'retained reference': 'WHITEBOARD_REFERENCE_NOT_LIVE',
+          }[failure];
+          const [saved, gap] = before.sourceRefs.partialWhiteboard!;
+          expect(after.sourceRefs).toEqual({
+            ...before.sourceRefs,
+            partialWhiteboard: [
+              {
+                ...saved,
+                pending: true,
+                notes: [expect.stringContaining(reason)],
+              },
+              gap,
+            ],
+          });
+          expect(after.diagnostics).toContainEqual(
+            expect.objectContaining({
+              outlineId: 'episode-wb-1',
+              message: expect.stringContaining(reason),
+            }),
+          );
+        } else expect(after.sourceRefs).toEqual(before.sourceRefs);
+        expect(mocks.generateClassroom).toHaveBeenCalledTimes(
+          [
+            'preflight',
+            'recordEngineBuild',
+            'recordSpeechRegister',
+            'readAttemptById',
+            'source',
+            'retained read',
+          ].includes(failure)
+            ? 1
+            : 2,
+        );
+        await resume(after.revision);
+        mocks.generateClassroom.mockImplementationOnce(async (_, options) => {
+          expect(options.correction.resumeScenes.regenerateOutlineIds).toEqual(pending);
+          expect(await options.recovery.read('audio:fixture')).toBe('saved clip');
+          expect(await options.recovery.read('scene:0')).toBe(broken ? null : 'original board');
+          expect(await options.recovery.read('section:0:0')).toBe(
+            broken ? null : 'original section',
+          );
+          expect(await options.recovery.read('section:1:0')).toBe('unaffected section');
+          expect(options.correction.resumeScenes.scenes.map((s: AppScene) => s.id)).toEqual([
+            'kept',
+          ]);
+          expect(options.correction.resumeScenes.completedSections.get('episode-wb-2')).toEqual([
+            1,
+          ]);
+          throw outage;
+        });
+        await run(true);
+        expect((await readCheckpoint(qp(), id, { tenantId }))?.revision).toBe(after.revision + 1);
+        expect(await fs.readFile(clip, 'utf8')).toBe('fixture audio');
+      },
+    );
 
     it('fails an older model’s Whiteboard-Only attempt before acquiring the content resource', async () => {
       const { readAttemptById } = await import('@/lib/persistence/teaching-package');
@@ -1064,6 +1847,16 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
     expect(after.status).toBe('failed');
     expect(after.generationRuns).toBe(1);
     expect(mocks.generateClassroom).toHaveBeenCalledTimes(1);
+    expect(mocks.logWarn).toHaveBeenCalledWith(
+      'PACKAGE_RUN_FAILED',
+      expect.objectContaining({
+        attemptId,
+        run: 1,
+        code: 'CLASSROOM_GENERATION_FAILED',
+        willRetry: false,
+      }),
+    );
+    expect(JSON.stringify(mocks.logWarn.mock.calls)).not.toContain('model exploded mid-run');
     // The thrown run's stage directory was removed; no replay directory exists.
     const entries = await fs.readdir(tmp);
     expect(entries).toEqual([]);
@@ -2856,7 +3649,9 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
       const [review] = await queuedReview(attemptId);
       const { runPackageReview } = await import('@/lib/server/teaching-package/package-review');
       const callReviewer = answering([], 'لا توجد أخطاء.');
+      const queries = vi.spyOn(pool, 'query');
       const done = await runPackageReview(review!.id, { pool: txPool(), callReviewer });
+      expect(queries.mock.calls.some(([sql]) => sql.includes('evaluationSpend'))).toBe(false);
       expect(done).toMatchObject({ status: 'passed', provider: 'anthropic', model: OPUS });
       // The reviewer read the slides as text, and the retained book text (PDF fallback) once.
       const [request] = callReviewer.mock.calls[0] as unknown as [

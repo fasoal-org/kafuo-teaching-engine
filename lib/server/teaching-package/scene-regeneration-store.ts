@@ -700,6 +700,8 @@ export async function recordSceneRegenerationRefusal(
 export interface NativeReviewRegenerationLease {
   reviewId: string;
   workerId: string;
+  /** Write the accepted fix on the same connection as its exact scene. */
+  recordFix?: (tx: Queryable, scene: AppScene, regenerationId: string) => Promise<void>;
 }
 
 export interface RegenerationCommitContext {
@@ -911,6 +913,11 @@ export function regenerationCommitFence(
         scene: written!.scene,
       });
     }
+    await context.native?.reviewLease?.recordFix?.(
+      queryable,
+      written!.scene,
+      context.regenerationId,
+    );
     state.completions += 1;
     state.completed = { resultSceneRev: rev, resultScene: written!.scene, completedAt };
   };

@@ -1,11 +1,6 @@
-import {
-  PgAgentSessionStore,
-  ensureAgentSessionSchema,
-  type Queryable,
-  type WithTransaction,
-} from '@openmaic/storage/agent-session/pg';
+import { PgAgentSessionStore, ensureAgentSessionSchema } from '@openmaic/storage/agent-session/pg';
 import { extractObservedUrls } from '@openmaic/storage';
-import type { Pool } from 'pg';
+import { nodePostgresTransaction } from '@openmaic/storage/server/reference';
 
 import { getServerPersistenceProvider } from '@/lib/persistence/server-provider';
 import { notifyDurableAgentEvent } from './event-notify-bus';
@@ -21,26 +16,7 @@ const globalState = globalThis as typeof globalThis & {
 };
 const storeState = (globalState[AGENT_SESSION_STORE_STATE_KEY] ??= {});
 
-/**
- * Adapt a node-postgres pool to the storage package's transaction contract.
- * Every transaction uses one checked-out client for its entire lifetime.
- */
-export function nodePostgresTransaction(pool: Pool): WithTransaction {
-  return async <T>(body: (queryable: Queryable) => Promise<T>): Promise<T> => {
-    const client = await pool.connect();
-    try {
-      await client.query('BEGIN');
-      const result = await body(client);
-      await client.query('COMMIT');
-      return result;
-    } catch (error) {
-      await client.query('ROLLBACK');
-      throw error;
-    } finally {
-      client.release();
-    }
-  };
-}
+export { nodePostgresTransaction };
 
 async function createAgentSessionStore(connectionString: string): Promise<PgAgentSessionStore> {
   const { pool } = await getServerPersistenceProvider(connectionString);

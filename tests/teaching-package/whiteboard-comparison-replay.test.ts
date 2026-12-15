@@ -14,6 +14,10 @@ import {
 import { whiteboardEpisodeScene } from '../fixtures/whiteboard-episode/episode-scene';
 
 const db = vi.hoisted(() => ({ query: vi.fn() }));
+const verdict = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/server/visual-compliance', () => ({
+  getVerdictStore: async () => ({ get: verdict }),
+}));
 vi.mock('@/lib/persistence/server-provider', () => ({
   getServerPersistenceProvider: async () => ({ pool: db }),
 }));
@@ -22,6 +26,13 @@ const target = { stageId: 'comparison-stage', tenantId: 'tenant', versionId: 've
 const sceneId = 'comparison-scene';
 const revision = 7;
 const fingerprint = `fp1:${'s'.repeat(43)}`;
+const png = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+NMd4AAAAASUVORK5CYII=',
+  'base64',
+);
+const sha256 = createHash('sha256').update(png).digest('hex');
+const file = `src_1_${sha256.slice(0, 8)}.png`;
+const servingPath = `/api/classroom-media/${target.stageId}/media/${file}`;
 
 /** A measured 400 ms mono PCM recording with authored content. */
 function recording(samples = 9_600) {
@@ -81,6 +92,17 @@ describe('exact-author native comparison replay', () => {
     if (scene.type !== 'whiteboard-episode') throw new Error('Fixture is not a whiteboard scene');
     scene.outlineId = scene.content.program.episodeId;
     const step = scene.content.program.steps[0]!;
+    scene.sourceContentUnitIds = ['unit'];
+    const image = step.ops.find((op) => op.op === 'image')!;
+    image.src = servingPath;
+    const media = path.join(root, target.stageId, 'media');
+    await fs.mkdir(media, { recursive: true });
+    await fs.writeFile(path.join(media, file), png);
+    verdict.mockReset().mockImplementation(async (profileId: string, checksum: string) => ({
+      verdict: 'approved',
+      profileId,
+      checksum,
+    }));
     delete step.ops[0]!.cue;
     const { id, text } = step.sentences[0]!;
     const digest = createHash('sha256').update(text).digest('hex');
@@ -135,6 +157,22 @@ describe('exact-author native comparison replay', () => {
         stageReads++;
         return { rows: [{ data: scene }] };
       }
+      if (sql.includes('outline.data AS outline')) {
+        expect(params).toEqual([target.stageId]);
+        const outline = {
+          outlines: [{ id: scene.outlineId, type: scene.type, sourceFigureIds: ['src-1'] }],
+          sourceVisuals: [
+            {
+              id: 'src-1',
+              servingPath,
+              sha256,
+              mimeType: 'image/png',
+              sourceContentUnitIds: ['unit'],
+            },
+          ],
+        };
+        return { rows: [{ teaching_mode: 'whiteboard', outline }] };
+      }
       throw new Error('Unexpected comparison query');
     });
     ({ GET } =
@@ -159,6 +197,11 @@ describe('exact-author native comparison replay', () => {
     expect(response.headers.get('Cache-Control')).toBe('private, no-store');
     const payload = await response.json();
     expect(payload.scene).toMatchObject({ id: sceneId, stageId: target.stageId, actions: [] });
+    expect(payload.scene.content.program.steps[0].ops[1].src).toBe('src-1');
+    expect(payload.rasters).toEqual([
+      { ref: 'src-1', mime: 'image/png', sha256, base64: png.toString('base64') },
+    ]);
+    expect(JSON.stringify(payload)).not.toContain(servingPath);
     expect(payload.run).toMatchObject({
       audioId: pathname,
       windows: [{ startMs: 0, endMs: 400, sentenceId: 'sentence-wb-1' }],
@@ -170,6 +213,11 @@ describe('exact-author native comparison replay', () => {
     expect(
       db.query.mock.calls.filter(([sql]) => sql.includes('teaching_package_comparison_candidates')),
     ).toHaveLength(2);
+  });
+
+  it('does not issue an unrenderable comparison if its figure loses approval', async () => {
+    verdict.mockResolvedValue(undefined);
+    expect((await request()).status).toBe(404);
   });
 
   it('refuses regular preview, learner Staff Preview and a different expected revision before reading', async () => {

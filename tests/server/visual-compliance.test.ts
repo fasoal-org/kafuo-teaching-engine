@@ -5,6 +5,7 @@
  * confident vision answer can approve; an unavailable screener FAILS CLOSED;
  * the enforced scope is MOE marks only.
  */
+import { promises as fs } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_MOE_BRAND_PROFILE,
@@ -20,10 +21,7 @@ import {
   applyImagePromptPolicy,
   resolveImageTextPolicy,
 } from '@/lib/server/visual-compliance/prompt-policy';
-import {
-  WHITEBOARD_EPISODE_NOT_YET_SUPPORTED,
-  collectStageVisualFindings,
-} from '@/lib/server/visual-compliance/stage-gate';
+import { collectStageVisualFindings } from '@/lib/server/visual-compliance/stage-gate';
 import { dropUnmappedMediaPlaceholders } from '@/lib/server/classroom-media-generation';
 import { whiteboardEpisodeScene } from '../fixtures/whiteboard-episode/episode-scene';
 
@@ -235,7 +233,41 @@ describe('delivery boundary and gates (T-09, T-15)', () => {
     ).toEqual([expect.objectContaining({ verdict: 'unresolved' })]);
   });
 
-  it('WB-C04: the gate reports a whiteboard episode as not yet supported (fail closed), never skips it', async () => {
+  it('WB-C04: screens local native bytes and blocks rejected or foreign sources', async () => {
+    const episode = whiteboardEpisodeScene('ep', 'st', 1);
+    const bytes = Buffer.from('image');
+    const real = vi.spyOn(fs, 'realpath').mockImplementation(async (path) => String(path));
+    const read = vi.spyOn(fs, 'readFile').mockResolvedValue(bytes);
+    try {
+      const screen = vi.fn(async () => ({ verdict: 'rejected', reasons: ['mark'] }) as never);
+      expect(await collectStageVisualFindings([episode], { screen })).toMatchObject([
+        { elementId: 'img-wb-1', verdict: 'rejected' },
+      ]);
+      expect(screen).toHaveBeenCalledWith(
+        bytes,
+        expect.objectContaining({ origin: 'author-supplied' }),
+      );
+      screen.mockResolvedValueOnce({ verdict: 'approved' } as never);
+      expect(await collectStageVisualFindings([episode], { screen })).toEqual([]);
+      expect(
+        await collectStageVisualFindings([{ ...episode, stageId: 'other' }], { screen }),
+      ).toMatchObject([{ verdict: 'unresolved' }]);
+      real.mockResolvedValueOnce('/root').mockResolvedValueOnce('/other/file');
+      expect(await collectStageVisualFindings([episode], { screen })).toMatchObject([
+        { verdict: 'unresolved' },
+      ]);
+      const foreign = { ...scene('/api/classroom-media/foreign/media/x.png'), stageId: 'local' };
+      expect(await collectStageVisualFindings([foreign], { screen })).toMatchObject([
+        { verdict: 'unresolved' },
+      ]);
+      expect(screen).toHaveBeenCalledTimes(2);
+    } finally {
+      real.mockRestore();
+      read.mockRestore();
+    }
+  });
+
+  it('WB-C04: checks native images, rejects missing bytes and accepts valid ink without images', async () => {
     const approve = vi.fn(async () => ({ verdict: 'approved' }) as never);
     const episode = whiteboardEpisodeScene('ep', 'st', 2);
     expect(
@@ -245,12 +277,19 @@ describe('delivery boundary and gates (T-09, T-15)', () => {
     ).toEqual([
       {
         sceneId: 'ep',
-        elementId: '',
+        elementId: 'img-wb-1',
         verdict: 'unresolved',
-        reason: WHITEBOARD_EPISODE_NOT_YET_SUPPORTED,
+        reason: expect.stringContaining('cannot be read'),
       },
     ]);
-    // Its images are not read, so none is screened; the two slides are screened as before.
+    if (episode.content.type !== 'whiteboard-episode') throw new Error('invalid fixture');
+    episode.content.program.steps[0]!.ops = episode.content.program.steps[0]!.ops.filter(
+      (o) => o.op !== 'image',
+    );
+    expect(await collectStageVisualFindings([episode], { screen: approve })).toEqual([]);
+    expect(
+      await collectStageVisualFindings([{ ...episode, content: {} }], { screen: approve }),
+    ).toMatchObject([{ verdict: 'unresolved' }]);
     expect(approve).toHaveBeenCalledTimes(2);
     // Interactive and PBL scenes carry no screened image and stay skipped, as before.
     expect(

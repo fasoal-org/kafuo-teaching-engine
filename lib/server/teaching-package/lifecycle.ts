@@ -14,6 +14,7 @@
  *
  * Routes never contain transition logic; they parse and call one command.
  */
+import { lockStageThenVersion } from './stage-version-lock';
 import type { SceneOutline } from '@openmaic/generation';
 import { readStageFreshnessManifest } from '@openmaic/storage';
 import type { Queryable } from '@openmaic/storage/document/pg';
@@ -31,6 +32,7 @@ import {
   readActiveVersion,
   readApprovedVersion,
   readStageReferences,
+  stageBelongsToVersionLesson,
   readVersion,
   readVersionForUpdate,
   recordComparisonCandidate,
@@ -38,6 +40,7 @@ import {
   updateVersionStatus,
   type ComparisonCandidate,
 } from '@/lib/persistence/teaching-package';
+import { retireUnboundStage } from './orphan-stage';
 import { tombstoneStageMeta } from '@/lib/persistence/stage-meta';
 import { createLogger } from '@/lib/logger';
 import { isPgUniqueViolation, TeachingPackageError } from '@/lib/server/teaching-package/errors';
@@ -48,6 +51,8 @@ import {
 } from '@/lib/server/teaching-package/package-review-freshness';
 import { refuseUnacceptedGateWarnings } from '@/lib/server/teaching-package/gate-warning-sources';
 import type { WarningAcceptanceRef } from '@/lib/server/teaching-package/gate-warnings';
+import { isDevelopmentTeachingModel } from './book-coverage';
+import { isBoardReviewIssue } from './whiteboard-episode/review-issues';
 import { refuseMissingWhiteboardRenderedEvidence } from '@/lib/server/teaching-package/whiteboard-episode/warning-source';
 import { describeErrorSafely } from '@/lib/server/teaching-package/safe-error';
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
@@ -185,8 +190,11 @@ async function lockStageMetaLive(tx: Queryable, stageId: string): Promise<void> 
     `SELECT owner_id, deleted_at FROM stage_meta WHERE stage_id = $1 FOR UPDATE`,
     [stageId],
   );
-  const row = result.rows[0];
-  if (!row || row.deleted_at !== null) {
+  assertLiveStage(stageId, result.rows[0]?.deleted_at === null);
+}
+
+function assertLiveStage(stageId: string, live: boolean): void {
+  if (!live) {
     throw new TeachingPackageError('STAGE_NOT_LIVE', `stage ${stageId} is not live`);
   }
 }
@@ -208,7 +216,7 @@ function invalidTransition(from: TeachingPackageStatus, to: string): TeachingPac
  * Shared command runner: actor validation, transaction, advisory item lock,
  * expectedStatus check, then the command body against the locked row.
  */
-async function runLifecycleCommand<T>(
+async function runTransition<T>(
   pool: ConnectableQueryable,
   command: LifecycleCommandContext,
   body: (
@@ -216,6 +224,7 @@ async function runLifecycleCommand<T>(
     locked: TeachingPackageVersion,
     actorRef: string,
     now: number,
+    stageLive: boolean,
   ) => Promise<T>,
 ): Promise<T> {
   const actorRef = assertActorRef(command.actorRef);
@@ -243,9 +252,7 @@ async function runLifecycleCommand<T>(
       itemLockKey({ tenantId: current.tenantId, learningItem: current.learningItem }),
     ]);
 
-    const locked = await readVersionForUpdate(tx, command.versionId, {
-      tenantId: command.tenantId,
-    });
+    const { version: locked, live } = await lockStageThenVersion(tx, command);
     if (!locked) {
       throw new TeachingPackageError(
         'NOT_FOUND',
@@ -259,7 +266,7 @@ async function runLifecycleCommand<T>(
         { currentStatus: locked.status },
       );
     }
-    return body(tx, locked, actorRef, Date.now());
+    return body(tx, locked, actorRef, Date.now(), live);
   });
 }
 
@@ -459,8 +466,9 @@ async function assertEssentialSectionsCovered(
 export function slidesNeedingRegeneration(
   stored: readonly AppScene[],
   outlines: readonly SceneOutline[] = [],
+  version?: Pick<TeachingPackageVersion, 'teachingMode' | 'teachingModel'>,
 ): Array<{ position: number; title: string; codes: string[] }> {
-  return slidesNeedingRegenerationNamed(stored, outlines).map(
+  return slidesNeedingRegenerationNamed(stored, outlines, version).map(
     ({ intentIds: _named, ...slide }) => slide,
   );
 }
@@ -469,7 +477,10 @@ export function slidesNeedingRegeneration(
 function slidesNeedingRegenerationNamed(
   stored: readonly AppScene[],
   outlines: readonly SceneOutline[],
+  version?: Pick<TeachingPackageVersion, 'teachingMode' | 'teachingModel'>,
 ): Array<{ position: number; title: string; codes: string[]; intentIds: string[] }> {
+  const boardReview =
+    version?.teachingMode === 'whiteboard' && isDevelopmentTeachingModel(version.teachingModel);
   // GTP V1.1 D2-review B2: the intent word check re-runs on what is saved (the Stage's
   // plan), so a person's own narration fix clears `INTENT_DROPPED`.
   const scenes = withLiveIntentMarks(stored, outlines);
@@ -478,7 +489,10 @@ function slidesNeedingRegenerationNamed(
   // Owner decision (2 Dec 2026, experiment C5.11): a note-only issue
   // (`DEFINITION_NOT_VERBATIM`) never refuses Submit or Approve.
   const blocking = (scene: AppScene) =>
-    (scene.generationIssues ?? []).filter((issue) => !isAdvisorySceneIssue(issue));
+    (scene.generationIssues ?? []).filter(
+      (issue) =>
+        !isAdvisorySceneIssue(issue) && !(boardReview && isBoardReviewIssue(scene, issue.code)),
+    );
   return scenes
     .filter((scene) => blocking(scene).length > 0)
     .map((scene) => ({
@@ -512,13 +526,17 @@ export function planOutlinesOf(document: { outline?: unknown }): SceneOutline[] 
  */
 async function refuseStageWithGenerationIssues(
   pool: ConnectableQueryable,
-  version: Pick<TeachingPackageVersion, 'id' | 'tenantId' | 'teachingModel' | 'currentStageId'>,
+  version: Pick<
+    TeachingPackageVersion,
+    'id' | 'tenantId' | 'teachingModel' | 'currentStageId' | 'teachingMode'
+  >,
 ): Promise<void> {
   const store = await getOwnerScopedDocumentStore(TEACHING_PACKAGE_STAGE_OWNER);
   const document = await store.loadDocument(version.currentStageId);
   if (!document) return;
   refuseSlidesNeedingRegeneration(
     await withDerivedAuthorityIssues(pool as unknown as Queryable, version, document),
+    version,
   );
 }
 
@@ -570,11 +588,14 @@ export async function refuseUnverifiedScientificIssueReports(
 }
 
 /** Throws the 409 `SLIDES_NEED_REGENERATION` refusal when any scene still carries one. */
-function refuseSlidesNeedingRegeneration(document: {
-  scenes: readonly AppScene[];
-  outline?: unknown;
-}): void {
-  const named = slidesNeedingRegenerationNamed(document.scenes, planOutlinesOf(document));
+function refuseSlidesNeedingRegeneration(
+  document: {
+    scenes: readonly AppScene[];
+    outline?: unknown;
+  },
+  version: Pick<TeachingPackageVersion, 'teachingMode' | 'teachingModel'>,
+): void {
+  const named = slidesNeedingRegenerationNamed(document.scenes, planOutlinesOf(document), version);
   if (named.length === 0) return;
   // D2-rereview minor 1: an intent mark names the question/thread ids still missing.
   const codesOf = (slide: (typeof named)[number]) =>
@@ -786,6 +807,7 @@ async function prepareSubmitValidation(
     // the transition (fail closed) with an actionable scene + element list.
     const visualFindings = await collectStageVisualFindings(document.scenes, {
       textPolicy: resolveImageTextPolicy(document.stage.textDirection),
+      allowInherited: (id) => stageBelongsToVersionLesson(pool, id, version.id, version.tenantId),
     });
     if (visualFindings.length > 0) {
       throw new TeachingPackageError(
@@ -938,7 +960,7 @@ export async function submitBlockers(
           'the in-slide assessments of this draft could not be verified against the teacher guide right now; try again',
       });
     }
-    await collect(() => refuseSlidesNeedingRegeneration(derived));
+    await collect(() => refuseSlidesNeedingRegeneration(derived, version));
   }
   const flow = await readFlowForVersion(pool, version.id);
   const governance = await readTeachingSkillsGovernanceForVersion(pool, version.id);
@@ -1070,6 +1092,7 @@ export async function submitBlockers(
       };
       const visualFindings = await collectStageVisualFindings(document.scenes, {
         textPolicy: resolveImageTextPolicy(document.stage.textDirection),
+        allowInherited: (id) => stageBelongsToVersionLesson(pool, id, version.id, version.tenantId),
         screen: (bytes, options) =>
           screenVisualWithDefaults(bytes, options, { store: readOnlyStore, vision: undefined }),
       });
@@ -1186,14 +1209,7 @@ async function enforceGovernedSkillGate(
   }
 }
 
-/**
- * Outcome of one submit attempt. `drifted` is returned, never thrown: a sentinel
- * thrown from inside the command body would have to survive
- * `nodePostgresTransaction`'s catch/rethrow to be recognised by identity, and that
- * helper's `await client.query('ROLLBACK')` can itself throw and replace the value —
- * which would turn a routine "the Editor saved while this was validating" into a
- * non-Error escaping to the route layer as a 500. A return value cannot be lost.
- */
+/** A drifted stage calls for a fresh proof after releasing the transaction locks. */
 type SubmitAttempt = { drifted: true } | { drifted: false; version: TeachingPackageVersion };
 
 /** Submit for review: draft|rejected → in_review; captures the stage revision. */
@@ -1213,17 +1229,17 @@ export async function submitForReview(
       command.tenantId,
       command.acceptedWarnings,
     );
-    const outcome = await runLifecycleCommand<SubmitAttempt>(
+    const outcome = await runTransition<SubmitAttempt>(
       pool,
       command,
-      async (tx, locked, actorRef, now) => {
+      async (tx, locked, actorRef, now, live) => {
         // GTP fix-plan V1.1 F9(a): an isolated review copy stays a draft forever.
         refuseReviewCopy(locked, 'be submitted for review');
         if (locked.status !== 'draft' && locked.status !== 'rejected') {
           throw invalidTransition(locked.status, 'submit for review');
         }
         assertWhiteboardModelForMode(locked.teachingMode, locked.teachingModel);
-        await lockStageMetaLive(tx, locked.currentStageId);
+        assertLiveStage(locked.currentStageId, live);
         // Authoritative re-reads, all on `tx` — nothing below takes a second
         // connection while this transaction holds the aggregate lock.
         const flow = await readFlowForVersion(tx, locked.id);
@@ -1270,7 +1286,7 @@ export async function submitForReview(
         // here, on `tx`, under the `stage_meta` lock: these are the scenes being submitted.
         // Every pinned version is not re-read.
         const lockedDraft = await lockedStageWithDerivedAuthorityIssues(tx, locked);
-        if (lockedDraft) refuseSlidesNeedingRegeneration(lockedDraft as never);
+        if (lockedDraft) refuseSlidesNeedingRegeneration(lockedDraft as never, locked);
         // A-34: a finished AI review of another revision of this Stage (an edit after its
         // verdict, or a row from before A-34) is no verdict on what is submitted:
         // PACKAGE_REVIEW_STALE (409); Regenerate flagged asks a fresh review.
@@ -1347,7 +1363,7 @@ export async function startReviewEdit(
   pool: ConnectableQueryable,
   command: LifecycleCommandContext,
 ): Promise<TeachingPackageVersion> {
-  return runLifecycleCommand(pool, command, async (tx, locked, actorRef, now) => {
+  return runTransition(pool, command, async (tx, locked, actorRef, now) => {
     if (locked.status !== 'in_review') {
       throw invalidTransition(locked.status, 'start a review edit');
     }
@@ -1388,7 +1404,7 @@ export async function reject(
       `a rejection reason must be at most ${REASON_MAX_LENGTH} characters`,
     );
   }
-  return runLifecycleCommand(pool, command, async (tx, locked, actorRef, now) => {
+  return runTransition(pool, command, async (tx, locked, actorRef, now) => {
     if (locked.status !== 'in_review') {
       throw invalidTransition(locked.status, 'reject');
     }
@@ -1463,12 +1479,12 @@ export async function approve(
         },
       })
     : null;
-  const approved = await runLifecycleCommand(pool, command, async (tx, locked, actorRef, now) => {
+  const approved = await runTransition(pool, command, async (tx, locked, actorRef, now, live) => {
     if (locked.status !== 'in_review') {
       throw invalidTransition(locked.status, 'approve');
     }
     assertWhiteboardModelForMode(locked.teachingMode, locked.teachingModel);
-    await lockStageMetaLive(tx, locked.currentStageId);
+    assertLiveStage(locked.currentStageId, live);
     if (locked.submittedStageRev === null) {
       throw new TeachingPackageError(
         'STAGE_CHANGED_SINCE_SUBMISSION',
@@ -1597,7 +1613,7 @@ export async function discardSuccessor(
   pool: ConnectableQueryable,
   command: LifecycleCommandContext,
 ): Promise<TeachingPackageVersion> {
-  return runLifecycleCommand(pool, command, async (tx, locked, actorRef, now) => {
+  return runTransition(pool, command, async (tx, locked, actorRef, now) => {
     // GTP fix-plan V1.1 F9(a): a review copy is removed (`removeReviewCopy`), never discarded
     // (a discard writes an append-only event and would keep the copy forever).
     refuseReviewCopy(locked, 'be discarded; remove it instead');
@@ -1686,11 +1702,13 @@ export async function createSuccessor(
   });
 
   const withTransaction = nodePostgresTransaction(pool);
+  const successorId = `tpv-${randomBytes(9).toString('base64url')}`;
   try {
     return await withTransaction(async (tx) => {
       await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [
         itemLockKey(sourceAggregate),
       ]);
+      await lockStageMetaLive(tx, stageId);
       const lockedSource = await readVersionForUpdate(tx, command.versionId, {
         tenantId: command.tenantId,
       });
@@ -1712,7 +1730,7 @@ export async function createSuccessor(
       const now = Date.now();
       try {
         const created = await insertVersion(tx, {
-          id: `tpv-${randomBytes(9).toString('base64url')}`,
+          id: successorId,
           aggregate: sourceAggregate,
           version: versionNumber,
           status: 'draft',
@@ -1750,9 +1768,18 @@ export async function createSuccessor(
       }
     });
   } catch (error) {
-    // Compensation: the clone is committed but unreferenced; make it invisible
-    // to all product reads (resolveStageAccess treats tombstoned as absent).
-    await tombstoneStageMeta(pool as Queryable, stageId).catch(() => {});
+    // The server can commit before the response is lost. Reconcile the
+    // exact version id under the same lock on a fresh checkout before cleanup.
+    const recovered = await withTransaction(async (tx) => {
+      await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [
+        itemLockKey(sourceAggregate),
+      ]);
+      const saved = await readVersion(tx, successorId, { tenantId: command.tenantId });
+      if (saved) return saved.predecessorVersionId === source.id ? saved : null;
+      await retireUnboundStage(tx, stageId, source.id);
+      return null;
+    }).catch(() => null);
+    if (recovered) return recovered;
     throw error;
   }
 }

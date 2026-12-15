@@ -1,3 +1,4 @@
+import type { Queryable } from '@openmaic/storage/document/pg';
 /**
  * Meter finalize outbox sweeper (Kafuo R1 plan §8.6, §9.4; contracts §0 M3).
  *
@@ -284,9 +285,9 @@ export async function runMeterOutboxSweepOnce(
 
 /** Health block (plan §9.1): last sweep time plus the outbox's pending shape. */
 export async function readMeterOutboxHealth(
-  options?: MeterSweepOptions,
+  options?: MeterSweepOptions & { queryable?: Queryable },
 ): Promise<MeterOutboxHealth> {
-  const pool = await poolFor(options);
+  const pool = options?.queryable ?? (await poolFor(options));
   const nowS = (options?.now ?? Date.now)() / 1000;
   const outbox = await readOutboxStatus(pool, nowS);
   return {
@@ -318,7 +319,7 @@ export function startMeterOutboxSweeper(): MeterOutboxSweeperHandle | undefined 
 
   registerMeterOutboxSweeper({
     runMeterOutboxSweepOnce: () => runMeterOutboxSweepOnce(),
-    readMeterOutboxHealth: () => readMeterOutboxHealth(),
+    readMeterOutboxHealth: (queryable) => readMeterOutboxHealth({ queryable }),
   });
 
   let running: Promise<unknown> | null = null;

@@ -372,6 +372,12 @@ function validRasterLoad(episodes: WhiteboardBridgeEpisode[]): boolean {
   if (episodes.every(({ rasters }) => rasters === undefined)) return true;
   let count = 0;
   let bytes = 0;
+  // long-history:begin
+  // Reserve the current episode first. Earlier episodes may borrow its unused
+  // attachment slots only. Per-episode, byte and total limits still apply.
+  const reserved = episodes.at(-1)?.rasters?.length ?? 0;
+  count -= Math.max(0, WHITEBOARD_RASTER_LIMITS.current.count - reserved);
+  // long-history:end
   const byRef = new Map<string, WhiteboardBridgeRaster>();
   for (const [index, { program, rasters }] of episodes.entries()) {
     const isCurrent = index === episodes.length - 1;

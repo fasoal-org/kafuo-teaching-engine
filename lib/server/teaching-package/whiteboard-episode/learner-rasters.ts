@@ -157,6 +157,23 @@ export async function readLearnerRasters(
   programs: ReadonlyMap<string, WhiteboardBridgeProgram>,
   signedPrefix?: SignedWhiteboardRasterPrefix,
 ): Promise<RastersByScene> {
+  return (
+    await selectWhiteboardRasters(pool, stageId, runtimeSha256, scenes, programs, signedPrefix)
+  ).rasters;
+}
+
+/** Only budget omissions may be pruned from a preview. Missing or revoked
+ * files must remain distinguishable from a predecessor that ran out of slots. */
+export async function selectWhiteboardRasters(
+  pool: Queryable,
+  stageId: string,
+  runtimeSha256: string,
+  scenes: readonly AppScene[],
+  programs: ReadonlyMap<string, WhiteboardBridgeProgram>,
+  prefix?: SignedWhiteboardRasterPrefix | { currentSceneId: string },
+) {
+  const currentSceneId = prefix?.currentSceneId;
+  const signedPrefix = prefix && 'sourceOps' in prefix ? prefix : undefined;
   const boards = scenes.flatMap((scene) => {
     const prefix = programs.get(scene.id);
     if (!prefix || !isWhiteboardEpisodeContent(scene.content)) return [];
@@ -167,10 +184,10 @@ export async function readLearnerRasters(
       : steps.flatMap(({ ops }) => ops);
     return [{ scene, operations }];
   });
-  const previousRefs = signedPrefix
+  const previousRefs = currentSceneId
     ? imageVisibility(
         boards
-          .filter(({ scene }) => scene.id !== signedPrefix.currentSceneId)
+          .filter(({ scene }) => scene.id !== currentSceneId)
           .sort((left, right) => left.scene.order - right.scene.order),
       )
     : undefined;
@@ -180,14 +197,16 @@ export async function readLearnerRasters(
     return refs?.size ? [{ scene, refs }] : [];
   });
   const rasters: RastersByScene = new Map();
-  if (!requested.length || !isValidClassroomId(stageId)) return rasters;
+  const overflow = new Map<string, Map<string, boolean>>();
+  const selection = { rasters, overflow };
+  if (!requested.length || !isValidClassroomId(stageId)) return selection;
   try {
     const context = await readWhiteboardReviewContextOn(pool, stageId, scenes);
-    if (!context?.outline || context.runtimeSha256 !== runtimeSha256) return rasters;
+    if (!context?.outline || context.runtimeSha256 !== runtimeSha256) return selection;
     const manifest = context.outline.sourceVisuals ?? [];
     const classroomsRoot = await fs.realpath(CLASSROOMS_DIR);
     const mediaRoot = path.join(classroomsRoot, stageId, 'media');
-    if ((await fs.realpath(mediaRoot)) !== mediaRoot) return rasters;
+    if ((await fs.realpath(mediaRoot)) !== mediaRoot) return selection;
     const store = await getVerdictStore();
     const profileId = resolveMoeBrandProfile().id;
     const candidates = requested.map(({ scene, refs }) => {
@@ -209,7 +228,24 @@ export async function readLearnerRasters(
       let count = 0;
       let remaining = limit.bytes;
       for (const { sceneId, figure } of pool) {
-        if (count >= limit.count || remaining === 0) break;
+        const markOverflow = () => {
+          if (!preservePriority || signedPrefix) return;
+          const skipped = overflow.get(sceneId) ?? new Map<string, boolean>();
+          skipped.set(
+            figure.servingPath,
+            previousRefs?.get(sceneId)?.get(figure.servingPath) ?? true,
+          );
+          overflow.set(sceneId, skipped);
+        };
+        // parseRasters still caps each individual episode, even on a long board.
+        if (
+          count >= limit.count ||
+          remaining === 0 ||
+          (rasters.get(sceneId)?.size ?? 0) >= WHITEBOARD_RASTER_LIMITS.predecessors.count
+        ) {
+          markOverflow();
+          continue;
+        }
         const source = exactSourceRaster(stageId, figure);
         if (!source) continue;
         const verdict = await store.get(profileId, figure.sha256).catch(() => undefined);
@@ -228,7 +264,11 @@ export async function readLearnerRasters(
           preservePriority ? WHITEBOARD_RASTER_LIMITS.imageBytes : remaining,
         );
         if (!bytes) continue;
-        if (bytes.length > remaining) break;
+        if (bytes.length > remaining) {
+          markOverflow();
+          remaining = 0;
+          continue;
+        }
         const approved = rasters.get(sceneId) ?? new Map();
         approved.set(figure.servingPath, {
           ref: figure.id,
@@ -241,33 +281,39 @@ export async function readLearnerRasters(
         count++;
       }
     };
-    if (!signedPrefix) {
-      // Rendered evidence and exports retain their original combined budget and order.
+    const { current, predecessors } = WHITEBOARD_RASTER_LIMITS;
+    if (!currentSceneId) {
       await fill(
         candidates.flatMap(({ figures }) => figures),
-        WHITEBOARD_RASTER_LIMITS.current,
+        current,
       );
-      return rasters;
+      return selection;
     }
 
-    const current = candidates.find(({ scene }) => scene.id === signedPrefix.currentSceneId);
-    if (current) await fill(current.figures, WHITEBOARD_RASTER_LIMITS.current);
-
+    // Both deliveries use the Stage's verified runtime. Only spare slots can move
+    // to history, never bytes or access to operations outside the signed prefix.
+    const latest = candidates.find(({ scene }) => scene.id === currentSceneId);
+    if (latest) await fill(latest.figures, current);
+    const spare = programs.has(currentSceneId)
+      ? Math.max(0, current.count - (rasters.get(currentSceneId)?.size ?? 0))
+      : 0;
+    const historyLimit = { count: predecessors.count + spare, bytes: predecessors.bytes };
+    const history = candidates.filter(({ scene }) => scene.id !== currentSceneId);
     const visible: RasterCandidate[] = [];
     const erased: RasterCandidate[] = [];
-    for (const { refs, figures } of candidates
-      .filter(({ scene }) => scene.id !== signedPrefix.currentSceneId)
-      .sort((a, b) => b.scene.order - a.scene.order)) {
+    for (const { refs, figures } of history.sort((a, b) => b.scene.order - a.scene.order)) {
       const byPath = new Map(figures.map((candidate) => [candidate.figure.servingPath, candidate]));
       for (const [path, remainsVisible] of [...refs].reverse()) {
         const candidate = byPath.get(path);
         if (candidate) (remainsVisible ? visible : erased).push(candidate);
       }
     }
-    await fill([...visible, ...erased], WHITEBOARD_RASTER_LIMITS.predecessors, true);
-    return rasters;
+    await fill([...visible, ...erased], historyLimit, true);
+    return selection;
   } catch {
     // The stored board still projects without any raster authority.
-    return new Map();
+    rasters.clear();
+    overflow.clear();
+    return selection;
   }
 }

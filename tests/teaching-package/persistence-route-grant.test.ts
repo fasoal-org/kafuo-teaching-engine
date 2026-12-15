@@ -46,7 +46,7 @@ function grantCookie(
 ): string {
   const { token } = buildEditorGrantPayload({
     tenantId: 'tenant-test',
-    versionId: `tpv-${stageId}`,
+    versionId: 'tpv-' + stageId.replace(/^stage-/, ''),
     stageId,
     capability,
     ...(purpose ? { purpose } : {}),
@@ -506,6 +506,15 @@ describe('persistence route editor grant', () => {
     const { id } = (await teacher.json()) as { id: string };
 
     // Re-voicing probes the existing clip: a teacher reads it, a learner does not.
+    const { rows } = await pool.db.query<{ principal: string }>(
+      'select principal from asset_entries where id=$1',
+      [id],
+    );
+    expect(rows[0]?.principal).toBe('teaching-tenant:tenant-test');
+    const unbound = await call('/assets/' + id + '/content', {
+      headers: { cookie: grantCookie('missing', 'write', 'edit') },
+    });
+    expect(unbound.status).toBe(404);
     const teacherRead = await call(`/assets/${id}/content`, { headers: { cookie: teacherCookie } });
     expect(teacherRead.status).toBe(200);
     const learnerRead = await call(`/assets/${id}/content`, {

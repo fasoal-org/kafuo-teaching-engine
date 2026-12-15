@@ -2,6 +2,12 @@ import type { WhiteboardBridgeEpisode } from '@/packages/@openmaic/whiteboard-ru
 
 export const WHITEBOARD_PDF_QUERY = 'whiteboardPdf';
 
+// Limit total raster work across all steps. One long step can use the same
+// bounded number of bands as several shorter ones, without a separate cutoff.
+export const WHITEBOARD_MAX_BANDS = 64;
+export const WHITEBOARD_BAND_HEIGHT = 900;
+export const WHITEBOARD_MAX_CAPTURE_HEIGHT = WHITEBOARD_MAX_BANDS * WHITEBOARD_BAND_HEIGHT;
+
 /** Fresh signed scene projection. Earlier episodes are replay context, not export pages. */
 export interface WhiteboardPdfExport {
   readonly formatVersion: 1;

@@ -93,9 +93,19 @@ export async function readEpisodeSentenceAudio(
   fingerprint: string,
 ): Promise<EpisodeSentenceAudio | null> {
   try {
-    const entry = JSON.parse(
+    return decodeEpisodeSentenceAudio(
       await fs.readFile(episodeSentenceCachePath(stageId, fingerprint), 'utf8'),
     );
+  } catch {
+    return null;
+  }
+}
+
+// Both the stage-local cache and the cross-stage checkpoint must pass the
+// same format, segment and measured-duration checks before reuse.
+export function decodeEpisodeSentenceAudio(saved: string): EpisodeSentenceAudio | null {
+  try {
+    const entry = JSON.parse(saved);
     if (!entry || (entry.format !== 'mp3' && entry.format !== 'wav')) return null;
     if (typeof entry.bytes !== 'string' || !Array.isArray(entry.segmentDurationsSeconds))
       return null;

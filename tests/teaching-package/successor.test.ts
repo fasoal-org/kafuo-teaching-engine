@@ -261,6 +261,49 @@ describe('createSuccessor', () => {
     );
   });
 
+  it('reconciles a lost successor COMMIT response without retiring the bound clone', async () => {
+    const item = { type: 'lesson' as const, id: nextId('li') };
+    const v1 = await seedApproved(item);
+    let lost = false;
+    const faulty = {
+      query: pool.query.bind(pool),
+      connect: async () => ({
+        release() {},
+        query: async (sql: string, params?: unknown[]) => {
+          const result = await pool.query(sql, params);
+          if (sql === 'COMMIT' && !lost) {
+            lost = true;
+            throw Error('lost commit response');
+          }
+          return result;
+        },
+      }),
+    } as unknown as ConnectableQueryable;
+    const successor = await createSuccessor(faulty, {
+      tenantId: 'tenant-test',
+      versionId: v1,
+      actorRef: 'tester',
+    });
+    expect(lost).toBe(true);
+    expect(successor).toMatchObject({ version: 2, status: 'draft', predecessorVersionId: v1 });
+    expect(await liveStageCount()).toBe(2);
+    expect(
+      (
+        await pool.query('SELECT id FROM teaching_package_versions WHERE current_stage_id=$1', [
+          successor.currentStageId,
+        ])
+      ).rows,
+    ).toEqual([{ id: successor.id }]);
+    expect(
+      (
+        await pool.query(
+          'SELECT event_type FROM teaching_package_review_events WHERE version_id=$1',
+          [successor.id],
+        )
+      ).rows,
+    ).toEqual([{ event_type: 'successor_created' }]);
+  });
+
   it('tombstones the orphan clone when the version transaction fails', async () => {
     const item = { type: 'lesson' as const, id: nextId('li') };
     const v1 = await seedApproved(item);

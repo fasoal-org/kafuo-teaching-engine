@@ -3,7 +3,13 @@
 import { useEffect, useState, ReactNode } from 'react';
 import { usePathname } from 'next/navigation';
 import { AccessCodeModal } from '@/components/access-code-modal';
+import { markClassroomPreview } from '@/lib/access-code/classroom-preview';
 import { classroomStageIdFromPathname } from '@/lib/access-code/classroom-stage-id';
+import {
+  createEditorQuizPreview,
+  EditorQuizContext,
+  type EditorQuizPreview,
+} from '@/lib/quiz/editor-preview';
 import { useSettingsStore } from '@/lib/store/settings';
 
 export function AccessCodeGuard({ children }: { children: ReactNode }) {
@@ -14,12 +20,14 @@ export function AccessCodeGuard({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<{
     enabled: boolean;
     authenticated: boolean;
-    editorGrantCovered: boolean;
     loading: boolean;
-  }>({ enabled: false, authenticated: false, editorGrantCovered: false, loading: true });
+    stageId?: string | null;
+    preview?: EditorQuizPreview;
+  }>({ enabled: false, authenticated: false, loading: true });
 
   useEffect(() => {
     let cancelled = false;
+    let clearPreview: (() => void) | undefined;
     // With a classroom Stage id the status route also checks the editor grant
     // (owner, 21 Nov 2026): a handoff-redeemed browser opens its own classroom
     // without the access-code modal. Without one the question is unchanged.
@@ -30,10 +38,16 @@ export function AccessCodeGuard({ children }: { children: ReactNode }) {
       .then((res) => res.json())
       .then((data) => {
         if (!cancelled) {
+          const preview =
+            stageId && data.enabled && !data.authenticated && data.editorGrantCovered === true
+              ? createEditorQuizPreview(stageId)
+              : undefined;
+          if (preview) clearPreview = markClassroomPreview(preview.stageId);
           setStatus({
+            stageId,
+            preview,
             enabled: data.enabled,
             authenticated: data.authenticated,
-            editorGrantCovered: Boolean(data.editorGrantCovered),
             loading: false,
           });
         }
@@ -42,20 +56,21 @@ export function AccessCodeGuard({ children }: { children: ReactNode }) {
         if (!cancelled) {
           // Default to requiring auth on error — safer than silently disabling
           setStatus({
+            stageId,
             enabled: true,
             authenticated: false,
-            editorGrantCovered: false,
             loading: false,
           });
         }
       });
     return () => {
       cancelled = true;
+      clearPreview?.();
     };
   }, [stageId]);
 
-  const needsAuth =
-    !status.loading && status.enabled && !status.authenticated && !status.editorGrantCovered;
+  const pending = status.loading || status.stageId !== stageId;
+  const needsAuth = !pending && status.enabled && !status.authenticated && !status.preview;
 
   return (
     <>
@@ -74,7 +89,11 @@ export function AccessCodeGuard({ children }: { children: ReactNode }) {
           }}
         />
       )}
-      {children}
+      <EditorQuizContext.Provider
+        value={!stageId ? null : pending || needsAuth ? undefined : (status.preview ?? null)}
+      >
+        {children}
+      </EditorQuizContext.Provider>
     </>
   );
 }

@@ -2,14 +2,19 @@ import { fitWhiteboardFrames } from '../../../../packages/@openmaic/whiteboard-r
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import katex from 'katex';
+import { createLogger } from '@/lib/logger';
 import type { WhiteboardEpisodeContent, WhiteboardOp } from '@openmaic/dsl';
+import type { AppScene } from '@/lib/types/stage';
 import { TeachingPackageError } from '../errors';
 import {
   boardMeasurement,
   checkWhiteboardEpisode,
   flowWhiteboardEpisode,
   layoutBox,
+  placeIndependentEpisode,
+  translateEpisode,
   registerBoardMeasurement,
+  type WhiteboardCheckerResult,
 } from './checker';
 
 type Drawing = Extract<WhiteboardOp, { id: string }>;
@@ -21,138 +26,236 @@ const arabic = /[ء-ي]/u;
 const margin = 56;
 const width = 1600;
 
-// The page receives plain strings and trusted KaTeX output, no URLs or scripts.
-// Match the player’s SVG font, table padding and MathML foreignObject metrics.
-async function measureInk(ops: TextOp[], wrap = false) {
-  if (!ops.length) return;
+const log = createLogger('BoardMeasurement');
+type Fault =
+  | 'WB_TEX_UNSUPPORTED_COMMAND'
+  | 'WB_TEX_PARSE_FAILED'
+  | 'WB_INVALID_DIMENSIONS'
+  | 'WB_FONT_UNAVAILABLE'
+  | 'WB_CHROMIUM_UNAVAILABLE'
+  | 'WB_BROWSER_TIMEOUT'
+  | 'WB_BROWSER_CLOSED'
+  | 'WB_BROWSER_RESOURCE_LIMIT'
+  | 'WB_BROWSER_EVALUATION_FAILED';
+
+export class BoardMeasurementError extends TeachingPackageError {
+  constructor(
+    readonly fault: Fault,
+    readonly phase: string,
+    readonly attempt: number,
+    readonly element?: { kind: TextOp['op']; position: number },
+    readonly retainedOutlineId?: string,
+  ) {
+    super('SCENE_RUNTIME_UNAVAILABLE', 'Whiteboard measurement failed (' + fault + ')', {
+      reason: 'WHITEBOARD_MEASUREMENT_UNAVAILABLE',
+      fault,
+      phase,
+      attempt,
+      element,
+    });
+  }
+  get preserveWriter() {
+    return !this.element;
+  }
+}
+
+function renderEquation(latex: string, index: number) {
   try {
-    await measureInBrowser(ops, wrap);
-  } catch (cause) {
-    throw new TeachingPackageError(
-      'SCENE_RUNTIME_UNAVAILABLE',
-      'Whiteboard measurement failed. Check Chromium, the Arabic board font and the equation input.',
-      {
-        reason: 'WHITEBOARD_MEASUREMENT_UNAVAILABLE',
-        kind: cause instanceof Error ? cause.name : 'unknown',
-      },
+    return katex.renderToString(latex, {
+      output: 'mathml',
+      // Arabic letters in math mode are expected. Keep all parse failures fatal.
+      strict: (code) => (code === 'unicodeTextInMathMode' ? 'ignore' : 'warn'),
+      throwOnError: true,
+      trust: false,
+      maxExpand: 1000,
+      maxSize: 50,
+    });
+  } catch (error) {
+    // KaTeX error messages include the source. Only expose the category.
+    throw new BoardMeasurementError(
+      error instanceof Error && error.message.includes('Undefined control sequence')
+        ? 'WB_TEX_UNSUPPORTED_COMMAND'
+        : 'WB_TEX_PARSE_FAILED',
+      'mathml',
+      1,
+      { kind: 'equation', position: index + 1 },
     );
   }
 }
 
-async function measureInBrowser(ops: TextOp[], wrap: boolean) {
+function browserFault(error: unknown, phase: string): Fault {
+  const message = error instanceof Error ? error.message : '';
+  if (phase === 'font' || message.includes('Board font unavailable')) return 'WB_FONT_UNAVAILABLE';
+  if (
+    /timeout|timed out/i.test(message) ||
+    (error instanceof Error && error.name === 'TimeoutError')
+  )
+    return 'WB_BROWSER_TIMEOUT';
+  if (/has been closed|browser closed|disconnected|crashed/i.test(message))
+    return 'WB_BROWSER_CLOSED';
+  if (/EAGAIN|ENOMEM|resource temporarily unavailable/i.test(message))
+    return 'WB_BROWSER_RESOURCE_LIMIT';
+  return phase === 'launch' ? 'WB_CHROMIUM_UNAVAILABLE' : 'WB_BROWSER_EVALUATION_FAILED';
+}
+
+// The page receives plain strings and trusted KaTeX output, no URLs or scripts.
+// Prepare once outside the retry loop. Do not commit a partially measured batch.
+async function measureInk(ops: TextOp[], wrap = false) {
+  if (!ops.length) return;
+  const rows = ops.map((op, index) => ({
+    size: op.size ?? (op.op === 'table' ? 32 : 40),
+    table: op.op === 'table',
+    wrap: wrap && op.op === 'write' && !op.groupId && arabic.test(op.text),
+    cells:
+      op.op === 'table'
+        ? op.rows
+        : op.op === 'write'
+          ? op.text.split('\n').map((line) => [line])
+          : [],
+    math: op.op === 'equation' ? renderEquation(op.latex, index) : '',
+  }));
+  for (let attempt = 1; ; attempt++) {
+    let phase = 'launch';
+    try {
+      const metrics = await measureInBrowser(rows, (next) => {
+        phase = next;
+      });
+      for (const [i, op] of ops.entries()) {
+        const metric = metrics[i];
+        if (op.op === 'write' && !op.text.trim()) continue;
+        if (
+          !metric ||
+          !Number.isFinite(metric.width) ||
+          !Number.isFinite(metric.height) ||
+          metric.width <= 0 ||
+          metric.height <= 0
+        )
+          throw new BoardMeasurementError('WB_INVALID_DIMENSIONS', 'dimensions', attempt, {
+            kind: op.op,
+            position: i + 1,
+          });
+      }
+      for (const [i, op] of ops.entries()) {
+        const metric = metrics[i]!;
+        if (op.op === 'write' && 'wrapped' in metric && metric.wrapped) op.text = metric.wrapped;
+        registerBoardMeasurement(op, { width: metric.width, height: metric.height });
+      }
+      return;
+    } catch (error) {
+      if (error instanceof BoardMeasurementError) throw error;
+      const fault = browserFault(error, phase);
+      if (
+        attempt >= 2 ||
+        !['WB_BROWSER_TIMEOUT', 'WB_BROWSER_CLOSED', 'WB_BROWSER_RESOURCE_LIMIT'].includes(fault)
+      )
+        throw new BoardMeasurementError(fault, phase, attempt);
+      log.warn('WB_MEASUREMENT_RETRY', { fault, phase, attempt });
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+  }
+}
+
+async function measureInBrowser(
+  rows: { size: number; table: boolean; wrap: boolean; cells: string[][]; math: string }[],
+  setPhase: (phase: string) => void,
+) {
   const { chromium } = await import('playwright-core');
+  setPhase('font');
   const font = await readFile(
     path.join(
       process.cwd(),
       'packages/@openmaic/whiteboard-runtime/assets/fonts/PlaypenSansArabic[wght].ttf',
     ),
   );
+  setPhase('launch');
   const browser = await chromium.launch({
     headless: true,
     timeout: 10000,
     executablePath: process.env.WHITEBOARD_CHROMIUM_PATH || undefined,
   });
+  // Playwright's default page timeout does not bound evaluate() itself.
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
+    setPhase('page');
     const page = await browser.newPage({ offline: true });
+    page.setDefaultTimeout(10000);
     await page.setContent(
       '<style>@font-face{font-family:Board;src:url(data:font/ttf;base64,' +
         font.toString('base64') +
         ')}</style><svg width="1600" height="900"></svg>',
     );
-    const metrics = await page.evaluate(
-      async (rows) => {
-        const loaded = await document.fonts.load('40px Board', 'العربية');
-        if (!loaded.length || loaded.some((face) => face.status !== 'loaded'))
-          throw new Error('Board font unavailable');
-        const svg = document.querySelector('svg')!;
-        const t = document.createElementNS('http://www.w3.org/2000/svg', 'text');
-        t.style.whiteSpace = 'pre';
-        svg.append(t);
-        const math = document.createElement('div');
-        math.style.width = 'max-content';
-        math.style.direction = 'ltr';
-        document.body.append(math);
-        return rows.map((row) => {
-          const size = row.size;
-          if (row.math) {
-            math.style.fontSize = size + 'px';
-            math.innerHTML = row.math;
-            const { width, height } = math.getBoundingClientRect();
-            return { width, height };
-          }
-          const widths: number[] = [];
-          t.style.fontSize = size + 'px';
-          if (row.wrap) {
-            t.style.fontFamily = 'Board,cursive';
-            t.style.fontWeight = 'normal';
-            row.cells = row.cells.flatMap(([line]) => {
-              if (!line) return [['']];
-              t.textContent = line;
-              if (t.getBBox().width <= 1488) return [[line]];
-              const wrapped: string[][] = [];
-              let current = '';
-              for (const word of line.split(' ')) {
-                t.textContent = current ? current + ' ' + word : word;
-                if (current && t.getBBox().width > 1488) {
-                  wrapped.push([current]);
-                  current = word;
-                } else current = t.textContent;
-              }
-              return [...wrapped, [current]];
-            });
-          }
-          row.cells.forEach((cells, i) =>
-            cells.forEach((value, j) => {
-              t.style.fontFamily = /[ء-ي]/u.test(value)
-                ? 'Board,cursive'
-                : '"Ink Free","Segoe Print",KaiTi,STKaiti,"Microsoft YaHei",cursive';
-              t.style.fontWeight = row.table && i === 0 ? 'bold' : 'normal';
-              t.textContent = value;
-              widths[j] = Math.max(
-                widths[j] ?? 0,
-                row.table ? size * 2 : 0,
-                t.getBBox().width + (row.table ? size : 0),
-              );
-            }),
-          );
-          return {
-            wrapped: row.wrap ? row.cells.map((c) => c[0]).join('\n') : undefined,
-            width: widths.reduce((a, b) => a + b, 0),
-            height: row.cells.length * size * (row.table ? 1.65 : 1.3),
-          };
-        });
-      },
-      ops.map((op) => ({
-        size: op.size ?? (op.op === 'table' ? 32 : 40),
-        table: op.op === 'table',
-        wrap: wrap && op.op === 'write' && !op.groupId && arabic.test(op.text),
-        cells:
-          op.op === 'table'
-            ? op.rows
-            : op.op === 'write'
-              ? op.text.split('\n').map((line) => [line])
-              : [],
-        math:
-          op.op === 'equation'
-            ? katex.renderToString(op.latex, {
-                output: 'mathml',
-                throwOnError: true,
-                trust: false,
-                maxExpand: 1000,
-                maxSize: 50,
-              })
-            : '',
-      })),
-    );
-    for (const [i, op] of ops.entries()) {
-      const metric = metrics[i]!;
-      if (op.op === 'write' && 'wrapped' in metric && metric.wrapped) op.text = metric.wrapped;
-      registerBoardMeasurement(op, { width: metric.width, height: metric.height });
-      if (!boardMeasurement(op) && (op.op !== 'write' || op.text.trim()))
-        throw new Error('Invalid whiteboard dimensions');
-    }
+    setPhase('evaluate');
+    const measurement = page.evaluate(async (rows) => {
+      const loaded = await document.fonts.load('40px Board', 'العربية').catch(() => []);
+      if (!loaded.length || loaded.some((face) => face.status !== 'loaded'))
+        throw new Error('Board font unavailable');
+      const svg = document.querySelector('svg')!;
+      const t = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+      t.style.whiteSpace = 'pre';
+      svg.append(t);
+      const math = document.createElement('div');
+      math.style.width = 'max-content';
+      math.style.direction = 'ltr';
+      document.body.append(math);
+      return rows.map((row) => {
+        const size = row.size;
+        if (row.math) {
+          math.style.fontSize = size + 'px';
+          math.innerHTML = row.math;
+          const { width, height } = math.getBoundingClientRect();
+          return { width, height };
+        }
+        const widths: number[] = [];
+        t.style.fontSize = size + 'px';
+        if (row.wrap) {
+          t.style.fontFamily = 'Board,cursive';
+          t.style.fontWeight = 'normal';
+          row.cells = row.cells.flatMap(([line]) => {
+            if (!line) return [['']];
+            t.textContent = line;
+            if (t.getBBox().width <= 1488) return [[line]];
+            const wrapped: string[][] = [];
+            let current = '';
+            for (const word of line.split(' ')) {
+              t.textContent = current ? current + ' ' + word : word;
+              if (current && t.getBBox().width > 1488) {
+                wrapped.push([current]);
+                current = word;
+              } else current = t.textContent;
+            }
+            return [...wrapped, [current]];
+          });
+        }
+        row.cells.forEach((cells, i) =>
+          cells.forEach((value, j) => {
+            t.style.fontFamily = /[ء-ي]/u.test(value)
+              ? 'Board,cursive'
+              : '"Ink Free","Segoe Print",KaiTi,STKaiti,"Microsoft YaHei",cursive';
+            t.style.fontWeight = row.table && i === 0 ? 'bold' : 'normal';
+            t.textContent = value;
+            widths[j] = Math.max(
+              widths[j] ?? 0,
+              row.table ? size * 2 : 0,
+              t.getBBox().width + (row.table ? size : 0),
+            );
+          }),
+        );
+        return {
+          wrapped: row.wrap ? row.cells.map((c) => c[0]).join('\n') : undefined,
+          width: widths.reduce((a, b) => a + b, 0),
+          height: row.cells.length * size * (row.table ? 1.65 : 1.3),
+        };
+      });
+    }, rows);
+    return await Promise.race([
+      measurement,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Board evaluation timeout')), 10000);
+      }),
+    ]);
   } finally {
-    await browser.close();
+    clearTimeout(timer);
+    await browser.close().catch(() => log.warn('WB_BROWSER_CLOSE_FAILED'));
   }
 }
 
@@ -162,12 +265,36 @@ const arabicProgram = (content: WhiteboardEpisodeContent) =>
 // Read-only replay measures the saved strings exactly, including authored newlines.
 // Batch all missing predecessor metrics into one isolated browser invocation.
 export async function ensureBoardMeasurements(contents: readonly WhiteboardEpisodeContent[]) {
-  const missing = contents
-    .filter(arabicProgram)
-    .flatMap(ink)
-    .filter(textOp)
-    .filter((op) => !boardMeasurement(op) && (op.op !== 'write' || op.text.trim()));
-  await measureInk(missing);
+  await measureSavedBoards(contents.map((content) => ({ content })));
+}
+
+export async function measureSavedBoards(
+  boards: readonly { content: WhiteboardEpisodeContent; outlineId?: string }[],
+) {
+  // Keep ownership through filtering: a measurement position indexes missing
+  // text operations, not all of the original operations or even all boards.
+  const missing = boards.flatMap(({ content, outlineId }) =>
+    arabicProgram(content)
+      ? ink(content)
+          .filter(textOp)
+          .filter((op) => !boardMeasurement(op) && (op.op !== 'write' || op.text.trim()))
+          .map((op) => ({ op, outlineId }))
+      : [],
+  );
+  try {
+    await measureInk(missing.map(({ op }) => op));
+  } catch (error) {
+    if (!(error instanceof BoardMeasurementError) || !error.element) throw error;
+    const outlineId = missing[error.element.position - 1]?.outlineId;
+    if (!outlineId) throw error;
+    throw new BoardMeasurementError(
+      error.fault,
+      error.phase,
+      error.attempt,
+      error.element,
+      outlineId,
+    );
+  }
 }
 
 export async function checkMeasuredEpisode(
@@ -176,6 +303,26 @@ export async function checkMeasuredEpisode(
 ) {
   await ensureBoardMeasurements([...prior, content]);
   return checkWhiteboardEpisode(content, { predecessors: prior });
+}
+
+// A saved scene can carry unrelated review decisions, including symbol pronunciation.
+// Replace only findings covered by the new measurement.
+export function refreshBoardLayoutIssues(scene: AppScene, checked: WhiteboardCheckerResult) {
+  const layoutCode = (code: string) =>
+    code === 'WHITEBOARD_LAYOUT_OVERLAP' || code === 'WHITEBOARD_OUT_OF_BOUNDS';
+  const issues = [
+    ...(scene.generationIssues ?? []).filter(
+      ({ code }) => !layoutCode(code) && code !== 'WHITEBOARD_MEASUREMENT_UNAVAILABLE',
+    ),
+    ...checked.findings
+      .filter(({ code }) => layoutCode(code))
+      .map(({ code, message }) => ({
+        code,
+        message,
+      })),
+  ];
+  if (issues.length) scene.generationIssues = issues;
+  else delete scene.generationIssues;
 }
 
 export async function requireBoardRenderer(language: string) {
@@ -347,6 +494,54 @@ export function alignArabicRows(drawings: Drawing[]) {
   }
 }
 
+// An opening title belongs above the drawing. Keep the drawing and every
+// label together, and leave grouped headings and absolute edits untouched.
+export function reserveBoardHeading(content: WhiteboardEpisodeContent) {
+  const ops = content.program.steps.flatMap((s) => s.ops);
+  const first = ops[0];
+  if (
+    first?.op !== 'write' ||
+    first.groupId ||
+    (first.size ?? 40) < 48 ||
+    !/[ء-ي]{2,}\s+[ء-ي]/u.test(first.text) ||
+    ops.some((op) => ['erase', 'transform', 'widget', 'connector'].includes(op.op))
+  )
+    return content;
+  const title = layoutBox(first);
+  if (!title) return content;
+  const drawings = ink(content)
+    .slice(1)
+    .map((op) => ({ op, box: layoutBox(op) }));
+  if (
+    !drawings.some(
+      ({ op, box }) =>
+        op.op === 'path' &&
+        box &&
+        box.x < title.x + title.width &&
+        box.x + box.width > title.x &&
+        box.y < title.y + title.height &&
+        box.y + box.height > title.y,
+    )
+  )
+    return content;
+  const top = Math.min(...drawings.map(({ box }) => box?.y ?? Infinity));
+  if (!Number.isFinite(top) || top < title.y - 2 * title.height) return content;
+  const moved = translateEpisode(content, Math.ceil(title.height + 48));
+  const heading = moved.program.steps[0]?.ops[0];
+  if (heading?.op !== 'write') return content;
+  heading.y = top;
+  return moved;
+}
+
+// A checkpoint can have been painted before a previously missing sibling.
+// Retain its ink and references, but recheck placement against the final prefix.
+export function settleSavedEpisode(
+  content: WhiteboardEpisodeContent,
+  prior: readonly WhiteboardEpisodeContent[],
+) {
+  return placeIndependentEpisode(reserveBoardHeading(content), prior);
+}
+
 export async function layoutEpisode(
   content: WhiteboardEpisodeContent,
   prior: readonly WhiteboardEpisodeContent[],
@@ -371,5 +566,5 @@ export async function layoutEpisode(
   for (const step of placed.program.steps) {
     step.ops = fitWhiteboardFrames(step.ops, (op) => ('id' in op ? (layoutBox(op) ?? null) : null));
   }
-  return placed;
+  return reserveBoardHeading(placed);
 }

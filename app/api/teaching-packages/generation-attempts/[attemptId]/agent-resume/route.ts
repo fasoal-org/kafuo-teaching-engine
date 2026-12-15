@@ -78,9 +78,14 @@ export async function POST(
         { headers: { 'Cache-Control': 'no-store' } },
       );
     }
-    if (result.resumed) {
+    if (result.resumed || result.recoverQueued) {
       const attempt = result.attempt;
-      after(() => runGenerationAttempt(attempt.id, start.generation, kafuo, { resume: true }));
+      after(() =>
+        runGenerationAttempt(attempt.id, start.generation, kafuo, {
+          resume: true,
+          expectedRevision,
+        }),
+      );
     }
     // The 202 body echoes the attempt (snapshot) — never the fresh URL.
     return NextResponse.json(

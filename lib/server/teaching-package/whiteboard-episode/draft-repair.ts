@@ -21,7 +21,14 @@ import { teachingPackageStageGuardFence } from '../stage-guard';
 import type { ResolvedRegenerationGrant } from '../regeneration-grant';
 import { listRunningSceneRegenerations } from '../scene-regeneration-store';
 import { isDevelopmentTeachingModel } from '../book-coverage';
-import { checkMeasuredEpisode, layoutEpisode, ensureBoardMeasurements } from './measured-layout';
+import { classifyBoardOpener } from './review-issues';
+import {
+  settleSavedEpisode,
+  refreshBoardLayoutIssues,
+  checkMeasuredEpisode,
+  layoutEpisode,
+  ensureBoardMeasurements,
+} from './measured-layout';
 import { keepsTeachingOrder } from '@/lib/edit/scene-defaults';
 import { episodeOrder, validateEpisodeEdit } from './edit';
 import { rebuildCachedWhiteboardNarration } from './cached-narration-repair';
@@ -29,6 +36,8 @@ import { rebuildCachedWhiteboardNarration } from './cached-narration-repair';
 const value = z.string().trim().min(1).max(3000);
 export const draftRepairSchema = z
   .object({
+    // A local structural repair never requests speech or changes teaching order.
+    repairSavedLayout: z.literal(true).optional(),
     revision: z.number().int().nonnegative().safe(),
     order: z.array(value).min(1).max(500).optional(),
     edits: z
@@ -47,7 +56,9 @@ export const draftRepairSchema = z
       .max(24),
   })
   .strict()
-  .refine((r) => !r.order || !r.edits.length);
+  .refine(
+    (r) => (!r.order || !r.edits.length) && (!r.repairSavedLayout || (!r.order && !r.edits.length)),
+  );
 type Repair = z.infer<typeof draftRepairSchema>;
 
 function invalid(message: string): never {
@@ -132,6 +143,27 @@ export async function repairDraft({ pool, grant }: ResolvedRegenerationGrant, re
   const { scenes, outlines } = request.order
     ? orderedDraft(copy, outline.outlines, request.order)
     : { scenes: copy, outlines: outline.outlines };
+  if (request.repairSavedLayout) {
+    const first = scenes[0];
+    const plan = outlines[0];
+    if (
+      plan &&
+      first?.type === 'whiteboard-episode' &&
+      first.outlineId === plan.id &&
+      first.teachingSkills?.classification === undefined
+    ) {
+      const classified = classifyBoardOpener(plan);
+      if (
+        classified !== plan &&
+        first.teachingSkills?.primary &&
+        JSON.stringify(first.teachingSkills.primary) ===
+          JSON.stringify(plan.teachingSkills?.primary)
+      ) {
+        outlines[0] = classified;
+        first.teachingSkills = { ...first.teachingSkills, classification: 'instructional' };
+      }
+    }
+  }
   const originalBoards = doc.scenes.filter((s) => s.type === 'whiteboard-episode');
   let compact = false;
   const seen = new Set<string>();
@@ -157,7 +189,7 @@ export async function repairDraft({ pool, grant }: ResolvedRegenerationGrant, re
       else invalid('Label changed.');
     }
   }
-  if (request.order) {
+  if (request.order || request.repairSavedLayout) {
     await ensureBoardMeasurements(
       scenes.flatMap((scene) =>
         scene.content.type === 'whiteboard-episode' ? [scene.content] : [],
@@ -180,26 +212,12 @@ export async function repairDraft({ pool, grant }: ResolvedRegenerationGrant, re
       )
         invalid('Unsafe layout change.');
     }
-    if (!request.order || compact)
+    if (request.repairSavedLayout) scene.content = settleSavedEpisode(scene.content, prior);
+    else if (!request.order || compact)
       scene.content = await layoutEpisode(scene.content, prior, compact);
     const checked = await checkMeasuredEpisode(scene.content, prior);
     if (checked.verdict === 'fail') invalid('Invalid board layout.');
-    const retained = scene.generationIssues?.filter(
-      (i) =>
-        ![
-          'WHITEBOARD_LAYOUT_OVERLAP',
-          'WHITEBOARD_OUT_OF_BOUNDS',
-          'WHITEBOARD_MEASUREMENT_UNAVAILABLE',
-        ].includes(i.code),
-    );
-    const issues = [
-      ...(retained ?? []),
-      ...checked.findings
-        .filter((f) => ['WHITEBOARD_LAYOUT_OVERLAP', 'WHITEBOARD_OUT_OF_BOUNDS'].includes(f.code))
-        .map(({ code, message }) => ({ code, message })),
-    ];
-    if (issues.length) scene.generationIssues = issues;
-    else delete scene.generationIssues;
+    refreshBoardLayoutIssues(scene, checked);
     prior.push(scene.content);
   }
   const first = scenes.find((s) => s.type === 'whiteboard-episode')?.outlineId;

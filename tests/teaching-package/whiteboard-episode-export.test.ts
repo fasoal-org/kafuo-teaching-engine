@@ -10,6 +10,7 @@ import {
   authorizedWhiteboardStateExport,
 } from '@/lib/server/teaching-package/whiteboard-episode/export';
 import { projectWhiteboardEpisodeForLearner } from '@/lib/server/teaching-package/whiteboard-episode/learner-projection';
+import { replayDigest } from '@/lib/server/teaching-package/whiteboard-episode/ink-replay';
 import { whiteboardEvidenceInput } from '@/lib/server/teaching-package/whiteboard-episode/rendered-evidence';
 import { makeScene } from '@/lib/types/stage';
 
@@ -55,12 +56,18 @@ function fixture(firstHeldStepId: string | null = 'step-two') {
   ]);
   const scenes = [scene, previous];
   const input = whiteboardEvidenceInput(stageId, scene.id, scenes, runtimeSha256)!;
-  const evidence = {
+  const measurements = {
     inputDigest: input.inputDigest,
     runtimeSha256,
     captureSceneRev: 1,
     captureStageRev: 1,
-    boxes: [],
+    boxes: ['previous-ink', 'teacher-art', 'next-drawing'].map((id) => ({
+      id,
+      x: 20,
+      y: 30,
+      w: 100,
+      h: 40,
+    })),
     lint: { hard: [], soft: [] },
     snapshots: [
       {
@@ -69,21 +76,23 @@ function fixture(firstHeldStepId: string | null = 'step-two') {
           { id: 'previous-ink', type: 'write', step: 1, bbox },
           { id: 'line', type: 'line', step: 2, bbox, color: 'ARBITRARY_CAPTURE_COPY' },
           { id: 'teacher-art', type: 'image', step: 2, bbox },
-          { id: 'widget.secret-child', type: 'write', step: 2, bbox },
-          // Even a malformed stored first snapshot must never release the later drawing.
-          { id: 'next-drawing', type: 'write', step: 3, bbox },
         ],
-        widgets: [{ id: 'widget', kind: 'vector', state: { answer: 'WIDGET_SECRET' } }],
+        widgets: [],
       },
       {
         stepId: 'step-two',
         objects: [
           { id: 'previous-ink', type: 'equation', step: 1, bbox },
+          { id: 'teacher-art', type: 'image', step: 2, bbox },
           { id: 'next-drawing', type: 'write', step: 3, bbox },
         ],
         widgets: [],
       },
     ],
+  };
+  const evidence = {
+    ...measurements,
+    replayDigest: replayDigest(input.inputDigest, measurements),
   };
   scene.visualValidation = { whiteboardEpisode: evidence };
   const projections = scenes.map((candidate) => {
@@ -125,6 +134,14 @@ describe('WB-DL03 authorized native state export', () => {
     expect(JSON.stringify(result)).not.toMatch(
       /LATER_INK|next-drawing|GUIDE_SECRET|teacher-art|WIDGET_SECRET|widget|ARBITRARY_CAPTURE_COPY|narration/,
     );
+  });
+
+  it('refuses a stored capture containing a ghost widget child or later drawing', () => {
+    for (const id of ['widget.secret-child', 'next-drawing']) {
+      const baseline = fixture();
+      baseline.evidence.snapshots[0]!.objects.push({ id, type: 'write', step: 3, bbox });
+      expect(authorizedWhiteboardStateExport(baseline)).toBeNull();
+    }
   });
 
   it('uses the later step-end visibility, including erasure and authorized transformed text', () => {

@@ -65,6 +65,7 @@ import { readStageScenesOn } from '@/lib/server/teaching-package/package-review-
 import { scenePlayPositions } from '@/lib/server/teaching-package/scene-position';
 import { listInconclusiveScientificIssueReports } from '@/lib/server/teaching-package/scientific-issue-reports';
 import {
+  boardIssueWarnings,
   whiteboardPredecessorWarnings,
   whiteboardRenderedEvidenceWarnings,
 } from '@/lib/server/teaching-package/whiteboard-episode/warning-source';
@@ -520,6 +521,7 @@ export const WARNING_SOURCES: Record<WarningGate, WarningSource[]> = {
     lectureBoardValidationSource,
     teachingIntentWarningSource,
     whiteboardRenderedEvidenceWarnings,
+    boardIssueWarnings,
     whiteboardPredecessorWarnings,
   ],
   approve: [
@@ -528,6 +530,7 @@ export const WARNING_SOURCES: Record<WarningGate, WarningSource[]> = {
     lectureBoardValidationSource,
     teachingIntentWarningSource,
     whiteboardRenderedEvidenceWarnings,
+    boardIssueWarnings,
     whiteboardPredecessorWarnings,
   ],
 };
@@ -546,12 +549,27 @@ async function readStageSubjectOn(queryable: Queryable, stageId: string): Promis
 }
 
 async function resolveGate(
-  queryable: Queryable,
+  db: Queryable,
   gate: WarningGate,
   version: TeachingPackageVersion,
   acceptances: readonly WarningAcceptanceRef[],
 ): Promise<ResolvedWarning[]> {
   if (!isBookPartPlacementModel(version.teachingModel)) return [];
+  // A source can fall back on absent optional metadata. A rejected SQL
+  // statement instead aborts the entire PostgreSQL transaction. Preserve
+  // that first failure even if a source catches it and returns a fallback.
+  let failed: { error: unknown } | undefined;
+  const queryable: Queryable = {
+    async query<Row extends Record<string, unknown>>(sql: string, args?: unknown[]) {
+      if (failed) throw failed.error;
+      try {
+        return await db.query<Row>(sql, args);
+      } catch (error) {
+        failed = { error };
+        throw error;
+      }
+    },
+  };
   const context: WarningContext = {
     gate,
     version,
@@ -571,12 +589,16 @@ async function resolveGate(
       };
     })(),
   };
-  const raised = await Promise.all(
-    WARNING_SOURCES[gate].map(async (source) => (await source(context)) ?? []),
-  );
+  // A lifecycle transaction owns a single client. Do not start another source
+  // while the previous query is running or after a source failed.
+  const raised: GateWarning[] = [];
+  for (const source of WARNING_SOURCES[gate]) {
+    raised.push(...((await source(context)) ?? []));
+    if (failed) throw failed.error;
+  }
   // The gate a source serves is the gate its warnings belong to, whatever it wrote.
   return resolveGateWarnings(
-    raised.flat().map((warning) => ({ ...warning, gate })),
+    raised.map((warning) => ({ ...warning, gate })),
     acceptances,
   );
 }

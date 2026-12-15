@@ -28,6 +28,66 @@ export const SCENE_REVS_RESULT_HEADER = 'x-tp-scene-revs-result';
 
 const registry = new Map<string, Map<string, number>>();
 
+// Only consecutive acknowledgements of metadata-only writes may advance an edit
+// anchor. Rebinding the document or accepting any other write ends that chain.
+const evidenceStarts = new WeakMap<Map<string, number>, Map<string, number>>();
+
+// A dropped reply can leave the preview ahead of the loaded document. This
+// flag permits a read-back before the next edit, never a blind revision jump.
+const uncertainEvidence = new WeakMap<Map<string, number>, Set<string>>();
+
+export function markUnconfirmedEvidence(stageId: string, sceneId: string) {
+  const entries = registry.get(stageId);
+  if (!entries?.has(sceneId)) return;
+  const pending = uncertainEvidence.get(entries) ?? new Set<string>();
+  pending.add(sceneId);
+  uncertainEvidence.set(entries, pending);
+}
+
+export function needsEvidenceReadback(stageId: string, sceneId: string) {
+  const entries = registry.get(stageId);
+  return !!entries && uncertainEvidence.get(entries)?.has(sceneId) === true;
+}
+
+export function acknowledgeSceneEvidence(
+  stageId: string,
+  sceneId: string,
+  from: number,
+  to: number,
+) {
+  const entries = registry.get(stageId);
+  const bound = entries?.get(sceneId);
+  if (!entries || bound === undefined) return;
+  if (from > bound) {
+    // Even a successful, idempotent retry only confirms the new preview.
+    markUnconfirmedEvidence(stageId, sceneId);
+    return;
+  }
+  if (bound !== from || to !== from + 1) return;
+  uncertainEvidence.get(entries)?.delete(sceneId);
+  const starts = evidenceStarts.get(entries) ?? new Map<string, number>();
+  if (!starts.has(sceneId)) starts.set(sceneId, from);
+  evidenceStarts.set(entries, starts);
+  entries.set(sceneId, to);
+}
+
+export function revisionAfterEvidence(
+  stageId: string,
+  sceneId: string,
+  expected: number | undefined,
+) {
+  const entries = registry.get(stageId);
+  const first = entries && evidenceStarts.get(entries)?.get(sceneId);
+  const current = entries?.get(sceneId);
+  return first !== undefined &&
+    current !== undefined &&
+    expected !== undefined &&
+    expected >= first &&
+    expected <= current
+    ? current
+    : expected;
+}
+
 type CoveredWrite =
   | { kind: 'document'; stageId: string }
   | { kind: 'scene'; stageId: string; sceneId: string; method: 'PUT' | 'DELETE' };
@@ -91,6 +151,8 @@ export function sceneRev(stageId: string, sceneId: string): number | undefined {
 export function setSceneRev(stageId: string, sceneId: string, rev: number | null): void {
   const entries = registry.get(stageId);
   if (!entries) return;
+  evidenceStarts.get(entries)?.delete(sceneId);
+  uncertainEvidence.get(entries)?.delete(sceneId);
   if (rev === null) entries.delete(sceneId);
   else entries.set(sceneId, rev);
 }

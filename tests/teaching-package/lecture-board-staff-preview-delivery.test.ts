@@ -22,6 +22,7 @@
  * is what the same client sent before this phase, and what any client that cannot play a
  * board still sends.
  */
+import { collectFixtureEvidence, fixtureGeometry } from '../fixtures/whiteboard-episode/geometry';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -615,7 +616,7 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
     quizPlacement?: 'before-first' | 'between-episodes',
     withStepProgress = false,
     configureCurrent?: (scene: Extract<AppScene, { type: 'whiteboard-episode' }>) => void,
-    withStateSnapshots = false,
+    _withStateSnapshots = false,
     outline?: AppDocumentOutline,
     configurePrevious?: (scene: Extract<AppScene, { type: 'whiteboard-episode' }>) => void,
     configureAdditionalBoard?: (scene: Extract<AppScene, { type: 'whiteboard-episode' }>) => void,
@@ -722,31 +723,8 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
           runtimeSha256,
           captureStageRev: 1,
           captureSceneRev: 1,
-          boxes: [],
+          ...fixtureGeometry(input.prefix, input.inputDigest),
           lint: { hard: [], soft: [] },
-          snapshots:
-            withStateSnapshots && scene.id === 'current'
-              ? [
-                  {
-                    stepId: 'step-current',
-                    objects: [
-                      { id: 'ink-previous', type: 'write', step: 1, bbox: [0, 0, 100, 30] },
-                      { id: 'ink-current', type: 'write', step: 2, bbox: [0, 40, 100, 70] },
-                      { id: 'image-current', type: 'image', step: 2, bbox: [0, 70, 100, 100] },
-                    ],
-                    widgets: [],
-                  },
-                  {
-                    stepId: 'step-current-next',
-                    objects: [
-                      { id: 'ink-previous', type: 'write', step: 1, bbox: [0, 0, 100, 30] },
-                      { id: 'ink-current', type: 'write', step: 2, bbox: [0, 40, 100, 70] },
-                      { id: 'ink-current-next', type: 'write', step: 3, bbox: [0, 80, 100, 110] },
-                    ],
-                    widgets: [],
-                  },
-                ]
-              : [],
         },
       };
     }
@@ -1447,6 +1425,27 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
           await mkdir(directory, { recursive: true });
           await writeFile(join(directory, sourceFile), sourceImage);
           await setRasterVerdict('approved');
+          // A raw URL digest cannot stand in for a capture of the authorized pixels.
+          await expect(
+            saveWhiteboardRenderedEvidence(
+              pool as never,
+              { ...target, purpose: 'edit', capability: 'write' },
+              current.id,
+              {
+                stageRev: before.rev,
+                sceneRev: before.scenes[0]!.rev,
+                runtimeSha256: runtime,
+                deliveryDigest: await whiteboardEvidenceDeliveryDigest(inputs.delivery),
+                evidence: whiteboardRuntimeMessage('evidence', {
+                  requestId: 'raw-capture',
+                  episodeId: current.id,
+                  boxes: [],
+                  lint: { hard: [], soft: [] },
+                  snapshots: [],
+                }),
+              },
+            ),
+          ).rejects.toMatchObject({ code: 'STALE_STATE' });
           const preview = await readScene(
             target,
             `${current.id}?whiteboardAuthorPreview=1&revision=${before.rev}`,
@@ -1491,6 +1490,12 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
             ],
           })),
         );
+        const { whiteboardRuntimeDocumentForScenes } =
+          await import('@/lib/server/teaching-package/whiteboard-episode/runtime-profile');
+        const evidence = await collectFixtureEvidence(
+          (await whiteboardRuntimeDocumentForScenes([current])).html,
+          authorDelivery,
+        );
         const saved = await saveWhiteboardRenderedEvidence(
           pool as never,
           {
@@ -1504,27 +1509,27 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
             sceneRev: before.scenes[0]!.rev,
             runtimeSha256: runtime,
             deliveryDigest: await whiteboardEvidenceDeliveryDigest(authorDelivery),
-            evidence: whiteboardRuntimeMessage('evidence', {
-              requestId: 'cm06-fixture',
-              episodeId: current.id,
-              boxes: [],
-              lint: { hard: [], soft: [] },
-              snapshots: steps.map(({ id }, index) => ({
-                stepId: id,
-                state: {
-                  script: current.id,
-                  episodeId: current.id,
-                  stepId: id,
-                  atStep: index + 1,
-                  midStep: false,
-                  student_events: [],
-                  objects: [],
-                },
-              })),
-            }),
+            evidence,
             rendition,
           },
         );
+        if (hasRaster) {
+          const author = grantCookie(mintAuthoringGrant(target, { purpose: 'edit' }));
+          const resumePreview = (revision: number) =>
+            readScene(
+              target,
+              `${current.id}?whiteboardAuthorPreview=1&revision=${revision}&run=1`,
+              author,
+            );
+          expect((await resumePreview(before.rev)).status).toBe(404);
+          const resumed = await resumePreview(saved.stageRev);
+          expect(resumed.status).toBe(200);
+          expect(await resumed.json()).toMatchObject({
+            runIndex: 1,
+            speechActionId: held.action.id,
+            run: { audioId: held.audioUrl, startSentenceId: holdSentence.id },
+          });
+        }
         const snapshot = (await loadWhiteboardAcademicReviewSnapshot(
           pool as never,
           target.stageId,
@@ -2263,8 +2268,33 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
   it.each([
     { name: 'ten earlier plus five current', prior: 10, priorBytes: 100, dropped: [] },
     {
+      name: 'two earlier boards borrowing all eight slots when the current board has no images',
+      prior: 14,
+      additional: 10,
+      currentCount: 0,
+      priorBytes: 100,
+      dropped: [],
+    },
+    {
+      name: 'two earlier boards borrowing six slots with two current images',
+      prior: 12,
+      additional: 10,
+      currentCount: 2,
+      priorBytes: 100,
+      dropped: [],
+    },
+    {
+      name: 'two earlier boards competing for five spare slots with three current images',
+      prior: 12,
+      additional: 10,
+      currentCount: 3,
+      priorBytes: 100,
+      dropped: [1],
+    },
+    {
       name: 'twenty earlier, with eight current',
       prior: 20,
+      currentCount: 8,
       priorBytes: 100,
       dropped: [1, 2, 3, 4],
     },
@@ -2285,7 +2315,15 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
     },
   ])(
     'C-01 bounds $name while retaining current board images',
-    async ({ prior, priorBytes, eraseLast, eraseOnNextBoard, dropped }) => {
+    async ({
+      prior,
+      additional = 0,
+      currentCount = 5,
+      priorBytes,
+      eraseLast,
+      eraseOnNextBoard,
+      dropped,
+    }) => {
       const classroomsDir = await realpath(await mkdtemp(join(tmpdir(), 'c01-native-rasters-')));
       try {
         vi.stubEnv('OPENMAIC_CLASSROOMS_DIR', classroomsDir);
@@ -2320,7 +2358,10 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
         const earlier = Array.from({ length: prior }, (_, index) =>
           makeFigure(index + 1, priorBytes),
         );
-        const now = Array.from({ length: prior === 20 ? 8 : 5 }, (_, index) =>
+        const middle = Array.from({ length: additional }, (_, index) =>
+          makeFigure(prior + index + 1, priorBytes),
+        );
+        const now = Array.from({ length: currentCount }, (_, index) =>
           makeFigure(index + 101, 250_000),
         );
         const media = join(classroomsDir, target.stageId, 'media');
@@ -2329,7 +2370,7 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
         const { resolveMoeBrandProfile } =
           await import('@/lib/server/visual-compliance/brand-profile');
         const store = await getVerdictStore();
-        for (const { file, bytes, source } of [...earlier, ...now]) {
+        for (const { file, bytes, source } of [...earlier, ...middle, ...now]) {
           await writeFile(join(media, file), bytes);
           await store.put({
             profileId: resolveMoeBrandProfile().id,
@@ -2347,6 +2388,7 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
           updatedAt: 1,
           outlines: [
             { id: 'previous', figures: earlier },
+            ...(additional ? [{ id: 'additional', figures: middle }] : []),
             { id: 'current', figures: now },
           ].map(({ id, figures }, index) => ({
             id,
@@ -2358,7 +2400,7 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
             sourceFigureIds: figures.map(({ source }) => source.id),
             sourceContentUnitIds: ['u-source'],
           })),
-          sourceVisuals: [...earlier, ...now].map(({ source }) => source),
+          sourceVisuals: [...earlier, ...middle, ...now].map(({ source }) => source),
         };
         const attach = (
           scene: Extract<AppScene, { type: 'whiteboard-episode' }>,
@@ -2421,21 +2463,57 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
               scene.content.program.steps[0]!.ops.push({ op: 'erase', ids: [earlierFirst] });
             }
           },
-          eraseOnNextBoard
-            ? (scene) => {
-                scene.content.program.steps[0]!.ops.splice(1, 1, {
-                  op: 'erase',
-                  ids: [earlierFirst],
-                });
-              }
-            : undefined,
+          additional
+            ? (scene) => attach(scene, middle)
+            : eraseOnNextBoard
+              ? (scene) => {
+                  scene.content.program.steps[0]!.ops.splice(1, 1, {
+                    op: 'erase',
+                    ids: [earlierFirst],
+                  });
+                }
+              : undefined,
         );
         await acceptNarrationStep(current, stageRevision, 'step-current');
         const response = await readScene(target, current.id, cookie, caps);
         expect(response.status).toBe(200);
         const { content } = await response.json();
         expect(content.narration).toBeDefined();
-        expect(content.predecessors).toHaveLength(eraseOnNextBoard ? 2 : 1);
+        expect(content.predecessors).toHaveLength(additional || eraseOnNextBoard ? 2 : 1);
+        const { readStageScenesOn } =
+          await import('@/lib/server/teaching-package/package-review-freshness');
+        const { whiteboardEvidenceInput, whiteboardEvidenceRuntimeHash } =
+          await import('@/lib/server/teaching-package/whiteboard-episode/rendered-evidence');
+        const { readRenditionRasterDelivery } =
+          await import('@/lib/server/teaching-package/whiteboard-episode/rendition-rasters');
+        const saved = await readStageScenesOn(pool as never, target.stageId);
+        const runtime = await whiteboardEvidenceRuntimeHash(saved);
+        const input = whiteboardEvidenceInput(target.stageId, current.id, saved, runtime)!;
+        const prefix = input.prefix.map(({ id }, i) => ({ id, episode: input.delivery[i]! }));
+        const resolve = (mode: 'preview' | 'exact') =>
+          readRenditionRasterDelivery(pool as never, target.stageId, runtime, saved, prefix, mode);
+        const preview = await resolve('preview');
+        expect(preview).not.toBeNull();
+        const refs = ({ rasters }: { rasters?: { ref: string }[] }) =>
+          (rasters ?? []).map(({ ref }) => ref).sort();
+        expect(preview!.episodes.map(refs)).toEqual([...content.predecessors, content].map(refs));
+        expect(preview!.currentOpIndices.size).toBe(dropped.length ? 1 : 0);
+        expect(preview!.episodes.at(-1)!.program.steps[0]!.ops).toEqual(
+          content.program.steps[0].ops,
+        );
+        // Every dropped image here has a dependency in the current board.
+        // Preview remains playable but the proof cannot certify the loss.
+        expect(!!(await resolve('exact'))).toBe(!dropped.length);
+        if (dropped.length) {
+          const step = prefix.at(-1)!.episode.program.steps[0]!;
+          step.ops = step.ops.filter(({ op }) => op === 'write' || op === 'image');
+          expect(!!(await resolve('exact'))).toBe(!!(eraseLast || eraseOnNextBoard));
+        }
+        if (additional) {
+          expect(content.predecessors[1].rasters.map(({ ref }: { ref: string }) => ref)).toEqual(
+            expect.arrayContaining(middle.map(({ source }) => source.id)),
+          );
+        }
         const previous = content.predecessors[0];
         expect(previous.rasters).toHaveLength(prior - dropped.length);
         expect(previous.rasters.map(({ ref }: { ref: string }) => ref)).toEqual(
@@ -2445,7 +2523,7 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
               .map(({ source }) => source.id),
           ),
         );
-        expect(content.rasters.map(({ ref }: { ref: string }) => ref)).toEqual(
+        expect((content.rasters ?? []).map(({ ref }: { ref: string }) => ref)).toEqual(
           now.map(({ source }) => source.id),
         );
         const { parseWhiteboardHostMessage, whiteboardHostMessage } =
@@ -2453,8 +2531,8 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
         const load = parseWhiteboardHostMessage(
           whiteboardHostMessage('load', {
             episodes: [
-              previous,
-              { episodeId: current.id, program: content.program, rasters: content.rasters },
+              ...content.predecessors,
+              { episodeId: current.id, program: content.program, rasters: content.rasters ?? [] },
             ],
           }),
         );

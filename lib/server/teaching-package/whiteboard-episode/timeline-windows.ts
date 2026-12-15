@@ -113,7 +113,17 @@ function operationStarts(
           startMs: startMs + ((endMs - startMs) * span.start) / text.length,
           endMs,
         }
-      : words?.find((w) => w.start === span.start && w.end <= span.end);
+      : words?.find((w) => {
+          if (w.start === span.start && w.end <= span.end) return true;
+          // Providers may include quotes or a colon in the timed token. Keep
+          // the authored offsets and never absorb adjacent words or maths.
+          return (
+            w.start <= span.start &&
+            w.end >= span.end &&
+            /^[«“‘"'([]*$/u.test(text.slice(w.start, span.start)) &&
+            /^[»”’"')\]:،؛؟,.!?]*$/u.test(text.slice(span.end, w.end))
+          );
+        });
     if (
       !word ||
       (!sharedFallback && word.source !== 'alignment' && word.source !== 'provider') ||

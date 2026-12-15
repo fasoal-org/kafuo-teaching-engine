@@ -517,6 +517,22 @@ describe('teaching package lifecycle', () => {
     });
   });
 
+  it('locks stage before version on submit and approve, just like a scene writer', async () => {
+    const { versionId } = await seedVersion({ status: 'draft' });
+    const command = { tenantId: 'tenant-test', versionId, actorRef: 'reviewer-1' };
+    const locks: string[] = [];
+    const traced = poolFailingOn(pool, (sql) => {
+      const match = /FROM (stage_meta|teaching_package_versions)\b[\s\S]*FOR UPDATE/i.exec(sql);
+      if (match) locks.push(match[1]!);
+      return false;
+    });
+    await submitForReview(traced, command);
+    expect(locks.slice(0, 2)).toEqual(['stage_meta', 'teaching_package_versions']);
+    locks.length = 0;
+    await approve(traced, command);
+    expect(locks.slice(0, 2)).toEqual(['stage_meta', 'teaching_package_versions']);
+  });
+
   describe('submitForReview', () => {
     it('moves a draft to in_review and records the submission event', async () => {
       const { versionId, stageId } = await seedVersion({ status: 'draft' });

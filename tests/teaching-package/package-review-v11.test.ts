@@ -5,11 +5,8 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 
-// These reviews belong to ordinary attempts without an evaluation spend marker.
 const ordinaryAttemptPool = {
-  query: async (sql: string) => ({
-    rows: sql.includes('AS has_spend') ? [{ has_spend: false, spend: null }] : [],
-  }),
+  query: async () => ({ rows: [] }),
 };
 
 const mocks = vi.hoisted(() => ({
@@ -26,6 +23,7 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock('@/lib/persistence/teaching-package', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/persistence/teaching-package')>()),
+  readAttempt: mocks.readAttemptById,
   readAttemptById: mocks.readAttemptById,
   readContentUnitsForAttempt: mocks.readContentUnitsForAttempt,
   readVersionById: mocks.readVersionById,
@@ -613,7 +611,9 @@ describe('the package review fixes a slide kept with a GUIDE_ANSWER_LEAK issue',
     // 21 Nov 2026 (D2): the attempt is read on every first review — the label-script
     // finding is model-gated too — but exactly once, for both model-gated checks.
     expect(mocks.readAttemptById).toHaveBeenCalledTimes(1);
-    expect(mocks.readAttemptById).toHaveBeenCalledWith(expect.anything(), 'attempt-1');
+    expect(mocks.readAttemptById).toHaveBeenCalledWith(expect.anything(), 'attempt-1', {
+      tenantId: 'tenant-1',
+    });
     const clean = job('g5.v10', [FIXED]);
     expect(await clean.run()).toMatchObject({ status: 'passed', findings: [] });
     expect(mocks.readAttemptById).toHaveBeenCalledTimes(1);

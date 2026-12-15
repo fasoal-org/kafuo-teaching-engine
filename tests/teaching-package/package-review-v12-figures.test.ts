@@ -9,9 +9,8 @@ import { createHash } from 'node:crypto';
 
 import { describe, expect, it, vi } from 'vitest';
 
-// An ordinary attempt, outside the capped evaluation lane.
 const reviewPool = {
-  query: async () => ({ rows: [{ has_spend: false }] }),
+  query: async () => ({ rows: [] }),
 } as unknown as ConnectableQueryable;
 const mocks = vi.hoisted(() => ({
   readAttemptById: vi.fn(),
@@ -30,6 +29,7 @@ vi.mock('@/lib/logger', () => ({
 }));
 vi.mock('@/lib/persistence/teaching-package', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/persistence/teaching-package')>()),
+  readAttempt: mocks.readAttemptById,
   readAttemptById: mocks.readAttemptById,
   readContentUnitsForAttempt: mocks.readContentUnitsForAttempt,
   readVersionById: mocks.readVersionById,
@@ -1029,6 +1029,13 @@ describe('RV-1 + RV-4: the review job', () => {
     expect(legacy.findings[0]!.recheckOnly).toBeUndefined();
   });
 
+  it('does not review another tenant’s attempt when the scoped lookup returns no row', async () => {
+    const { run, requests } = job('g5.v11');
+    mocks.readAttemptById.mockResolvedValueOnce(null);
+    expect(await run()).toMatchObject({ status: 'unavailable', errorCode: 'ATTEMPT_NOT_FOUND' });
+    expect(requests).toHaveLength(0);
+  });
+
   it('dead end (a): a stage review reads its producing attempt, and its event names that attempt', async () => {
     const { run, regenerated } = job('g5.v11', { attemptId: 'attempt-1#stage:stage-1' });
     const finished = await run();
@@ -1037,10 +1044,13 @@ describe('RV-1 + RV-4: the review job', () => {
     expect(finished?.status).toBe('needs_teacher');
     expect(regenerated).toEqual([]);
     expect(finished?.findings).toMatchObject([{ id: 'f1', teacherReason: 'NOT_ATTEMPTED' }]);
-    expect(mocks.readAttemptById).toHaveBeenCalledWith(expect.anything(), 'attempt-1');
+    expect(mocks.readAttemptById).toHaveBeenCalledWith(expect.anything(), 'attempt-1', {
+      tenantId: 'tenant-1',
+    });
     expect(mocks.readAttemptById).not.toHaveBeenCalledWith(
       expect.anything(),
       'attempt-1#stage:stage-1',
+      expect.anything(),
     );
     expect(mocks.readContentUnitsForAttempt).toHaveBeenCalledWith(
       expect.anything(),

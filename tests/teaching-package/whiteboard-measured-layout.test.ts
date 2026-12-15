@@ -1,9 +1,12 @@
-import { expect, it } from 'vitest';
+import { normalizeBoardLatex } from '@/lib/server/teaching-package/whiteboard-episode/equation-normalization';
+import { expect, it, vi } from 'vitest';
 import {
   layoutEpisode,
+  settleSavedEpisode,
   requireBoardRenderer,
   checkMeasuredEpisode,
   ensureBoardMeasurements,
+  measureSavedBoards,
   alignArabicRows,
 } from '@/lib/server/teaching-package/whiteboard-episode/measured-layout';
 import {
@@ -158,4 +161,205 @@ it('keeps ungrouped Arabic multiword captions at small plotted points across RTL
     [550, 390],
     [1030, 390],
   ]);
+});
+
+it('normalizes only whole math delimiters and equivalent polygon notation', () => {
+  expect(normalizeBoardLatex('$$\\polygon{ABCD} \\cong \\polygon{EFGH}$$')).toBe(
+    'ABCD \\cong EFGH',
+  );
+  expect(normalizeBoardLatex('\\(x^2\\)')).toBe('x^2');
+  for (const expr of [
+    '\\polygon ABC \\cong \\polygon EFGH',
+    'x + \\polygon ABC',
+    'x=\\$10',
+    '\\triangle ABC \\cong \\triangle DEF',
+    '\\unknown{X}',
+  ])
+    expect(normalizeBoardLatex(expr)).toBe(expr);
+});
+
+function board(latex: string): WhiteboardEpisodeContent {
+  return {
+    type: 'whiteboard-episode',
+    formatVersion: 1,
+    program: {
+      episodeId: 'demo',
+      title: 'درس',
+      lang: 'ar-SA',
+      steps: [
+        {
+          id: 'step',
+          title: 'درس',
+          say: 'شرح.',
+          sentences: [{ id: 'voice', text: 'شرح.' }],
+          ops: [
+            { op: 'write', text: 'نقرأ التطابق', x: 100, y: 100, id: 'label' },
+            { op: 'equation', id: 'pair', x: 100, y: 230, latex },
+          ],
+        },
+      ],
+    },
+  };
+}
+
+it.each([
+  ['\\polygon ABCD \\cong \\polygon EFGH', 'WB_TEX_UNSUPPORTED_COMMAND'],
+  ['\\frac{private', 'WB_TEX_PARSE_FAILED'],
+])(
+  'isolates %s before launching a browser and keeps content out of diagnostics',
+  async (latex, fault) => {
+    const { chromium } = await import('playwright-core');
+    const launch = vi.spyOn(chromium, 'launch');
+    try {
+      const error = await ensureBoardMeasurements([board(latex)]).catch((e) => e);
+      expect(error).toMatchObject({
+        details: { fault, element: { position: 2, kind: 'equation' } },
+      });
+      expect(JSON.stringify(error)).not.toContain('private');
+      expect(launch).not.toHaveBeenCalled();
+    } finally {
+      launch.mockRestore();
+    }
+  },
+);
+
+it('maps a failed batch position to its retained outline after skipping measured ink', async () => {
+  const first = board('1+1');
+  const last = board('\\unsupportedcommand');
+  const label = first.program.steps[0]!.ops[0]!;
+  if (label.op !== 'write') throw new Error();
+  registerBoardMeasurement(label, { width: 80, height: 40 });
+  await expect(
+    measureSavedBoards([
+      { outlineId: 'first', content: first },
+      { outlineId: 'last', content: last },
+    ]),
+  ).rejects.toMatchObject({
+    fault: 'WB_TEX_UNSUPPORTED_COMMAND',
+    retainedOutlineId: 'last',
+    element: { position: 3, kind: 'equation' },
+  });
+});
+
+it('retries a transient browser error once, never retries a missing executable', async () => {
+  const { chromium } = await import('playwright-core');
+  const launch = vi.spyOn(chromium, 'launch').mockRejectedValue(new Error('browser timeout'));
+  try {
+    await expect(requireBoardRenderer('ar')).rejects.toMatchObject({
+      details: { fault: 'WB_BROWSER_TIMEOUT', attempt: 2 },
+    });
+    expect(launch).toHaveBeenCalledTimes(2);
+    launch.mockClear().mockRejectedValue(new Error('Executable does not exist'));
+    await expect(requireBoardRenderer('ar')).rejects.toMatchObject({
+      details: { fault: 'WB_CHROMIUM_UNAVAILABLE' },
+    });
+    expect(launch).toHaveBeenCalledOnce();
+  } finally {
+    launch.mockRestore();
+  }
+});
+
+it.runIf(process.env.WHITEBOARD_RTL_BROWSER === '1')(
+  'renders the repaired congruence in Chromium after a transient crash and passes the technical gate',
+  async () => {
+    const { chromium } = await import('playwright-core');
+    const launch = vi
+      .spyOn(chromium, 'launch')
+      .mockRejectedValueOnce(new Error('browser has been closed'));
+    try {
+      const episode = board(normalizeBoardLatex('\\polygon ABCD \\cong \\polygon EFGH'));
+      const placed = await layoutEpisode(episode, []);
+      expect(launch).toHaveBeenCalledTimes(2);
+      expect((await checkMeasuredEpisode(placed, [])).findings).toEqual([]);
+      expect(placed.program.steps[0]!.ops[1]).toMatchObject({ latex: 'ABCD \\cong EFGH' });
+    } finally {
+      launch.mockRestore();
+    }
+  },
+  30000,
+);
+
+it.each([
+  ['WB_FONT_UNAVAILABLE', 'Board font unavailable'],
+  ['WB_INVALID_DIMENSIONS', ''],
+  ['WB_BROWSER_EVALUATION_FAILED', 'sensitive page details'],
+])('reports %s with no partial metrics or source text', async (fault, message) => {
+  const { chromium } = await import('playwright-core');
+  const close = vi.fn().mockResolvedValue(undefined);
+  const launch = vi.spyOn(chromium, 'launch').mockResolvedValue({
+    newPage: async () => ({
+      setDefaultTimeout: vi.fn(),
+      setContent: vi.fn(),
+      evaluate: async () => {
+        if (message) throw new Error(message);
+        return [
+          { width: 180, height: 50, wrapped: 'changed' },
+          { width: 0, height: 20 },
+        ];
+      },
+    }),
+    close,
+  } as never);
+  try {
+    const content = board('1+1');
+    const label = content.program.steps[0]!.ops[0]!;
+    if (label.op !== 'write') throw new Error();
+    const error = await ensureBoardMeasurements([content]).catch((e) => e);
+    expect(error).toMatchObject({ details: { fault, attempt: 1 } });
+    expect(JSON.stringify(error)).not.toContain('sensitive');
+    expect(boardMeasurement(label)).toBeUndefined();
+    expect(label.text).toBe('نقرأ التطابق');
+    expect(launch).toHaveBeenCalledOnce();
+    expect(close).toHaveBeenCalledOnce();
+  } finally {
+    launch.mockRestore();
+  }
+});
+
+it('keeps measured Arabic ink through heading and sibling moves on repeated resume', () => {
+  const episode = (ops: WhiteboardOp[]) =>
+    ({ type: 'whiteboard-episode', program: { steps: [{ ops }] } }) as WhiteboardEpisodeContent;
+  const previous = episode([{ op: 'rect', id: 'earlier', x: 340, y: 110, w: 30, h: 40 }]);
+  const heading = {
+    op: 'write' as const,
+    id: 'title',
+    x: 600,
+    y: 100,
+    anchor: 'middle' as const,
+    size: 50,
+    text: 'تحقق من فهمك',
+  };
+  // Only the measured left edge (330) hits the earlier box. An estimate misses it.
+  registerBoardMeasurement(heading, { width: 540, height: 65 });
+  const saved = episode([
+    heading,
+    { op: 'path', id: 'triangle', d: 'M 500 200 L 600 100 L 700 200' },
+  ]);
+  const placed = settleSavedEpisode(saved, [previous]);
+  const title = placed.program.steps[0]!.ops[0]!;
+  if (title.op !== 'write') throw new Error('Missing heading');
+  expect(layoutBox(title)).toEqual({ x: 330, y: 250, width: 540, height: 65 });
+  expect(heading.y).toBe(100);
+  expect(settleSavedEpisode(placed, [previous])).toEqual(placed);
+  title.text += ' الآن';
+  expect(boardMeasurement(title)).toBeUndefined();
+});
+
+it('reserves the title above a triangle and moves a retained summary below a recovered exercise', () => {
+  const episode = (ops: WhiteboardOp[]) =>
+    ({ type: 'whiteboard-episode', program: { steps: [{ ops }] } }) as WhiteboardEpisodeContent;
+  const triangle = episode([
+    { op: 'write', id: 'title', size: 52, x: 1250, y: 126, text: 'تحقق من فهمك', anchor: 'middle' },
+    { op: 'path', id: 'tri', d: 'M 750 320 L 982 104 L 1170 320' },
+    { op: 'write', id: 'label', x: 982, y: 50, text: 'N' },
+  ]);
+  const after = settleSavedEpisode(triangle, []);
+  const ops = after.program.steps[0]!.ops;
+  expect(ops[0]).toMatchObject({ y: 50 });
+  expect(ops[2]).toMatchObject({ y: 166 });
+  expect(settleSavedEpisode(after, [])).toEqual(after);
+  const summary = episode([{ op: 'write', id: 'summary', x: 1020, y: 115, text: 'الملخص' }]);
+  const next = settleSavedEpisode(summary, [after]);
+  expect(next.program.steps[0]!.ops[0]).toMatchObject({ y: 536 });
+  expect(settleSavedEpisode(next, [after])).toEqual(next);
 });

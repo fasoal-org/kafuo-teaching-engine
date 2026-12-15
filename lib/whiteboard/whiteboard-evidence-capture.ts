@@ -32,3 +32,16 @@ export function whiteboardEvidenceDeliveryDigest(episodes: readonly WhiteboardBr
     })),
   );
 }
+
+/** Keep the wire budget. An unchanged object may refer only to the same
+ * slot of the preceding snapshot, never to a different scene or revision. */
+export function compactBoardEvidence(evidence: WhiteboardEvidenceReply) {
+  let previous: string[] = [];
+  const snapshots = evidence.snapshots.map(({ state, ...snapshot }) => {
+    const keys = state.objects.map((object) => JSON.stringify(object));
+    const objects = state.objects.map((object, i) => (keys[i] === previous[i] ? null : object));
+    previous = keys;
+    return { ...snapshot, state: { ...state, objects } };
+  });
+  return { ...evidence, snapshotEncoding: 'same-slot-v1', snapshots };
+}

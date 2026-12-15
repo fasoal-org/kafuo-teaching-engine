@@ -58,7 +58,12 @@ export const BRIDGE_TAG = '<script src="kafuo-bridge.js"></script>';
 const CLOCK_TAG = '<script src="kafuo-clock.js"></script>';
 const STATE_TAG = '<script src="kafuo-state.js"></script>';
 
-const PACKAGE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+// Next explicitly ships the verified inputs via outputFileTracingIncludes.
+// Tracing the CLI's variable reads as globs pulls the entire project into each route.
+const PACKAGE_ROOT = resolve(
+  /* turbopackIgnore: true */ dirname(fileURLToPath(import.meta.url)),
+  '..',
+);
 const VENDOR_DIRECTORY = join(PACKAGE_ROOT, 'vendor', 'upstream');
 const PATCH_DIRECTORY = join(PACKAGE_ROOT, 'patches');
 const SRC_DIRECTORY = join(PACKAGE_ROOT, 'src');
@@ -82,7 +87,7 @@ function sha256(data) {
  * @returns {ManifestEntry[]}
  */
 export function readManifest() {
-  const text = readFileSync(join(PACKAGE_ROOT, 'UPSTREAM.md'), 'utf8');
+  const text = readFileSync(/* turbopackIgnore: true */ join(PACKAGE_ROOT, 'UPSTREAM.md'), 'utf8');
   const begin = text.indexOf('<!-- manifest:begin -->');
   const end = text.indexOf('<!-- manifest:end -->');
   if (begin < 0 || end < begin) throw new Error('UPSTREAM.md has no manifest block');
@@ -106,7 +111,9 @@ function readVendoredFiles() {
   /** @type {Map<string, string>} */
   const files = new Map();
   for (const entry of readManifest()) {
-    const bytes = readFileSync(join(VENDOR_DIRECTORY, ...entry.path.split('/')));
+    const bytes = readFileSync(
+      /* turbopackIgnore: true */ join(VENDOR_DIRECTORY, ...entry.path.split('/')),
+    );
     if (bytes.length !== entry.size || sha256(bytes) !== entry.sha256) {
       throw new Error(`vendor/upstream/${entry.path} does not match its manifest checksum`);
     }
@@ -121,9 +128,12 @@ function readVendoredFiles() {
  * @returns {Patch[]}
  */
 function readPatchDirectory() {
-  return readdirSync(PATCH_DIRECTORY)
+  return readdirSync(/* turbopackIgnore: true */ PATCH_DIRECTORY)
     .filter((name) => name !== 'README.md' && !name.startsWith('.'))
-    .map((name) => ({ name, text: readFileSync(join(PATCH_DIRECTORY, name), 'utf8') }));
+    .map((name) => ({
+      name,
+      text: readFileSync(/* turbopackIgnore: true */ join(PATCH_DIRECTORY, name), 'utf8'),
+    }));
 }
 
 /**
@@ -333,9 +343,15 @@ function buildBridgeScript(
   widgetInput,
   regions = false,
   rtlLayout = false,
+  longHistory = false,
 ) {
   const readSource = (name) => {
-    let source = readFileSync(join(SRC_DIRECTORY, name), 'utf8');
+    let source = readFileSync(/* turbopackIgnore: true */ join(SRC_DIRECTORY, name), 'utf8');
+    if (!longHistory)
+      source = source.replace(
+        /^[ \t]*\/\/ long-history:begin\n[\s\S]*?^[ \t]*\/\/ long-history:end\n/gm,
+        '',
+      );
     if (!rtlLayout)
       source = source.replace(
         /^[ \t]*\/\/ rtl-layout:begin\n[\s\S]*?^[ \t]*\/\/ rtl-layout:end\n/gm,
@@ -379,7 +395,12 @@ function buildBridgeScript(
     protocolJs.trimEnd(),
     bridgeJs.trimEnd(),
     ...(widgetInput
-      ? [readFileSync(join(SRC_DIRECTORY, 'widget-input-restore.js'), 'utf8').trimEnd()]
+      ? [
+          readFileSync(
+            /* turbopackIgnore: true */ join(SRC_DIRECTORY, 'widget-input-restore.js'),
+            'utf8',
+          ).trimEnd(),
+        ]
       : []),
     "if (typeof window !== 'undefined' && window.__wb) {",
     '  attachWhiteboardBridge(window, window.__wb);',
@@ -395,7 +416,7 @@ function buildBridgeScript(
 
 /** @param {string} filename @param {string} attach @returns {string} */
 function buildRuntimeHelper(filename, attach) {
-  const source = readFileSync(join(SRC_DIRECTORY, filename), 'utf8');
+  const source = readFileSync(/* turbopackIgnore: true */ join(SRC_DIRECTORY, filename), 'utf8');
   const scriptJs = stripTypeScriptTypes(source, { mode: 'strip' }).replace(
     /^export (?=function\b)/gm,
     '',
@@ -414,7 +435,7 @@ const EXTENSION_SOURCE_PATH = 'src/ext/cues.ts';
 
 /** @param {string} path @param {string} expected */
 function verifiedAsset(path, expected) {
-  const bytes = readFileSync(join(PACKAGE_ROOT, path));
+  const bytes = readFileSync(/* turbopackIgnore: true */ join(PACKAGE_ROOT, path));
   if (sha256(bytes) !== expected)
     throw new Error(`Whiteboard runtime asset checksum mismatch: ${path}`);
   return bytes;
@@ -431,7 +452,10 @@ function buildWhiteboardExtensions(rtlLayout, regions = false) {
     'image',
   ];
   const sources = modules.map((name) => {
-    let ts = readFileSync(join(SRC_DIRECTORY, 'ext', name + '.ts'), 'utf8');
+    let ts = readFileSync(
+      /* turbopackIgnore: true */ join(SRC_DIRECTORY, 'ext', name + '.ts'),
+      'utf8',
+    );
     if (!regions) ts = withoutRegions(ts);
     if (!rtlLayout) {
       ts = ts.replace(/^[ \t]*\/\/ rtl-layout:begin\n[\s\S]*?^[ \t]*\/\/ rtl-layout:end\n/gm, '');
@@ -531,7 +555,7 @@ function extensionResources(page, rtlLayout, regions = false) {
 
 /**
  * Builds the runtime document.
- * @param {{ patches?: Patch[], regions?:boolean, nativeEffects?: boolean, nativeRasters?: boolean, widgetInput?: boolean, rtlLayout?: boolean }} [options] `patches` replaces the contents of `patches/`
+ * @param {{ patches?: Patch[], stepInk?: boolean, longHistory?: boolean, regions?:boolean, nativeEffects?: boolean, nativeRasters?: boolean, widgetInput?: boolean, rtlLayout?: boolean }} [options] `patches` replaces the contents of `patches/`
  *   (used by the tests to exercise ordering and refusal without writing patch files).
  * @returns {BuiltDocument}
  */
@@ -562,6 +586,31 @@ export function buildDocument(options = {}) {
     throw new Error(`${PAGE_PATH} must start with ${JSON.stringify(DOCTYPE)}`);
   }
 
+  // Preserve existing pinned documents for stages without mutable ink. In
+  // the dynamic profile, measure collisions once on the expanded step state
+  // instead of using lintSim's insertion-time coordinates.
+  if (options.stepInk) {
+    const init = 'const lint=lintSim(allSteps,true);';
+    const capture = 'if(st.episodeId===episodeId){\n        snapshots.push({';
+    const pairLoop = 'for(const p of present.values()){\n        if(p===o)continue;';
+    for (const hook of [init, capture, pairLoop]) {
+      if (page.split(hook).length !== 2)
+        throw new Error('Missing or ambiguous whiteboard ink hook');
+    }
+    const helper = buildRuntimeHelper('step-ink.ts', 'checkStepInk=createStepInkCheck(lint.hard);');
+    page = page
+      .replace(
+        'function lintSim(steps,expandable=false){',
+        'function lintSim(steps,expandable=false,stepInk=false){',
+      )
+      .replace(pairLoop, 'if(stepInk)return;\n      ' + pairLoop)
+      .replace(init, () => 'const lint=lintSim(allSteps,true,true);let checkStepInk;\n' + helper)
+      .replace(
+        capture,
+        'if(st.episodeId===episodeId){\n        checkStepInk(present,si+1);\n        snapshots.push({',
+      );
+  }
+
   // Locate every tag first, on the page itself, so no inlined content is searched.
   /** @type {Array<{ tag: string, path: string, element: string, at: number, content?: string }>} */
   const located = INLINED_RESOURCES.map((resource) => {
@@ -574,6 +623,7 @@ export function buildDocument(options = {}) {
 
   const hasBridge = page.includes(BRIDGE_TAG);
   const inlined = INLINED_RESOURCES.map((resource) => resource.path);
+  if (options.stepInk) inlined.push('src/step-ink.ts');
   const extensions = extensionResources(page, options.rtlLayout === true, options.regions);
   located.push(...extensions.resources);
   inlined.push(...extensions.resources.map((resource) => resource.path));
@@ -623,6 +673,7 @@ export function buildDocument(options = {}) {
         options.widgetInput === true,
         options.regions,
         options.rtlLayout,
+        options.longHistory,
       ),
     });
   }
@@ -674,9 +725,52 @@ const rtlDocuments = new Map();
  * Returns the cached approved runtime profile.
  * @param {'default' | 'native-effects' | 'native-rasters' | 'native-widget-input' | 'native-regions'} [profile]
  * @param {boolean} [rtlLayout]
+ * @param {boolean} [longHistory]
+ * @param {boolean} [stepInk]
  * @returns {BuiltDocument}
  */
-export function getRuntimeDocument(profile = 'default', rtlLayout = false) {
+export function getRuntimeDocument(
+  profile = 'default',
+  rtlLayout = false,
+  longHistory = false,
+  stepInk = false,
+) {
+  if (stepInk) {
+    const key = JSON.stringify([profile, rtlLayout, longHistory, stepInk]);
+    if (!rtlDocuments.has(key)) {
+      rtlDocuments.set(
+        key,
+        buildDocument({
+          rtlLayout,
+          longHistory,
+          stepInk,
+          nativeEffects: profile !== 'default',
+          nativeRasters: profile !== 'default' && profile !== 'native-effects',
+          widgetInput: profile === 'native-widget-input' || profile === 'native-regions',
+          regions: profile === 'native-regions',
+        }),
+      );
+    }
+    return rtlDocuments.get(key);
+  }
+  if (
+    longHistory &&
+    ['native-rasters', 'native-widget-input', 'native-regions'].includes(profile)
+  ) {
+    const key = profile + String(rtlLayout) + '-long';
+    if (!rtlDocuments.has(key))
+      rtlDocuments.set(
+        key,
+        buildDocument({
+          rtlLayout,
+          longHistory,
+          nativeRasters: true,
+          widgetInput: profile !== 'native-rasters',
+          regions: profile === 'native-regions',
+        }),
+      );
+    return rtlDocuments.get(key);
+  }
   if (profile === 'native-regions') {
     const key = profile + String(rtlLayout);
     if (!rtlDocuments.has(key))
@@ -722,10 +816,14 @@ export function getRuntimeDocument(profile = 'default', rtlLayout = false) {
 /** Lowercase hex SHA-256 of the default built runtime document (used by delivery capability tokens). */
 export const RUNTIME_DOCUMENT_SHA256 = getRuntimeDocument().sha256;
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+// CLI input/output paths are unrelated to the files the Next server ships.
+if (
+  process.argv[1] &&
+  import.meta.url === pathToFileURL(resolve(/* turbopackIgnore: true */ process.argv[1])).href
+) {
   const { html } = buildDocument();
   if (process.argv[2]) {
-    const outPath = resolve(process.argv[2]);
+    const outPath = resolve(/* turbopackIgnore: true */ process.argv[2]);
     mkdirSync(dirname(outPath), { recursive: true });
     writeFileSync(outPath, html);
   } else {

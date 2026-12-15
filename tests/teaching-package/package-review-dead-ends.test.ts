@@ -22,6 +22,7 @@ vi.mock('@/lib/logger', () => ({
 }));
 vi.mock('@/lib/persistence/teaching-package', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/persistence/teaching-package')>()),
+  readVersion: mocks.readVersionForUpdate,
   readVersionForUpdate: mocks.readVersionForUpdate,
   readAttemptById: mocks.readAttemptById,
 }));
@@ -38,9 +39,13 @@ vi.mock('@/lib/server/teaching-package/package-review-store', async (importOrigi
 }));
 vi.mock('@openmaic/storage/server/reference', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@openmaic/storage/server/reference')>()),
-  // No generation in flight: the only raw query the refix makes.
+  // Live Stage before the version lock and on the document ownership check.
   nodePostgresTransaction: () => (work: (tx: unknown) => unknown) =>
-    work({ query: async () => ({ rows: [] }) }),
+    work({
+      query: async (sql: string) => ({
+        rows: sql.includes('stage_meta') ? [{ id: 'stage-2', deleted_at: null }] : [],
+      }),
+    }),
 }));
 
 import { stampReviewedDigests } from '@/lib/server/teaching-package/package-review';

@@ -48,6 +48,7 @@ import {
 } from '@/lib/server/teaching-package/evaluation-spend';
 import {
   readAttemptById,
+  readAttempt,
   readContentUnitsForAttempt,
   readVersionById,
 } from '@/lib/persistence/teaching-package';
@@ -181,6 +182,7 @@ import type { SceneOutline } from '@/lib/types/generation';
 import { withLiveIntentMarks } from '@/lib/server/teaching-package/intent-preservation';
 import type { AppScene } from '@/lib/types/stage';
 import { parseIntentTags } from '@openmaic/generation';
+import { isBoardReviewIssue } from '@/lib/server/teaching-package/whiteboard-episode/review-issues';
 import { isAdvisorySceneIssue } from '@/lib/server/teaching-package/definition-verbatim-guard';
 
 const log = createLogger('PackageReview');
@@ -895,6 +897,7 @@ export function generationIssueFindings(
   stored: readonly AppScene[],
   slides: readonly ReviewSlide[],
   outlines: readonly SceneOutline[] = [],
+  boardReview = false,
 ): StoredFinding[] {
   // GTP V1.1 D2-review B2: a narration a person fixed is no G1 for `INTENT_DROPPED`.
   const scenes = withLiveIntentMarks(stored, outlines);
@@ -913,7 +916,8 @@ export function generationIssueFindings(
       (issue) =>
         issue.code !== GUIDE_LEAK_ISSUE_CODE &&
         issue.code !== WORKBENCH_UNGOVERNED_ISSUE_CODE &&
-        !isAdvisorySceneIssue(issue),
+        !isAdvisorySceneIssue(issue) &&
+        !(boardReview && isBoardReviewIssue(scene, issue.code)),
     );
     if (issues.length === 0) continue;
     const codes = issues.map((issue) => issue.code).join(', ');
@@ -1222,24 +1226,13 @@ export async function runPackageReview(
     const nativeContext = nativeReview?.context;
     const slides = reviewSlidesOf(scenes, nativeContext, true);
 
-    // RV-1 (owner §2, 27 Nov 2026), g5.v12 only: the book figures of the units the slides
-    // cite, read once per run through the existing crop reader. They are SENT only in a
-    // review's first run (`runAttempts === 1`; a flagged-slide run is a first run too), so
-    // the cap holds across resumes of one review; a resumed run reviews from text, and a
-    // slide whose re-check would hold its figures back is left for a fresh run (RV-4). A
-    // failed read (the attempt, the Stage outline or a figure) only reviews that unit from
-    // its text, as before, and is logged; it never ends the review `unavailable`. Every
-    // other package reviews exactly as before.
-    //
-    // The attempt is read ONCE per run, here, for every model gate of the job (the
-    // deterministic findings of the first answer, the figures, the fix loop's
-    // learner-first flow). A failed read gates nothing in -- never a new failure point.
-    const attempt = await readAttemptById(pool as unknown as Queryable, sourceAttemptId)
-      .then(
-        (row) => row,
-        () => null,
-      )
-      .catch(() => null);
+    // Use the same tenant scope as the book read. A missing scoped row blocks
+    // review. If optional model metadata is unreadable, keep the text-only
+    // fallback without enabling model-specific checks or sending figures.
+    const attempt = await readAttempt(pool as unknown as Queryable, sourceAttemptId, {
+      tenantId: claimed.tenantId,
+    }).catch(() => undefined);
+    if (attempt === null) return await unavailable('ATTEMPT_NOT_FOUND');
     const bookFigures = isBookPartPlacementModel(attempt?.teachingModel);
     // g5.v12 (fact coverage F-W2/F-W3): the printed facts no written slide carries. The
     // check runs on every run of a v12 review (a resume re-checks its own findings with
@@ -1553,7 +1546,12 @@ export async function runPackageReview(
       // Every kept generation issue is a finding on any Teaching Model (a placeholder
       // or a silent slide is broken whatever generated it), stated before the paid call
       // so the reviewer's answer and the fix loop see it with the first answer.
-      const issueFindings = generationIssueFindings(scenes, slides, intentOutlines);
+      const issueFindings = generationIssueFindings(
+        scenes,
+        slides,
+        intentOutlines,
+        native && version.teachingMode === 'whiteboard',
+      );
       // D2: never on earlier Teaching Models (owner D-9 B).
       const labelFindings = isLearnerFirstModel(attempt?.teachingModel)
         ? labelScriptFindings(slides, book.units)
@@ -1908,11 +1906,12 @@ export async function runPackageReview(
   };
 
   try {
+    if (!isLesson214EvaluationLane()) return await runClaimedReview();
     return await withEvaluationSpendAttempt(
       pool,
       { tenantId: claimed.tenantId, attemptId: sourceAttemptId },
       runClaimedReview,
-      { requireMarker: isLesson214EvaluationLane() },
+      { requireMarker: true },
     );
   } catch (error) {
     // L-1: an evicted run's aborted call is not the review's failure; the

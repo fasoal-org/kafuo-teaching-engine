@@ -1049,7 +1049,9 @@ describe('admin-correction pause / resume (real runner + real generateClassroom 
 
         // The background half: the rule fix moves the slide; the reviewer sets the role.
         const aiCall = roleReviewer();
+        const queries = vi.spyOn(pool, 'query');
         await runCheckpointPlanReview(txPool(), attemptId, { tenantId: TENANT }, { aiCall });
+        expect(queries.mock.calls.some(([sql]) => sql.includes('evaluationSpend'))).toBe(false);
         expect(aiCall).toHaveBeenCalledTimes(1);
         // HIGH 2: no slide is offered for a new working step on this review.
         expect(String((aiCall.mock.calls[0] as unknown[])[1])).toContain('- keyPoints: none');

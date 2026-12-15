@@ -32,6 +32,7 @@
  * canonical tenant-scoped ones, and finally VERIFIES no obsolete index name
  * remains (a failed verification fails boot).
  */
+import { randomUUID } from 'node:crypto';
 import { splitSqlStatements, type Queryable } from '@openmaic/storage/document/pg';
 
 import { createLogger } from '@/lib/logger';
@@ -496,6 +497,8 @@ $$;
 -- attempt from here, never from its original created_at. NULL = never resumed.
 ALTER TABLE teaching_package_generation_attempts ADD COLUMN IF NOT EXISTS last_resumed_at DOUBLE PRECISION;
 ALTER TABLE teaching_package_generation_attempts ADD COLUMN IF NOT EXISTS last_progress_at DOUBLE PRECISION;
+-- Private ownership proof for a worker that lost the reply to its claim.
+ALTER TABLE teaching_package_generation_attempts ADD COLUMN IF NOT EXISTS run_claim_id UUID;
 -- The single-in-flight index must count the paused status, and IF NOT EXISTS
 -- never changes an existing index's predicate: the old name is dropped here and
 -- the widened index is created under a new name in TEACHING_PACKAGE_INDEXES.
@@ -777,6 +780,16 @@ CREATE INDEX IF NOT EXISTS tpr_version_idx
 CREATE INDEX IF NOT EXISTS tpr_open_idx
   ON teaching_package_reviews (status, lease_until)
   WHERE status IN ('queued','running');
+
+-- A later press replaces the one live review row. Preserve each superseded
+-- terminal response for retries without adding it to any worker or gate query.
+CREATE TABLE IF NOT EXISTS teaching_package_refix_history (
+  ${TENANT_CHECK},
+  version_id TEXT NOT NULL REFERENCES teaching_package_versions(id) ON DELETE CASCADE,
+  review_id TEXT NOT NULL,
+  snapshot JSONB NOT NULL,
+  PRIMARY KEY (tenant_id, version_id, review_id)
+);
 
 -- SCI-02: structured scientific error reports emitted by the narration generator.
 -- Kept strictly separate from confirmed Scientific Findings and scene.generationIssues.
@@ -1808,14 +1821,18 @@ export async function readAttempt(
 export async function readAttemptForUpdate(
   queryable: Queryable,
   id: string,
-  scope: { tenantId: string },
+  scope: { tenantId: string; runClaimId?: string | null },
 ): Promise<GenerationAttempt | null> {
+  // Admin transitions lock by tenant. Workers must also match their own
+  // claim (explicit null only matches an attempt with no claim).
+  const worker = scope.runClaimId !== undefined;
   const result = await queryable.query<RawAttemptRow>(
     `SELECT ${ATTEMPT_COLUMNS}
        FROM teaching_package_generation_attempts
       WHERE id = $1 AND ${TENANT_SCOPE_PARAM}
+        ${worker ? 'AND run_claim_id IS NOT DISTINCT FROM $3::uuid' : ''}
       FOR UPDATE`,
-    [id, scope.tenantId],
+    worker ? [id, scope.tenantId, scope.runClaimId] : [id, scope.tenantId],
   );
   const row = result.rows[0];
   return row ? rowToAttempt(row) : null;
@@ -1933,24 +1950,65 @@ export interface UpdateAttemptPatch {
  * the error columns are untouched by construction, which is what keeps a
  * replay from rewriting a finished attempt's outcome.
  *
- * Deliberately separate from `updateAttempt`: that one is unconditional by
- * design (progress writes and `failGenerationAttempt` depend on it), so the
- * predicate cannot be folded into it without changing those callers.
+ * Return the private token only to the winning invocation. Ordinary attempt
+ * reads, API responses and webhook payloads never include the token.
  */
 export async function claimQueuedAttemptForRun(
   queryable: Queryable,
   id: string,
   startedAt: number,
-): Promise<GenerationAttempt | null> {
-  const result = await queryable.query<RawAttemptRow>(
-    `UPDATE teaching_package_generation_attempts
-        SET status = 'running', started_at = $2
+  options: { resume?: boolean; expectedRevision?: number } = {},
+): Promise<(GenerationAttempt & { runClaimId: string; isolatedEvaluation: boolean }) | null> {
+  // A late admission callback cannot claim an admin resume, and a late resume
+  // cannot consume a different revision of the same attempt.
+  const claimId = randomUUID();
+  const claim = () =>
+    queryable.query<RawAttemptRow>(
+      `UPDATE teaching_package_generation_attempts
+        SET status = 'running', started_at = $2, run_claim_id = $5
       WHERE id = $1 AND status = 'queued'
+        AND CASE WHEN $3::boolean THEN EXISTS (
+          SELECT 1 FROM teaching_package_generation_checkpoints
+          WHERE attempt_id = $1 AND state = 'resumed'
+            AND resumed_revision = $4::integer
+        ) ELSE last_resumed_at IS NULL END
       RETURNING ${ATTEMPT_COLUMNS}`,
-    [id, startedAt],
-  );
+      [id, startedAt, options.resume === true, options.expectedRevision ?? null, claimId],
+    );
+  const result = await claim().catch(async (error: unknown) => {
+    // The connection can fail on either side of the commit. Repeat the same
+    // queued-only CAS once: it either wins or waits for the first writer.
+    // If we missed the response to a successful claim, only this invocation's
+    // private token can establish ownership. Another callback can have the
+    // same attempt, revision and start time, but a different token.
+    const retry = await claim().catch(() => null);
+    if (retry?.rows.length) return retry;
+    const confirm = () =>
+      queryable.query<RawAttemptRow>(
+        `SELECT ${ATTEMPT_COLUMNS} FROM teaching_package_generation_attempts
+        WHERE id = $1 AND (status = 'queued' OR (status = 'running' AND run_claim_id = $2))
+        FOR UPDATE`,
+        [id, claimId],
+      );
+    const confirmed = await confirm().catch(confirm);
+    if (confirmed.rows[0]?.status === 'queued') {
+      // Two failed writes left a replayable queue entry. A successful
+      // no-op instead means the queued revision belongs to a later resume.
+      if (!retry) throw error;
+      return retry;
+    }
+    return confirmed;
+  });
   const row = result.rows[0];
-  return row ? rowToAttempt(row) : null;
+  if (!row) return null;
+  // Only the worker needs to distinguish a previously pinned evaluation.
+  // The claim already returned the snapshot, so this requires no extra SQL.
+  return {
+    ...rowToAttempt(row),
+    runClaimId: claimId,
+    isolatedEvaluation:
+      !!row.input_snapshot && Object.hasOwn(row.input_snapshot, 'evaluationSpend'),
+  };
 }
 
 /** Only real progress renews a run. A dead runner must still expire. */
@@ -1958,13 +2016,14 @@ export async function recordRunningProgress(
   queryable: Queryable,
   id: string,
   progress: object,
+  runClaimId: string,
 ): Promise<boolean> {
   const result = await queryable.query(
     `UPDATE teaching_package_generation_attempts
         SET progress = $2::jsonb, last_progress_at = $3
-      WHERE id = $1 AND status = 'running'
+      WHERE id = $1 AND status = 'running' AND run_claim_id = $4
       RETURNING id`,
-    [id, JSON.stringify(progress), Date.now()],
+    [id, JSON.stringify(progress), Date.now(), runClaimId],
   );
   return result.rows.length > 0;
 }
@@ -1973,6 +2032,7 @@ export async function updateAttempt(
   queryable: Queryable,
   id: string,
   patch: UpdateAttemptPatch,
+  runClaimId?: string,
 ): Promise<GenerationAttempt | null> {
   if ('producedStageId' in (patch as Record<string, unknown>)) {
     throw new Error('producedStageId is immutable once set; use markAttemptSucceeded');
@@ -1998,11 +2058,19 @@ export async function updateAttempt(
     if (!untouched) return null;
     return untouched;
   }
-  values.push(id);
+  const idParam = values.push(id);
+  // An unclaimed caller may fail an original admission, never a queued
+  // resume. Requeue clears the previous claim before a new worker starts.
+  const guard =
+    runClaimId !== undefined
+      ? `AND status = 'running' AND run_claim_id = $${values.push(runClaimId)}`
+      : patch.status === 'failed'
+        ? "AND status IN ('queued', 'running') AND run_claim_id IS NULL AND last_resumed_at IS NULL"
+        : '';
   const result = await queryable.query<RawAttemptRow>(
     `UPDATE teaching_package_generation_attempts
         SET ${sets.join(', ')}
-      WHERE id = $${values.length}
+      WHERE id = $${idParam} ${guard}
       RETURNING ${ATTEMPT_COLUMNS}`,
     values,
   );
@@ -2019,7 +2087,7 @@ export async function updateAttempt(
 export async function markAttemptSucceeded(
   queryable: Queryable,
   id: string,
-  success: { stageId: string; versionId: string; now: number },
+  success: { stageId: string; versionId: string; now: number; runClaimId?: string },
 ): Promise<GenerationAttempt | null> {
   const result = await queryable.query<RawAttemptRow>(
     `UPDATE teaching_package_generation_attempts
@@ -2028,9 +2096,9 @@ export async function markAttemptSucceeded(
             version_id = $3,
             produced_stage_id = COALESCE(produced_stage_id, $4),
             stage_id = $4
-      WHERE id = $1
+      WHERE id = $1 AND status = 'running' AND run_claim_id IS NOT DISTINCT FROM $5::uuid
       RETURNING ${ATTEMPT_COLUMNS}`,
-    [id, success.now, success.versionId, success.stageId],
+    [id, success.now, success.versionId, success.stageId, success.runClaimId ?? null],
   );
   const row = result.rows[0];
   return row ? rowToAttempt(row) : null;
@@ -2936,6 +3004,7 @@ export async function requeueAttemptForResume(
   const result = await queryable.query<RawAttemptRow>(
     `UPDATE teaching_package_generation_attempts
         SET status = 'queued',
+            run_claim_id = NULL,
             last_resumed_at = $2,
             progress = $3::jsonb,
             error = NULL,

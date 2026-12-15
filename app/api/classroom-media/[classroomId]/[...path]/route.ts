@@ -138,6 +138,7 @@ async function heldMediaRefusal(input: {
   req: NextRequest;
   classroomId: string;
   fileKey: string;
+  segments: readonly string[];
   signed: ClassroomMediaSignature;
   classificationFault: boolean;
   stageHeld: HeldMediaClassification | undefined;
@@ -147,7 +148,7 @@ async function heldMediaRefusal(input: {
   const { signed } = input;
   if (
     input.comparisonPreview ||
-    (await holdsLessonEditorGrant(input.req.headers, input.classroomId))
+    (await holdsLessonEditorGrant(input.req.headers, input.classroomId, input.segments))
   )
     return null;
   if (signed.kind === 'none' || signed.kind === 'v1') {
@@ -437,7 +438,8 @@ export async function GET(
   }
   if (comparisonAccess === 'refused') return refuse(404, 'Not found');
   const canReadNativeMedia = async () =>
-    comparisonAccess !== 'ordinary' || (await holdsLessonEditorGrant(req.headers, classroomId));
+    comparisonAccess !== 'ordinary' ||
+    (await holdsLessonEditorGrant(req.headers, classroomId, pathSegments));
 
   const normalizedSegments = path.normalize(joined).split(path.sep);
   let nativeRaster = false;
@@ -513,6 +515,7 @@ export async function GET(
       req,
       classroomId,
       fileKey,
+      segments: pathSegments,
       signed,
       classificationFault,
       stageHeld,
@@ -545,7 +548,7 @@ export async function GET(
     // Stage keeps its predecessor's media links). It only ever adds access: a
     // learner grant is not accepted here and still needs its signed link, so
     // the scope check below keeps running.
-    if (!access.allowed && (await holdsLessonEditorGrant(req.headers, classroomId))) {
+    if (!access.allowed && (await holdsLessonEditorGrant(req.headers, classroomId, pathSegments))) {
       access = { allowed: true, scope: null };
     }
     if (!access.allowed) {

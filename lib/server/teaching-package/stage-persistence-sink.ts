@@ -11,6 +11,7 @@
  * stage guard applies. `release` is a no-op.
  */
 import { promises as fs } from 'node:fs';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 
 import { migrate } from '@openmaic/dsl';
@@ -27,6 +28,35 @@ import { createPackageStageId } from '@/lib/server/teaching-package/stage-clone'
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
 import type { AppDocument } from '@/lib/document-store/persistence-types';
 import type { AppScene } from '@/lib/types/stage';
+
+import { canonicalJson } from '@/lib/whiteboard/runtime/validate';
+
+// PostgreSQL jsonb changes object key order. Include the entire normalized
+// producer record so a previous partial save cannot confirm the next save.
+export function stagePersistenceDigest({
+  stage,
+  scenes,
+  outline,
+}: {
+  stage: unknown;
+  scenes: readonly { order: number }[];
+  outline?: unknown;
+}): string {
+  // Storage reassembles rows by scene order, regardless of insertion order.
+  const ordered = [...scenes].sort((a, b) => a.order - b.order);
+  return createHash('sha256')
+    .update(canonicalJson(JSON.parse(JSON.stringify({ stage, scenes: ordered, outline }))))
+    .digest('hex');
+}
+
+export class UnconfirmedStageSave extends Error {
+  constructor(
+    readonly expected: string,
+    cause: unknown,
+  ) {
+    super('Stage save could not be confirmed', { cause });
+  }
+}
 
 const CLASSROOM_MEDIA_PATH_PREFIX = '/api/classroom-media/';
 
@@ -151,7 +181,23 @@ export function createTeachingPackagePersistenceSink(
           },
         };
         try {
-          await store.saveDocument(document);
+          try {
+            await store.saveDocument(document);
+          } catch (error) {
+            if (error instanceof StageAccessError || error instanceof TeachingPackageError)
+              throw error;
+            // A failed COMMIT response is ambiguous. Re-read on a fresh transaction
+            // and require the complete normalized producer document, including the
+            // outline timestamp. A previous partial save on this same Stage is insufficient.
+            const expected = stagePersistenceDigest(document);
+            const saved = await store
+              .loadDocument(data.id)
+              .catch(() => store.loadDocument(data.id))
+              .catch(() => {
+                throw new UnconfirmedStageSave(expected, error);
+              });
+            if (!saved || stagePersistenceDigest(saved) !== expected) throw error;
+          }
           return {
             id: data.id,
             url: `${baseUrl}/classroom/${data.id}`,

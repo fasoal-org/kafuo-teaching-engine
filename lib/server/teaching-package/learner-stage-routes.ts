@@ -24,6 +24,7 @@ import { parseClientCapabilities } from '@/lib/delivery/visual-action-compatibil
 import { readVersion } from '@/lib/persistence/teaching-package';
 import { allowsDevelopmentVisualActions } from '@/lib/server/teaching-package/development-visual-actions';
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
+import { LEARNER_HANDOFF_STATUSES } from '@/lib/server/teaching-package/editor-grant';
 import { requireLearnerAudience } from '@/lib/server/teaching-package/learner-audience';
 import { readJsonObject } from '@/lib/server/teaching-package/route-helpers';
 import type { LearnerGrantContext, VerifiedLearnerGrant } from '@/lib/server/tutor/guards';
@@ -254,7 +255,12 @@ async function requireNewContentVersion(
       { retryAfterS: 5 },
     );
   }
-  if (!version || !allowsDevelopmentVisualActions(version.teachingModel)) {
+  if (
+    !version ||
+    version.currentStageId !== grant.stageId ||
+    !(LEARNER_HANDOFF_STATUSES as readonly string[]).includes(version.status) ||
+    !allowsDevelopmentVisualActions(version.teachingModel)
+  ) {
     throw new TeachingPackageError('NOT_FOUND', 'no learner stage route for this version');
   }
   requireLearnerAudience(grant, version.teachingModel.version);

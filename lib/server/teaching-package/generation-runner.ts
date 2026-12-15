@@ -17,7 +17,8 @@
  *   retry; exhausted: the attempt fails. Regeneration failure leaves the
  *   previous usable Stage untouched.
  */
-import { requireBoardRenderer } from './whiteboard-episode/measured-layout';
+import { BoardMeasurementError, requireBoardRenderer } from './whiteboard-episode/measured-layout';
+import { WHITEBOARD_CHECKER_CODES } from './whiteboard-episode/checker-codes';
 import { openRecovery, cleanRecovery } from './whiteboard-episode/recovery';
 import { createHash } from 'node:crypto';
 import { createLogger } from '@/lib/logger';
@@ -29,6 +30,7 @@ import {
 } from '@/lib/server/classroom-generation';
 import {
   claimQueuedAttemptForRun,
+  readAttemptForUpdate,
   incrementGenerationRuns,
   recordRunningProgress,
   upsertContentUnits,
@@ -40,8 +42,10 @@ import {
   withheldSourceVisualsNote,
 } from '@/lib/server/teaching-package/source-visual-compliance';
 import { removeStageMediaDir } from '@/lib/server/classroom-storage';
-import { tombstoneStageMeta } from '@/lib/persistence/stage-meta';
+import { retireUnboundStage } from './orphan-stage';
+import { itemLockKey } from './lifecycle';
 import { resolveModel } from '@/lib/server/resolve-model';
+import { TeachingModelUnavailableError } from '@/lib/server/teaching-model/execute';
 import {
   acquireContentResource,
   ContentResourceAcquisitionError,
@@ -97,7 +101,11 @@ import {
   toVisionPdfImages,
 } from '@/lib/server/teaching-package/source-images';
 import { materializeSourcePages } from '@/lib/server/teaching-package/source-pages';
-import { createTeachingPackagePersistenceSink } from '@/lib/server/teaching-package/stage-persistence-sink';
+import {
+  createTeachingPackagePersistenceSink,
+  UnconfirmedStageSave,
+  stagePersistenceDigest,
+} from '@/lib/server/teaching-package/stage-persistence-sink';
 import { readCheckpointByAttemptId } from '@/lib/persistence/generation-checkpoint';
 import { readCheckpoint } from '@/lib/persistence/generation-checkpoint';
 import { readAttemptById } from '@/lib/persistence/teaching-package';
@@ -275,6 +283,7 @@ import { isLesson214EvaluationLane } from '@/lib/server/teaching-package/evaluat
 import {
   assertEvaluationSpendNotStopped,
   assertNoUnguardedEvaluationDispatch,
+  EvaluationSpendError,
   withEvaluationSpendAttempt,
 } from '@/lib/server/teaching-package/evaluation-spend';
 
@@ -314,18 +323,6 @@ async function patchSnapshot(
 }
 
 /**
- * Compensate an invalid/thrown classroom run: the reserved Stage was never
- * bound to a version, so tombstone its meta (if the sink saved it) and remove
- * its media directory. The previous usable Stage of a regeneration is never
- * touched — only this run's own reserved id is.
- */
-async function compensateRun(pool: ConnectableQueryable, stageId: string | null): Promise<void> {
-  if (!stageId) return;
-  await tombstoneStageMeta(pool, stageId).catch(() => {});
-  await removeStageMediaDir(stageId);
-}
-
-/**
  * Subject routing for a Kafuo attempt (Kafuo R1 plan §7.4, ROUTE-01): under
  * `TEACHING_SUBJECT_ROUTING=enforced` the policy is resolved ONCE per attempt
  * from `subjectCode`, before Layer A and before any model call, and recorded
@@ -344,6 +341,7 @@ async function compensateRun(pool: ConnectableQueryable, stageId: string | null)
  */
 async function resolveAttemptSubjectRoute(
   attemptId: string,
+  runClaimId: string,
   kafuo: KafuoGenerationContext,
   pool: ConnectableQueryable,
 ): Promise<{
@@ -385,6 +383,7 @@ async function resolveAttemptSubjectRoute(
       `Teaching package attempt ${attemptId} refused: no subject route for ${JSON.stringify(kafuo.subjectCode)}`,
     );
     await failGenerationAttempt(pool, attemptId, refusal.message, {
+      runClaimId,
       code: refusal.code,
       retryable: false,
     });
@@ -514,73 +513,335 @@ function sceneRegenerationDiagnostics(
   });
 }
 
+/** Only a measurement or technical finding on an actual retained board may reopen it. */
+function retainedBoardFailure(
+  error: unknown,
+  retained: GenerationCorrectionOptions['resumeScenes'],
+) {
+  if (
+    !retained ||
+    !(error instanceof TeachingPackageError) ||
+    error.code !== 'SCENE_RUNTIME_UNAVAILABLE'
+  )
+    return;
+  const isRetainedBoard = (id: string) =>
+    !retained.regenerateOutlineIds.includes(id) &&
+    retained.scenes.some((scene) => scene.type === 'whiteboard-episode' && scene.outlineId === id);
+  if (error instanceof BoardMeasurementError) {
+    const outlineId = error.retainedOutlineId;
+    if (outlineId && error.element && isRetainedBoard(outlineId))
+      return { outlineId, reason: 'تعذّر قياس المشهد المحفوظ (' + error.fault + ')' };
+    return;
+  }
+  const details = error.details;
+  if (
+    !details ||
+    typeof details !== 'object' ||
+    !('outlineId' in details) ||
+    !('findings' in details) ||
+    !Array.isArray(details.findings)
+  )
+    return;
+  const { outlineId, findings } = details;
+  if (typeof outlineId !== 'string' || !isRetainedBoard(outlineId)) return;
+  const codes = Object.values(WHITEBOARD_CHECKER_CODES).filter((code) =>
+    findings.some((finding) => finding?.code === code),
+  );
+  if (codes.length)
+    return { outlineId, reason: 'المشهد المحفوظ يحتاج إصلاحًا (' + codes.join('، ') + ')' };
+}
+
+/** Driver errors can surface before a writer, between steps, or during validation. */
+function transientResumeFault(error: unknown) {
+  for (
+    let current = error, depth = 0;
+    current instanceof Error && depth < 5;
+    current = current.cause, depth++
+  ) {
+    if (
+      current instanceof TeachingPackageError ||
+      ('retryable' in current && current.retryable === false)
+    )
+      return false;
+    const code = 'code' in current ? String(current.code) : '';
+    if (
+      /^(?:08[0-9A-Z]{3}|40P01|40001|55P03|57P0[123]|53300|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|EAI_AGAIN|ENETUNREACH|UND_ERR_(?:SOCKET|CONNECT_TIMEOUT))$/.test(
+        code,
+      ) ||
+      /connection (?:terminated|reset|closed|lost)|timeout exceeded when trying to connect|server closed the connection/i.test(
+        current.message,
+      )
+    )
+      return true;
+  }
+  return false;
+}
+
+/** The partial Stage is already persisted. Only retry its checkpoint transaction. */
+async function saveInitialWhiteboardCheckpoint(
+  pool: ConnectableQueryable,
+  attemptId: string,
+  stageId: string,
+  save: () => ReturnType<typeof pauseAttemptForCorrection>,
+) {
+  for (let retry = 0; ; retry++) {
+    try {
+      // Each call checks out a fresh transaction and checks for a prior commit
+      // under the item lock. A driver can lose the reply without an error code.
+      return await save();
+    } catch (error) {
+      if (error instanceof TeachingPackageError) throw error;
+      if (retry >= 3) {
+        // Never route an uncertain checkpoint into failed-run compensation.
+        const current = await readCheckpointByAttemptId(pool, attemptId).catch(() => null);
+        if (current?.reservedStageId === stageId) return { paused: current.state === 'awaiting' };
+        log.error('WHITEBOARD_INITIAL_CHECKPOINT_UNCONFIRMED', {
+          attemptId,
+          stageId,
+          error: describeErrorSafely(error),
+        });
+        return null;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50 * 2 ** retry));
+    }
+  }
+}
+
+/** A resumed board belongs to its checkpoint even before the spend check starts. */
+function createResumeRecovery(
+  attemptId: string,
+  runClaimId: string,
+  kafuo: KafuoGenerationContext,
+  pool: ConnectableQueryable,
+  resume: GenerationCheckpoint | null,
+) {
+  const teachingMode = resolvedTeachingModeOf(kafuo.teachingMode);
+  // Before persistence the resumed stage still belongs to the last checkpoint.
+  // Keep it on infrastructure failures or a rejected retained board. Only the
+  // latter adds work to the next explicit resume.
+  const progress: { retainedDigest?: string; persistedOnResume: Map<string, AppScene> } = {
+    persistedOnResume: new Map(),
+  };
+  const pauseInterruptedResume = async (
+    error: unknown,
+    retained?: GenerationCorrectionOptions['resumeScenes'],
+    lateInfrastructureFailure = false,
+  ) => {
+    if (teachingMode !== 'whiteboard' || resume?.phase !== 'scenes' || !resume.reservedStageId)
+      return false;
+    if (error instanceof Error && 'code' in error && error.code === 'EVALUATION_SPEND_REFUSED')
+      return false;
+    const fault =
+      error instanceof BoardMeasurementError
+        ? error.fault
+        : (error instanceof ContentResourceAcquisitionError ||
+              error instanceof TeachingModelUnavailableError) &&
+            error.retryable
+          ? error.code
+          : (lateInfrastructureFailure ||
+                error instanceof UnconfirmedStageSave ||
+                transientResumeFault(error)) &&
+              error instanceof Error &&
+              !(error instanceof TeachingPackageError) &&
+              !('retryable' in error && error.retryable === false)
+            ? 'WHITEBOARD_RESUME_INTERRUPTED'
+            : null;
+    const { retainedDigest, persistedOnResume } = progress;
+    const broken = retainedBoardFailure(error, retained);
+    let sourceRefs = resume.sourceRefs;
+    if (error instanceof UnconfirmedStageSave && retainedDigest) {
+      sourceRefs = {
+        ...sourceRefs,
+        unconfirmedStageSave: { before: retainedDigest, expected: error.expected },
+      };
+    }
+    let pending = resume.pendingOutlineIds ?? [];
+    // A transport failure after a durable Stage save must not re-queue a
+    // completed board or suppress its hash-checked recovery transcript.
+    if (persistedOnResume.size) {
+      pending = pending.filter((id) => !persistedOnResume.has(id));
+      if (sourceRefs.partialWhiteboard) {
+        sourceRefs = {
+          ...sourceRefs,
+          partialWhiteboard: sourceRefs.partialWhiteboard.map((row) => {
+            const saved = persistedOnResume.get(row.outlineId);
+            if (!saved || !row.pending) return row;
+            return {
+              ...row,
+              pending: false,
+              completedSections: [],
+              notes: [],
+              speech:
+                saved.content.type === 'whiteboard-episode'
+                  ? saved.content.program.steps.flatMap((step) =>
+                      step.sentences.map((sentence) => sentence.text),
+                    )
+                  : [],
+            };
+          }),
+        };
+      }
+    }
+    if (broken) {
+      const outline = resume.outlines.find((o) => o.id === broken.outlineId);
+      if (!outline) return false;
+      const rows = new Map(sourceRefs.partialWhiteboard?.map((row) => [row.outlineId, row]));
+      const saved = rows.get(outline.id);
+      rows.set(outline.id, {
+        outlineId: outline.id,
+        title: outline.title,
+        speech: saved?.speech ?? [],
+        notes: [broken.reason],
+        pending: true,
+        completedSections: [],
+      });
+      sourceRefs = { ...sourceRefs, partialWhiteboard: [...rows.values()] };
+      const unresolved = new Set([...pending, outline.id]);
+      pending = resume.outlines.filter((o) => unresolved.has(o.id)).map((o) => o.id);
+    } else if (!fault) return false;
+    const { reservedStageId } = resume;
+    const savePause = () =>
+      pauseAttemptForCorrection(
+        pool,
+        attemptId,
+        {
+          phase: 'scenes',
+          outlines: resume.outlines,
+          courseTitle: resume.courseTitle,
+          languageDirective: resume.languageDirective,
+          repairs: resume.repairs,
+          reservedStageId,
+          pendingOutlineIds: pending,
+          diagnostics: sceneRegenerationDiagnostics(
+            resume.outlines,
+            pending,
+            'WHITEBOARD_PARTIAL',
+            (id) => {
+              if (!broken)
+                return 'تعذّر الاستكمال مؤقتًا. أعد المحاولة من المشاهد المحفوظة (' + fault + ')';
+              if (id === broken.outlineId) return broken.reason;
+              return (
+                resume.diagnostics.find((d) => d.outlineId === id)?.message ??
+                'المشهد يحتاج استكمالًا'
+              );
+            },
+          ),
+        },
+        sourceRefs,
+        [],
+        { runClaimId, expectedCheckpoint: resume.resumedRevision },
+      );
+    // Retry only this metadata transaction. A lost COMMIT may already have
+    // paused the attempt; the transaction rechecks ownership and revision.
+    let paused = false;
+    for (let retry = 0; ; retry++) {
+      try {
+        ({ paused } = await savePause());
+        break;
+      } catch (cause) {
+        if (!transientResumeFault(cause)) throw cause;
+        if (retry >= 3) {
+          // The outcome may be unknown. Never replace a committed pause with
+          // a terminal failure or rerun any provider as a recovery action.
+          log.error('WHITEBOARD_PAUSE_UNCONFIRMED', { attemptId, revision: resume.revision });
+          return true;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 50 * 2 ** retry));
+      }
+    }
+    log.warn(paused ? 'WHITEBOARD_PARTIAL' : 'WB_CHECKPOINT_NOT_ACTIVE', {
+      attemptId,
+      fault: fault ?? 'SCENE_RUNTIME_UNAVAILABLE',
+      outlineId: broken?.outlineId,
+    });
+    // A worker that lost its claim must not delete another worker's stage either.
+    return true;
+  };
+  return { progress, pauseInterruptedResume };
+}
+
 /** The Kafuo two-layer execution path. */
 async function runKafuoAttempt(
   attemptId: string,
+  runClaimId: string,
   kafuo: KafuoGenerationContext,
   pool: ConnectableQueryable,
   onProgress: (progress: ClassroomGenerationProgress) => Promise<void>,
-  resume: GenerationCheckpoint | null = null,
+  resume: GenerationCheckpoint | null,
+  { progress, pauseInterruptedResume }: ReturnType<typeof createResumeRecovery>,
 ): Promise<void> {
   const teachingMode = resolvedTeachingModeOf(kafuo.teachingMode);
   assertWhiteboardModelForMode(teachingMode, kafuo.teachingModel);
-  // Refuse before source processing or paid calls if the board cannot be measured.
-  if (teachingMode === 'whiteboard') await requireBoardRenderer(kafuo.language ?? 'ar-SA');
-  // Kafuo Release 1 defers generated games. The generate and resume routes
-  // refuse a game-bearing flow first; re-asserted here so no path reaches
-  // generation with one. A refusal fails the attempt with its own code.
-  assertKafuoFlowWithoutGames(
-    {
-      key: kafuo.teachingModel.key,
-      version: kafuo.teachingModel.version,
-      flow: kafuo.teachingFlow,
-    },
-    'run',
-  );
+  const { persistedOnResume } = progress;
+  // Keep transient failures in route and build recording, source acquisition
+  // and the snapshot read in the same preflight boundary, before any run.
+  const preflight = async () => {
+    if (teachingMode === 'whiteboard') await requireBoardRenderer(kafuo.language ?? 'ar-SA');
+    // Kafuo Release 1 defers generated games. The generate and resume routes
+    // refuse a game-bearing flow first; re-asserted here so no path reaches
+    // generation with one. A refusal fails the attempt with its own code.
+    assertKafuoFlowWithoutGames(
+      {
+        key: kafuo.teachingModel.key,
+        version: kafuo.teachingModel.version,
+        flow: kafuo.teachingFlow,
+      },
+      'run',
+    );
 
-  // Subject route FIRST (plan §7.4): resolved once, before Layer A spends a
-  // download and before any model call. A refusal has already failed the
-  // attempt; nothing below runs for it.
-  const route = await resolveAttemptSubjectRoute(attemptId, kafuo, pool);
-  if (route.failed) return;
+    // Subject route FIRST (plan §7.4): resolved once, before Layer A spends a
+    // download and before any model call. A refusal has already failed the
+    // attempt; nothing below runs for it.
+    const route = await resolveAttemptSubjectRoute(attemptId, runClaimId, kafuo, pool);
+    if (route.failed) return;
 
-  // S5.5 / G4: the engine build that runs this attempt, recorded before any model call.
-  await recordEngineBuild(pool, attemptId, { sha: engineBuildSha(), resumed: resume !== null });
+    // S5.5 / G4: the engine build that runs this attempt, recorded before any model call.
+    await recordEngineBuild(pool, attemptId, { sha: engineBuildSha(), resumed: resume !== null });
 
-  // The spoken-language register the run is generated under: derived from the
-  // same authoritative language + subject code generation receives, and
-  // recorded on the attempt before any model call.
-  const speechRegister = resolveSpeechRegisterPolicy({
-    language: kafuo.language,
-    subjectCode: kafuo.subjectCode,
-    // GTP DG2-WP2: register 4 on the development version only.
-    teachingModelVersion: kafuo.teachingModel.version,
-  });
-  if (speechRegister) {
-    await recordSpeechRegister(pool, attemptId, {
-      policyVersion: speechRegister.version,
-      register: speechRegister.register,
-      directiveDigest: createHash('sha256').update(speechRegister.directive, 'utf8').digest('hex'),
+    // The spoken-language register the run is generated under: derived from the
+    // same authoritative language + subject code generation receives, and
+    // recorded on the attempt before any model call.
+    const speechRegister = resolveSpeechRegisterPolicy({
+      language: kafuo.language,
+      subjectCode: kafuo.subjectCode,
+      // GTP DG2-WP2: register 4 on the development version only.
+      teachingModelVersion: kafuo.teachingModel.version,
     });
-  }
+    if (speechRegister) {
+      await recordSpeechRegister(pool, attemptId, {
+        policyVersion: speechRegister.version,
+        register: speechRegister.register,
+        directiveDigest: createHash('sha256')
+          .update(speechRegister.directive, 'utf8')
+          .digest('hex'),
+      });
+    }
 
-  // Layer A — one bounded acquisition per attempt, shared by every run.
-  // Presence is authoritative: normalized failures never enter the PDF fallback.
-  // A resumed attempt re-acquires through the FRESH retrieval URL of the re-sent
-  // request (presigned URLs are never persisted) and must measure the very
-  // source its corrected candidate was planned from.
-  const source = kafuo.normalizedContentResource
-    ? await acquireNormalizedContentResource(
-        kafuo.normalizedContentResource,
-        kafuo.aggregate.learningItem,
-        // Page images: only g5.v12's reviewer reads them; every model verifies them.
-        { keepPages: isBookPartPlacementModel(kafuo.teachingModel) },
-      )
-    : await acquireContentResource(kafuo.contentResource, {});
+    // Layer A — one bounded acquisition per attempt, shared by every run.
+    // Presence is authoritative: normalized failures never enter the PDF fallback.
+    // A resumed attempt re-acquires through the FRESH retrieval URL of the re-sent
+    // request (presigned URLs are never persisted) and must measure the very
+    // source its corrected candidate was planned from.
+    const source = kafuo.normalizedContentResource
+      ? await acquireNormalizedContentResource(
+          kafuo.normalizedContentResource,
+          kafuo.aggregate.learningItem,
+          // Page images: only g5.v12's reviewer reads them; every model verifies them.
+          { keepPages: isBookPartPlacementModel(kafuo.teachingModel) },
+        )
+      : await acquireContentResource(kafuo.contentResource, {});
+    const attemptRow = await readAttemptById(pool, attemptId);
+    return { route, speechRegister, source, attemptRow };
+  };
+  const prepared = await preflight().catch(async (error: unknown) => {
+    if (await pauseInterruptedResume(error)) return;
+    throw error;
+  });
+  if (!prepared) return;
+  const { route, speechRegister, source, attemptRow } = prepared;
   const normalizedSource = kafuo.normalizedContentResource
     ? (source as import('@/lib/server/teaching-package/normalized-content-resource').AcquiredNormalizedSource)
     : null;
-  const attemptRow = await readAttemptById(pool, attemptId);
   const previous = attemptRow?.inputSnapshot.resumeFailedAttemptId;
   // Recovered admin-corrected plans must keep the exact selection facts
   // used before the scene failure. Never reapply an older outline revision.
@@ -649,7 +910,7 @@ async function runKafuoAttempt(
       pool,
       attemptId,
       `g5.v12: the lesson's book parts cannot be laid on the Teaching Model Flow's objective blocks (${partsRefusal})`,
-      { code: 'TEACHING_MODEL_FLOW_MISMATCH', retryable: false },
+      { runClaimId, code: 'TEACHING_MODEL_FLOW_MISMATCH', retryable: false },
     );
     return;
   }
@@ -659,7 +920,7 @@ async function runKafuoAttempt(
         pool,
         attemptId,
         'the re-acquired source is not the source the corrected candidate was planned from',
-        { code: 'CORRECTION_SOURCE_DRIFT', retryable: false },
+        { runClaimId, code: 'CORRECTION_SOURCE_DRIFT', retryable: false },
       );
       return;
     }
@@ -724,7 +985,7 @@ async function runKafuoAttempt(
         pool,
         attemptId,
         'the re-acquired source visuals differ from those the corrected candidate was planned with',
-        { code: 'CORRECTION_SOURCE_DRIFT', retryable: false },
+        { runClaimId, code: 'CORRECTION_SOURCE_DRIFT', retryable: false },
       );
       return;
     }
@@ -1016,19 +1277,47 @@ async function runKafuoAttempt(
   // A `scenes` checkpoint resumes on its retained, unbound Stage: every valid
   // Scene is kept and only the pending outlines are generated again.
   let resumeScenes: GenerationCorrectionOptions['resumeScenes'];
+  let recovery = incremental?.recovery;
   if (resume?.phase === 'scenes') {
-    const store = await getOwnerScopedDocumentStore(TEACHING_PACKAGE_STAGE_OWNER);
-    const retained = resume.reservedStageId
-      ? await store.loadDocument(resume.reservedStageId)
-      : null;
+    const loadRetained = async () => {
+      const store = await getOwnerScopedDocumentStore(TEACHING_PACKAGE_STAGE_OWNER);
+      return resume.reservedStageId ? store.loadDocument(resume.reservedStageId) : null;
+    };
+    let retained;
+    try {
+      retained = await loadRetained();
+    } catch (error) {
+      if (await pauseInterruptedResume(error, undefined, true)) return;
+      throw error;
+    }
     if (!retained) {
       await failGenerationAttempt(
         pool,
         attemptId,
         'the retained Stage of the paused attempt is no longer available',
-        { code: 'STAGE_NOT_LIVE', retryable: false },
+        { runClaimId, code: 'STAGE_NOT_LIVE', retryable: false },
       );
       return;
+    }
+    if (teachingMode === 'whiteboard') {
+      const retainedDigest = stagePersistenceDigest(retained);
+      progress.retainedDigest = retainedDigest;
+      const uncertain = resume.sourceRefs.unconfirmedStageSave;
+      if (uncertain) {
+        // Confirm the exact attempted write before suppressing recovery for a
+        // rejected board. A rollback leaves the old pending list intact.
+        if (retainedDigest === uncertain.expected) {
+          for (const scene of retained.scenes) {
+            if (scene.outlineId) persistedOnResume.set(scene.outlineId, scene);
+          }
+        } else if (retainedDigest !== uncertain.before) {
+          throw new TeachingPackageError(
+            'CORRECTION_SOURCE_DRIFT',
+            'Retained Stage changed during save recovery',
+          );
+        }
+        delete resume.sourceRefs.unconfirmedStageSave;
+      }
     }
     const manifest = ((
       retained.outline as { sourceVisuals?: SourceVisualManifestEntry[] } | undefined
@@ -1037,7 +1326,9 @@ async function runKafuoAttempt(
       stageId: resume.reservedStageId!,
       stage: retained.stage as never,
       scenes: retained.scenes as never,
-      regenerateOutlineIds: resume.pendingOutlineIds ?? [],
+      regenerateOutlineIds: (resume.pendingOutlineIds ?? []).filter(
+        (id) => !persistedOnResume.has(id),
+      ),
       completedSections: new Map(
         resume.sourceRefs.partialWhiteboard?.map((r) => [r.outlineId, r.completedSections]),
       ),
@@ -1047,6 +1338,28 @@ async function runKafuoAttempt(
       ),
       sourceManifest: manifest,
     };
+    // A pending board still present in the saved Stage was rejected on resume.
+    // Do not replay its old writer response on the next explicit correction.
+    // Leave audio, other scenes and the actual checkpoint untouched.
+    if (recovery && resume.sourceRefs.partialWhiteboard) {
+      const pending = new Set(resumeScenes.regenerateOutlineIds);
+      const rejected = new Set(
+        resumeScenes.scenes
+          .filter((s) => s.type === 'whiteboard-episode' && s.outlineId && pending.has(s.outlineId))
+          .map((s) => resume.outlines.findIndex((outline) => outline.id === s.outlineId)),
+      );
+      if (rejected.size) {
+        const store = recovery;
+        recovery = {
+          ...store,
+          async read(part) {
+            const slot = /^(?:scene|section):(\d+)(?::|$)/.exec(part);
+            if (slot && rejected.has(Number(slot[1]))) return null;
+            return store.read(part);
+          },
+        };
+      }
+    }
   }
 
   // g5.v8: the exercises block the engine selected, from the same coverage book
@@ -1831,13 +2144,49 @@ async function runKafuoAttempt(
           : {}),
       };
     };
-    let reservedStageId: string | null = resumeScenes?.stageId ?? null;
+    let phase: string = resumeScenes ? 'generating_scenes' : 'generating_outlines';
+    // A resume borrows the checkpoint's Stage. Neither an exception nor a
+    // failed post-persistence gate transfers ownership of its saved media.
+    let reservedStageId: string | null = null;
+    const compensateRun = async (stageId: string | null = reservedStageId) => {
+      if (!stageId || stageId === resumeScenes?.stageId) return;
+      // A checkpoint COMMIT may have succeeded even when pause() threw.
+      // Reacquire the same fences and never clean up the new owner's files.
+      const disposable = await nodePostgresTransaction(pool)(async (tx) => {
+        await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [
+          itemLockKey(kafuo.aggregate),
+        ]);
+        const locked = await readAttemptForUpdate(tx, attemptId, {
+          tenantId: kafuo.aggregate.tenantId,
+          runClaimId,
+        });
+        if (locked?.status !== 'running') return false;
+        if (await retireUnboundStage(tx, stageId, attemptId)) return true;
+        // A freshly minted id that failed before persistence has no row yet.
+        if (stageId !== reservedStageId) return false;
+        const present = await tx.query('SELECT 1 FROM document_stages WHERE id = $1', [stageId]);
+        return present.rows.length === 0;
+      }).catch(() => false);
+      if (disposable) await removeStageMediaDir(stageId);
+    };
     const sink = createTeachingPackagePersistenceSink(attemptId);
     const trackingSink = {
       reserve: sink.reserve.bind(sink),
       persist: sink.persist.bind(sink),
       release: sink.release.bind(sink),
     };
+    if (resumeScenes && teachingMode === 'whiteboard') {
+      const retainedId = resumeScenes.stageId;
+      trackingSink.persist = async (data, baseUrl) => {
+        const saved = await sink.persist(data, baseUrl);
+        if (saved.id === retainedId) {
+          for (const scene of saved.scenes) {
+            if (scene.outlineId) persistedOnResume.set(scene.outlineId, scene as AppScene);
+          }
+        }
+        return saved;
+      };
+    }
     const originalReserve = trackingSink.reserve;
     trackingSink.reserve = async (buildStage) => {
       const reserved = await originalReserve(buildStage);
@@ -1884,12 +2233,13 @@ async function runKafuoAttempt(
       const result = await generateClassroom(runExecution, {
         baseUrl: '',
         persistence: trackingSink,
-        recovery: incremental?.recovery,
+        recovery,
         retainPartialWhiteboard: !!incremental,
         // Keep package-level start and completion authoritative. Scene titles
         // and provider messages do not belong in the public progress record.
         onProgress: async (event) => {
           if (event.step === 'initializing' || event.step === 'completed') return;
+          phase = event.step;
           await onProgress({
             ...event,
             progress: Math.max(resumeScenes ? 31 : 15, event.progress),
@@ -2427,10 +2777,12 @@ async function runKafuoAttempt(
           .filter((outline) => outline.checkQuizDropped && !sceneOutlineIds.has(outline.id))
           .map((outline) => outline.id),
       );
+      phase = 'validation';
       // A partial Stage stays unbound. Resume runs the same full flow,
       // action, authority and media gates before the version can be bound.
       if (result.pendingWhiteboard?.length && incremental) {
         const missing = new Map(result.pendingWhiteboard.map((p) => [p.outlineId, p]));
+        phase = 'checkpoint';
         const pending = [...missing.keys()];
         const partialWhiteboard = result.outlines.flatMap((o) => {
           const scene = result.scenes.find((s) => s.outlineId === o.id);
@@ -2453,31 +2805,43 @@ async function runKafuoAttempt(
             },
           ];
         });
-        await pauseAttemptForCorrection(
-          pool,
+        const savePause = () =>
+          pauseAttemptForCorrection(
+            pool,
+            attemptId,
+            {
+              phase: 'scenes',
+              outlines: result.outlines,
+              courseTitle: result.stage.name ?? null,
+              languageDirective: result.stage.languageDirective ?? '',
+              diagnostics: sceneRegenerationDiagnostics(
+                result.outlines,
+                pending,
+                'WHITEBOARD_PARTIAL',
+                (id) => missing.get(id)!.reason,
+              ),
+              repairs: [],
+              reservedStageId: result.id,
+              pendingOutlineIds: pending,
+            },
+            {
+              ...sourceRefsFor(run),
+              partialWhiteboard,
+              retainedReports: result.scientificIssueReports,
+            },
+            planFixes.slice(-MAX_PLAN_FIXES),
+            { runClaimId, expectedCheckpoint: resume ? resume.resumedRevision : 'initial' },
+          );
+        const outcome = resume
+          ? await savePause()
+          : await saveInitialWhiteboardCheckpoint(pool, attemptId, result.id, savePause);
+        if (!outcome) return;
+        log.warn(outcome.paused ? 'WHITEBOARD_PARTIAL' : 'WB_CHECKPOINT_NOT_ACTIVE', {
           attemptId,
-          {
-            phase: 'scenes',
-            outlines: result.outlines,
-            courseTitle: result.stage.name ?? null,
-            languageDirective: result.stage.languageDirective ?? '',
-            diagnostics: sceneRegenerationDiagnostics(
-              result.outlines,
-              pending,
-              'WHITEBOARD_PARTIAL',
-              (id) => missing.get(id)!.reason,
-            ),
-            repairs: [],
-            reservedStageId: result.id,
-            pendingOutlineIds: pending,
-          },
-          {
-            ...sourceRefsFor(run),
-            partialWhiteboard,
-            retainedReports: result.scientificIssueReports,
-          },
-          planFixes.slice(-MAX_PLAN_FIXES),
-        );
+          run,
+          pending: pending.length,
+          retained: result.scenes.length,
+        });
         return;
       }
       const flowCheck = validateExactTeachingFlow(
@@ -2520,6 +2884,7 @@ async function runKafuoAttempt(
             sourceRefsFor(run),
             // §3b: the plan review's fixes of this run's plan travel with any pause.
             planFixes.slice(-MAX_PLAN_FIXES),
+            { runClaimId },
           );
           if (paused) {
             log.warn(
@@ -2536,7 +2901,7 @@ async function runKafuoAttempt(
         log.warn(
           `Teaching package attempt ${attemptId} run ${run} failed exact-flow validation: ${flowCheck.violation.reason}`,
         );
-        await compensateRun(pool, result.id);
+        await compensateRun(result.id);
         continue;
       }
 
@@ -2591,6 +2956,7 @@ async function runKafuoAttempt(
               },
               sourceRefsFor(run),
               planFixes.slice(-MAX_PLAN_FIXES),
+              { runClaimId },
             );
             if (paused) {
               log.warn(
@@ -2607,7 +2973,7 @@ async function runKafuoAttempt(
           log.warn(
             `Teaching package attempt ${attemptId} run ${run} failed Action validation (${first.code}): ${first.message}`,
           );
-          await compensateRun(pool, result.id);
+          await compensateRun(result.id);
           continue;
         }
       }
@@ -2672,6 +3038,7 @@ async function runKafuoAttempt(
             },
             sourceRefsFor(run),
             planFixes.slice(-MAX_PLAN_FIXES),
+            { runClaimId },
           );
           if (paused) {
             log.warn(
@@ -2688,7 +3055,7 @@ async function runKafuoAttempt(
         log.warn(
           `Teaching package attempt ${attemptId} run ${run} failed sacred-text validation (${codes.join(', ')})`,
         );
-        await compensateRun(pool, result.id);
+        await compensateRun(result.id);
         continue;
       }
 
@@ -2948,8 +3315,11 @@ async function runKafuoAttempt(
       // in-process review sweep runs it after this attempt is done, so the
       // review never holds a generation slot or races the stale reclaim.
       await assertEvaluationSpendNotStopped();
+      phase = 'binding';
       const completedAttempt = await completeGenerationAttempt(pool, attemptId, result.id, {
         review: { subjectCode: kafuo.subjectCode ?? null },
+        preservedStageId: resumeScenes?.stageId,
+        runClaimId,
       });
       if (completedAttempt?.status === 'succeeded' && incremental) {
         await cleanRecovery(pool, attemptId).catch(() =>
@@ -2959,7 +3329,8 @@ async function runKafuoAttempt(
       // SCI-02: persist validated scientific issue reports ONLY after the Stage
       // is accepted and bound to the Teaching Package version.
       if (
-        completedAttempt?.versionId &&
+        completedAttempt?.status === 'succeeded' &&
+        completedAttempt.versionId &&
         result.scientificIssueReports &&
         Object.keys(result.scientificIssueReports).length > 0
       ) {
@@ -2990,14 +3361,29 @@ async function runKafuoAttempt(
       }
       return;
     } catch (error) {
+      // Binding has its own fenced retry and compensation. Never re-enter
+      // generation, even if the response to its final COMMIT was lost.
+      if (phase === 'binding') {
+        if (await pauseInterruptedResume(error, resumeScenes, true)) return;
+        throw error;
+      }
       // Some inner repair and narration operations handle errors locally. A
       // stopped budget still settles this run as terminal after compensation.
       try {
         await assertEvaluationSpendNotStopped();
       } catch (budgetError) {
-        await compensateRun(pool, reservedStageId);
+        await compensateRun();
         throw budgetError;
       }
+      if (
+        !isGenerationCorrectionRequired(error) &&
+        (await pauseInterruptedResume(
+          error,
+          resumeScenes,
+          ['generating_media', 'generating_tts', 'persisting', 'checkpoint'].includes(phase),
+        ))
+      )
+        return;
       if (isGenerationCorrectionRequired(error)) {
         // The candidate needs a person, not a re-roll: nothing was reserved, so
         // there is nothing to compensate. The attempt pauses (or, if it is no
@@ -3009,6 +3395,7 @@ async function runKafuoAttempt(
           sourceRefsFor(run),
           // The same cap as the snapshot's list.
           planFixes.slice(-MAX_PLAN_FIXES),
+          { runClaimId },
         );
         log.warn(
           paused
@@ -3022,13 +3409,14 @@ async function runKafuoAttempt(
         // Layer A already retried within its policy; surface the terminal
         // code and stop the attempt.
         await failGenerationAttempt(pool, attemptId, error.message, {
+          runClaimId,
           code: error.code,
           retryable: error.retryable,
         });
         return;
       }
       const code =
-        typeof (error as { code?: string }).code === 'string'
+        typeof (error as { code?: string } | null)?.code === 'string'
           ? (error as { code: string }).code
           : 'CLASSROOM_GENERATION_FAILED';
       // Both of these are the *model* answering badly, and a re-roll is the remedy for
@@ -3069,13 +3457,21 @@ async function runKafuoAttempt(
         message: error instanceof Error ? error.message : String(error),
         retryable,
       };
-      log.warn(`Teaching package attempt ${attemptId} run ${run} threw (${code}); compensating`);
-      await compensateRun(pool, reservedStageId);
+      log.warn('PACKAGE_RUN_FAILED', {
+        attemptId,
+        run,
+        phase,
+        code,
+        willRetry: retryable && run < lastRun,
+        ...(error instanceof BoardMeasurementError ? { measurement: error.details } : {}),
+      });
+      await compensateRun();
       if (!retryable) break;
     }
   }
 
   await failGenerationAttempt(pool, attemptId, lastFailure?.message ?? 'generation failed', {
+    runClaimId,
     code: lastFailure?.code ?? 'TEACHING_MODEL_FLOW_MISMATCH',
     retryable: false,
   });
@@ -3085,14 +3481,30 @@ export function runGenerationAttempt(
   attemptId: string,
   execution: GenerationExecutionInput,
   kafuo?: KafuoGenerationContext,
-  options: { resume?: boolean } = {},
+  options: { resume?: boolean; expectedRevision?: number } = {},
 ): Promise<void> {
-  const existing = runningAttempts.get(attemptId);
+  const key = options.resume
+    ? attemptId + ':resume:' + (options.expectedRevision ?? 'current')
+    : attemptId;
+  const existing = runningAttempts.get(key);
   if (existing) return existing;
 
   const attemptPromise = (async () => {
+    let ownedClaimId: string | undefined;
     try {
       const pool = await runnerPool();
+      // Read before taking ownership. A connection failure leaves the queued
+      // revision replayable. The atomic claim checks the same revision again.
+      const checkpoint = options.resume ? await readCheckpointByAttemptId(pool, attemptId) : null;
+      if (
+        options.resume &&
+        (!kafuo ||
+          checkpoint?.state !== 'resumed' ||
+          checkpoint.resumedRevision === null ||
+          (options.expectedRevision !== undefined &&
+            options.expectedRevision !== checkpoint.resumedRevision))
+      )
+        return;
       // Admission, not a status write. Only a `queued` attempt may start, and
       // only once: the predicate lives in the UPDATE, so a second invocation —
       // an idempotency replay that reached the runner, or a duplicate schedule
@@ -3101,7 +3513,12 @@ export function runGenerationAttempt(
       // process; a sequential second call passes it freely, and this is what
       // stops such a call from resurrecting a terminal attempt (which then
       // died as ATTEMPT_RECLAIMED_STALE).
-      const claimed = await claimQueuedAttemptForRun(pool, attemptId, Date.now());
+      const claimed = await claimQueuedAttemptForRun(
+        pool,
+        attemptId,
+        Date.now(),
+        checkpoint ? { resume: true, expectedRevision: checkpoint.resumedRevision! } : options,
+      );
       if (!claimed) {
         log.info(
           `Teaching package attempt ${attemptId} was not claimable (already running or terminal); skipping run`,
@@ -3109,6 +3526,8 @@ export function runGenerationAttempt(
         return;
       }
 
+      const { runClaimId } = claimed;
+      ownedClaimId = runClaimId;
       // Record the resolved LLM model string (the one runner-writable snapshot
       // key) for debugging; resolution failure lets generation fail on its own.
       // A subject-routed Kafuo attempt records its policy pair instead
@@ -3126,83 +3545,81 @@ export function runGenerationAttempt(
       }
 
       const reportProgress = async (progress: ClassroomGenerationProgress) => {
-        const active = await recordRunningProgress(pool, attemptId, progress).catch(() => {
-          log.warn(`Could not record progress for teaching package attempt ${attemptId}`);
-          return undefined;
-        });
+        const active = await recordRunningProgress(pool, attemptId, progress, runClaimId).catch(
+          () => {
+            log.warn(`Could not record progress for teaching package attempt ${attemptId}`);
+            return undefined;
+          },
+        );
         if (active === false) throw new Error('Teaching package attempt is no longer running');
       };
 
+      // Web generation and resume never depend on the isolated test ledger.
+      const isolated = claimed.isolatedEvaluation || isLesson214EvaluationLane();
       if (kafuo) {
-        // A resume continues the SAME attempt from its checkpoint, which the
-        // resume transaction marked `resumed` before queueing this run.
-        let checkpoint: GenerationCheckpoint | null = null;
-        if (options.resume) {
-          checkpoint = await readCheckpointByAttemptId(pool, attemptId);
-          if (!checkpoint || checkpoint.state !== 'resumed') {
-            await failGenerationAttempt(
-              pool,
-              attemptId,
-              'no resumable checkpoint for this attempt',
-              {
-                code: 'CORRECTION_NOT_AWAITING',
-                retryable: false,
-              },
-            );
-            return;
-          }
+        const recovery = createResumeRecovery(attemptId, runClaimId, kafuo, pool, checkpoint);
+        const run = () =>
+          runKafuoAttempt(attemptId, runClaimId, kafuo, pool, reportProgress, checkpoint, recovery);
+        if (!isolated) {
+          await run();
+          return;
         }
-        await withEvaluationSpendAttempt(
-          pool,
-          { tenantId: claimed.tenantId, attemptId },
-          () => runKafuoAttempt(attemptId, kafuo, pool, reportProgress, checkpoint),
-          { requireMarker: isLesson214EvaluationLane() },
-        );
+        let entered = false;
+        try {
+          await withEvaluationSpendAttempt(
+            pool,
+            { tenantId: claimed.tenantId, attemptId },
+            () => {
+              entered = true;
+              return run();
+            },
+            { requireMarker: true },
+          );
+        } catch (error) {
+          // A connection fault before the isolated run must preserve its checkpoint.
+          if (!entered && (await recovery.pauseInterruptedResume(error))) return;
+          throw error;
+        }
         return;
       }
 
-      // Legacy path: `execution` is the caller's generation object passed
-      // through unchanged, and `baseUrl = ''` keeps every stored media
-      // reference origin-independent.
-      const result = await withEvaluationSpendAttempt(
-        pool,
-        { tenantId: claimed.tenantId, attemptId },
-        () => {
-          assertNoUnguardedEvaluationDispatch();
-          return generateClassroom(execution, {
-            baseUrl: '',
-            onProgress: reportProgress,
-            persistence: createTeachingPackagePersistenceSink(attemptId),
-          });
-        },
-        { requireMarker: isLesson214EvaluationLane() },
-      );
+      // The isolated experiment requires an attributed Kafuo request.
+      if (isolated) throw new EvaluationSpendError('scope_invalid');
+      assertNoUnguardedEvaluationDispatch();
+      const result = await generateClassroom(execution, {
+        baseUrl: '',
+        onProgress: reportProgress,
+        persistence: createTeachingPackagePersistenceSink(attemptId),
+      });
 
-      await completeGenerationAttempt(pool, attemptId, result.id);
+      await completeGenerationAttempt(pool, attemptId, result.id, { runClaimId });
     } catch (error) {
       const code =
-        typeof (error as { code?: string }).code === 'string'
+        typeof (error as { code?: string } | null)?.code === 'string'
           ? (error as { code: string }).code
           : undefined;
       const message = error instanceof Error ? error.message : String(error);
       log.error(
         `Teaching package generation attempt ${attemptId} failed: ${code ?? 'unknown'}`,
-        describeErrorSafely(error),
+        error instanceof BoardMeasurementError ? error.details : describeErrorSafely(error),
       );
+      // A failed or uncertain claim cannot authorize failing a concurrent worker.
+      if (!ownedClaimId) return;
       try {
         const pool = await runnerPool();
         await failGenerationAttempt(pool, attemptId, message, {
+          runClaimId: ownedClaimId,
           ...(code !== undefined ? { code } : {}),
         });
       } catch (markFailedError) {
         log.error(`Failed to persist failed status for attempt ${attemptId}:`, markFailedError);
       }
     } finally {
-      runningAttempts.delete(attemptId);
+      runningAttempts.delete(key);
     }
   })();
 
-  runningAttempts.set(attemptId, attemptPromise);
+  runningAttempts.set(key, attemptPromise);
   return attemptPromise;
 }
 

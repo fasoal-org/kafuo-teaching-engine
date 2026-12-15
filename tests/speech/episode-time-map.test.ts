@@ -208,6 +208,14 @@ describe('measured episode sentence timing', () => {
         expect(restored.reused).toBe(true);
         expect(restored.timeMapRun).toEqual(timeMapRun);
         expect(synthesizeSentence).toHaveBeenCalledOnce();
+        for (const key of parts.keys()) parts.set(key, '{corrupt');
+        const repaired = await synthesizeEpisodeNarrationRun({ ...input, stageId: 'damaged' });
+        expect(repaired.reused).toBe(false);
+        expect(repaired.timeMapRun).toEqual(timeMapRun);
+        expect(synthesizeSentence).toHaveBeenCalledTimes(2);
+        const replayed = await synthesizeEpisodeNarrationRun({ ...input, stageId: 'after-repair' });
+        expect(replayed.reused).toBe(true);
+        expect(synthesizeSentence).toHaveBeenCalledTimes(2);
         parts.clear();
         expect(provenance.episodeSegmentMap).toEqual({
           ...afterHold,

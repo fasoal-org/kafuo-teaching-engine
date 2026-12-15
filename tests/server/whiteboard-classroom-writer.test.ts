@@ -64,6 +64,35 @@ function reply(text: string, label = '12.5 H2O', report?: string) {
 }
 
 describe('classroom whiteboard Writer', () => {
+  it('repairs polygon congruence on exact replay without rewriting the lesson or calling the model', async () => {
+    const raw = JSON.parse(reply('نقرأ التطابق.'));
+    raw.program.steps[0].ops.push({
+      op: 'equation',
+      id: 'pair',
+      x: 120,
+      y: 180,
+      latex: '\\polygon ZYXA \\cong \\polygon BCDM',
+    });
+    const call = vi.fn();
+    const result = await generateClassroomWhiteboardEpisode(outline, call, {
+      ...opts,
+      recoveryScene: {
+        reuse: vi.fn().mockResolvedValue(JSON.stringify(raw)),
+        record: vi.fn(),
+        commit: vi.fn(),
+        replayQuizCall: vi.fn(),
+      },
+    });
+    expect(call).not.toHaveBeenCalled();
+    expect(result.content.program.steps[0]).toMatchObject({
+      say: 'نقرأ التطابق.',
+      ops: [
+        { op: 'write' },
+        { op: 'equation', id: 'pair', x: 120, y: 180, latex: 'ZYXA \\cong BCDM' },
+      ],
+    });
+  });
+
   it('keeps duplicate sentence values out of diagnostics and correction instructions', async () => {
     const bad = JSON.parse(reply('شرح.'));
     const step = bad.program.steps[0];
@@ -298,6 +327,31 @@ describe('Saudi whiteboard explanations', () => {
   const good =
     'يعني العدد بي وش يمثّل؟ هو قيمة واي عند تقاطع المستقيم مع محور واي، وشوفوا كيف قيمة واي ثابتة على المستقيم حتى لو تغيّرت إكس.';
   const repaired = JSON.stringify({ edits: [{ index: 2, text: good }] });
+  it('stops after a checked Saudi edit when only symbol pronunciation needs review', async () => {
+    const raw = JSON.parse(multi());
+    const step = raw.program.steps[0];
+    step.ops[0].text = 'x = 4';
+    step.sentences.push({ id: 'symbol', text: 'فيصبح سين يساوي أربعة.' });
+    step.say += ' فيصبح سين يساوي أربعة.';
+    const onLearnerFirstUnresolved = vi.fn();
+    const call = vi.fn().mockResolvedValueOnce(JSON.stringify(raw)).mockResolvedValueOnce(repaired);
+    const onDialectReview = vi.fn();
+    const kept = await generateClassroomWhiteboardEpisode(outline, call, {
+      ...opts,
+      learnerFirst: true,
+      registerPolicy: saudi,
+      onDialectReview,
+      onLearnerFirstUnresolved,
+    });
+    expect(kept.content.program.steps[0]?.say).toContain(good);
+    expect(kept.content.program.steps[0]?.ops[0]).toMatchObject({ text: 'x = ٤' });
+    expect(onDialectReview).not.toHaveBeenCalled();
+    expect(onLearnerFirstUnresolved).toHaveBeenCalledTimes(1);
+    expect(onLearnerFirstUnresolved).toHaveBeenCalledWith(
+      expect.arrayContaining([expect.objectContaining({ code: 'SYMBOL_READING_ARABIC_NAME' })]),
+    );
+    expect(call).toHaveBeenCalledTimes(2);
+  });
   it('retains valid ink for review when a dialect-only patch is corrupt', async () => {
     const note = vi.fn();
     const call = vi.fn().mockResolvedValueOnce(multi()).mockResolvedValue('{"edits":[]}');

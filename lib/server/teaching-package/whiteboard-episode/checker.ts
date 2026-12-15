@@ -672,7 +672,8 @@ function disjointPaint(a: BoardBox, b: BoardBox): boolean {
 /**
  * Sibling Writers cannot see one another's ink. Move a self-contained drawing
  * as a unit only when it hits an earlier sibling in this same batch. Leave
- * cross-episode geometry, erasures and unsupported drawings for normal review.
+ * cross-episode connectors, erasures and unsupported drawings for review.
+ * References by ID do not move the earlier drawing.
  */
 export function placeIndependentEpisode(
   content: WhiteboardEpisodeContent,
@@ -680,10 +681,12 @@ export function placeIndependentEpisode(
 ): WhiteboardEpisodeContent {
   if (!siblings.length) return content;
   const occupied: BoardBox[] = [];
+  const known = new Set<string>();
   for (const sibling of siblings) {
     for (const { ops } of sibling.program.steps) {
       for (const op of ops) {
         if (!('id' in op)) continue;
+        known.add(op.id);
         const footprint = declaredFootprint(op, () => {});
         if (footprint) occupied.push(footprint.box);
       }
@@ -695,9 +698,9 @@ export function placeIndependentEpisode(
   for (const { ops } of content.program.steps) {
     for (const op of ops) {
       if (op.op === 'refer') {
-        if (op.ids.some((id) => !local.has(id))) return content;
+        if (op.ids.some((id) => !local.has(id) && !known.has(id))) return content;
       } else if (op.op === 'spotlight' || op.op === 'laser') {
-        if (!local.has(op.target)) return content;
+        if (!local.has(op.target) && !known.has(op.target)) return content;
       } else if ('id' in op) {
         if (op.op === 'connector') {
           if (!local.has(op.from) || !local.has(op.to)) return content;
@@ -721,10 +724,20 @@ export function layoutBox(op: Drawing) {
   return declaredFootprint(op, () => {})?.box;
 }
 
-function translateEpisode(content: WhiteboardEpisodeContent, dy: number) {
+export function translateEpisode(content: WhiteboardEpisodeContent, dy: number) {
   const placed = structuredClone(content);
-  for (const { ops } of placed.program.steps) {
-    for (const op of ops) {
+  for (const [stepIndex, { ops }] of placed.program.steps.entries()) {
+    const original = content.program.steps[stepIndex]!.ops;
+    for (const [index, op] of ops.entries()) {
+      // Translation preserves glyph sizes. Carry only live, server-measured
+      // dimensions across the clone so the next placement sees the same ink.
+      if ('id' in op && isTextDrawing(op)) {
+        const source = original[index]!;
+        if ('id' in source && isTextDrawing(source)) {
+          const size = boardMeasurement(source);
+          if (size) registerBoardMeasurement(op, size);
+        }
+      }
       if (op.op === 'line') {
         op.y1 += dy;
         op.y2 += dy;

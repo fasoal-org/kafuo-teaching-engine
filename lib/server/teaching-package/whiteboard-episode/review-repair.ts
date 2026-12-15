@@ -3,6 +3,7 @@ import { readStageFreshnessManifest } from '@openmaic/storage';
 
 import { readVersionById } from '@/lib/persistence/teaching-package';
 import { isDevelopmentTeachingModel } from '@/lib/server/teaching-package/book-coverage';
+import { isBoardReviewIssue } from '@/lib/server/teaching-package/whiteboard-episode/review-issues';
 import { isAdvisorySceneIssue } from '@/lib/server/teaching-package/definition-verbatim-guard';
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
 import {
@@ -24,10 +25,12 @@ import {
   type ReviewSlide,
 } from '@/lib/server/teaching-package/package-review-input';
 import type { ReviewerFinding } from '@/lib/server/teaching-package/package-review-prompt';
-import type {
-  StoredFinding,
-  StoredFix,
-  TeacherReason,
+import {
+  readPackageReview,
+  saveReviewProgress,
+  type StoredFinding,
+  type StoredFix,
+  type TeacherReason,
 } from '@/lib/server/teaching-package/package-review-store';
 import type {
   FixLoop,
@@ -213,18 +216,43 @@ export function createNativePackageReviewFixLoop(deps: Dependencies = {}): FixLo
       let actorAnswer: ReviewCallAnswer | undefined;
       let candidateDigest: string | undefined;
 
+      // The worker may lose its lease just after the scene COMMIT. Store the
+      // accepted progress inside that transaction, before notifying observers.
+      const accepted = (regenerationId: string) => ({
+        fixes: [
+          ...fixes,
+          {
+            ...entry,
+            outcome: 'fixed' as const,
+            code: null,
+            regenerationId,
+            reviewProvider: actorAnswer?.call.provider,
+            reviewModel: actorAnswer?.call.modelString,
+          },
+        ],
+        findings: findings.map(
+          (finding): StoredFinding =>
+            targeted.includes(finding)
+              ? { ...finding, status: 'fixed', teacherReason: null, sceneDigest: candidateDigest }
+              : finding.status === 'open' && finding.teacherReason === null
+                ? { ...finding, teacherReason: 'NOT_ATTEMPTED' }
+                : finding,
+        ),
+      });
       async function verify(candidate: NativeReviewRegenerationCandidate) {
-        if (
-          !(await tryLease()) ||
-          (await readStageFreshnessManifest(review.stageId, pool)).rev !== stageRev
-        )
+        if (!(await tryLease()))
+          throw new TeachingPackageError('REGENERATION_LEASE_LOST', 'The review lease moved');
+        if ((await readStageFreshnessManifest(review.stageId, pool)).rev !== stageRev)
           throw new UnacceptedNativeCandidate('stopped');
         if (candidate.unchanged) throw new UnacceptedNativeCandidate('still_wrong');
         if (
           candidate.dependentSceneIds.length > 0 ||
           candidate.scientificIssueReports.length > 0 ||
           !isStaticRepair(candidate.previous, candidate.scene) ||
-          candidate.scene.generationIssues?.some((issue) => !isAdvisorySceneIssue(issue))
+          candidate.scene.generationIssues?.some(
+            (issue) =>
+              !isAdvisorySceneIssue(issue) && !isBoardReviewIssue(candidate.scene, issue.code),
+          )
         ) {
           throw new UnacceptedNativeCandidate('refused');
         }
@@ -248,7 +276,8 @@ export function createNativePackageReviewFixLoop(deps: Dependencies = {}): FixLo
           projected.slice(Math.max(index - 1, 0), index + 2),
           slide.id,
         );
-        if (!(await tryLease())) throw new UnacceptedNativeCandidate('stopped');
+        if (!(await tryLease()))
+          throw new TeachingPackageError('REGENERATION_LEASE_LOST', 'The review lease moved');
         const rereview = actorAnswer.answer.findings.filter(
           ({ targetId }) => targetId === slide.id,
         );
@@ -285,7 +314,26 @@ export function createNativePackageReviewFixLoop(deps: Dependencies = {}): FixLo
             leaseSeconds: reviewerRegenerationLeaseSeconds(),
             nativeReview: {
               expectedStageRev: stageRev,
-              lease: { reviewId: review.id, workerId },
+              lease: {
+                reviewId: review.id,
+                workerId,
+                recordFix: async (tx, scene, regenerationId) => {
+                  if (!candidateDigest || sceneEditDigest(scene) !== candidateDigest)
+                    throw new UnacceptedNativeCandidate('stopped');
+                  const saved = await saveReviewProgress(
+                    tx,
+                    review.id,
+                    workerId,
+                    accepted(regenerationId),
+                    context.now(),
+                  );
+                  if (!saved)
+                    throw new TeachingPackageError(
+                      'REGENERATION_LEASE_LOST',
+                      'The review lease moved',
+                    );
+                },
+              },
               verify,
             },
           },
@@ -309,6 +357,20 @@ export function createNativePackageReviewFixLoop(deps: Dependencies = {}): FixLo
         });
       } catch (error) {
         if (!(await tryLease())) break;
+        if (candidateDigest) {
+          // A transport error after COMMIT is not a failed repair. Do not
+          // overwrite the durable verdict or retry a paid call in this case.
+          const saved = await readPackageReview(pool, review.id, { tenantId: review.tenantId });
+          if (
+            saved?.stageId === review.stageId &&
+            saved.versionId === review.versionId &&
+            saved.fixes.some(
+              (fix) => fix.sceneId === slide.id && fix.outcome === 'fixed' && fix.regenerationId,
+            )
+          ) {
+            return { findings: saved.findings, fixes: saved.fixes, requiresFreshReview: true };
+          }
+        }
         const decision = error instanceof UnacceptedNativeCandidate ? error.decision : null;
         const errorCode = error instanceof TeachingPackageError ? error.code : null;
         const stillWrong = decision === 'worse' || decision === 'still_wrong';
@@ -350,25 +412,10 @@ export function createNativePackageReviewFixLoop(deps: Dependencies = {}): FixLo
         );
         break;
       }
-      for (const finding of targeted) finding.sceneDigest = candidateDigest;
-      await finish(
-        targeted,
-        {
-          ...entry,
-          outcome: 'fixed',
-          code: null,
-          regenerationId: result.body.regenerationId,
-          reviewProvider: actorAnswer?.call.provider,
-          reviewModel: actorAnswer?.call.modelString,
-        },
-        null,
-      );
-      // The authored prefix changed. A fresh rendered/reviewed Stage is needed before considering more edits.
-      for (const finding of findings) {
-        if (finding.status === 'open' && finding.teacherReason === null)
-          finding.teacherReason = 'NOT_ATTEMPTED';
-      }
-      return { findings, fixes, requiresFreshReview: true };
+      const progress = accepted(result.body.regenerationId);
+      await context.recordProgress(progress.findings, progress.fixes);
+      // Changing a prefix invalidates the remaining review, even on replay.
+      return { ...progress, requiresFreshReview: true };
     }
     for (const finding of findings) {
       if (finding.status === 'open' && finding.teacherReason === null)
@@ -391,6 +438,9 @@ async function rereviewNativeCandidate(
       focusIds: new Set([sceneId]),
     });
   } catch {
+    if (context.signal?.aborted || !(await context.heartbeat())) {
+      throw new TeachingPackageError('REGENERATION_LEASE_LOST', 'The review lease moved');
+    }
     throw new UnacceptedNativeCandidate('unavailable');
   }
 }

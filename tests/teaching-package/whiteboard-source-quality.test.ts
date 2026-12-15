@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import {
   conflictingFigureFocus,
   auditMathQuiz,
+  solveUnkeyedCheck,
   localQuizIssues,
   quizEvidence,
   missingNoteFacts,
@@ -12,6 +13,35 @@ import { exerciseQuestionText } from '@/lib/server/teaching-package/attempt-quiz
 import type { WhiteboardEpisodeContent } from '@openmaic/dsl';
 
 describe('book-grounded Arabic math', () => {
+  it('withholds the proposed key and rejects ambiguous, unsupported or mismatched blind solutions', async () => {
+    const evidence = quizEvidence([{ id: 'a', text: 'التماثل' }], ['a'], []);
+    const item = {
+      id: 'q',
+      type: 'single' as const,
+      question: 'ما الخاصية؟',
+      options: ['س', 'ص', 'ع', 'ل'].map((label, i) => ({ label, value: 'private' + i })),
+      answer: ['private1'],
+      analysis: 'private explanation',
+    };
+    const valid = { choice: 2, unique: true, grounded: true, reason: 'تماثل العلاقة' };
+    const call = vi.fn().mockResolvedValue(JSON.stringify(valid));
+    expect(await solveUnkeyedCheck([item], evidence, call)).toBe(true);
+    expect(call.mock.calls[0]![1]).not.toContain('private');
+    for (const invalid of [
+      { ...valid, choice: 1 },
+      { ...valid, unique: false },
+      { ...valid, grounded: false },
+      { ...valid, reason: '' },
+      null,
+    ]) {
+      call.mockResolvedValueOnce(JSON.stringify(invalid));
+      expect(await solveUnkeyedCheck([item], evidence, call)).toBe(false);
+    }
+    call.mockClear();
+    expect(await solveUnkeyedCheck([item, item], evidence, call)).toBe(false);
+    expect(await solveUnkeyedCheck([item], { ...evidence, source: [] }, call)).toBe(false);
+    expect(call).not.toHaveBeenCalled();
+  });
   it('keeps a proof separate from previous tasks and supplies only its theorem statement', () => {
     const text =
       'المثال 1 في كل من السؤالين الآتيين، بيّن أن المضلعين متطابقان.\nالمثال 2 إذا كان المضلعان متطابقين فأوجد مما يأتي:\nx (10) y (11) z (12) w (13)\nالمثال 3 أوجد قيمة كلّ من x, y في الأسئلة الآتية:\nالمثال 4 (17) برهان: اكتب برهانًا ذا عمودين للنظرية 3.3.\n(18) برهان: رتب العبارات.';

@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 /**
  * Review of the 8 Dec 2026 board baseline (B2): the lecture board diagnostics table is
  * optional. A failure to create it never fails the server persistence provider and never
@@ -86,6 +87,20 @@ describe('server persistence provider: the optional board diagnostics schema', (
     vi.doMock('@/lib/server/tutor/handoff-nonce-store', () => ({
       ensureHandoffNonceSchema: vi.fn().mockResolvedValue(undefined),
     }));
+  });
+
+  it('handles idle disconnects without logging connection details or closing the pool', async () => {
+    const { getServerPersistenceProvider } = await import('@/lib/persistence/server-provider');
+    const pool = Object.assign(new EventEmitter(), fakePool());
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await getServerPersistenceProvider('postgres://fixture', () => pool as never);
+      pool.emit('error', new Error(MARKER), { connectionParameters: { password: MARKER } });
+      expect(warn).toHaveBeenCalledExactlyOnceWith('persistence_connection_unavailable');
+      expect(pool.end).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('creates the diagnostics schema at boot, silently, when the database accepts it', async () => {

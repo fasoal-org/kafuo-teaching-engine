@@ -131,6 +131,7 @@ export const EDITOR_GRANT_EXEMPT_ROUTES: ReadonlyArray<readonly [method: string,
   ['GET', '/api/stages/:id/scene-regeneration'],
   ['GET', '/api/stages/:id/scene-regenerations/:id'],
   ['POST', '/api/stages/:id/scene-regenerations/:id/restore'],
+  ['POST', '/api/stages/:id/whiteboard-repair'],
   ['GET', '/api/stages/:id/scene-revisions'],
   ['POST', '/api/stages/:id/scenes/:id/regenerate'],
   ['GET', '/api/stages/:id/scenes/:id/regenerate'],
@@ -223,7 +224,7 @@ function publicRequestOrigin(request: Pick<NextRequest, 'nextUrl' | 'headers'>):
  * are refused). Only when that header is absent, an `Origin` equal to the
  * request's public origin; neither header → refused.
  */
-function isSameOriginRequest(request: Pick<NextRequest, 'nextUrl' | 'headers'>): boolean {
+export function isSameOriginRequest(request: Pick<NextRequest, 'nextUrl' | 'headers'>): boolean {
   const site = request.headers.get('sec-fetch-site');
   if (site !== null) return site === 'same-origin';
   const origin = request.headers.get('origin');

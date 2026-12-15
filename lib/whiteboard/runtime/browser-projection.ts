@@ -1,5 +1,6 @@
 'use client';
 
+import { isClassroomPreview } from '@/lib/access-code/classroom-preview';
 import { isBrowserPersistenceEnabled } from '@/lib/persistence/bootstrap';
 import { useCanvasStore } from '@/lib/store/canvas';
 import { useStageStore } from '@/lib/store';
@@ -11,6 +12,13 @@ export async function refreshWhiteboardRuntimeProjection(
 ): Promise<boolean> {
   if (!isBrowserPersistenceEnabled()) {
     useCanvasStore.getState().clearRuntimeWhiteboardProjection();
+    return false;
+  }
+
+  if (isClassroomPreview(stageId)) {
+    if (useStageStore.getState().stage?.id === stageId) {
+      useCanvasStore.getState().clearRuntimeWhiteboardProjection();
+    }
     return false;
   }
 

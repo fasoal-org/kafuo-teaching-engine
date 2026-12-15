@@ -275,6 +275,7 @@ async function createPersistenceHandler(
   authorityFence?: DocumentMutationFence,
   boardFence?: DocumentMutationFence,
   whiteboardEditFence?: DocumentMutationFence,
+  assetPrincipal: string = SHARED_ASSET_PRINCIPAL,
 ): Promise<RequestListener> {
   const { pool, runtimeStore, assetStore } = await getServerPersistenceProvider(
     connectionString,
@@ -320,31 +321,9 @@ async function createPersistenceHandler(
       }
     },
   });
-  // The asset posture, precisely.
-  //
-  // Reading an asset and allocating one are open to any caller this deployment
-  // lets in, exactly as reading a document and creating one already are: assets
-  // live in a single shared partition by design (see the SHARED_ASSET_PRINCIPAL
-  // comment in lib/persistence/server-auth.ts), so there is nothing per-caller
-  // for the development authenticator to decide about them, and routing them
-  // through it made every asset request fail in a production build that had not
-  // opted into that authenticator — the build this project's own
-  // server-persistence recipe produces.
-  //
-  // Replacing and deleting are refused outright — to everyone, authenticated or
-  // not. Those operations scope by principal key alone, and every caller
-  // resolves to the same shared key, so authentication decides nothing here:
-  // any signed-in visitor who learned an id, and a document read hands out
-  // every id its slides name, could overwrite or destroy another author's
-  // media. There is no per-asset ownership to check against yet, and since this
-  // application began storing generated media the registry is the only copy a
-  // course has, so the answer is no mutations at all. Nothing in the app
-  // performs an asset PUT or DELETE; an entry nothing references waits for
-  // server-side reclamation rather than being deleted from the browser.
-  //
-  // What this is NOT: a per-caller access control. The deployment-level fence
-  // is the access code. Allocation is bounded by the asset store's per-principal
-  // quota, which with one shared principal is a deployment-wide cap.
+  // Server-validated teaching grants have tenant-scoped assets. The legacy
+  // standalone editor retains the original shared partition. Replacing or
+  // deleting bytes through this endpoint is never authorized.
   //
   // Runtime requests still take their partition key from a client-supplied
   // header, because a runtime session genuinely is per-learner state. Before
@@ -362,7 +341,7 @@ async function createPersistenceHandler(
     authenticate: async (request) => {
       if (request.url?.startsWith('/documents')) return { learnerKey: ownerId };
       if (request.url?.startsWith('/assets')) {
-        return { key: SHARED_ASSET_PRINCIPAL, learnerKey: ownerId };
+        return { key: assetPrincipal, learnerKey: ownerId };
       }
       // A delegated runtime request under an Editor grant runs as the grant's
       // own isolated learner identity — never a client-supplied header — so
@@ -546,8 +525,7 @@ interface PersistenceRequestDeps {
  *              session), stage-scoped learner routes (path) — delegated only
  *              when the derived Stage AND learner equal the grant's
  *              (tp:<nonce>); anything else answers 403 GRANT_RUNTIME_SCOPE.
- *   assets     /assets/* — any valid grant skips the dev-token gate; the
- *              open-read / no-mutation posture is unchanged.
+ *   assets     /assets/* — current grants use the verified tenant partition.
  *
  * GET /documents (list), learner merges, and admin deletes are never
  * delegated. Without a grant, every pre-existing branch behaves identically.
@@ -556,8 +534,8 @@ interface PersistenceRequestDeps {
  * Kafuo (`tutor/learner-access.ts`, cached ≤ 5 min): a revoked learner gets
  * `403 LEARNER_ACCESS_REVOKED` (`details.reason`) or `403 ACCOUNT_INACTIVE`, and a
  * check that cannot be made fails closed with a retryable 503. Edit, preview and
- * write grants are never checked. Runtime and asset delegation are not
- * re-validated here (learner progress writes; open-read assets).
+ * write grants are never checked. Runtime writes retain their existing learner scope. Asset
+ * grants must still match the live version and tenant.
  */
 type GrantEvaluation =
   | { covered: false }
@@ -568,6 +546,7 @@ type GrantEvaluation =
       grant: VerifiedEditorGrant;
       /** The runtime learner identity a delegated runtime request runs as. */
       runtimeLearnerKey?: string;
+      assetPrincipal?: string;
       /** The re-validated learner scope a learner read signs into its media links. */
       learnerScope?: LearnerAccessScope | null;
       /**
@@ -782,7 +761,42 @@ async function evaluateEditorGrant(
         },
       };
     }
-    return { covered: true, mode: 'assets', grant: needed ?? teacher ?? grants[0]! };
+    const key = request.headers.get('x-learner-key');
+    const eligible = grants.filter(
+      (g) =>
+        g.comparisonRevision === undefined &&
+        (!key || g.learnerKey === key) &&
+        (hasAccessCookieOrNoGate(request.headers) ||
+          (g.purpose !== 'learner' &&
+            (method !== 'POST' || (g.capability === 'write' && g.purpose !== 'preview')))),
+    );
+    const deny = (status: number): GrantEvaluation => ({
+      covered: true,
+      mode: 'assets',
+      grant: grants[0]!,
+      refusal: {
+        status,
+        code: status === 503 ? 'PERSISTENCE_UNAVAILABLE' : 'NOT_FOUND',
+        message: 'Asset unavailable',
+      },
+    });
+    // An unqualified request cannot choose between multiple tenant identities.
+    if (!eligible.length || new Set(eligible.map((g) => g.tenantId)).size !== 1) return deny(404);
+    try {
+      const { pool } = await getServerPersistenceProvider(connectionString, deps.poolFactory);
+      for (const grant of eligible) {
+        const version = await readVersion(pool, grant.versionId, { tenantId: grant.tenantId });
+        if (!version || version.currentStageId !== grant.stageId || version.status === 'discarded')
+          continue;
+        const meta = await readStageMeta(pool, grant.stageId);
+        if (!meta || meta.deletedAt || meta.ownerId !== TEACHING_PACKAGE_STAGE_OWNER) continue;
+        const assetPrincipal = 'teaching-tenant:' + grant.tenantId;
+        return { covered: true, mode: 'assets', grant, assetPrincipal };
+      }
+      return deny(404);
+    } catch {
+      return deny(503);
+    }
   }
   return { covered: false };
 }
@@ -1122,6 +1136,9 @@ export async function handlePersistenceRequest(
                 authorityFence,
                 boardFence,
                 whiteboardEditFence,
+                grantEvaluation.covered && grantEvaluation.mode === 'assets'
+                  ? grantEvaluation.assetPrincipal
+                  : undefined,
               ),
               request,
             );

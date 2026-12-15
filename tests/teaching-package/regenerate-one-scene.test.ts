@@ -560,6 +560,64 @@ describe('regenerateOneScene — quiz', () => {
   const tagged = (key: string) =>
     JSON.stringify([{ ...JSON.parse(QUESTIONS)[0], reference: 'ITEM_1', answer: [key] }]);
 
+  it.each([1, 2])(
+    'QZ-2: scoped derived key repeats both audits and preserves the review mark (choice %i)',
+    async (choice) => {
+      const pre = {
+        ...quizPre(),
+        teachingStage: { key: 'outcome_check_understanding', flowIndex: 2 },
+        generationIssues: [{ code: 'QUIZ_DERIVED_KEY_REVIEW', message: 'review' }],
+        content: {
+          type: 'quiz',
+          questions: [
+            {
+              ...JSON.parse(QUESTIONS)[0],
+              id: 'q',
+              options: ['7', '8', '9', '10'].map((label, i) => ({ label, value: 'ABCD'[i] })),
+            },
+          ],
+        },
+      } as AppScene;
+      const stub = model(QUESTIONS);
+      let audits = 0;
+      const result = await regenerateOneScene({
+        scene: pre,
+        scenes: [pre],
+        stage: { ...stage, teachingMode: 'whiteboard' },
+        outlineSnapshot: quizOutline(),
+        instruction: INSTRUCTION,
+        checkQuizReferences: [],
+        sourceUnits: [{ id: 'cu-1', text: 'نضيف 2 كل مرة.', title: 'الأنماط' }],
+        teachingModel: { key: 'g5', version: 'g5.v16' },
+        registerPolicy: policy,
+        refuseFallbackActions: true,
+        aiCallFor: (label) => async (system, user) => {
+          if (system.startsWith('Independent mathematics')) {
+            audits++;
+            return '[{"question":1,"issues":[]}]';
+          }
+          if (system.startsWith('Blind mathematics')) {
+            audits++;
+            expect(JSON.parse(user)).not.toHaveProperty('answer');
+            return JSON.stringify({ choice, unique: true, grounded: true, reason: 'add two' });
+          }
+          return stub.aiCallFor(label)(system, user);
+        },
+      });
+      expect(audits).toBe(2);
+      if (choice === 2)
+        expect(result).toMatchObject({
+          ok: true,
+          scene: { generationIssues: pre.generationIssues },
+        });
+      else
+        expect(result).toMatchObject({
+          ok: false,
+          details: { failure: 'CHECK_QUIZ_KEY_UNVERIFIED' },
+        });
+    },
+  );
+
   it('QZ-2: no reference refuses the regeneration before any model call; nothing is written', async () => {
     const { result, prompts } = await run(tagged('B'), {
       pre: quizPre(),

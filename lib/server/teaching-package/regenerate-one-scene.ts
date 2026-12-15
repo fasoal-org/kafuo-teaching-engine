@@ -148,6 +148,14 @@ import {
   isOneSlideCheckLesson,
   isTeacherParityModel,
 } from '@/lib/server/teaching-package/book-coverage';
+import { DERIVED_KEY_REVIEW, isBoardReviewIssue } from './whiteboard-episode/review-issues';
+import {
+  auditMathQuiz,
+  solveUnkeyedCheck,
+  quizEvidence,
+  mathQuestionRules,
+  unkeyedCheckDirective,
+} from './whiteboard-episode/source-quality';
 import { asksForTry } from '@/lib/server/teaching-package/try-prompt';
 import { isAttemptCue, isStrongAttemptCue } from '@/lib/server/teaching-package/attempt-boundary';
 import { retitledExerciseSolution } from '@/lib/server/teaching-package/exercise-slide-title';
@@ -1761,7 +1769,20 @@ async function regenerateQuizScene(
   const guided = guideGuardOf(input, seeded);
   // g5.v12 (QZ-2, Q-AK): a banked check quiz is keyed from its references, checked by
   // code; with none, nothing is generated and nothing is written (fail closed).
-  const keyReferences = input.checkQuizReferences;
+  // The server mark distinguishes a previously verified independent question
+  // from an unkeyed textbook item. Never convert the latter on a reviewer edit.
+  const derivedEvidence =
+    input.checkQuizReferences?.length === 0 &&
+    input.stage.teachingMode === 'whiteboard' &&
+    isDevelopmentTeachingModel(input.teachingModel) &&
+    isMathSubject(input.stage.subjectCode) &&
+    !guided &&
+    pre.generationIssues?.some((i) => i.code === DERIVED_KEY_REVIEW) &&
+    isBoardReviewIssue(pre, DERIVED_KEY_REVIEW)
+      ? quizEvidence(input.sourceUnits ?? [], pre.sourceContentUnitIds ?? [], [])
+      : undefined;
+  const derived = derivedEvidence?.source.some((u) => u.text.trim()) ? derivedEvidence : undefined;
+  const keyReferences = derived ? undefined : input.checkQuizReferences;
   if (keyReferences && keyReferences.length === 0) {
     return failure(
       input.governed ? 'GOVERNED_SCENE_GENERATION_FAILED' : 'SCENE_CONTENT_GENERATION_FAILED',
@@ -1770,17 +1791,20 @@ async function regenerateQuizScene(
     );
   }
   const guidedOutline = guided?.outline ?? seeded;
-  const outline: SceneOutline = keyReferences
-    ? {
-        ...guidedOutline,
-        quizConfig: {
-          ...(guidedOutline.quizConfig ?? { difficulty: 'medium' }),
-          // Fact coverage F-W4: never fewer questions than references.
-          questionCount: keyedQuestionCount(guidedOutline.quizConfig?.questionCount, keyReferences),
-          questionTypes: ['single'],
-        } as NonNullable<SceneOutline['quizConfig']>,
-      }
-    : guidedOutline;
+  const outline: SceneOutline =
+    keyReferences || derived
+      ? {
+          ...guidedOutline,
+          quizConfig: {
+            ...(guidedOutline.quizConfig ?? { difficulty: 'medium' }),
+            // Fact coverage F-W4: never fewer questions than references.
+            questionCount: keyReferences
+              ? keyedQuestionCount(guidedOutline.quizConfig?.questionCount, keyReferences)
+              : 1,
+            questionTypes: ['single'],
+          } as NonNullable<SceneOutline['quizConfig']>,
+        }
+      : guidedOutline;
 
   const stage = input.stage;
   const agents = stage.generatedAgentConfigs;
@@ -1791,7 +1815,11 @@ async function regenerateQuizScene(
     (question) => !isGuideWrittenQuestionId(question.id),
   );
   const editDirective = `${input.instruction}\n\nThe quiz's current questions, to be rewritten according to the requirements above for the same learning objective:\n${JSON.stringify(ownQuestions)}${
-    keyReferences ? `\n\n${referenceDirective(keyReferences)}` : ''
+    keyReferences
+      ? `\n\n${referenceDirective(keyReferences)}`
+      : derived
+        ? '\n\n' + unkeyedCheckDirective + '\n' + mathQuestionRules
+        : ''
   }`;
   let contentFailure: { code: string; detail?: string } | undefined;
   let content: Awaited<ReturnType<typeof generateSceneContent>>;
@@ -1897,6 +1925,20 @@ async function regenerateQuizScene(
     );
   }
 
+  if (derived) {
+    const call = input.aiCallFor(sceneContentStage('quiz'));
+    const problems = await auditMathQuiz(content.questions, derived, call);
+    assertRoute();
+    const verified =
+      !problems.length && (await solveUnkeyedCheck(content.questions, derived, call));
+    assertRoute();
+    if (!verified)
+      return failure(
+        input.governed ? 'GOVERNED_SCENE_GENERATION_FAILED' : 'SCENE_CONTENT_GENERATION_FAILED',
+        'Independent mathematics verification failed; nothing was written',
+        { failure: CHECK_QUIZ_KEY_UNVERIFIED },
+      );
+  }
   const fallbackCode: TeachingPackageErrorCode = input.governed
     ? 'GOVERNED_ACTION_GENERATION_FAILED'
     : 'SCENE_ACTION_GENERATION_FAILED';
@@ -2013,6 +2055,19 @@ async function regenerateQuizScene(
   // refuse of a model's own writing is removed before the Action gate below, and before
   // the baseline stamp, so the stamp covers the kept actions.
   candidate = screenBoardContractOf(candidate);
+  if (derived) {
+    if (!isBoardReviewIssue(candidate, DERIVED_KEY_REVIEW))
+      return failure('SCENE_CONTENT_GENERATION_FAILED', 'Invalid independent check', {
+        failure: CHECK_QUIZ_KEY_UNVERIFIED,
+      });
+    candidate = {
+      ...candidate,
+      generationIssues: [
+        ...(candidate.generationIssues ?? []),
+        pre.generationIssues!.find((i) => i.code === DERIVED_KEY_REVIEW)!,
+      ],
+    };
+  }
   if (input.governed) {
     const stamped = buildSceneAlignmentBaseline(candidate, { origin: 'generation', now: now() });
     if (stamped) candidate = { ...candidate, alignmentBaseline: stamped };

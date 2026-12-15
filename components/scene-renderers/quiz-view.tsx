@@ -1,6 +1,6 @@
 'use client';
 
-import { memo, useState, useMemo, useCallback, useEffect, useRef } from 'react';
+import { memo, useState, useMemo, useCallback, useEffect, useRef, useContext } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { answerIncludesOption } from '@/lib/quiz/grading';
 import {
@@ -78,6 +78,7 @@ import {
 import { useStageStore } from '@/lib/store/stage';
 import { renderQuizMathText } from '@/lib/quiz/math-text';
 import { writeDraftRecovery } from '@/lib/quiz/persistence';
+import { EditorQuizContext, type EditorQuizPreview } from '@/lib/quiz/editor-preview';
 import {
   createQuizAttemptWriter,
   loadQuizAttemptState,
@@ -1251,7 +1252,22 @@ function ScoreBanner({ summary }: { summary: QuizScoreSummary }) {
  */
 export function QuizView(props: QuizViewProps) {
   const learnerKey = useStageLearnerKey(props.stageId);
-  return <QuizViewBody key={learnerKey ?? ''} {...props} learnerKey={learnerKey} />;
+  const access = useContext(EditorQuizContext);
+  if (access === undefined) return null;
+  const preview =
+    access?.stageId === props.stageId &&
+    learnerKey === null &&
+    !isLearnerDeliveryStage(props.stageId)
+      ? access
+      : null;
+  return (
+    <QuizViewBody
+      key={preview ? 'preview:' + props.stageId : (learnerKey ?? '')}
+      {...props}
+      learnerKey={learnerKey}
+      preview={preview}
+    />
+  );
 }
 
 function QuizViewBody({
@@ -1259,8 +1275,12 @@ function QuizViewBody({
   sceneId,
   stageId,
   learnerKey,
+  preview,
   inlinePractice = false,
-}: QuizViewProps & { readonly learnerKey: string | null }) {
+}: QuizViewProps & {
+  readonly learnerKey: string | null;
+  readonly preview: EditorQuizPreview | null;
+}) {
   const { t, locale } = useI18n();
   // B2: the learner this view belongs to, bound at mount (the key re-mounts on a change).
   const [boundLearnerKey] = useState(learnerKey);
@@ -1309,6 +1329,7 @@ function QuizViewBody({
   const viewLifetime = viewLifetimeRef.current;
   const runtimeWriterRef = useRef<QuizAttemptWriter | null>(null);
   runtimeWriterRef.current ??= createQuizAttemptWriter({
+    write: preview?.write,
     onError: (error) => log.warn('Failed to persist quiz runtime:', error),
     // B2: the draft writer writes to the learner bound at mount, never the write-time one.
     ...(boundLearnerKey !== null ? { learnerKey: boundLearnerKey } : {}),
@@ -1325,10 +1346,13 @@ function QuizViewBody({
     let cancelled = false;
     setRuntimeGate({ status: 'loading' });
     setRetrying(false);
-    void loadQuizAttemptState(
-      { stageId, sceneId },
-      boundLearnerKey !== null ? { learnerKey: boundLearnerKey } : {},
-    )
+    const loading = preview
+      ? preview.load(sceneId)
+      : loadQuizAttemptState(
+          { stageId, sceneId },
+          boundLearnerKey !== null ? { learnerKey: boundLearnerKey } : {},
+        );
+    void loading
       .then(({ attemptId: nextAttemptId, state }) => {
         if (cancelled) return;
         const next = quizViewStateFromAttempt(state);
@@ -1350,7 +1374,7 @@ function QuizViewBody({
         // its terminal record: a lineage refusal shows its note and "answer again"; a
         // recorded grade is read back by key (the backend's results, shown and never stored),
         // also on every later reload. No record, or no answer: today's review.
-        if (!learner || next.phase !== 'reviewing' || !nextAttemptId) return;
+        if (preview || !learner || next.phase !== 'reviewing' || !nextAttemptId) return;
         const partition = openActivityPartition();
         const terminal = loadQuizTerminal(partition, { stageId, sceneId });
         if (!terminal || terminal.submissionKey !== nextAttemptId) {
@@ -1426,6 +1450,7 @@ function QuizViewBody({
     };
   }, [
     boundLearnerKey,
+    preview,
     hydrationVersion,
     runtimeWriter,
     sceneId,
@@ -1457,7 +1482,7 @@ function QuizViewBody({
       setAnswers((prev) => {
         const next = { ...prev, [questionId]: value };
         if (attemptId) {
-          writeDraftRecovery(sceneId, attemptId, next);
+          if (!preview) writeDraftRecovery(sceneId, attemptId, next);
           runtimeWriter.scheduleDraft({
             stageId,
             sceneId,
@@ -1468,7 +1493,7 @@ function QuizViewBody({
         return next;
       });
     },
-    [attemptId, runtimeWriter, sceneId, stageId],
+    [attemptId, preview, runtimeWriter, sceneId, stageId],
   );
 
   const handleSubmit = useCallback(async () => {
@@ -1497,7 +1522,7 @@ function QuizViewBody({
       // GTP DG5 T5 (D-9): a TE web learner delivery has the backend grade and record the
       // attempt (the record releases an exercise solution). Any failure: today's results.
       // GTP final review fix 1 (c): only on a new-content Stage (`remoteLearnerQuizResults`).
-      if (learner) {
+      if (learner && !preview) {
         let record: LearnerGradeRecord | null = null;
         let replaced = false;
         const remote = await remoteLearnerQuizResults({
@@ -1578,7 +1603,7 @@ function QuizViewBody({
       const shortAnswerQs = questions.filter(isShortAnswer);
       const aiResults = await Promise.all(
         shortAnswerQs.map((q) =>
-          learner
+          learner || preview
             ? Promise.resolve(unavailableResult(q))
             : gradeShortAnswerQuestion(q, (answers[q.id] as string) ?? '', locale),
         ),
@@ -1625,6 +1650,7 @@ function QuizViewBody({
     attemptId,
     runtimeWriter,
     boundLearnerKey,
+    preview,
   ]);
 
   const handleRetry = useCallback(async () => {
@@ -1635,6 +1661,9 @@ function QuizViewBody({
       () => persistQuizRetry({ stageId, sceneId, attemptId }, runtimeWriter),
       viewLifetime,
       () => {
+        // Retire the old view before hydrating its replacement. Otherwise the
+        // cover can enter the exit animation queue and obscure inline practice.
+        setRuntimeGate({ status: 'loading' });
         setPhase('not_started');
         setAnswers({});
         setResults([]);
@@ -1697,7 +1726,7 @@ function QuizViewBody({
   // resolved grade is shown, not written to the runtime store again (a second review record
   // would roll the completed attempt over into a new one).
   useEffect(() => {
-    if (!attemptId || !isLearnerQuiz(stageId, questionsRef.current)) return;
+    if (preview || !attemptId || !isLearnerQuiz(stageId, questionsRef.current)) return;
     const partition = openActivityPartition();
     let active = true;
     const retry = () => {
@@ -1748,7 +1777,7 @@ function QuizViewBody({
       active = false;
       window.removeEventListener('online', retry);
     };
-  }, [attemptId, binding, hydrationVersion, sceneId, stageId]);
+  }, [attemptId, binding, hydrationVersion, preview, sceneId, stageId]);
 
   // GTP V1.1 P3 (I-1, GT-06): another tab of this browser changed this quiz's lineage (its
   // terminal record, its retake lineage, or settled/retired one of its pending grades): what
@@ -1758,6 +1787,7 @@ function QuizViewBody({
     () =>
       subscribeLearnerStorage((change) => {
         if (
+          preview ||
           change.partition !== openActivityPartition() ||
           change.stageId !== stageId ||
           change.sceneId !== sceneId
@@ -1781,7 +1811,7 @@ function QuizViewBody({
         }
         setHydrationVersion((version) => version + 1);
       }),
-    [sceneId, stageId],
+    [preview, sceneId, stageId],
   );
 
   // GTP V1.1 P3 follow-up (GT-06): the notice kept mid-submit or mid-grade runs once this
