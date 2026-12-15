@@ -245,6 +245,9 @@ export function createWhiteboardBridge(
                 if (!rasters.has(raster.ref))
                   rasters.set(raster.ref, {
                     mime: raster.mime,
+                    // rtl-layout:begin
+                    ...{ sha256: raster.sha256 },
+                    // rtl-layout:end
                     bytes: decodeWhiteboardRasterBytes(raster),
                   });
               }

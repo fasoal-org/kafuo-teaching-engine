@@ -611,3 +611,16 @@ describe('GTP V1.1 D2 follow-up: an open AP1 is a regenerable flagged slide', ()
     }
   });
 });
+
+it('allows a dialect note while retaining all mandatory approval blockers', () => {
+  const all = scenes(KEPT);
+  const note = { code: 'WHITEBOARD_DIALECT_NOTE', message: 'Review tone' };
+  all[0]!.generationIssues = [note];
+  expect(slidesNeedingRegeneration(all)).toEqual([]);
+  expect(generationIssueFindings(all, reviewSlidesOf(all))).toEqual([]);
+  all[0]!.generationIssues = [
+    note,
+    { code: 'WHITEBOARD_REGISTER_REVIEW', message: 'Review register' },
+  ];
+  expect(slidesNeedingRegeneration(all)[0]?.codes).toEqual(['WHITEBOARD_REGISTER_REVIEW']);
+});

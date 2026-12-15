@@ -1,6 +1,10 @@
+import { teacherSpeech, type ReadingSource } from '../../speech/book-readings';
+import { whiteboardCueSpans } from '@openmaic/dsl';
+import { stripPause, questionInstructions, type QuestionScope } from './questions';
+import { isStrongAttemptCue } from '../attempt-boundary';
 import { compileSpokenInk } from './spoken-ink';
 import { bindWriterAnchors, schedulePointers, selectedCue, spokenWords } from './writer-anchors';
-import { formalPassages } from '@/lib/server/speech/whiteboard-saudi';
+import { explanationTokens, formalPassages } from '@/lib/server/speech/whiteboard-saudi';
 import { WhiteboardWriterError } from '@openmaic/generation';
 import { isRenderableText } from '@/lib/server/teaching-model/renderability';
 
@@ -34,9 +38,16 @@ export function bindEpisodeAnchors(raw: string) {
     return raw;
   }
   if (!record(root.program) || !Array.isArray(root.program.steps)) return raw;
+  const reserved = new Set<string>();
+  for (const step of root.program.steps) {
+    if (record(step) && Array.isArray(step.sentences)) {
+      for (const sentence of step.sentences)
+        if (record(sentence) && typeof sentence.id === 'string') reserved.add(sentence.id);
+    }
+  }
   for (const [index, step] of root.program.steps.entries())
     if (record(step)) {
-      compileSpokenInk(step, index);
+      compileSpokenInk(step, index, reserved);
       bindWriterAnchors(step);
       schedulePointers(step);
     }
@@ -45,8 +56,25 @@ export function bindEpisodeAnchors(raw: string) {
 
 // Fixed validator messages only. Dynamic messages may contain model-supplied text.
 const knownReasons = new Set([
+  'Missing native checks',
+  'Use fresh ink and reference only available objects',
+  'Ask first with a single thinking pause, then solve',
+  'Invalid native question boundary or unverified question',
+  'Ask the question directly without spoken stop or try instructions',
+  'Narrate each step of an interactive episode',
+  'Use a distinct existing narrated step id for each check',
+  'A verified graded answer is required',
+  'Use a valid timer, prompt and trusted item index',
+  'Verify the grade against the guide or an explicit closed calculation',
+  'The question step reveals the answer',
+
   'Put operations inside spoken parts only',
-  'Use a sentence id and a nonempty parts array',
+  'Use a nonempty sentence id',
+  'Step operations must be an array',
+  'Each sentence must be an object',
+  'Use only id and parts on the sentence, put ops on each spoken part',
+  'Sentence parts must be an array',
+  'Sentence parts cannot be empty without spoken text',
   'Use nonempty spoken text and optional ops in each part',
   'Part ops must be an array',
   'Anchor operations to a spoken word',
@@ -132,7 +160,9 @@ export function describeRejection(error: WhiteboardWriterError) {
   const reason = numeric ? 'expected finite number' : rejectionReason(error, path);
   return { code: error.code, path: '/' + path, reason, field: numeric };
 }
-export type WriterDiagnostic = ReturnType<typeof describeRejection> & {
+export type WriterDiagnostic = Omit<ReturnType<typeof describeRejection>, 'code'> & {
+  code: ReturnType<typeof describeRejection>['code'] | 'FORMAL_NARRATION' | 'MSA_ONLY_NARRATION';
+  speechOnly?: true;
   attempt: number;
   mode: 'episode' | 'patch';
   next: 'patch' | 'rewrite' | 'stop';
@@ -141,6 +171,142 @@ export type WriterIssues = (
   codes: readonly string[],
   diagnostic?: WriterDiagnostic,
 ) => void | Promise<void>;
+
+// Only remove redundant player instructions when a matching native hold exists.
+export function cleanHoldSpeech(raw: string) {
+  let root;
+  try {
+    root = episodeOutput.validate(raw);
+  } catch {
+    return raw;
+  }
+  if (!record(root.program) || !Array.isArray(root.program.steps) || !Array.isArray(root.checks))
+    return raw;
+  let changed = false;
+  for (const step of root.program.steps) {
+    if (
+      !record(step) ||
+      !Array.isArray(step.sentences) ||
+      !Array.isArray(step.ops) ||
+      !root.checks.some((c) => record(c) && c.afterStepId === step.id)
+    )
+      continue;
+    const ops: unknown[] = step.ops;
+    const sentences: unknown[] = step.sentences;
+    if (
+      !sentences.every(
+        (row): row is { id: string; text: string } =>
+          record(row) && typeof row.text === 'string' && typeof row.id === 'string',
+      )
+    )
+      continue;
+    const before = sentences.map((row) => row.text).join(' ');
+    if (step.say !== undefined && step.say !== before) continue;
+    const next = sentences.flatMap((row) => {
+      if (!isStrongAttemptCue(row.text) && !/جرّ?ب|حاول|وقت المحاولة/u.test(row.text)) return [row];
+      const text = stripPause(row.text)
+        // Keep the actual work (drawing, finding values, etc.) in the question.
+        // Only a redundant invitation at a sentence boundary can disappear.
+        .replace(
+          /(^|[.!؟?]\s+)(?:جرّ?ب(?:وا)? (?:الأجزاء|الأسئلة|التمارين) (?:الثلاثة|الأربعة|الخمسة|الستة|كلها)|جرّ?ب(?:وا)? (?:تكتب )?(?:البرهانين|المسألتين|السؤالين|التمرينين) (?:بنفسك(?:م)?(?: أولًا)?|قبل ما نعرض الحل))[.!]?$/u,
+          '$1',
+        )
+        .replace(
+          /(^|[.!؟?]\s+)جرّ?ب رسمهما وإيجاد (القيمتين|القيمة|الناتج)([.!]?)$/u,
+          '$1ارسمهما وأوجد $2$3',
+        )
+        // The player owns the pause. Keep the task, including its justification,
+        // and leave any wording that would invalidate a pen anchor untouched.
+        .replace(/(^|[.!؟?]\s+)خذ وقتك وحاول في (?:الطلبين|السؤالين|المسألتين)[.!]?$/u, '$1')
+        .replace(
+          /(^|[.!؟?]\s+)جرّ?ب (?:تكتب )?(البرهانين|السؤالين|المسألتين) بنفسك قبل ما نعرضهما[.!]?$/u,
+          '$1',
+        )
+        .replace(/(^|[.!؟?]\s+)جرّ?ب(?:وا)? (?:الطلبين|السؤالين|المسألتين)[.!]?$/u, '$1')
+        .replace(
+          /(^|[.!؟?]\s+)جرّ?بوا الأجزاء (?:الثلاثة|الأربعة|الخمسة) قبل عرض الحل[.!]?$/u,
+          '$1',
+        )
+        .replace(
+          /(^|[.!؟?]\s+)جرّ?بوا الأجزاء (الثلاثة|الأربعة|الخمسة) مع التبرير([.!]?)$/u,
+          '$1أجيبوا عن الأجزاء $2 مع التبرير$3',
+        )
+        .replace(/^الحين دورك(?:م)? في (?=مسأل|سؤال|تمرين)/u, 'الحين عندنا ')
+        .replace(/^الآن وقت المحاولة في /u, 'الآن ننتقل إلى ')
+        .replace(/، وبعدها جرّ?بوا إيجاد /u, '، وبعدها أوجدوا ')
+        .replace(/^جرّ?بوا تحديد ([^.!؟]+) وحساب ([^.!؟]+)([.!]?)$/u, 'حدّدوا $1 واحسبوا $2$3')
+        .replace(/(عندنا [^،.!؟]+ طلبات)، جرّ?بها كلها[.!]?$/u, '$1.')
+        .replace(/^الحين جرّ?ب مسألة /u, 'الحين عندنا مسألة ')
+        .replace(/بعدين حاولوا ترسمون /u, 'بعدين ارسموا ')
+        .replace(
+          /(^|[.!؟?]\s+)(?:جرّ?بوا|حاولوا)(?: الحل| تحلّ?ون)? (?:بأنفسكم|بنفسكم)(?: قبل ما نكشف الحل)?[.!]?$/u,
+          '$1',
+        )
+        .trimEnd();
+      if (text === row.text.trimEnd()) return [row];
+      // Never drop timing anchors or extra sentence metadata.
+      if (!text && Object.keys(row).some((key) => key !== 'text' && key !== 'id')) return [row];
+      if (
+        ops.some(
+          (op: unknown) =>
+            record(op) &&
+            record(op.cue) &&
+            (op.cue.sentenceId === row.id || op.cue.sentenceId === undefined) &&
+            (!text || typeof op.cue.text !== 'string' || !text.includes(op.cue.text)),
+        )
+      )
+        return [row];
+      return text ? [{ ...row, text }] : [];
+    });
+    if (
+      !next.length ||
+      (next.every((row, i) => row === sentences[i]) && next.length === sentences.length)
+    )
+      continue;
+    step.sentences = next;
+    if (step.say !== undefined) step.say = next.map((row) => row.text).join(' ');
+    changed = true;
+  }
+  return changed ? JSON.stringify(root) : raw;
+}
+
+// The Writer can replace the private checks only. Re-run every normal gate
+// on the assembled episode, including authority, leak and timer checks.
+export function questionPatch(raw: string, scope: QuestionScope, error: WhiteboardWriterError) {
+  if (
+    error.path !== '/checks' ||
+    error.message.startsWith('Ask the question') ||
+    error.message.startsWith('Narrate each') ||
+    error.message === 'The question step reveals the answer'
+  )
+    return;
+  const root = episodeOutput.validate(raw);
+  if (!record(root.program) || !Array.isArray(root.program.steps)) return;
+  return {
+    system: patchSystem,
+    user: [
+      'Return only {"checks":[...]} for the existing question step(s). No edits to speech, drawings or solution. Fix: ' +
+        describeRejection(error).reason,
+      questionInstructions(scope),
+      JSON.stringify({ steps: root.program.steps, checks: root.checks }),
+    ].join('\n'),
+    apply(text: string) {
+      let patch;
+      try {
+        patch = episodeOutput.validate(text);
+      } catch {
+        patch = undefined;
+      }
+      if (!patch || Object.keys(patch).length !== 1 || !Array.isArray(patch.checks))
+        throw new WhiteboardWriterError(
+          'WHITEBOARD_WRITER_INVALID_PROGRAM',
+          '/checks',
+          'Invalid field correction',
+        );
+      return JSON.stringify({ ...root, checks: patch.checks });
+    },
+  };
+}
 
 export function preparePatch(raw: string, error: WhiteboardWriterError, episodeId: string) {
   if (
@@ -320,7 +486,13 @@ export function preparePatch(raw: string, error: WhiteboardWriterError, episodeI
 
 // Only for a parsed episode. The model never gets a write path to the board,
 // timing data or evidence. The full parser and speech gates run again afterward.
-export function saudiSpeechPatch(raw: string, evidence: readonly string[]) {
+export function saudiSpeechPatch(
+  raw: string,
+  evidence: readonly string[],
+  nativeAttempt = false,
+  registerRejected = false,
+  readingSources?: readonly ReadingSource[],
+) {
   const root = episodeOutput.validate(raw);
   if (!record(root.program) || !Array.isArray(root.program.steps)) return;
   const rows: { text: string; anchors: string[] }[] = [];
@@ -343,21 +515,44 @@ export function saudiSpeechPatch(raw: string, evidence: readonly string[]) {
     }
     delete step.say;
   }
-  if (rows.length < 5) return;
-  const passages = Array.from(formalPassages(rows.map((row) => row.text)));
-  const editable = new Set(passages.flatMap((p) => p.indices));
+  const stops = nativeAttempt
+    ? rows.flatMap((row, index) => (isStrongAttemptCue(row.text) ? [index] : []))
+    : [];
+
+  const explanation = teacherSpeech(
+    rows.map((row) => row.text),
+    readingSources,
+  );
+  const passages = Array.from(formalPassages(explanation));
+  // Register validation can reject a short passage or an entire episode with
+  // no Saudi markers even when the rolling window has no matches.
+  const groups = passages.map((p) => p.indices);
+  if (registerRejected && !groups.length)
+    groups.push(explanation.flatMap((text, i) => (text ? [i] : [])));
+  const editable = new Set(
+    groups.flat().filter((i) => explanationTokens(explanation[i]!).length > 0),
+  );
+  if (stops.some((index) => !explanation[index])) return;
+  for (const index of stops) editable.add(index);
   if (!editable.size) return;
   return {
     system: patchSystem,
     user: [
-      'Edit the spoken Saudi classroom explanations only. Return {"sentences":["...", ...]} in exact input order with the same count.',
+      'Edit the spoken Saudi classroom explanations only. Return only changed sentences as {"edits":[{"index":0,"text":"..."}]}. Use the exact zero-based row index once per edit. Only rows marked edit=true are allowed.',
       'خلّ الشرح حوار سعودي طبيعي مع الطلاب من أول خطوة لآخر خطوة، خصوصًا لما تعدّد الحالات. مثال للأسلوب فقط «وش يقابل هالضلع؟ شوفوا العلامة اللي عليه.» تجنّب حشو الكلام. حافظ على معنى كل جملة، وكل الأعداد وأسماء الحروف وترتيبها، والاقتباسات، ولا تضيف أي معلومة.',
       'Keep all anchors verbatim in their original sentence and order. Preserve every mathematical operator, sign, decimal separator and spoken variable in order. Keep pure readings unchanged. Keep each question before its solution.',
-      'Every highlighted group needs direct interaction within the reasoning. For each group, turn two suitable explanations into everyday Saudi classroom speech, e.g. «وش نلاحظ هنا؟» or «الحين نقدر نحدّد ... عشان ...». Vary the phrasing. In a list ask students to follow the matching order. Do not pad or interrupt formulas. Copy unmarked rows unchanged.',
+      'Rewrite only the flagged explanatory passages. Preserve the logical claim, negation, unit, justification and conclusion of each sentence. Do not just add a greeting or filler. Keep short or formula-only rows intact.',
+      'Every highlighted group needs direct interaction within the reasoning. Turn the flagged explanations into everyday Saudi classroom speech, e.g. «وش نلاحظ هنا؟» or «الحين نقدر نحدّد ... عشان ...». Vary the phrasing. In a list ask students to follow the matching order. Do not pad or interrupt formulas. Omit unchanged rows.',
+      ...(nativeAttempt
+        ? [
+            'The player already stops for the question. For every index in stops replace the manual attempt instruction with a direct academic question about the same task. No pause, try-it-yourself or before-solution phrases anywhere. Do not reveal the solution. Keep all anchors. Do not edit other rows outside the highlighted groups.',
+          ]
+        : []),
       JSON.stringify({
+        stops,
         evidence,
         rows: rows.map((r, i) => ({ ...r, index: i, edit: editable.has(i) })),
-        groups: passages.map((p) => p.indices),
+        groups,
       }),
     ].join('\n'),
     apply(text: string) {
@@ -373,13 +568,28 @@ export function saudiSpeechPatch(raw: string, evidence: readonly string[]) {
       } catch {
         throw invalid();
       }
-      if (
-        !record(answer) ||
-        Object.keys(answer).length !== 1 ||
-        !Array.isArray(answer.sentences) ||
-        answer.sentences.length !== rows.length
-      )
-        throw invalid();
+      if (!record(answer) || Object.keys(answer).length !== 1) throw invalid();
+      const replacements: unknown[] = rows.map((row) => row.text);
+      if (Array.isArray(answer.edits)) {
+        const seen = new Set<number>();
+        if (!answer.edits.length) throw invalid();
+        for (const edit of answer.edits) {
+          if (
+            !record(edit) ||
+            Object.keys(edit).length !== 2 ||
+            typeof edit.index !== 'number' ||
+            !editable.has(edit.index) ||
+            seen.has(edit.index) ||
+            typeof edit.text !== 'string'
+          )
+            throw invalid();
+          seen.add(edit.index);
+          replacements[edit.index] = edit.text;
+        }
+      } else if (Array.isArray(answer.sentences) && answer.sentences.length === rows.length) {
+        // Older responses still pass through the same anchor and value checks.
+        for (const [i, sentence] of answer.sentences.entries()) replacements[i] = sentence;
+      } else throw invalid();
       // A dialect edit must not turn −3 into +3, 1.5 into 15, or x into y.
       const fixed = (value: string) =>
         JSON.stringify(
@@ -387,16 +597,26 @@ export function saudiSpeechPatch(raw: string, evidence: readonly string[]) {
             .normalize('NFC')
             .replace(/[ً-ْٰـ]/gu, '')
             .match(
-              /«[^»]*»|“[^”]*”|"[^"]*"|\p{N}+(?:[.٫,٬]\p{N}+)*|[a-zA-Z]+|[+−=×÷<>≤≥≠±%٪√∠°^*/-]|(?<!\p{L})(?:[وف])?(?:سالب|موجب|ناقص|زائد|ضرب|قسمة|تربيع|فاصلة|إكس|اكس|واي|سين|صاد|صفر|واحد|واحدة|اثنين|اثنان|ثلاثة|أربعة|خمسة|ستة|سبعة|ثمانية|تسعة|عشر|عشرة|عشرين|ثلاثين|أربعين|خمسين|ستين|سبعين|ثمانين|تسعين|مئة|مائة|ألف)(?!\p{L})/gu,
+              /«[^»]*»|“[^”]*”|"[^"]*"|\p{N}+(?:[.٫,٬]\p{N}+)*|[a-zA-Z]+|[+−=×÷<>≤≥≠±%٪√∠°^*/-]|(?<!\p{L})(?:[وف])?(?:سالب|موجب|ناقص|زائد|ضرب|قسمة|تربيع|فاصلة|بوصة|بوصات|قدم|أقدام|متر|أمتار|إيه|بي|سي|دي|إي|إف|جي|إتش|آي|إكس|اكس|واي|سين|صاد|صفر|واحد|واحدة|اثنين|اثنان|اثنتين|اثنتان|اثنتي|اثني|اثنا|ثلاثون|أربعون|خمسون|ستون|سبعون|ثمانون|تسعون|ثلاثة|أربعة|خمسة|ستة|سبعة|ثمانية|تسعة|عشر|عشرة|عشرين|ثلاثين|أربعين|خمسين|ستين|سبعين|ثمانين|تسعين|مئة|مائة|ألف)(?!\p{L})/gu,
+            )
+            ?.map((token) =>
+              token.replace(
+                /^[وف](?=إيه$|بي$|سي$|دي$|إي$|إف$|جي$|إتش$|آي$|إكس$|اكس$|واي$|سين$|صاد$)/u,
+                '',
+              ),
             ),
         );
       for (const [i, row] of rows.entries()) {
-        const next: unknown = answer.sentences[i];
+        const next = replacements[i];
         if (
           typeof next !== 'string' ||
           !next.trim() ||
           fixed(next) !== fixed(row.text) ||
-          row.anchors.some((word) => !next.includes(word))
+          (!editable.has(i) && next !== row.text) ||
+          row.anchors.some(
+            (word) =>
+              whiteboardCueSpans(next, word).length !== whiteboardCueSpans(row.text, word).length,
+          )
         )
           throw invalid();
         if (editable.has(i)) sentences[i]!.text = next;

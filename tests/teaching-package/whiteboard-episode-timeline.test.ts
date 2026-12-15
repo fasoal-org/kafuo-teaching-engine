@@ -252,3 +252,65 @@ it('keeps writing out of the thinking pause even without word anchors', () => {
   map.runs[0]!.sentences[0]!.speechEndMs = 4000;
   expect(() => buildWhiteboardEpisodeTimeline(content, map)).toThrow();
 });
+
+it('shares word onset with a spotlight and keeps later anchors through a reversed cue', () => {
+  const text = 'أول ثاني ثالث';
+  const cue = (word: string) => ({ sentenceId: 'spoken', text: word });
+  const content = episode(
+    step(
+      's',
+      [{ id: 'spoken', text }],
+      [
+        write('a', cue('ثاني')),
+        { op: 'spotlight', target: 'a', cue: cue('ثاني') },
+        write('b', cue('أول')),
+        write('c', cue('ثالث')),
+      ],
+    ),
+  );
+  const map = timeMap(content, [['spoken', 5000]]);
+  map.runs[0]!.sentences[0]!.words = text.split(' ').map((word, i) => ({
+    start: text.indexOf(word),
+    end: text.indexOf(word) + word.length,
+    startMs: 100 + 1000 * i,
+    endMs: 500 + 1000 * i,
+    source: 'provider' as const,
+  }));
+  const { entries } = buildWhiteboardEpisodeTimeline(content, map).timeline;
+  expect(entries.map((e) => e.startMs)).toEqual([1100, 1100, 1600, 2100]);
+  expect(entries.map((e) => e.endMs)).toEqual([1600, 5000, 2100, 2700]);
+});
+
+it('serializes vertex labels on a shared first word without stretching them through the sentence', () => {
+  const cue = { sentenceId: 'spoken', text: 'نرسم' };
+  const content = episode(
+    step(
+      's',
+      [{ id: 'spoken', text: 'نرسم مثلثاً' }],
+      [write('A', cue), write('B', cue), write('C', cue)],
+    ),
+  );
+  const map = timeMap(content, [['spoken', 6000]]);
+  map.runs[0]!.sentences[0]!.words = [
+    { start: 0, end: 4, startMs: 0, endMs: 550, source: 'provider' },
+  ];
+  const { entries } = buildWhiteboardEpisodeTimeline(content, map).timeline;
+  expect(entries.map((e) => e.startMs)).toEqual([0, 160, 320]);
+  expect(entries.every((e) => e.endMs > e.startMs)).toBe(true);
+  expect(entries.at(-1)!.endMs).toBeLessThan(1000);
+});
+
+it('keeps a repeated writing and spotlight cue together even on sentence-only audio', () => {
+  const cue = { sentenceId: 'spoken', text: 'نكتب' };
+  const content = episode(
+    step(
+      's',
+      [{ id: 'spoken', text: 'نكتب هنا' }],
+      [write('a', cue), { op: 'spotlight', target: 'a', cue }],
+    ),
+  );
+  const map = timeMap(content, [['spoken', 3000]]);
+  expect(
+    buildWhiteboardEpisodeTimeline(content, map).timeline.entries.map((e) => e.startMs),
+  ).toEqual([0, 0]);
+});

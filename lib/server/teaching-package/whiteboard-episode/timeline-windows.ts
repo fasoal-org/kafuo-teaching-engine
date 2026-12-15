@@ -71,8 +71,8 @@ function distributeStepOps(step: WhiteboardProgramStep, stepIndex: number): numb
   return assigned;
 }
 
-// Preserve the old distribution exactly unless the authored cue has a
-// trustworthy onset. Interpolate only the gaps between ordered anchors.
+// Preserve legacy spacing for unanchored narration. Shared cues use a single
+// stroke sequence, even when only the sentence duration is available.
 function operationStarts(
   step: WhiteboardProgramStep,
   sentenceIndex: number,
@@ -83,39 +83,99 @@ function operationStarts(
   const { startMs, words } = timing;
   const endMs = timing.speechEndMs ?? timing.endMs;
   const fallback = assigned.map((_, i) => startMs + (endMs - startMs) * (i / assigned.length));
-  if (!words?.length) return fallback;
+  // Without a word map, preserve sentence timing. Only coalesce explicitly
+  // repeated cues, never claim their interpolated starts as measured.
+  const sharedFallback =
+    !words?.length &&
+    assigned.some((index, i) => {
+      const a = step.ops[index]!.cue;
+      const b = i > 0 ? step.ops[assigned[i - 1]!]!.cue : undefined;
+      return a && b && a.text === b.text && a.occurrence === b.occurrence;
+    });
+  if (!words?.length && !sharedFallback) return fallback;
   const text = step.sentences[sentenceIndex]!.text;
   const starts = [...fallback];
-  const anchors: [number, string][] = [];
-  let previous = 0;
-  let time = startMs;
+  const groups: { at: number; first: number; last: number; sources: Map<number, string> }[] = [];
+  const effect = (i: number) => {
+    const kind = step.ops[assigned[i]!]!.op;
+    return kind === 'spotlight' || kind === 'laser';
+  };
   for (const [i, opIndex] of assigned.entries()) {
     const cue = step.ops[opIndex]!.cue;
     if (!cue) continue;
     const spans = whiteboardCueSpans(text, cue.text);
     if (!cue.occurrence && spans.length !== 1) continue;
     const span = spans[(cue.occurrence ?? 1) - 1];
-    const word = span && words.find((w) => w.start === span.start && w.end <= span.end);
+    if (!span) continue;
+    const word = sharedFallback
+      ? {
+          source: 'estimated',
+          startMs: startMs + ((endMs - startMs) * span.start) / text.length,
+          endMs,
+        }
+      : words?.find((w) => w.start === span.start && w.end <= span.end);
     if (
       !word ||
-      (word.source !== 'alignment' && word.source !== 'provider') ||
+      (!sharedFallback && word.source !== 'alignment' && word.source !== 'provider') ||
       word.endMs <= word.startMs
     )
       continue;
-    // Conflicting evidence must never reorder ink or collapse an earlier draw.
-    if (word.startMs < time || (i > previous && word.startMs === time)) return fallback;
-    for (let j = previous; j < i; j++)
-      starts[j] = time + (word.startMs - time) * ((j - previous) / (i - previous));
-    if (report) anchors.push([i, word.source]);
-    starts[i] = word.startMs;
-    previous = i;
-    time = word.startMs;
+    // Preserve authored order. A backwards cue invalidates only its own match.
+    const prev = groups.at(-1);
+    if (word.startMs < (prev?.at ?? startMs) || word.startMs >= endMs) continue;
+    if (prev && prev.at === word.startMs) {
+      prev.last = i;
+      prev.sources.set(i, word.source);
+    } else {
+      groups.push({ at: word.startMs, first: i, last: i, sources: new Map([[i, word.source]]) });
+    }
   }
-  if (time === startMs) return fallback;
-  for (let i = previous + 1; i < starts.length; i++)
-    starts[i] = time + (endMs - time) * ((i - previous) / (starts.length - previous));
-  // Discard all tentative matches if the scheduler took a fallback above.
-  for (const [i, source] of anchors) report?.(i, source);
+  const first = groups[0];
+  if (!first) return fallback;
+  if (first.at === startMs) first.first = 0;
+  for (let i = 0; i < first.first; i++)
+    starts[i] = startMs + ((first.at - startMs) * i) / first.first;
+  for (const [g, group] of groups.entries()) {
+    const next = groups[g + 1];
+    const stop = next?.first ?? starts.length;
+    const available = (next?.at ?? endMs) - group.at;
+    // Effects share a pen stroke. Multiple strokes on the same spoken cue
+    // have one pen, so serialize them without consuming a long speech pause.
+    let offset = 0;
+    let stroke = 0;
+    const seen = new Set<string>();
+    const offsets: number[] = [];
+    for (let i = group.first; i <= group.last; i++) {
+      const op = step.ops[assigned[i]!]!;
+      if (!effect(i) || seen.has(op.op)) {
+        offset += stroke;
+        seen.clear();
+        stroke =
+          op.op === 'write'
+            ? Math.max(160, Math.min(1500, op.text.length * 62))
+            : op.op === 'line'
+              ? 180
+              : op.op === 'path'
+                ? 320
+                : 450;
+      }
+      if (effect(i)) {
+        seen.add(op.op);
+        stroke = Math.max(stroke, 320);
+      }
+      offsets.push(offset);
+    }
+    const scale = Math.min(1, available / (offset + stroke + 320 * (stop - group.last - 1)));
+    for (const [j, value] of offsets.entries()) {
+      const i = group.first + j;
+      starts[i] = group.at + value * scale;
+      const source = group.sources.get(i);
+      if (source) report?.(i, value === 0 ? source : 'serialized');
+    }
+    const last = starts[group.last]!;
+    for (let i = group.last + 1; i < stop; i++)
+      starts[i] = last + ((group.at + available - last) * (i - group.last)) / (stop - group.last);
+  }
   return starts;
 }
 
@@ -145,21 +205,19 @@ export function buildWhiteboardEpisodeWindows(
       const timing = timings.get(sentenceId)!;
       const speechEnd = timing.speechEndMs ?? timing.endMs;
       const sources: string[] = [];
-      const starts = operationStarts(
-        step,
-        sentenceIndex,
-        assigned,
-        timing,
-        onsetSources
-          ? (i, source) => {
-              sources[i] = source;
-            }
-          : undefined,
-      );
+      const starts = operationStarts(step, sentenceIndex, assigned, timing, (i, source) => {
+        sources[i] = source;
+      });
       assigned.forEach((opIndex, index) => {
         const op = step.ops[opIndex]!;
         const startMs = starts[index]!;
-        let endMs = starts[index + 1] ?? speechEnd;
+        let next = index + 1;
+        while (next < assigned.length && starts[next] === startMs) next++;
+        let endMs = starts[next] ?? speechEnd;
+        if (sources[index] && (op.op === 'write' || op.op === 'equation')) {
+          const label = op.op === 'write' ? op.text : op.latex.replace(/\\[a-z]+/gi, 'x');
+          endMs = Math.min(endMs, startMs + Math.max(600, Array.from(label).length * 110));
+        }
         if (op.op === 'spotlight') endMs = speechEnd;
         if (op.op === 'laser') endMs = Math.min(speechEnd, startMs + LASER_MAX_MS);
         const entry: WhiteboardOpTimelineEntry = {
@@ -171,7 +229,8 @@ export function buildWhiteboardEpisodeWindows(
           endMs,
         };
         entries.push(entry);
-        if (sources[index]) onsetSources?.set(entry, sources[index]!);
+        if (sources[index] === 'provider' || sources[index] === 'alignment')
+          onsetSources?.set(entry, sources[index]!);
       });
     }
   }

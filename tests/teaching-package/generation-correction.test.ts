@@ -1568,6 +1568,99 @@ describe('admin-correction pause / resume (real runner + real generateClassroom 
   // (c) pause → edit → resume the SAME attempt
   // -------------------------------------------------------------------------
 
+  it('keeps an incomplete whiteboard unbound and restricts teacher changes to pending episodes', async () => {
+    const flow = flowV4();
+    const { started } = await start({ flow, teachingModel: { key: 'g5', version: 'g5.v4' } });
+    const id = started.attempt.id;
+    const {
+      pauseAttemptForCorrection,
+      flowDigestOf,
+      getGenerationCorrection,
+      editGenerationCorrection,
+    } = await correction();
+    await pool.query(
+      "UPDATE teaching_package_generation_attempts SET status='running' WHERE id=$1",
+      [id],
+    );
+    const outlines = ['ready', 'missing'].map((id, i) => ({
+      id,
+      title: id,
+      description: id,
+      keyPoints: [id],
+      order: i + 1,
+      type: 'whiteboard-episode' as const,
+      teachingRole: 'explanation' as const,
+      predecessorEpisodeIds: [],
+      cameraNeeds: [],
+      boardNeeds: ['write'],
+      narrationBeats: ['show'],
+    }));
+    const partialWhiteboard = outlines.map((o) => ({
+      outlineId: o.id,
+      title: o.id,
+      pending: o.id === 'missing',
+      completedSections: [1, 2],
+      speech: ['accepted'],
+      notes: [],
+    }));
+    const paused = await pauseAttemptForCorrection(
+      txPool(),
+      id,
+      {
+        phase: 'scenes',
+        outlines,
+        courseTitle: 'Lesson',
+        languageDirective: 'Arabic',
+        pendingOutlineIds: ['missing'],
+        reservedStageId: 'partial-review',
+        repairs: [],
+        diagnostics: [
+          {
+            outlineIndex: 1,
+            outlineId: 'missing',
+            code: 'WHITEBOARD_PARTIAL',
+            disposition: 'admin_correctable',
+            field: 'scene',
+            message: 'Pending',
+          },
+        ],
+      },
+      {
+        partialWhiteboard,
+        flowDigest: flowDigestOf(flow),
+        requestDigest: DIGEST,
+        generationRun: 1,
+        sourceKind: 'pdf_fallback',
+        contentResourceId: 'cs-1',
+        measuredSha256: 'a'.repeat(64),
+        contentUnitIds: null,
+        contentUnits: [],
+        sourceImages: [],
+        visualVerdicts: { approved: [], withheld: [] },
+      },
+    );
+    expect(paused.paused).toBe(true);
+    expect(await attempt(id)).toMatchObject({
+      status: 'awaiting_admin_correction',
+      progress: { scenesGenerated: 1 },
+    });
+    const view = await getGenerationCorrection(qp(), id, { tenantId: TENANT });
+    expect(view.partialWhiteboard).toEqual(partialWhiteboard);
+    expect(view.blockingIssues[0]?.ignorable).toBe(false);
+    const edit = (outlineId: string) =>
+      editGenerationCorrection(txPool(), id, {
+        tenantId: TENANT,
+        actorRef: 'teacher',
+        expectedRevision: view.revision,
+        operations: [{ op: 'set', outlineId, field: 'recoveryInstruction', value: 'Check proof' }],
+      });
+    await expect(edit('ready')).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+    const updated = await edit('missing');
+    expect(updated.outlines[1]?.recoveryInstruction).toBe('Check proof');
+    expect(updated.pendingOutlineIds).toEqual(['missing']);
+    expect((await attempt(id)).producedStageId).toBeFalsy();
+  });
+
   it('(c) a missing role pauses before any Stage; an edit fixes it; the SAME attempt resumes with no second outline call', async () => {
     answerWith([introOutline(), visualOutline({ contentRole: undefined })]);
 

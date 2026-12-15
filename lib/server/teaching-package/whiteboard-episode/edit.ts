@@ -369,6 +369,7 @@ export async function writeEditedWhiteboardEpisode(input: NativeSceneWriterInput
         learnerFirst: isLearnerFirstModel(input.teachingModel),
         signposting: { outline: safe, ctx },
         scientificIssueReporting: true,
+        readingSources: sourceUnits,
         sourceContext: buildSceneSourceContext(safe, sourceUnits, {
           allowSummary: lessonBudget,
           includeCitations: true,
@@ -381,6 +382,7 @@ export async function writeEditedWhiteboardEpisode(input: NativeSceneWriterInput
         })),
         digitStyle: detectLessonDigitStyle(sourceTexts, language),
         onAttemptIssues: input.onNarrationIssues,
+        onDialectReview: (issue) => sceneIssues.push(issue),
         onLearnerFirstUnresolved: (issues) =>
           sceneIssues.push(
             ...issues.map(({ code, evidence }) => ({

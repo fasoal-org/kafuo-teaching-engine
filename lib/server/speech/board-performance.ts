@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { BOARD_MP3_DELAY_MS, encodeBoardMp3 } from './board-mp3';
 import { createHash } from 'node:crypto';
 import { isDeliveryMode, type DeliveryMode } from '@/lib/audio/delivery-mapping';
 import type { EpisodeSentenceAudio } from './narration-audio-store';
@@ -78,62 +78,7 @@ async function filterMp3(bytes: Uint8Array, p: Performance): Promise<Buffer> {
     'alimiter=limit=0.88:level=0:latency=1',
     'apad=pad_dur=' + p.pauseMs + 'ms',
   ];
-  return new Promise((resolve, reject) => {
-    const child = spawn(
-      'ffmpeg',
-      [
-        '-nostdin',
-        '-loglevel',
-        'error',
-        '-xerror',
-        '-threads',
-        '1',
-        '-filter_threads',
-        '1',
-        '-f',
-        'mp3',
-        '-i',
-        'pipe:0',
-        '-af',
-        filters.join(','),
-        '-ar',
-        '24000',
-        '-ac',
-        '1',
-        '-c:a',
-        'libmp3lame',
-        '-reservoir',
-        '0',
-        '-b:a',
-        '128k',
-        '-write_xing',
-        '0',
-        '-f',
-        'mp3',
-        'pipe:1',
-      ],
-      { timeout: 30000, stdio: ['pipe', 'pipe', 'ignore'] },
-    );
-    const parts: Buffer[] = [];
-    let size = 0;
-    child.on('error', reject);
-    child.stdin.on('error', reject);
-    child.stdout.on('data', (chunk: Buffer) => {
-      size += chunk.length;
-      if (size > 16 * 1024 * 1024) {
-        child.kill();
-        reject(new AudioConcatError('oversize board audio'));
-        return;
-      }
-      parts.push(chunk);
-    });
-    child.on('close', (code) =>
-      code === 0
-        ? resolve(Buffer.concat(parts))
-        : reject(new AudioConcatError('board audio filter failed')),
-    );
-    child.stdin.end(bytes);
-  });
+  return encodeBoardMp3(bytes, { filters });
 }
 
 export async function renderPerformance(
@@ -149,8 +94,7 @@ export async function renderPerformance(
   const speech = duration - p.pauseMs / 1000;
   if (speech <= 0 || Math.abs(speech - original / p.tempo) > 0.18)
     throw new AudioConcatError('board audio duration drift');
-  // libmp3lame produces 1105 samples of encoder + decoder delay in a raw stream.
-  const delay = 1105 / 24;
+  const delay = BOARD_MP3_DELAY_MS;
   const words = validatedWords(audio.words, original * 1000, Infinity)?.map((w) => ({
     ...w,
     startMs: delay + w.startMs / p.tempo,

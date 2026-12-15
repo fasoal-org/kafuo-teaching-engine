@@ -6,6 +6,7 @@
     "dist",
     "packages/*/src",
     "packages/docs",
+    "docs",
     "openclaw",
     "e2e",
     "render-service",

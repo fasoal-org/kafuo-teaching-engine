@@ -327,9 +327,20 @@ function inlineElement(element, path, content) {
  * @param {boolean} widgetInput
  * @returns {string}
  */
-function buildBridgeScript(nativeEffects, nativeRasters, widgetInput, regions = false) {
+function buildBridgeScript(
+  nativeEffects,
+  nativeRasters,
+  widgetInput,
+  regions = false,
+  rtlLayout = false,
+) {
   const readSource = (name) => {
     let source = readFileSync(join(SRC_DIRECTORY, name), 'utf8');
+    if (!rtlLayout)
+      source = source.replace(
+        /^[ \t]*\/\/ rtl-layout:begin\n[\s\S]*?^[ \t]*\/\/ rtl-layout:end\n/gm,
+        '',
+      );
     if (!regions) source = withoutRegions(source);
     if (!widgetInput)
       source = source.replace(
@@ -398,6 +409,7 @@ function buildRuntimeHelper(filename, attach) {
 
 const ARABIC_FONT_PATH = 'assets/fonts/PlaypenSansArabic[wght].ttf';
 const KATEX_PATH = 'assets/katex/katex.min.js';
+const EXTENSION_FONT_HOOK = 'if(EXT)await EXT.fontReady;';
 const EXTENSION_SOURCE_PATH = 'src/ext/cues.ts';
 
 /** @param {string} path @param {string} expected */
@@ -409,7 +421,15 @@ function verifiedAsset(path, expected) {
 }
 
 function buildWhiteboardExtensions(rtlLayout, regions = false) {
-  const modules = ['cues', 'equation', 'table', 'connector', 'transform', 'image'];
+  const modules = [
+    'cues',
+    ...(rtlLayout ? ['frames'] : []),
+    'equation',
+    'table',
+    'connector',
+    'transform',
+    'image',
+  ];
   const sources = modules.map((name) => {
     let ts = readFileSync(join(SRC_DIRECTORY, 'ext', name + '.ts'), 'utf8');
     if (!regions) ts = withoutRegions(ts);
@@ -428,6 +448,7 @@ function buildWhiteboardExtensions(rtlLayout, regions = false) {
     'void fontReady.catch(() => {});',
     'window.__wb.setExtensionDriver({',
     '  fontReady,',
+    ...(rtlLayout ? ['  fitEpisodes: fitWhiteboardEpisodes,'] : []),
     '  textLayout: whiteboardTextLayout, arabicRuns: whiteboardArabicRuns,',
     '  unseenReference: whiteboardForeignReference, replacement: whiteboardTransformReplacement,',
     '  builders: { equation: drawWhiteboardEquation, table: drawWhiteboardTable,',
@@ -529,7 +550,14 @@ export function buildDocument(options = {}) {
   );
   for (const patch of patches) applyPatch(files, patch);
 
-  const page = files.get(PAGE_PATH);
+  let page = files.get(PAGE_PATH);
+  // Preserve pinned legacy documents. Fit callouts before preparing either
+  // the visible steps or the reconstruction used after a seek.
+  if (options.rtlLayout && page?.includes(EXTENSION_FONT_HOOK))
+    page = page.replace(
+      EXTENSION_FONT_HOOK,
+      "if(EXT){await EXT.fontReady;episodes=EXT.fitEpisodes(episodes,$('#board'),appendBoardText);}",
+    );
   if (page === undefined || !page.startsWith(DOCTYPE)) {
     throw new Error(`${PAGE_PATH} must start with ${JSON.stringify(DOCTYPE)}`);
   }
@@ -594,6 +622,7 @@ export function buildDocument(options = {}) {
         nativeRasters,
         options.widgetInput === true,
         options.regions,
+        options.rtlLayout,
       ),
     });
   }

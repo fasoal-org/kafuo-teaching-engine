@@ -1,3 +1,4 @@
+import { teacherSpeech, type ReadingSource } from './book-readings';
 /**
  * Spoken-language register policy for generated lessons (server-owned).
  *
@@ -401,7 +402,11 @@ export function findArabicOChemicalSymbol(texts: readonly string[], canvasText?:
 export function validateSpeechRegister(
   texts: readonly string[],
   policy: SpeechRegisterPolicy,
-  options?: { v13ChemicalSymbolCheck?: boolean; canvasText?: string },
+  options?: {
+    readingSources?: readonly ReadingSource[];
+    v13ChemicalSymbolCheck?: boolean;
+    canvasText?: string;
+  },
 ): SpeechRegisterIssue[] {
   const issues: SpeechRegisterIssue[] = [];
   const joined = texts.join('\n');
@@ -418,7 +423,8 @@ export function validateSpeechRegister(
   }
 
   if (policy.register === 'saudi-white-spoken') {
-    const arabicWords = words(joined).filter((word) => ARABIC_LETTER.test(word));
+    const explanation = teacherSpeech(texts, options?.readingSources).join('\n');
+    const arabicWords = words(explanation).filter((word) => ARABIC_LETTER.test(word));
     const markers = arabicWords.filter(isSaudiMarker).length;
     if (arabicWords.length >= MIN_ARABIC_WORDS_FOR_REGISTER && markers === 0) {
       issues.push({ code: 'MSA_ONLY_NARRATION', evidence: arabicWords.slice(0, 6) });
@@ -426,7 +432,7 @@ export function validateSpeechRegister(
       // A token marker does not make a formal narration Saudi. Conservative:
       // enough words to judge, at least two strong formal patterns, fewer
       // markers than formal patterns, and under one marker per 40 words.
-      const formal = formalPatterns(joined);
+      const formal = formalPatterns(explanation);
       if (
         formal.length >= 2 &&
         markers < formal.length &&

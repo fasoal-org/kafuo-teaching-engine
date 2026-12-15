@@ -346,3 +346,21 @@ describe('independent episode placement', () => {
       expect(placeIndependentEpisode(item, [first])).toBe(item);
   });
 });
+
+it('flags a centered definition crossing its callout without blocking review', () => {
+  const content = episode('definition', [
+    { op: 'rect', id: 'frame', x: 500, y: 80, w: 600, h: 150 },
+    {
+      op: 'write',
+      id: 'definition',
+      text: 'إذا تطابقت زاويتان في مثلث مع زاويتين في مثلث آخر فإن الزاوية الثالثة في المثلث الأول تطابق الزاوية الثالثة في المثلث الثاني',
+      size: 32,
+      x: 800,
+      y: 100,
+      anchor: 'middle',
+    },
+  ]);
+  expect(checkWhiteboardEpisode(content).findings).toContainEqual(
+    expect.objectContaining({ code: CODE.LAYOUT_OVERLAP, severity: 'warning' }),
+  );
+});

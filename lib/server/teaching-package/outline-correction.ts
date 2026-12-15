@@ -634,7 +634,9 @@ export const SCENES_PHASE_EDITABLE_FIELDS = [
   'teachingSkills',
 ] as const;
 
-export type CorrectionField = (typeof OUTLINE_PHASE_EDITABLE_FIELDS)[number];
+export type CorrectionField =
+  | (typeof OUTLINE_PHASE_EDITABLE_FIELDS)[number]
+  | 'recoveryInstruction';
 
 export type CorrectionOperation =
   | { op: 'set'; outlineId: string; field: CorrectionField; value: unknown }
@@ -884,7 +886,10 @@ export function parseCorrectionOperations(raw: unknown): CorrectionOperation[] {
       return { op: 'move', outlineId, toIndex: record.toIndex as number };
     }
     if (record.op === 'set') {
-      if (!(OUTLINE_PHASE_EDITABLE_FIELDS as readonly unknown[]).includes(record.field)) {
+      if (
+        record.field !== 'recoveryInstruction' &&
+        !(OUTLINE_PHASE_EDITABLE_FIELDS as readonly unknown[]).includes(record.field)
+      ) {
         invalid(`operations[${index}].field is not editable`, {
           editableFields: [...OUTLINE_PHASE_EDITABLE_FIELDS],
         });
@@ -916,6 +921,18 @@ function setField(
   const next = { ...outline } as SceneOutline & Record<string, unknown>;
   const clear = value === null;
   switch (field) {
+    case 'recoveryInstruction':
+      if (
+        context.phase !== 'scenes' ||
+        outline.type !== 'whiteboard-episode' ||
+        !context.sourceRefs.partialWhiteboard?.some((r) => r.pending && r.outlineId === outline.id)
+      )
+        invalid('Only pending whiteboard episodes can receive a repair instruction');
+      if (clear) delete next.recoveryInstruction;
+      else if (typeof value === 'string' && value.trim() && value.length <= 1500)
+        next.recoveryInstruction = value.trim();
+      else invalid('Provide up to 1500 characters of teaching instructions');
+      return next;
     case 'contentRole':
       if (
         (!clear || outline.type === 'whiteboard-episode') &&
@@ -1150,7 +1167,10 @@ export function applyCorrectionOperations(
           `outline ${JSON.stringify(operation.outlineId)} already has a valid Scene; only the outlines being regenerated may be edited`,
         );
       }
-      if (!(SCENES_PHASE_EDITABLE_FIELDS as readonly string[]).includes(operation.field)) {
+      if (
+        operation.field !== 'recoveryInstruction' &&
+        !(SCENES_PHASE_EDITABLE_FIELDS as readonly string[]).includes(operation.field)
+      ) {
         invalid(`field ${operation.field} cannot change once Scenes exist`, {
           editableFields: [...SCENES_PHASE_EDITABLE_FIELDS],
         });
@@ -1357,6 +1377,7 @@ export interface CorrectionView {
   pausedAt: number;
   updatedAt: number;
   pendingOutlineIds: string[] | null;
+  partialWhiteboard?: GenerationCheckpointSourceRefs['partialWhiteboard'];
   editableFields: string[];
   outlines: Array<Record<string, unknown>>;
   /** Open issues, each with the `key` an `ignore_issue` names and whether it may be ignored. */
@@ -1492,6 +1513,9 @@ export function buildCorrectionView(
     pausedAt: checkpoint.pausedAt,
     updatedAt: checkpoint.updatedAt,
     pendingOutlineIds: checkpoint.pendingOutlineIds,
+    ...(checkpoint.state === 'awaiting' && checkpoint.sourceRefs.partialWhiteboard
+      ? { partialWhiteboard: checkpoint.sourceRefs.partialWhiteboard }
+      : {}),
     editableFields: [
       ...(checkpoint.phase === 'scenes'
         ? SCENES_PHASE_EDITABLE_FIELDS
@@ -1501,6 +1525,12 @@ export function buildCorrectionView(
       index,
       id: outline.id,
       title: outline.title,
+      ...(checkpoint.sourceRefs.partialWhiteboard
+        ? {
+            recoveryInstruction: (outline as SceneOutline & { recoveryInstruction?: string })
+              .recoveryInstruction,
+          }
+        : {}),
       description: outline.description,
       keyPoints: outline.keyPoints,
       type: outline.type,

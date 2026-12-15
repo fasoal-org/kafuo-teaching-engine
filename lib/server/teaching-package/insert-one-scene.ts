@@ -1,3 +1,4 @@
+import { citedReadings } from '../speech/book-readings';
 import type { WriterIssues } from '@/lib/server/teaching-package/whiteboard-episode/writer-repair';
 /**
  * Generate the NEW slide of a reviewer-generated insertion (reviewer-
@@ -514,7 +515,11 @@ export async function insertOneScene(input: InsertOneSceneInput): Promise<Insert
           return filterKnownActions(generated);
         },
         input.registerPolicy,
-        { title: outline.title, outlineId: outline.id },
+        {
+          title: outline.title,
+          outlineId: outline.id,
+          readingSources: citedReadings(outline, input.sourceUnits),
+        },
         { outline, ctx: sceneCtx },
         undefined,
         learnerFirstNarrationCheck(

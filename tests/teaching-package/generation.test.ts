@@ -240,6 +240,47 @@ describe('teaching package generation', () => {
   }
 
   describe('initial generation', () => {
+    it('isolates rejected writer responses, redacts credentials and never replays them', async () => {
+      const { sceneRecovery } =
+        await import('@/lib/server/teaching-package/whiteboard-episode/recovery');
+      const parts = new Map<string, string>();
+      const store = {
+        read: async (k: string) => parts.get(k) ?? null,
+        save: async (k: string, v: string) => {
+          parts.set(k, v);
+        },
+        discard: async (k: string) => {
+          parts.delete(k);
+        },
+      };
+      const scene = sceneRecovery(store, 2, 'stage');
+      const issue = {
+        code: 'WHITEBOARD_WRITER_INVALID_PROGRAM',
+        path: '/checks',
+        reason: 'Missing native checks',
+        field: undefined,
+        attempt: 1,
+        mode: 'episode',
+        next: 'patch',
+      } as const;
+      await scene.captureRejected(
+        issue,
+        '{"text":"bad","id":"algebra-task-1","key":"sk-sensitive","asset":"https://example.org/?token=private","auth":"Bearer secret"}',
+      );
+      expect(parts.get('rejected:2:1')).not.toMatch(/private|secret|sensitive/);
+      expect(parts.get('rejected:2:1')).toContain('algebra-task-1');
+      expect(parts.get('rejected:2:1')).toContain('bad');
+      expect(await scene.reuse('anything')).toBeNull();
+      expect(parts.has('scene:2')).toBe(false);
+      vi.stubEnv('NODE_ENV', 'production');
+      try {
+        await scene.captureRejected({ ...issue, attempt: 2 }, 'rejected');
+      } finally {
+        vi.unstubAllEnvs();
+      }
+      expect(parts.has('rejected:2:2')).toBe(false);
+    });
+
     it('replays quiz review and narration in order across repeated interruptions', async () => {
       const { sceneRecovery } =
         await import('@/lib/server/teaching-package/whiteboard-episode/recovery');
@@ -293,6 +334,10 @@ describe('teaching package generation', () => {
         '/api/classroom-media/old/media/a',
       );
       await scene.commit();
+      const resumed = await openRecovery(qp(), first, 'source', undefined, true);
+      expect(await resumed.recovery.read('scene:1')).toBeTruthy();
+      const stale = await openRecovery(qp(), first, 'changed', undefined, true);
+      expect(await stale.recovery.read('scene:1')).toBeNull();
       await generation.failGenerationAttempt(txPool(), first.id, 'disconnected');
       expect(await recoverySummary(qp(), first.id)).toMatchObject({ scenes: 1 });
       const retry = { ...req, resumeFailedAttemptId: first.id };

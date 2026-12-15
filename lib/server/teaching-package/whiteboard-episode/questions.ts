@@ -8,6 +8,7 @@ import { isStrongAttemptCue } from '../attempt-boundary';
 import {
   bindableGuideItemsForOutline,
   verifyActivityBinding,
+  promptCalculationValue,
   type BindableGuideItem,
 } from '../activity-key-authority';
 
@@ -49,12 +50,85 @@ export function nativeQuestionScope(
   return { items, required, subject, requireAnswer: required && (keyed || calculation) };
 }
 
-export function questionInstructions(scope: QuestionScope) {
+// A planner may describe a video pause. Keep the academic task, but do
+// not hand the Writer a second, incompatible control for the native hold.
+// Only an entire procedural sentence can be removed. Never rewrite the task.
+export function stripPause(text: string) {
+  return text
+    .replace(
+      /(^|[.!؟?]\s+)(?:أ|ا)?وقفوا (?:المقطع|الفيديو)(?: الحين)?(?: وجربوا| وجرّبوا| وحاولوا)?(?: قبل ما نكشف الحل)?[.!]?(?=\s*$)/u,
+      '$1',
+    )
+    .trimEnd();
+}
+
+export function nativeHoldOutline(outline: SceneOutline): SceneOutline {
+  return {
+    ...outline,
+    ...(outline.narrationBeats && {
+      narrationBeats: outline.narrationBeats.map(stripPause).filter(Boolean),
+    }),
+    ...(outline.narrationPoints && {
+      narrationPoints: outline.narrationPoints.map(stripPause).filter(Boolean),
+    }),
+  };
+}
+
+// Preflight fresh and resumed plans before any Writer or quiz calls.
+export function preflightHolds(outlines: SceneOutline[]) {
+  return outlines.map((outline) => {
+    if (outline.type !== 'whiteboard-episode') return outline;
+    const clean = nativeHoldOutline(outline);
+    const beats = [...(clean.narrationBeats ?? []), ...(clean.narrationPoints ?? [])];
+    if (
+      (outline.narrationBeats?.length && !clean.narrationBeats?.length) ||
+      // Planner notes may describe an attempt or a reveal in the third person.
+      // Only explicit playback instructions are forbidden at this stage.
+      beats.some(
+        (text) =>
+          /المقطع|الفيديو|التسجيل|video|playback|recording/i.test(text) && isStrongAttemptCue(text),
+      )
+    ) {
+      throw new WhiteboardWriterError(
+        'WHITEBOARD_WRITER_INVALID_PROGRAM',
+        '/narrationBeats',
+        'Unresolved manual pause in whiteboard plan: ' + outline.id,
+      );
+    }
+    return clean;
+  });
+}
+
+function numericGuide(item: BindableGuideItem) {
+  return (
+    item.number !== null &&
+    item.ownQuestion !== false &&
+    !!item.questionText.trim() &&
+    item.answer?.type === 'number' &&
+    Number.isFinite(item.answer.value)
+  );
+}
+
+function needsCalculation(scope: QuestionScope) {
+  return (
+    scope.requireAnswer &&
+    scope.subject?.toUpperCase() === 'MATH' &&
+    !scope.items.some((item) => numericGuide(item) || item.answer?.type === 'choice')
+  );
+}
+
+export function questionInstructions(scope: QuestionScope, legacy = false) {
   return [
     'For a question opening, give the learner a real hold before saying or drawing the solution. Separate rhetorical questions from independent attempts. For a review of a previous quiz, match each task and its givens exactly. Label any additional example separately.',
     'At a real decision before a solution, consider a prediction within the permitted checks below. Identify why a plausible mistake fails. A repeated worked task is recall. For transfer use a different approved task with new givens, only if supplied. Keep the full reasoning and any required proof.',
     'Native interaction contract: add a top-level checks array beside program. Never put grading metadata in program. End the question in its own step, then put ALL solution ink and speech in subsequent steps. The player stops automatically. Never say to pause the video or reveal the answer before the stop.',
-    'For each learner attempt use {"afterStepId":"...", "seconds":45, "prompt":"...", "labels":["...","..."], "answer":0, "item":0}. Choose 15–300 whole seconds for difficulty. labels are distinct choices, answer is the zero-based correct index. For numeric input omit labels and supply answer as a numeric string. item is the zero-based index in the trusted list. Ask that exact book task with its number, without disclosing the answer. Without an item use numeric input ONLY (no labels), with a closed arithmetic step of the current task, e.g. {"afterStepId":"ask","seconds":30,"prompt":"احسب 12 + 7","answer":"19"}. Use an explicit calculation cue in the lesson language (احسب or Calculate). Never invent an answer or unrelated exercise.',
+    !legacy && scope.requireAnswer && scope.items.length === 1 && numericGuide(scope.items[0]!)
+      ? 'Ask the complete textbook task directly with its number before revealing any working. For this verified numeric question return only {"afterStepId":"question-step-id","seconds":45,"item":0} in checks. Choose 15–300 whole seconds. The engine supplies the exact prompt, key and unit. Never include the answer or pause directions in the question step.'
+      : !legacy && needsCalculation(scope)
+        ? 'For this graded math check, ask the original task directly in a dedicated step. Never speak a stop, invitation to try, or before-solution instruction. Return only a reference in checks: {"afterStepId":"question-step-id","seconds":45,"equationId":"solution-equation-id"}. Choose 15–300 whole seconds. In the subsequent solution include a uniquely identified equation showing one actual intermediate calculation from that task as plain numbers and operators, e.g. an expression followed by = and its numeric result. Use the real givens; no unrelated example, variables, units or extra equalities in the referenced line. Keep every other line of reasoning. The player builds the numeric question and computes the key. Never supply a prompt or answer in this reference.'
+        : scope.required && scope.requireAnswer === false && !scope.items.length
+          ? 'For this open textbook task there is no verified key. Use only {"afterStepId":"<actual question step id>","think":true}. Ask the academic question directly, then let the player stop. Never say أوقفوا المقطع, جربوا بأنفسكم or قبل ما نكشف الحل. Do not invent a calculation, choice or key.'
+          : 'For each learner attempt use {"afterStepId":"...", "seconds":45, "prompt":"...", "labels":["...","..."], "answer":0, "item":0}. Choose 15–300 whole seconds for difficulty. labels are distinct choices, answer is the zero-based correct index. For numeric input omit labels and supply answer as a numeric string. item is the zero-based index in the trusted list. Ask that exact book task with its number, without disclosing the answer. Without an item use numeric input ONLY (no labels), with a closed arithmetic step of the current task, e.g. {"afterStepId":"ask","seconds":30,"prompt":"احسب 12 + 7","answer":"19"}. Use an explicit calculation cue in the lesson language (احسب or Calculate). Never invent an answer or unrelated exercise.',
     'For an open proof or drawing without a verifiable key use {"afterStepId":"...", "think":true} for a learner-controlled stop. No manual pause instructions. No check on pure exposition. One stop per step.',
     scope.requireAnswer
       ? 'At least one timed, graded question is required. For a multi-part task ask a verifiable intermediate calculation from this task before explaining it. A thinking pause alone is insufficient.'
@@ -66,12 +140,8 @@ export function questionInstructions(scope: QuestionScope) {
   ].join('\n');
 }
 
-function invalid(): never {
-  throw new WhiteboardWriterError(
-    'WHITEBOARD_WRITER_INVALID_PROGRAM',
-    '/checks',
-    'Invalid native question boundary or unverified question',
-  );
+function invalid(reason = 'Invalid native question boundary or unverified question'): never {
+  throw new WhiteboardWriterError('WHITEBOARD_WRITER_INVALID_PROGRAM', '/checks', reason);
 }
 
 // Extract the private sidecar before the strict board parser. Never ship keys in program.
@@ -88,21 +158,94 @@ export function splitQuestions(raw: string) {
   return { body: JSON.stringify(body), checks };
 }
 
+// A reference is private writer metadata. The client receives the same
+// activity as before, subject to the same exact binding and leak checks.
+function fromSolution(
+  program: WhiteboardProgram,
+  row: Record<string, unknown>,
+  scope: QuestionScope,
+) {
+  if (
+    !needsCalculation(scope) ||
+    typeof row.equationId !== 'string' ||
+    !row.equationId.trim() ||
+    Object.keys(row).some((k) => !['afterStepId', 'seconds', 'equationId'].includes(k))
+  )
+    invalid();
+  const ask = program.steps.findIndex((step) => step.id === row.afterStepId);
+  if (ask < 0) invalid();
+  const lines = program.steps.flatMap((step, i) =>
+    step.ops.flatMap((op) =>
+      op.op === 'equation' && op.id === row.equationId ? [{ i, latex: op.latex }] : [],
+    ),
+  );
+  const line = lines[0];
+  if (!line || lines.length !== 1 || line.i <= ask) invalid();
+  const parts = line.latex
+    .replace(/\\times\b/g, '×')
+    .replace(/\\div\b/g, '÷')
+    .replace(/[−]/g, '-')
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 1632))
+    .replace(/٫/g, '.')
+    .split('=')
+    .map((s) => s.trim());
+  const [expression, result] = parts;
+  if (
+    parts.length > 2 ||
+    !expression ||
+    expression.length > 120 ||
+    !/^[0-9.+*/×÷()\s-]+$/u.test(expression) ||
+    !/[0-9)]\s*[+*/×÷-]/u.test(expression) ||
+    (result !== undefined && !/^-?\d+(?:\.\d+)?$/u.test(result))
+  )
+    invalid();
+  const prompt = (program.lang.startsWith('ar') ? 'احسب ' : 'Calculate ') + expression;
+  const value = promptCalculationValue(prompt);
+  if (
+    value === null ||
+    !Number.isFinite(value) ||
+    (result !== undefined &&
+      Math.abs(Number(result) - value) > Number.EPSILON * Math.max(1, Math.abs(value)))
+  )
+    invalid('Verify the grade against the guide or an explicit closed calculation');
+  // The displayed result must itself pass exact verification, even if two
+  // different decimal strings would round to the same JS number.
+  return {
+    afterStepId: row.afterStepId,
+    seconds: row.seconds,
+    prompt,
+    answer: result ?? String(value),
+  };
+}
+
 export function checkedQuestions(program: WhiteboardProgram, data: unknown, scope: QuestionScope) {
   const holds = new Map<string, Hold>();
   if (data === undefined) data = [];
-  if (
-    !Array.isArray(data) ||
-    (scope.required && !data.length) ||
-    isStrongAttemptCue(program.steps.map((s) => s.say).join(' '))
-  )
-    invalid();
-  if (data.length && program.steps.some((s) => !s.sentences.length)) invalid();
-  for (const row of data) {
-    if (!row || typeof row !== 'object' || Array.isArray(row)) invalid();
+  if (!Array.isArray(data) || (scope.required && !data.length)) invalid('Missing native checks');
+  if (isStrongAttemptCue(program.steps.map((s) => s.say).join(' ')))
+    invalid('Ask the question directly without spoken stop or try instructions');
+  if (data.length && program.steps.some((s) => !s.sentences.length))
+    invalid('Narrate each step of an interactive episode');
+  for (const entry of data) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) invalid();
+    let row = entry;
+    if (Object.hasOwn(entry, 'equationId')) row = fromSolution(program, entry, scope);
+    else if (
+      Number.isInteger(entry.item) &&
+      Object.keys(entry).every((k) => ['afterStepId', 'seconds', 'item'].includes(k))
+    ) {
+      const source = scope.items[entry.item];
+      if (!source || !numericGuide(source) || source.answer?.type !== 'number') invalid();
+      row = {
+        ...entry,
+        prompt: source.display + ': ' + source.questionText.trim(),
+        answer: String(source.answer.value),
+      };
+    }
     const { afterStepId, seconds, prompt, labels, answer, item, think } = row;
     const index = program.steps.findIndex((s) => s.id === afterStepId);
-    if (index < 0 || !program.steps[index]!.sentences.length || holds.has(afterStepId)) invalid();
+    if (index < 0 || !program.steps[index]!.sentences.length || holds.has(afterStepId))
+      invalid('Use a distinct existing narrated step id for each check');
     const id = 'wb-check-' + sha256Hex(program.episodeId).slice(0, 24) + '-' + index;
     if (think === true) {
       if (Object.keys(row).length !== 2) invalid();
@@ -119,7 +262,7 @@ export function checkedQuestions(program: WhiteboardProgram, data: unknown, scop
       typeof prompt !== 'string' ||
       (item !== undefined && (!Number.isInteger(item) || !scope.items[item]))
     )
-      invalid();
+      invalid('Use a valid timer, prompt and trusted item index');
     const source = item === undefined ? undefined : scope.items[item];
     if (source && source.number === null) invalid();
     const action: ActivityAction = {
@@ -176,7 +319,7 @@ export function checkedQuestions(program: WhiteboardProgram, data: unknown, scop
         keyAuthority: verified.authority,
       }).length
     )
-      invalid();
+      invalid('Verify the grade against the guide or an explicit closed calculation');
     // Check what is already visible at the boundary, including the last
     // spoken sentence. The package review also sees diagrams and prior ink.
     const step = program.steps[index]!;
@@ -209,11 +352,12 @@ export function checkedQuestions(program: WhiteboardProgram, data: unknown, scop
         ).some((f) => f.code === 'ACTIVITY_ANSWER_LEAK'),
       )
     )
-      invalid();
+      invalid('The question step reveals the answer');
     action.authority = verified.binding;
     holds.set(afterStepId, action);
   }
-  if (scope.requireAnswer && ![...holds.values()].some((h) => h.type === 'activity')) invalid();
+  if (scope.requireAnswer && ![...holds.values()].some((h) => h.type === 'activity'))
+    invalid('A verified graded answer is required');
   return holds;
 }
 
