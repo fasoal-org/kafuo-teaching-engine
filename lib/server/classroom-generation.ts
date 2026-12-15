@@ -4699,8 +4699,16 @@ export async function generateClassroom(
         const produced = await produceSceneContent(index, ready.safeOutline);
         // Prefetched quizzes may finish long before an earlier Writer fails.
         // Save validated content before the serial scene loop reaches it.
-        if (produced.content && !produced.contentFailure && !produced.sceneIssues.length)
-          await quizRecovery.get(plannedSceneIdOf(index))?.commit();
+        // Do not yield on unrelated slides. Even awaiting undefined shifts
+        // canvas ID allocation relative to the next prefetched scene.
+        const checkpoint = quizRecovery.get(plannedSceneIdOf(index));
+        if (
+          checkpoint &&
+          produced.content &&
+          !produced.contentFailure &&
+          !produced.sceneIssues.length
+        )
+          await checkpoint.commit();
         if (!produced.content && produced.checkQuizDropped) knownCheckQuizDrops.add(outline.id);
         return produced;
       },
