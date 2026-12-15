@@ -9,11 +9,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
+  readVersion: vi.fn(),
   readVersionForUpdate: vi.fn(),
 }));
 
 vi.mock('@/lib/persistence/teaching-package', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/persistence/teaching-package')>()),
+  readVersion: mocks.readVersion,
   readVersionForUpdate: mocks.readVersionForUpdate,
 }));
 
@@ -29,8 +31,12 @@ const COPY = {
 
 function fakePool(options: { helpTable: boolean; helpSessions?: number }) {
   const queries: string[] = [];
-  const query = vi.fn(async (text: string) => {
+  const query = vi.fn(async (text: string, params?: unknown[]) => {
     queries.push(text);
+    if (text.includes('FROM stage_meta WHERE stage_id = $1 FOR UPDATE')) {
+      expect(params).toEqual([COPY.currentStageId]);
+      return { rows: [{ deleted_at: null }] };
+    }
     if (/to_regclass\('tutor_help_sessions'\)/.test(text)) {
       return { rows: [{ present: options.helpTable }] };
     }
@@ -40,7 +46,8 @@ function fakePool(options: { helpTable: boolean; helpSessions?: number }) {
       });
     }
     if (text.includes('AS events')) {
-      return { rows: [{ events: 0, attempts: 0, help: options.helpSessions ?? 0 }] };
+      const help = text.includes('FROM tutor_help_sessions') ? (options.helpSessions ?? 0) : 0;
+      return { rows: [{ events: 0, attempts: 0, help }] };
     }
     return { rows: [], rowCount: 0 };
   });
@@ -51,6 +58,7 @@ function fakePool(options: { helpTable: boolean; helpSessions?: number }) {
 }
 
 beforeEach(() => {
+  mocks.readVersion.mockReset().mockResolvedValue(COPY);
   mocks.readVersionForUpdate.mockReset();
   mocks.readVersionForUpdate.mockResolvedValue(COPY);
 });
@@ -61,6 +69,8 @@ describe('removeReviewCopy without the tutor schema', () => {
     await expect(
       removeReviewCopy(pool as never, { versionId: 'tpv-copy', tenantId: 't' }),
     ).resolves.toBeUndefined();
+    expect(mocks.readVersion).toHaveBeenCalledBefore(mocks.readVersionForUpdate);
+    expect(queries).toContain('SELECT deleted_at FROM stage_meta WHERE stage_id = $1 FOR UPDATE');
     expect(queries.some((text) => text.includes('DELETE FROM teaching_package_versions'))).toBe(
       true,
     );

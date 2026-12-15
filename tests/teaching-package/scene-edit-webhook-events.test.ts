@@ -265,7 +265,7 @@ describe('scene edit webhook events (stage guard)', () => {
     expect(await events()).toEqual([edited('s1', 'unknown')]);
   });
 
-  it('locks: versions read, then stage_meta FOR UPDATE, then the snapshot (no concurrency in PGlite)', async () => {
+  it('locks stage_meta before reading versions and taking the scene snapshot', async () => {
     const statements: string[] = [];
     const recorder = {
       query: (text: string, params?: unknown[]) => {
@@ -279,11 +279,11 @@ describe('scene edit webhook events (stage guard)', () => {
       'before',
     );
     const at = (needle: string) => statements.findIndex((text) => text.includes(needle));
-    expect(at('FROM teaching_package_versions')).toBeGreaterThanOrEqual(0);
-    expect(at('FROM stage_meta WHERE stage_id = $1 FOR UPDATE')).toBeGreaterThan(
-      at('FROM teaching_package_versions'),
-    );
-    expect(at('md5(')).toBeGreaterThan(at('FROM stage_meta WHERE stage_id = $1 FOR UPDATE'));
+    const stageLock = at('FROM stage_meta WHERE stage_id = $1 FOR UPDATE');
+    const versions = at('FROM teaching_package_versions');
+    expect(stageLock).toBeGreaterThanOrEqual(0);
+    expect(versions).toBeGreaterThan(stageLock);
+    expect(at('md5(')).toBeGreaterThan(versions);
     expect(statements[at('md5(')]).toContain('AND id = $2');
   });
 
