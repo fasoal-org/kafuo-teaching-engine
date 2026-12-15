@@ -34,6 +34,16 @@ export function drawWhiteboardImage(
   image.setAttribute('y', String(op.y));
   image.setAttribute('width', String(op.w));
   image.setAttribute('height', String(op.h));
+  // rtl-layout:begin
+  // Reviewed source margins, keyed by the complete authorized raster digest.
+  // The rightmost vertex lies below the stray text. A rectangular crop loses it.
+  if (
+    raster.sha256 === 'e79c480c2e07e583b94bf700b32475ea4b6af096e56b30229b0dfe5eab46bacc' &&
+    Math.abs(op.w / op.h - 364 / 183) < 0.001
+  ) {
+    image.style.clipPath = 'polygon(0 0,82% 0,82% 36%,100% 36%,100% 100%,0 100%) fill-box';
+  }
+  // rtl-layout:end
   if (op.alt) {
     image.setAttribute('role', 'img');
     image.setAttribute('aria-label', op.alt);
@@ -68,6 +78,17 @@ export function drawWhiteboardImage(
     return;
   }
   // native-regions:end
+  // rtl-layout:begin
+  if (image.style.clipPath) {
+    // Reveal on a separate element so the CSS mask cannot override the
+    // temporary SVG clip-path installed by the pen animation.
+    const group = drawing.group.ownerDocument.createElementNS('http://www.w3.org/2000/svg', 'g');
+    group.append(image);
+    drawing.group.append(group);
+    drawing.reveal(group, 300);
+    return;
+  }
+  // rtl-layout:end
   drawing.group.append(image);
   drawing.reveal(image, 300);
 }

@@ -9,7 +9,6 @@ import {
   generateClassroomWhiteboardEpisode,
   prioritizeMathChecks,
   whiteboardFigureInputs,
-  SPEECH_REGISTER_MAX_ATTEMPTS,
   type ClassroomWhiteboardWriterOptions,
 } from '@/lib/server/classroom-generation';
 import { resolveSpeechRegisterPolicy } from '@/lib/server/speech/register-policy';
@@ -165,7 +164,7 @@ describe('classroom whiteboard Writer', () => {
     const model = (text: string) =>
       vi
         .fn()
-        .mockResolvedValueOnce('{}')
+        .mockResolvedValueOnce('{"type":"whiteboard-episode","formatVersion":0}')
         .mockResolvedValueOnce('{}')
         .mockResolvedValueOnce(JSON.stringify(draft))
         .mockResolvedValue(JSON.stringify({ cue: { sentenceId: 'voice', text } }));
@@ -214,7 +213,7 @@ describe('classroom whiteboard Writer', () => {
     await expect(generateClassroomWhiteboardEpisode(outline, call, opts)).rejects.toMatchObject({
       code: 'WHITEBOARD_WRITER_INTERNAL_LEAK',
     });
-    expect(call).toHaveBeenCalledTimes(SPEECH_REGISTER_MAX_ATTEMPTS);
+    expect(call).toHaveBeenCalledTimes(2);
     expect(call.mock.calls.every(([stage]) => stage === 'scene-actions')).toBe(true);
   });
 
@@ -295,37 +294,160 @@ describe('Saudi whiteboard explanations', () => {
     result.program.steps[0].sentences = passage.map((text, i) => ({ id: 'voice' + i, text }));
     return JSON.stringify(result);
   }
-  it('asks for sustained spoken syntax and retries a formal explanation after a Saudi opener', async () => {
-    const good =
-      'لو حرّكنا النقطة يمين أو يسار، وش اللي يتغيّر؟ إكس تتغيّر، بس واي تبقى مثل ما هي.';
-    const call = vi
-      .fn()
-      .mockResolvedValueOnce(multi())
-      .mockResolvedValueOnce(reply(good, 'المستقيم الأفقي'));
+  const saudi = resolveSpeechRegisterPolicy({ language: 'ar', subjectCode: 'MATH' });
+  const good =
+    'يعني العدد بي وش يمثّل؟ هو قيمة واي عند تقاطع المستقيم مع محور واي، وشوفوا كيف قيمة واي ثابتة على المستقيم حتى لو تغيّرت إكس.';
+  const repaired = JSON.stringify({ edits: [{ index: 2, text: good }] });
+  it('retains valid ink for review when a dialect-only patch is corrupt', async () => {
+    const note = vi.fn();
+    const call = vi.fn().mockResolvedValueOnce(multi()).mockResolvedValue('{"edits":[]}');
+    const kept = await generateClassroomWhiteboardEpisode(outline, call, {
+      ...opts,
+      registerPolicy: saudi,
+      onDialectReview: note,
+    });
+    expect(note).toHaveBeenCalledWith(expect.objectContaining({ code: 'WHITEBOARD_DIALECT_NOTE' }));
+    expect(call).toHaveBeenCalledTimes(2);
+    expect(kept.content.program.steps[0]!.sentences.map((t) => t.text)).toEqual(passage);
+  });
+  it('never accepts an unreadable program as a dialect note', async () => {
+    const note = vi.fn();
+    await expect(
+      generateClassroomWhiteboardEpisode(outline, vi.fn().mockResolvedValue('{}'), {
+        ...opts,
+        registerPolicy: saudi,
+        onDialectReview: note,
+      }),
+    ).rejects.toThrow();
+    expect(note).not.toHaveBeenCalled();
+  });
+  it('repairs a short formal passage after a Saudi opener without replacing the board', async () => {
+    const call = vi.fn().mockResolvedValueOnce(multi()).mockResolvedValueOnce(repaired);
     const onAttemptIssues = vi.fn();
     const accepted = await generateClassroomWhiteboardEpisode(outline, call, {
       ...opts,
-      registerPolicy: resolveSpeechRegisterPolicy({ language: 'ar', subjectCode: 'MATH' }),
+      registerPolicy: saudi,
       onAttemptIssues,
     });
     expect(call.mock.calls[0]![1]).toContain('Saudi whiteboard classroom speech');
     expect(onAttemptIssues.mock.calls[0]![0]).toContain('FORMAL_NARRATION');
     expect(call.mock.calls[1]![2]).toContain('حيث بي');
-    expect(accepted.content.program.steps[0]?.say).toBe(good);
+    expect(call.mock.calls[1]![1]).toContain('Whiteboard field correction');
+    expect(accepted.content.program.steps[0]?.say).toBe([...passage.slice(0, 2), good].join(' '));
+    expect(accepted.content.program.steps[0]?.ops[0]).toMatchObject({ text: 'المستقيم الأفقي' });
   });
-  it('retains register evidence after an intervening malformed program', async () => {
+  it.each([
+    '{}',
+    JSON.stringify({ edits: [{ index: 2, text: good + ' ثلاثة' }] }),
+    reply('حذف الشرح'),
+  ])('keeps register evidence and retries only speech after bad patch %#', async (bad) => {
     const call = vi
       .fn()
       .mockResolvedValueOnce(multi())
-      .mockResolvedValueOnce('{}')
-      .mockResolvedValueOnce(reply('شوفوا هذي النقطة، وش اللي تغيّر؟'));
-    await generateClassroomWhiteboardEpisode(outline, call, {
+      .mockResolvedValueOnce(bad)
+      .mockResolvedValueOnce(repaired);
+    const captureRejected = vi.fn();
+    const result = await generateClassroomWhiteboardEpisode(outline, call, {
       ...opts,
-      registerPolicy: resolveSpeechRegisterPolicy({ language: 'ar', subjectCode: 'MATH' }),
+      registerPolicy: saudi,
+      recoveryScene: {
+        captureRejected,
+        reuse: async () => null,
+        record: vi.fn(),
+        commit: vi.fn(),
+        replayQuizCall: vi.fn(),
+      },
     });
-    expect(call.mock.calls[2]![2]).toContain('حيث بي');
-    expect(call.mock.calls[2]![2]).toContain('وسط الحل');
-    expect(call.mock.calls[2]![2]).toContain('Fix the indicated Writer check');
+    expect(call).toHaveBeenCalledTimes(3);
+    for (const [, system, user] of call.mock.calls.slice(1)) {
+      expect(system).toContain('Whiteboard field correction');
+      expect(user).toContain('حيث بي');
+      expect(user).not.toContain('"ops"');
+    }
+    expect(captureRejected.mock.calls.map(([, response]) => response)).toEqual([multi(), bad]);
+    expect(result.content.program.steps[0]?.sentences[2]?.text).toBe(good);
+  });
+  it('retains all three failed replies only as private diagnostics, including repeated formal edits', async () => {
+    const { sceneRecovery } =
+      await import('@/lib/server/teaching-package/whiteboard-episode/recovery');
+    const parts = new Map<string, string>();
+    const scene = sceneRecovery(
+      {
+        read: async (k) => parts.get(k) ?? null,
+        save: async (k, v) => {
+          parts.set(k, v);
+        },
+        discard: async (k) => {
+          parts.delete(k);
+        },
+      },
+      17,
+      'local-stage',
+    ).section(3);
+    const call = vi
+      .fn()
+      .mockResolvedValueOnce(multi())
+      .mockResolvedValue(JSON.stringify({ edits: [{ index: 1, text: passage[1] }] }));
+    await expect(
+      generateClassroomWhiteboardEpisode(outline, call, {
+        ...opts,
+        registerPolicy: saudi,
+        recoveryScene: scene,
+      }),
+    ).rejects.toMatchObject({ code: 'SPEECH_REGISTER_NONCOMPLIANT' });
+    await scene.commit();
+    expect(call).toHaveBeenCalledTimes(3);
+    expect(Array.from(parts.keys()).every((k) => k.startsWith('rejected:17:3:'))).toBe(true);
+    const records = Array.from(parts.values(), (s) => JSON.parse(s));
+    expect(records.map((r) => r.diagnostic.next)).toEqual(['patch', 'patch', 'stop']);
+    expect(records[2].candidate).toContain('المستقيم الأفقي');
+    expect(await scene.reuse('any')).toBeNull();
+  });
+  it('handles MSA-only narration without a five-sentence window', async () => {
+    const raw = reply(
+      'المستقيم الأفقي يمر بجميع النقاط التي لها الارتفاع نفسه على الرسم، وقيمة واي لا تتغير على هذا المستقيم مهما تغيرت قيمة إكس. إذا بدأنا من أي نقطة عليه ثم انتقلنا إلى نقطة أخرى عليه نلاحظ أن الارتفاع يبقى كما هو طوال الوقت.',
+    );
+    const spoken =
+      'وش نلاحظ لو تحركنا على المستقيم الأفقي؟ كل النقاط اللي عليه لها نفس الارتفاع على الرسم، وقيمة واي ثابتة مهما تغيرت قيمة إكس. خلونا نبدأ من نقطة عليه وننتقل لنقطة ثانية عليه، وش صار للارتفاع؟ بقى مثل ما هو طول الوقت.';
+    const call = vi
+      .fn()
+      .mockResolvedValueOnce(raw)
+      .mockResolvedValueOnce(JSON.stringify({ edits: [{ index: 0, text: spoken }] }));
+    const onAttemptIssues = vi.fn();
+    const result = await generateClassroomWhiteboardEpisode(outline, call, {
+      ...opts,
+      registerPolicy: saudi,
+      onAttemptIssues,
+    });
+    expect(onAttemptIssues.mock.calls[0]?.[0]).toContain('MSA_ONLY_NARRATION');
+    expect(call.mock.calls[1]?.[1]).toContain('Whiteboard field correction');
+    expect(result.content.program.steps[0]?.say).toBe(spoken);
+  });
+  it('does not edit formula readings or quotations, or duplicate a timing anchor', () => {
+    const input = JSON.parse(multi());
+    const step = input.program.steps[0];
+    step.sentences.push(
+      { id: 'pure', text: 'واي يساوي ثلاثة إكس زائد خمسة على اثنين.' },
+      { id: 'book', text: '«نص الكتاب هنا يظل كما هو.»' },
+    );
+    step.ops[0].cue = { sentenceId: 'voice0', text: 'شوفوا', occurrence: 1 };
+    const repair = saudiSpeechPatch(JSON.stringify(input), [], false, true)!;
+    for (const [index, text] of [
+      [3, 'الحين واي يساوي ثلاثة إكس زائد خمسة على اثنين.'],
+      [4, 'شوفوا «نص الكتاب هنا يظل كما هو.»'],
+      [0, 'شوفوا الرسم، شوفوا النقطة.'],
+    ]) {
+      expect(() => repair.apply(JSON.stringify({ edits: [{ index, text }] }))).toThrow();
+    }
+  });
+  it('protects verified unquoted questions during a whole-register repair', () => {
+    const input = JSON.parse(multi());
+    const text = 'قارن بين الظاهرتين ثم وضح سبب الاختلاف';
+    input.program.steps[0].sentences.push({ id: 'book', text });
+    const patch = saudiSpeechPatch(JSON.stringify(input), [], false, true, [{ id: 'unit', text }])!;
+    expect(() =>
+      patch.apply(JSON.stringify({ edits: [{ index: 3, text: 'وش الفرق بين الظاهرتين؟' }] })),
+    ).toThrow();
   });
   it('does not push Saudi speech into an Arabic language lesson', async () => {
     const call = vi.fn().mockResolvedValue(multi());
@@ -403,10 +525,20 @@ it('repairs a long spoken explanation while preserving the original board, cue a
   }
   const sentences = [...lines];
   sentences[2] = 'شوفوا المستقيم الأفقي، وين يقطع المحور الرأسي؟ عند نقطة واحدة بس.';
+  const edit = { index: 2, text: sentences[2] };
+  for (const edits of [
+    [edit, edit],
+    [{ ...edit, index: 100 }],
+    [{ ...edit, index: 0, text: 'وش نشوف هنا؟' }],
+    [{ ...edit, text: 'شوفوا خمسة.' }],
+    [{ ...edit, ops: [] }],
+  ]) {
+    expect(() => saudiSpeechPatch(raw, [])!.apply(JSON.stringify({ edits }))).toThrow();
+  }
   const call = vi
     .fn()
     .mockResolvedValueOnce(raw)
-    .mockResolvedValueOnce(JSON.stringify({ sentences }));
+    .mockResolvedValueOnce(JSON.stringify({ edits: [edit] }));
   const result = await generateClassroomWhiteboardEpisode(outline, call, {
     ...opts,
     registerPolicy: resolveSpeechRegisterPolicy({ language: 'ar', subjectCode: 'MATH' }),
@@ -488,14 +620,117 @@ describe('native timed interaction contract', () => {
     [{ ...check, answer: '20' }],
     [{ ...check, seconds: 0 }],
     [{ ...check, afterStepId: 'missing' }],
-  ])('rejects an invalid or missing question before accepting a rewrite %#', async (...args) => {
+  ])(
+    'rejects an invalid or missing question before accepting a checks-only edit %#',
+    async (...args) => {
+      const call = vi
+        .fn()
+        .mockResolvedValueOnce(response(args))
+        .mockResolvedValue(JSON.stringify({ checks: [check] }));
+      const episode = await generateClassroomWhiteboardEpisode(outline, call, {
+        ...opts,
+        questions,
+      });
+      expect(episode.checks?.size).toBe(1);
+      expect(call).toHaveBeenCalledTimes(2);
+    },
+  );
+  it('refuses to let a question repair rewrite a step or expose an answer', async () => {
     const call = vi
       .fn()
-      .mockResolvedValueOnce(response(args))
-      .mockResolvedValue(response([check]));
+      .mockResolvedValueOnce(response([]))
+      .mockResolvedValueOnce(JSON.stringify({ checks: [check], program: { steps: [] } }))
+      .mockResolvedValueOnce(response([check]));
     const episode = await generateClassroomWhiteboardEpisode(outline, call, { ...opts, questions });
-    expect(episode.checks?.size).toBe(1);
-    expect(call).toHaveBeenCalledTimes(2);
+    expect(call).toHaveBeenCalledTimes(3);
+    expect(episode.content.program.steps[0]!.say).toBe('كم يكون المجموع؟');
+  });
+  it('blocks ambiguous video instructions before writing, keeps the academic task and rejects stripping a cue', async () => {
+    const { preflightHolds } =
+      await import('@/lib/server/teaching-package/whiteboard-episode/questions');
+    const { cleanHoldSpeech } =
+      await import('@/lib/server/teaching-package/whiteboard-episode/writer-repair');
+    const plan = {
+      ...outline,
+      type: 'whiteboard-episode' as const,
+      narrationBeats: [
+        'أوجدوا قيمة كل من إكس وواي. أوقفوا المقطع وجربوا.',
+        'اكتبوا البرهان. أوقفوا المقطع وحاولوا قبل ما نكشف الحل.',
+      ],
+    };
+    expect(preflightHolds([plan])[0]!.narrationBeats).toEqual([
+      'أوجدوا قيمة كل من إكس وواي.',
+      'اكتبوا البرهان.',
+    ]);
+    expect(() =>
+      preflightHolds([{ ...plan, narrationBeats: ['أوقفوا المقطع وجربوا.'] }]),
+    ).toThrow();
+    const raw = JSON.parse(response([check], 'كم الناتج؟ أوقفوا المقطع وجربوا.'));
+    raw.program.steps[0].ops[0].cue = { sentenceId: 'voice', text: 'المقطع' };
+    expect(cleanHoldSpeech(JSON.stringify(raw))).toBe(JSON.stringify(raw));
+  });
+  it('keeps an anchored question and drops only the separate untimed video instruction', async () => {
+    const draft = JSON.parse(response([check]));
+    const ask = draft.program.steps[0];
+    ask.sentences.push({ id: 'pause', text: 'أوقفوا المقطع وحاولوا.' });
+    ask.say += ' أوقفوا المقطع وحاولوا.';
+    ask.ops[0].cue = { sentenceId: 'voice', text: 'المجموع' };
+    const call = vi.fn().mockResolvedValue(JSON.stringify(draft));
+    const episode = await generateClassroomWhiteboardEpisode(outline, call, {
+      ...opts,
+      questions: { ...questions, requireAnswer: true },
+    });
+    expect(call).toHaveBeenCalledOnce();
+    expect(episode.content.program.steps[0]!.sentences).toEqual([ask.sentences[0]]);
+    expect(episode.checks?.get('ask')?.type).toBe('activity');
+  });
+  it('keeps the correspondence task and replaces video directions with a native hold', async () => {
+    const { nativeHoldOutline, nativeQuestionScope, questionInstructions, checkedQuestions } =
+      await import('@/lib/server/teaching-package/whiteboard-episode/questions');
+    const task = 'عيّنوا العناصر المتناظرة، ثم اكتبوا عبارة التطابق.';
+    const plan = {
+      ...outline,
+      teachingRole: 'check_understanding' as const,
+      sourceContentUnitIds: ['6682'],
+      narrationBeats: [task + ' أوقفوا المقطع وجربوا قبل ما نكشف الحل.', 'نطابق الزوايا.'],
+    };
+    const scope = nativeQuestionScope(
+      plan,
+      undefined,
+      [{ id: '6682', subtype: 'CHECK_UNDERSTANDING', text: task }],
+      'MATH',
+    );
+    expect(nativeHoldOutline(plan).narrationBeats).toEqual([task, 'نطابق الزوايا.']);
+    expect(plan.narrationBeats[0]).toContain('أوقفوا');
+    expect(questionInstructions(scope)).not.toContain('12 + 7');
+    const hold = [{ afterStepId: 'ask', think: true }];
+    expect(
+      checkedQuestions(JSON.parse(response([], task)).program, hold, scope).get('ask')?.type,
+    ).toBe('pause');
+    expect(() =>
+      checkedQuestions(JSON.parse(response([], plan.narrationBeats[0])).program, hold, scope),
+    ).toThrow(/spoken stop/);
+  });
+  it('deterministically removes only the spoken stop while keeping the question and the solution separate', async () => {
+    const call = vi
+      .fn()
+      .mockResolvedValueOnce(
+        response(
+          [{ afterStepId: 'ask', think: true }],
+          'كم يكون المجموع؟ أوقفوا المقطع وجربوا قبل ما نكشف الحل.',
+        ),
+      );
+    const episode = await generateClassroomWhiteboardEpisode(outline, call, {
+      ...opts,
+      questions,
+      registerPolicy: resolveSpeechRegisterPolicy({ language: 'ar', subjectCode: 'MATH' }),
+    });
+    expect(call).toHaveBeenCalledTimes(1);
+    expect(episode.checks?.get('ask')?.type).toBe('pause');
+    expect(episode.content.program.steps.map((s) => s.say)).toEqual([
+      'كم يكون المجموع؟',
+      'الناتج تسعة عشر.',
+    ]);
   });
   it('requires a graded stop for a calculation and rejects early answer ink', async () => {
     const { nativeQuestionScope, checkedQuestions } =
@@ -510,6 +745,116 @@ describe('native timed interaction contract', () => {
     expect(() => checkedQuestions(program, [{ afterStepId: 'ask', think: true }], scope)).toThrow();
     program.steps[0].ops[0].text = '12 + 7 = 19';
     expect(() => checkedQuestions(program, [check], scope)).toThrow();
+  });
+  it('builds a timed question from a later calculation, protecting the full multi-value solution', async () => {
+    const scope = {
+      ...questions,
+      requireAnswer: true,
+      items: [
+        {
+          number: 2,
+          letter: null,
+          display: '2',
+          contentUnitId: '6685',
+          questionText: 'أوجد قيمة كل من x و y',
+          answer: { type: 'text' as const, value: 'x = 12, y = 12.5' },
+        },
+      ],
+    };
+    const ref = { afterStepId: 'ask', seconds: 45, equationId: 'work' };
+    const data = JSON.parse(response([ref], 'أوجدوا قيمة كل من إكس وواي. أوقفوا المقطع وجربوا.'));
+    data.program.steps[0].ops[0].text = 'x, y';
+    data.program.steps[1].sentences[0].text = 'الحين نحسب الزاوية، ثم نوجد طول الضلع.';
+    data.program.steps[1].ops = [
+      { op: 'equation', id: 'work', latex: '180-90-78=12', x: 80, y: 100 },
+    ];
+    const call = vi.fn().mockResolvedValue(JSON.stringify(data));
+    const result = await generateClassroomWhiteboardEpisode(outline, call, {
+      ...opts,
+      questions: scope,
+    });
+    expect(call).toHaveBeenCalledOnce();
+    expect(call.mock.calls[0][2]).toContain('equationId');
+    expect(result.checks?.get('ask')).toMatchObject({
+      prompt: 'احسب 180-90-78',
+      key: { value: '12' },
+      authority: { source: 'calculation' },
+    });
+    expect(result.content.program.steps[0]!.say).toBe('أوجدوا قيمة كل من إكس وواي.');
+    expect(result.content).not.toHaveProperty('checks');
+    const { checkedQuestions } =
+      await import('@/lib/server/teaching-package/whiteboard-episode/questions');
+    data.program = structuredClone(result.content.program);
+    data.program.steps[1].ops[0].latex = '١٨٠−٩٠−٧٨';
+    expect(checkedQuestions(data.program, [ref], scope).get('ask')).toMatchObject({
+      key: { value: '12' },
+    });
+    const { cleanHoldSpeech } =
+      await import('@/lib/server/teaching-package/whiteboard-episode/writer-repair');
+    const spoken = response([check], 'كم يكون المجموع؟ جربوا بأنفسكم.');
+    expect(JSON.parse(cleanHoldSpeech(spoken)).program.steps[0].say).toBe('كم يكون المجموع؟');
+    const academic = response([check], 'جربوا تحديد الرؤوس المتناظرة بأنفسكم.');
+    expect(cleanHoldSpeech(academic)).toBe(academic);
+    for (const latex of [
+      '180-90-78=13',
+      '180-90-78=12.0000000000000001',
+      '12=12',
+      '6/2(1+2)=9',
+      'x+1=12',
+      '2/0=1',
+    ]) {
+      data.program.steps[1].ops[0].latex = latex;
+      expect(() => checkedQuestions(data.program, [ref], scope)).toThrow();
+    }
+    data.program.steps[1].ops[0].latex = '180-90-78=12';
+    expect(() => checkedQuestions(data.program, [{ ...ref, answer: '12' }], scope)).toThrow();
+    expect(() =>
+      checkedQuestions(data.program, [{ ...ref, afterStepId: 'answer' }], scope),
+    ).toThrow();
+    expect(() =>
+      checkedQuestions(data.program, [{ ...ref, equationId: 'missing' }], scope),
+    ).toThrow();
+  });
+  it('constructs the numeric prompt and unit from a verified guide reference only', async () => {
+    const { checkedQuestions, questionInstructions } =
+      await import('@/lib/server/teaching-package/whiteboard-episode/questions');
+    const task =
+      'في الشكل أعلاه، إذا كانت ∠WNX ≅ ∠WRX، وكان WX منصفًا لـ ∠NXR، وكان m∠NXW = 49°، m∠WNX = 88°، فأوجد m∠NWR. وفسّر إجابتك.';
+    const item = {
+      number: 3,
+      letter: null,
+      display: '3',
+      contentUnitId: '6690',
+      questionText: task,
+      answer: { type: 'number' as const, value: 86, unit: '°' },
+    };
+    const scope = { ...questions, requireAnswer: true, items: [item] };
+    const ref = { afterStepId: 'ask', seconds: 60, item: 0 };
+    const data = JSON.parse(response([ref], 'أوجدوا قياس الزاوية وفسّروا إجابتكم.'));
+    const hold = checkedQuestions(data.program, [ref], scope).get('ask');
+    expect(hold).toMatchObject({
+      prompt: '3: ' + task,
+      key: { value: '86', unit: '°' },
+      authority: { source: 'guide_item' },
+    });
+    expect(questionInstructions(scope)).not.toContain('86');
+    expect(() => checkedQuestions(data.program, [ref], { ...scope, items: [] })).toThrow();
+    expect(() => checkedQuestions(data.program, [{ ...ref, seconds: 0 }], scope)).toThrow();
+    expect(() =>
+      checkedQuestions(data.program, [ref], { ...scope, items: [{ ...item, ownQuestion: false }] }),
+    ).toThrow();
+  });
+  it('stops on the same grading rejection after a different checks-only response', async () => {
+    const call = vi
+      .fn()
+      .mockResolvedValueOnce(response([{ ...check, answer: '20' }]))
+      .mockResolvedValueOnce(JSON.stringify({ checks: [{ ...check, answer: '21' }] }));
+    const onAttemptIssues = vi.fn();
+    await expect(
+      generateClassroomWhiteboardEpisode(outline, call, { ...opts, questions, onAttemptIssues }),
+    ).rejects.toThrow(/Verify the grade/);
+    expect(call).toHaveBeenCalledTimes(2);
+    expect(onAttemptIssues.mock.calls.at(-1)?.[1]).toMatchObject({ next: 'stop' });
   });
   it('supports a choice bound to the exact approved guide item', async () => {
     const { checkedQuestions } =
@@ -768,7 +1113,8 @@ describe('late order failures and pointer scheduling', () => {
     ops[0].cue = laser.cue;
     ops[1].cue = focus.cue;
     const call = vi.fn();
-    for (let i = 0; i < count; i++) call.mockResolvedValueOnce('{}');
+    for (let i = 0; i < count; i++)
+      call.mockResolvedValueOnce(i ? '{"type":"whiteboard-episode","formatVersion":0}' : '{}');
     call.mockResolvedValueOnce(JSON.stringify(data)).mockResolvedValueOnce(
       JSON.stringify({
         edits: [
@@ -857,6 +1203,43 @@ describe('speech and ink authored together', () => {
     expect(call).not.toHaveBeenCalled();
     expect(record.mock.calls[0]?.[0]).toEqual(reuse.mock.calls[1]?.[0]);
   });
+  it('normalizes text-only fallback parts without inventing or removing ink anchors', () => {
+    const draft = spoken();
+    const parts = draft.program.steps[0].sentences[0].parts;
+    parts[0] = 'نشوف';
+    parts[2] = { speech: 'ثم نشوف' };
+    parts.push({ text: ' ', ops: [] });
+    expect(JSON.parse(bindEpisodeAnchors(JSON.stringify(draft)))).toEqual(
+      JSON.parse(bindEpisodeAnchors(JSON.stringify(spoken()))),
+    );
+    parts[1].text = '';
+    expect(() => bindEpisodeAnchors(JSON.stringify(draft))).toThrow();
+  });
+  it('switches away from malformed part transport and captures the rejected response separately', async () => {
+    const draft = spoken();
+    draft.program.steps[0].sentences[0].parts[1].text = '';
+    const original = JSON.stringify(draft);
+    const call = vi
+      .fn()
+      .mockResolvedValueOnce(original)
+      .mockResolvedValueOnce(reply('نرسم المثلث.'));
+    const captureRejected = vi.fn(),
+      record = vi.fn();
+    await generateClassroomWhiteboardEpisode(outline, call, {
+      ...opts,
+      recoveryScene: {
+        reuse: vi.fn(),
+        record,
+        captureRejected,
+        commit: vi.fn(),
+        replayQuizCall: vi.fn(),
+      },
+    });
+    expect(captureRejected.mock.calls[0]?.[1]).toBe(original);
+    expect(call.mock.calls[1][1]).toContain('For a word-anchored operation');
+    expect(record).toHaveBeenCalledOnce();
+    expect(record.mock.calls[0][1]).not.toBe(original);
+  });
   it('rejects competing operations, misplaced answers, and nested timing overrides', () => {
     for (const extra of [{ ops: [{ op: 'erase', all: true }] }, { ops: undefined }]) {
       const data = spoken();
@@ -868,5 +1251,61 @@ describe('speech and ink authored together', () => {
     const data = spoken();
     data.program.steps[0].sentences[0].parts[0].answer = 'no';
     expect(() => bindEpisodeAnchors(JSON.stringify(data))).toThrow();
+  });
+});
+
+describe('local recovery of accepted ink', () => {
+  it('replays an accepted advisory without spending the rewrite budget again and retains the review flag', async () => {
+    const raw = reply('فيصبح سين يساوي أربعة.', 'x = 4');
+    const call = vi.fn(),
+      onLearnerFirstUnresolved = vi.fn();
+    const result = await generateClassroomWhiteboardEpisode(outline, call, {
+      ...opts,
+      learnerFirst: true,
+      onLearnerFirstUnresolved,
+      recoveryScene: {
+        reuse: vi.fn().mockResolvedValue(raw),
+        record: vi.fn(),
+        commit: vi.fn(),
+        replayQuizCall: vi.fn(),
+      },
+    });
+    expect(result.content.program.steps[0]?.say).toBe('فيصبح سين يساوي أربعة.');
+    expect(call).not.toHaveBeenCalled();
+    expect(onLearnerFirstUnresolved).toHaveBeenCalledWith([
+      expect.objectContaining({ code: 'SYMBOL_READING_ARABIC_NAME' }),
+    ]);
+  });
+  it('derives missing local ids without colliding or rewriting speech', async () => {
+    const data = JSON.parse(reply('نحدد الميل. ثم نرسم.'));
+    const step = data.program.steps[0];
+    step.sentences = [
+      { parts: [{ text: 'نحدد الميل.', ops: step.ops }] },
+      { id: 'spoken-1-1', text: 'ثم نرسم.', parts: [] },
+    ];
+    delete step.ops;
+    const call = vi.fn().mockResolvedValue(JSON.stringify(data));
+    const result = await generateClassroomWhiteboardEpisode(outline, call, opts);
+    expect(call).toHaveBeenCalledOnce();
+    const output = result.content.program.steps[0]!;
+    expect(output.sentences[0]?.id).not.toBe('spoken-1-1');
+    expect(output.ops[0]?.cue?.sentenceId).toBe(output.sentences[0]?.id);
+  });
+  it('validates a single separate operation list but never accepts a stale external anchor', async () => {
+    const data = JSON.parse(reply('نرسم المثلث.'));
+    const step = data.program.steps[0];
+    step.sentences = [{ id: 's', parts: [{ text: 'نرسم المثلث.' }] }];
+    step.ops[0].cue = { sentenceId: 's', text: 'المثلث' };
+    const correct = JSON.stringify(data);
+    step.ops[0].cue.text = 'الدائرة';
+    const bad = JSON.stringify(data);
+    const call = vi
+      .fn()
+      .mockResolvedValueOnce(bad)
+      .mockResolvedValueOnce('{}')
+      .mockResolvedValueOnce(correct);
+    const result = await generateClassroomWhiteboardEpisode(outline, call, opts);
+    expect(result.content.program.steps[0]?.ops[0]?.cue?.text).toBe('المثلث');
+    expect(call).toHaveBeenCalledTimes(3);
   });
 });

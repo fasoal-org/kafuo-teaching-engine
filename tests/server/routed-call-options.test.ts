@@ -28,8 +28,15 @@ describe('routedCallOptions', () => {
     expect(routedCallOptions('scene-content:slide', undefined)).toEqual({ timeoutMs: 360_000 });
   });
 
-  it('allows a full Whiteboard program the scene-content budget without changing quiz actions', () => {
-    expect(routedCallOptions('scene-actions', undefined, true)).toEqual({ timeoutMs: 360_000 });
+  it('fails over a stalled whiteboard primary earlier, preserving the last attempt and quiz budgets', () => {
+    expect(routedCallOptions('scene-actions', undefined, true)).toEqual({
+      timeoutMs: 360_000,
+      primaryTimeoutMs: 2 * DEFAULT_TIMEOUT_MS,
+    });
+    expect(routedCallOptions('scene-actions', undefined, true, true)).toEqual({
+      timeoutMs: 360_000,
+      primaryTimeoutMs: DEFAULT_TIMEOUT_MS,
+    });
     expect(routedCallOptions('scene-actions', undefined, false)).toEqual({});
     expect(routedCallOptions('scene-content:quiz', undefined, true)).toEqual({});
   });

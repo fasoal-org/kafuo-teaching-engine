@@ -16,6 +16,18 @@ const formal =
 const reading =
   /^(?:واي|اكس|بي|سي|ايه|ميم|صاد|سين|صفر|واحد|اثنين|ثلاثة|اربعة|خمسة|ستة|سبعة|ثمانية|تسعة|عشرة|ناقص|زائد|سالب|موجب|يساوي|تساوي|على|في|ضرب|قسمة|تربيع|فاصلة|قوس|افتح|اقفل)$/u;
 
+/** Use the same exclusions for formal-passage detection and speech-only edits. */
+export function explanationTokens(text: string) {
+  const tokens =
+    text
+      .replace(/«[^»]*»|“[^”]*”|"[^"]*"/gu, ' ')
+      .replace(/[ً-ْٰـ]/gu, '')
+      .replace(/[أإآٱ]/gu, 'ا')
+      .match(/[ء-ي]+/gu) ?? [];
+  if (tokens.length < 4 || tokens.filter((w) => !reading.test(w)).length < 3) return [];
+  return tokens;
+}
+
 export function whiteboardRegisterDrift(texts: readonly string[]): SpeechRegisterIssue | undefined {
   return formalPassages(texts).next().value?.issue;
 }
@@ -31,13 +43,8 @@ export function* formalPassages(texts: readonly string[]): Generator<
   const window: { index: number; text: string; count: number; spoken: boolean; formal: boolean }[] =
     [];
   for (const [index, text] of texts.entries()) {
-    const tokens =
-      text
-        .replace(/«[^»]*»|“[^”]*”|"[^"]*"/gu, ' ')
-        .replace(/[ً-ْٰـ]/gu, '')
-        .replace(/[أإآٱ]/gu, 'ا')
-        .match(/[ء-ي]+/gu) ?? [];
-    if (tokens.length < 4 || tokens.filter((w) => !reading.test(w)).length < 3) continue;
+    const tokens = explanationTokens(text);
+    if (!tokens.length) continue;
     window.push({
       index,
       text,

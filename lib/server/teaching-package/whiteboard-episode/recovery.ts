@@ -1,4 +1,5 @@
-import { createHash } from 'node:crypto';
+import type { WriterDiagnostic } from './writer-repair';
+import { createHash, randomUUID } from 'node:crypto';
 import type { Queryable } from '@openmaic/storage/document/pg';
 import type { GenerationAttempt } from '@/lib/types/teaching-package';
 import type { SceneOutline } from '@/lib/types/generation';
@@ -67,6 +68,7 @@ export async function openRecovery(
   attempt: GenerationAttempt,
   inputs: unknown,
   previous?: string,
+  resumeCurrent = false,
 ) {
   const scope = recoveryHash([
     'whiteboard-recovery-v1',
@@ -80,7 +82,7 @@ export async function openRecovery(
   const id = attempt.id;
   const recovery: WhiteboardRecovery = {
     async read(part) {
-      if (!previous) return null;
+      if (!previous && !resumeCurrent) return null;
       const { rows } = await db.query<Row>(
         'SELECT payload,checksum,scope_hash FROM teaching_whiteboard_recovery WHERE attempt_id=$1 AND part=$2 AND scope_hash=$3 AND expires_at>$4',
         [id, part, scope, Date.now()],
@@ -104,7 +106,7 @@ export async function openRecovery(
     },
   };
   let plan: RecoveryPlan | undefined;
-  if (previous) {
+  if (previous && !resumeCurrent) {
     const saved = await recovery.read('plan');
     if (!saved)
       throw new TeachingPackageError('INVALID_REQUEST', 'Recovery plan failed integrity checks');
@@ -123,7 +125,14 @@ export async function cleanRecovery(db: Queryable, id?: string) {
 // Replay only exact inputs. A new Stage gets new protected paths for the same
 // content-addressed book images. Never transfer an old Stage's media URL.
 export function sceneRecovery(store: WhiteboardRecovery, index: number, stageId: string) {
-  const part = 'scene:' + index;
+  return {
+    ...transcript(store, index, stageId),
+    section: (n: number) => transcript(store, index, stageId, n),
+  };
+}
+function transcript(store: WhiteboardRecovery, index: number, stageId: string, section?: number) {
+  const slot = section === undefined ? String(index) : index + ':' + section;
+  const part = (section === undefined ? 'scene:' : 'section:') + slot;
   const prefix = '/api/classroom-media/' + stageId + '/media/';
   const neutral = '/api/classroom-media/{current-stage}/media/';
   const normalize = (value: string) => value.replaceAll(prefix, neutral);
@@ -133,6 +142,33 @@ export function sceneRecovery(store: WhiteboardRecovery, index: number, stageId:
   const replies: Answer[] = [];
   let committedLength = 0;
   return {
+    // Private diagnostic rows are never valid scene transcripts. Keep the
+    // recovery scope, checksum and expiry. Do not collect production responses.
+    async captureRejected(diagnostic: WriterDiagnostic, response: string, candidate?: string) {
+      if (process.env.NODE_ENV === 'production' || !response) return;
+      const scrub = (text: string) =>
+        normalize(text)
+          .replace(/(?:https?:\/\/|data:)[^\s"<>]+/giu, '[redacted]')
+          .replace(/(?:bearer\s+|\bsk-)[\w.-]+/giu, '[redacted]');
+      const limit = 256 * 1024;
+      const safe = (text: string) => (Buffer.byteLength(text) <= limit ? scrub(text) : undefined);
+      const saved = safe(response);
+      if (!saved) return;
+      await store.save(
+        // A resumed run inherits the earlier diagnostic slots. Keep its
+        // dialect attempts distinct without mixing them into accepted replies.
+        'rejected:' +
+          slot +
+          ':' +
+          diagnostic.attempt +
+          (diagnostic.speechOnly ? ':speech:' + randomUUID() : ''),
+        JSON.stringify({
+          diagnostic,
+          response: saved,
+          candidate: candidate && candidate !== response ? safe(candidate) : undefined,
+        }),
+      );
+    },
     async reuse(input: unknown) {
       loaded ??= store.read(part).then((text) => (text ? (JSON.parse(text) as Answer[]) : []));
       const answer = (await loaded)[replies.length];

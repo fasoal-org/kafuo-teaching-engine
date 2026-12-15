@@ -962,6 +962,7 @@ async function runKafuoAttempt(
             kafuo.teachingModel,
           ],
           previous,
+          resume?.phase === 'scenes',
         )
       : undefined;
   const sourceRefsFor = (run: number): GenerationCheckpointSourceRefs => ({
@@ -1036,6 +1037,10 @@ async function runKafuoAttempt(
       stage: retained.stage as never,
       scenes: retained.scenes as never,
       regenerateOutlineIds: resume.pendingOutlineIds ?? [],
+      completedSections: new Map(
+        resume.sourceRefs.partialWhiteboard?.map((r) => [r.outlineId, r.completedSections]),
+      ),
+      retainedReports: resume.sourceRefs.retainedReports,
       sourceServingMapping: Object.fromEntries(
         manifest.map((entry) => [entry.id, entry.servingPath] as const),
       ),
@@ -1879,6 +1884,7 @@ async function runKafuoAttempt(
         baseUrl: '',
         persistence: trackingSink,
         recovery: incremental?.recovery,
+        retainPartialWhiteboard: !!incremental,
         // Keep package-level start and completion authoritative. Scene titles
         // and provider messages do not belong in the public progress record.
         onProgress: async (event) => {
@@ -2420,6 +2426,59 @@ async function runKafuoAttempt(
           .filter((outline) => outline.checkQuizDropped && !sceneOutlineIds.has(outline.id))
           .map((outline) => outline.id),
       );
+      // A partial Stage stays unbound. Resume runs the same full flow,
+      // action, authority and media gates before the version can be bound.
+      if (result.pendingWhiteboard?.length && incremental) {
+        const missing = new Map(result.pendingWhiteboard.map((p) => [p.outlineId, p]));
+        const pending = [...missing.keys()];
+        const partialWhiteboard = result.outlines.flatMap((o) => {
+          const scene = result.scenes.find((s) => s.outlineId === o.id);
+          const gap = missing.get(o.id);
+          if (!scene && !gap) return [];
+          return [
+            {
+              outlineId: o.id,
+              title: o.title,
+              pending: !!gap,
+              completedSections: gap?.completedSections ?? [],
+              notes: gap ? [gap.reason] : (scene?.generationIssues ?? []).map((i) => i.message),
+              speech:
+                gap?.sectionSpeech ??
+                (scene?.content.type === 'whiteboard-episode'
+                  ? scene.content.program.steps.flatMap((step) =>
+                      step.sentences.map((sentence) => sentence.text),
+                    )
+                  : []),
+            },
+          ];
+        });
+        await pauseAttemptForCorrection(
+          pool,
+          attemptId,
+          {
+            phase: 'scenes',
+            outlines: result.outlines,
+            courseTitle: result.stage.name ?? null,
+            languageDirective: result.stage.languageDirective ?? '',
+            diagnostics: sceneRegenerationDiagnostics(
+              result.outlines,
+              pending,
+              'WHITEBOARD_PARTIAL',
+              (id) => missing.get(id)!.reason,
+            ),
+            repairs: [],
+            reservedStageId: result.id,
+            pendingOutlineIds: pending,
+          },
+          {
+            ...sourceRefsFor(run),
+            partialWhiteboard,
+            retainedReports: result.scientificIssueReports,
+          },
+          planFixes.slice(-MAX_PLAN_FIXES),
+        );
+        return;
+      }
       const flowCheck = validateExactTeachingFlow(
         result.scenes,
         kafuo.teachingFlow,

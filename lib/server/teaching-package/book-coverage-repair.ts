@@ -1499,6 +1499,10 @@ export async function repairBookCoverageGaps(
               .replace(/\bslides?\b/g, 'episode')
               .replace(/\bcontentRole\b/g, 'teachingRole')
               .replace(/, contentKind definition/g, '')
+              .replace(
+                'invite the learner to pause and try solving it',
+                'end the question step for a native hold without spoken pause instructions',
+              )
           : instruction,
         // Owner, 7 Dec 2026: on the checked board the planner decides the whiteboard.
         ...(context.book.boardPlan ? { boardPlan: true } : {}),

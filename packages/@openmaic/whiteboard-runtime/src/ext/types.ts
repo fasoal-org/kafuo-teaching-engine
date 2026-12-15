@@ -3,7 +3,7 @@ import type { WhiteboardBridgeColor, WhiteboardBridgeTextAnchor } from '../host-
 export type WhiteboardRasterMime = 'image/png' | 'image/jpeg' | 'image/webp';
 export type WhiteboardRasterResolver = (
   ref: string,
-) => { mime: WhiteboardRasterMime; bytes: Uint8Array } | undefined;
+) => { mime: WhiteboardRasterMime; bytes: Uint8Array; sha256?: string } | undefined;
 
 export interface WhiteboardInkBox {
   x: number;

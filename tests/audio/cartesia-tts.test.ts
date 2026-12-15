@@ -1,3 +1,5 @@
+import { spawnSync } from 'node:child_process';
+import { inspectMp3 } from '@/lib/server/speech/audio-concat';
 import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { CARTESIA_API_VERSION, generateTTS } from '@/lib/audio/tts-providers';
 import { providerCapability } from '@/lib/server/speech/provider-capabilities';
@@ -129,42 +131,99 @@ describe('Cartesia TTS', () => {
   });
 });
 
-it('keeps Arabic word positions with the same MP3 request and rejects a truncated stream', async () => {
-  const config = {
-    providerId: 'cartesia-tts' as const,
-    apiKey: 'test',
-    voice: REEM,
-    providerOptions: { episodeWordTimestamps: true },
-  };
-  const frames = [
-    { type: 'chunk', data: Buffer.from(mp3Bytes()).toString('base64') },
-    {
-      type: 'timestamps',
-      word_timestamps: { words: ['الشجرة', 'والمصباح'], start: [0.12, 0.8], end: [0.51, 1.3] },
-    },
-  ];
-  const stream = (done: boolean) =>
-    new Response(
-      [...frames, ...(done ? [{ type: 'done', done: true }] : [])]
-        .map((frame) => 'data: ' + JSON.stringify(frame) + '\r\n\r\n')
-        .join(''),
-    );
+it('requires raw mono PCM for timed SSE even when playback format is MP3', async () => {
+  mockFetch.mockReset().mockResolvedValueOnce(new Response('data: {"type":"done","done":true}\n'));
+  await expect(
+    generateTTS(
+      {
+        providerId: 'cartesia-tts',
+        voice: REEM,
+        apiKey: 'test',
+        responseFormat: 'mp3',
+        providerOptions: { episodeWordTimestamps: true },
+      },
+      'مرحبا',
+    ),
+  ).rejects.toThrow(/Incomplete/);
+  const [url, init] = mockFetch.mock.calls[0];
+  expect(url).toMatch(/tts\/sse$/);
+  expect(JSON.parse(init.body)).toMatchObject({
+    add_timestamps: true,
+    output_format: { container: 'raw', encoding: 'pcm_s16le', sample_rate: 24000 },
+  });
+});
+
+it.skipIf(spawnSync('ffmpeg', ['-version']).status !== 0)(
+  'encodes timed raw PCM to MP3 with Arabic word positions and rejects a truncated stream',
+  async () => {
+    const config = {
+      providerId: 'cartesia-tts' as const,
+      apiKey: 'test',
+      voice: REEM,
+      providerOptions: { episodeWordTimestamps: true },
+    };
+    const pcm = Buffer.alloc(72000);
+    for (let i = 0; i < 36000; i++)
+      pcm.writeInt16LE(Math.round(8000 * Math.sin((i * 2 * Math.PI * 440) / 24000)), i * 2);
+    const frames = [
+      ...[pcm.subarray(0, 12345), pcm.subarray(12345)].map((chunk) => ({
+        type: 'chunk',
+        data: chunk.toString('base64'),
+      })),
+      {
+        type: 'timestamps',
+        word_timestamps: { words: ['الشجرة', 'والمصباح'], start: [0.12, 0.8], end: [0.51, 1.3] },
+      },
+    ];
+    const stream = (done: boolean) =>
+      new Response(
+        [...frames, ...(done ? [{ type: 'done', done: true }] : [])]
+          .map((frame) => 'data: ' + JSON.stringify(frame) + '\r\n\r\n')
+          .join(''),
+      );
+    mockFetch
+      .mockReset()
+      .mockResolvedValueOnce(stream(true))
+      .mockResolvedValueOnce(stream(true))
+      .mockResolvedValueOnce(stream(false));
+    const audio = await generateTTS(config, 'الشجرة، والمصباح.');
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(mockFetch.mock.calls[0][0]).toMatch(/tts\/sse$/);
+    expect(JSON.parse(mockFetch.mock.calls[0][1].body).add_timestamps).toBe(true);
+    expect(JSON.parse(mockFetch.mock.calls[0][1].body).output_format).toEqual({
+      container: 'raw',
+      encoding: 'pcm_s16le',
+      sample_rate: 24000,
+    });
+    expect(audio.format).toBe('mp3');
+    expect(Math.abs(inspectMp3(audio.audio).durationSeconds - 1.5)).toBeLessThan(0.1);
+    expect(audio.words?.[1]).toEqual({
+      start: 8,
+      end: 16,
+      startMs: 800 + 1105 / 24,
+      endMs: 1300 + 1105 / 24,
+      source: 'provider',
+    });
+    expect((await generateTTS(config, 'ضوء المصباح')).words).toBeUndefined();
+    await expect(generateTTS(config, 'الشجرة، والمصباح.')).rejects.toThrow(/Incomplete/);
+  },
+);
+
+it('rejects a missing half-sample even with a completed Cartesia stream', async () => {
   mockFetch
     .mockReset()
-    .mockResolvedValueOnce(stream(true))
-    .mockResolvedValueOnce(stream(true))
-    .mockResolvedValueOnce(stream(false));
-  const audio = await generateTTS(config, 'الشجرة، والمصباح.');
-  expect(mockFetch).toHaveBeenCalledTimes(1);
-  expect(mockFetch.mock.calls[0][0]).toMatch(/tts\/sse$/);
-  expect(JSON.parse(mockFetch.mock.calls[0][1].body).add_timestamps).toBe(true);
-  expect(audio.words?.[1]).toEqual({
-    start: 8,
-    end: 16,
-    startMs: 800,
-    endMs: 1300,
-    source: 'provider',
-  });
-  expect((await generateTTS(config, 'ضوء المصباح')).words).toBeUndefined();
-  await expect(generateTTS(config, 'الشجرة، والمصباح.')).rejects.toThrow(/Incomplete/);
+    .mockResolvedValueOnce(
+      new Response('data: {"type":"chunk","data":"AQ=="}\ndata: {"type":"done","done":true}\n'),
+    );
+  await expect(
+    generateTTS(
+      {
+        providerId: 'cartesia-tts',
+        voice: REEM,
+        apiKey: 'test',
+        providerOptions: { episodeWordTimestamps: true },
+      },
+      'مرحبا',
+    ),
+  ).rejects.toThrow(/Incomplete Cartesia PCM/);
 });

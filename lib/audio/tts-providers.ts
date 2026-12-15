@@ -1247,7 +1247,7 @@ async function generateElevenLabsTTS(
 export const CARTESIA_API_VERSION = '2026-08-14';
 
 /**
- * Cartesia TTS (`POST /tts/bytes`). Voice is a library voice id; there are no
+ * Cartesia TTS (bytes for ordinary audio, SSE for timed whiteboard speech). Voice is a library voice id; there are no
  * free-text delivery instructions — the accent comes from the voice itself.
  * Output is MP3 24 kHz / 128 kbps mono (or WAV PCM when `wav` is requested).
  */
@@ -1265,12 +1265,13 @@ async function generateCartesiaTTS(
   // Documented range 0.6–1.5 (generation_config.speed).
   const speed = Math.min(1.5, Math.max(0.6, (config.speed || 1.0) * (delivery?.speed ?? 1)));
   const language = config.language?.trim().split('-')[0]?.toLowerCase();
-  const outputFormat =
-    format === 'wav'
+  const timed = format === 'mp3' && config.providerOptions?.episodeWordTimestamps === true;
+  const outputFormat = timed
+    ? { container: 'raw', encoding: 'pcm_s16le', sample_rate: 24000 }
+    : format === 'wav'
       ? { container: 'wav', encoding: 'pcm_s16le', sample_rate: 24000 }
       : { container: 'mp3', sample_rate: 24000, bit_rate: 128000 };
 
-  const timed = format === 'mp3' && config.providerOptions?.episodeWordTimestamps === true;
   const response = await fetch(`${baseUrl}/tts/${timed ? 'sse' : 'bytes'}`, {
     method: 'POST',
     headers: {
@@ -1298,13 +1299,22 @@ async function generateCartesiaTTS(
   }
 
   if (timed) {
-    const { audio, words } = readCartesiaStream(await response.text(), text);
+    const { audio: pcm, words } = readCartesiaStream(await response.text(), text);
+    const { encodeCartesiaPcm, BOARD_MP3_DELAY_MS } = await import('@/lib/server/speech/board-mp3');
+    const audio = await encodeCartesiaPcm(pcm, signal);
     const validated = await validateTTSAudioResponse(
       new Response(audio, { headers: { 'Content-Type': 'audio/mpeg' } }),
       'Cartesia',
       format,
     );
-    return { ...validated, words };
+    return {
+      ...validated,
+      words: words?.map((word) => ({
+        ...word,
+        startMs: word.startMs + BOARD_MP3_DELAY_MS,
+        endMs: word.endMs + BOARD_MP3_DELAY_MS,
+      })),
+    };
   }
   return await validateTTSAudioResponse(response, 'Cartesia', format);
 }

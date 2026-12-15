@@ -14,7 +14,7 @@ Keep the usual episode envelope. Do not copy the example content.`;
 type Row = Record<string, unknown>;
 const row = (v: unknown): v is Row => !!v && typeof v === 'object' && !Array.isArray(v);
 
-export function compileSpokenInk(step: Row, index: number) {
+export function compileSpokenInk(step: Row, index: number, reserved: Set<string>) {
   if (!Array.isArray(step.sentences) || !step.sentences.some((s) => row(s) && 'parts' in s)) return;
   const fail = (message: string): never => {
     throw new WhiteboardWriterError(
@@ -23,23 +23,50 @@ export function compileSpokenInk(step: Row, index: number) {
       message,
     );
   };
-  if (step.ops !== undefined && (!Array.isArray(step.ops) || step.ops.length))
-    return fail('Put operations inside spoken parts only');
+  const external = step.ops;
+  if (external !== undefined && !Array.isArray(external))
+    return fail('Step operations must be an array');
   const ops: Row[] = [];
-  const sentences = step.sentences.map((s: unknown) => {
-    // A plain narration-only sentence creates no competing timing source.
-    if (row(s) && !('parts' in s) && typeof s.text === 'string') return s;
-    if (
-      !row(s) ||
-      typeof s.id !== 'string' ||
-      !s.id.trim() ||
-      !Array.isArray(s.parts) ||
-      !s.parts.length ||
-      Object.keys(s).some((k) => k !== 'id' && k !== 'parts' && k !== 'text')
-    )
-      return fail('Use a sentence id and a nonempty parts array');
+  const sentences = step.sentences.map((s: unknown, si: number) => {
+    if (!row(s)) return fail('Each sentence must be an object');
+    if (!('parts' in s) && typeof s.text === 'string') return s;
+    if (Object.keys(s).some((k) => !['id', 'text', 'parts'].includes(k)))
+      return fail('Use only id and parts on the sentence, put ops on each spoken part');
+    if (!Array.isArray(s.parts)) return fail('Sentence parts must be an array');
+    if (!s.parts.length) {
+      if (typeof s.text === 'string' && s.text.trim()) return { id: s.id, text: s.text };
+      return fail('Sentence parts cannot be empty without spoken text');
+    }
+    let id = s.id;
+    if (id === undefined) {
+      const base = 'spoken-' + (index + 1) + '-' + (si + 1);
+      id = base;
+      let suffix = 1;
+      while (reserved.has(String(id))) id = base + '-' + suffix++;
+      reserved.add(String(id));
+    }
+    if (typeof id !== 'string' || !id.trim()) return fail('Use a nonempty sentence id');
     let text = '';
-    for (const part of s.parts) {
+    for (const input of s.parts) {
+      // Some JSON providers collapse text-only parts to strings or include
+      // empty separators. Never infer timing for an operation with no words.
+      const part =
+        typeof input === 'string'
+          ? { text: input }
+          : row(input) &&
+              'speech' in input &&
+              !('text' in input) &&
+              Object.keys(input).every((k) => k === 'speech' || k === 'ops')
+            ? { text: input.speech, ops: input.ops }
+            : input;
+      if (
+        row(part) &&
+        typeof part.text === 'string' &&
+        !part.text.trim() &&
+        (part.ops === undefined || (Array.isArray(part.ops) && !part.ops.length)) &&
+        Object.keys(part).every((k) => k === 'text' || k === 'ops')
+      )
+        continue;
       if (
         !row(part) ||
         typeof part.text !== 'string' ||
@@ -62,15 +89,21 @@ export function compileSpokenInk(step: Row, index: number) {
       if (!occurrence) return fail('Anchor operations to a complete word');
       for (const op of part.ops) {
         if (!row(op) || 'cue' in op) return fail('Remove explicit cues from part operations');
-        ops.push({ ...op, cue: { sentenceId: s.id, text: word[0], occurrence } });
+        ops.push({ ...op, cue: { sentenceId: id, text: word[0], occurrence } });
       }
     }
+    if (!text) return fail('Sentence parts cannot be empty without spoken text');
     if (s.text !== undefined && s.text !== text)
       return fail('Remove conflicting sentence text and use parts only');
-    return { id: s.id, text };
+    return { id, text };
   });
+  // Accept the native layout only when it is the sole source of actions.
+  // Every external action must carry a real anchor for the native parser.
+  if (Array.isArray(external) && external.length) {
+    if (ops.length || external.some((op) => !row(op) || (!row(op.cue) && op.cue !== 'same')))
+      return fail('Put operations inside spoken parts only');
+  } else step.ops = ops;
   step.sentences = sentences;
-  step.ops = ops;
 }
 
 // Only replace static protocol examples. Preserve the teaching policy,

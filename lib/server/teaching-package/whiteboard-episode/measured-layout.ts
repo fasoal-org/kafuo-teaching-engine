@@ -1,3 +1,4 @@
+import { fitWhiteboardFrames } from '../../../../packages/@openmaic/whiteboard-runtime/src/ext/frames';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import katex from 'katex';
@@ -367,5 +368,8 @@ export async function layoutEpisode(
   const placedInk = ink(placed);
   await measureInk(placedInk.filter(textOp), true);
   alignArabicRows(placedInk);
+  for (const step of placed.program.steps) {
+    step.ops = fitWhiteboardFrames(step.ops, (op) => ('id' in op ? (layoutBox(op) ?? null) : null));
+  }
   return placed;
 }

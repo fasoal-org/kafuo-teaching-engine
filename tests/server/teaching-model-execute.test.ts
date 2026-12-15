@@ -736,6 +736,46 @@ describe('executeTeachingCall / executeTeachingStream', () => {
     });
   });
 
+  it('caps only the primary when fallback is available and preserves its full budget', async () => {
+    const timeout = vi.spyOn(AbortSignal, 'timeout');
+    try {
+      mocks.callLLM
+        .mockImplementationOnce(async (params: { abortSignal: AbortSignal }) => {
+          await new Promise<void>((resolve) =>
+            params.abortSignal.addEventListener('abort', () => resolve()),
+          );
+          throw Object.assign(new Error('timeout'), { name: 'AbortError' });
+        })
+        .mockResolvedValueOnce(ok('الجواب.'));
+      const result = await execute.executeTeachingCall(policy, turnCtx, SMALL, {
+        ...opts(),
+        primaryTimeoutMs: 20,
+        timeoutMs: 3500,
+      });
+      expect(result.servedBy).toBe('fallback');
+      expect(timeout).toHaveBeenCalledWith(20);
+      expect(timeout).toHaveBeenCalledWith(3500);
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
+  it('keeps the full timeout for a single eligible route', async () => {
+    const timeout = vi.spyOn(AbortSignal, 'timeout');
+    try {
+      mocks.callLLM.mockResolvedValueOnce(ok('نعم.'));
+      await execute.executeTeachingCall(policy, turnCtx, SMALL, {
+        ...opts(),
+        primaryOnly: true,
+        primaryTimeoutMs: 20,
+        timeoutMs: 3500,
+      });
+      expect(timeout).not.toHaveBeenCalledWith(20);
+      expect(timeout).toHaveBeenCalledWith(3500);
+    } finally {
+      timeout.mockRestore();
+    }
+  });
   it('timeout: our AbortSignal.timeout fired → timeout → fallback', async () => {
     mocks.callLLM
       .mockImplementationOnce(async (params: { abortSignal: AbortSignal }) => {

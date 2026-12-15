@@ -136,6 +136,8 @@ export interface TeachingCallParams {
 }
 
 export interface TeachingCallOptions {
+  /** Only cap a primary that has an eligible fallback. */
+  primaryTimeoutMs?: number;
   timeoutMs?: number;
   signal?: AbortSignal;
   /** Source visuals attached to the call: the target must have vision (AMB-08). */
@@ -1064,7 +1066,10 @@ async function execute(
       run({
         target,
         params,
-        timeoutMs,
+        timeoutMs:
+          hasNext && opts.primaryTimeoutMs !== undefined
+            ? Math.min(timeoutMs, opts.primaryTimeoutMs)
+            : timeoutMs,
         callerSignal,
         stage: ctx.stage,
         associationKind: ctx.association.kind,

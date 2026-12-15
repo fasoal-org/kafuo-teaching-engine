@@ -298,6 +298,31 @@ function reportFootprint(
       report(CODE.OUT_OF_BOUNDS, 'declared text anchor is outside the board', [op.id]);
     }
     for (const other of live.values()) {
+      if (
+        !other.uncertain &&
+        other.footprint &&
+        other.op.op === 'rect' &&
+        !other.op.fill &&
+        !other.op.groupId &&
+        other.op.w >= 480 &&
+        op.op === 'write' &&
+        !op.groupId &&
+        op.anchor === 'middle' &&
+        Math.abs(op.x - other.op.x - other.op.w / 2) <= 2 &&
+        op.y >= other.op.y &&
+        op.y < other.op.y + other.op.h &&
+        (x < other.op.x ||
+          x + width > other.op.x + other.op.w ||
+          y + height > other.op.y + other.op.h ||
+          y < other.op.y)
+      ) {
+        report(
+          CODE.LAYOUT_OVERLAP,
+          'centered text crosses its frame',
+          [other.op.id, op.id],
+          'warning',
+        );
+      }
       if (other.uncertain || other.op.id === op.id || !other.footprint || !isTextDrawing(other.op))
         continue;
       const prior = other.footprint.box;

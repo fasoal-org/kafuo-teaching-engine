@@ -205,6 +205,38 @@ describe('generateClassroom: one bounded re-ask of the planner (g5.v12, EN-4)', 
     mocks.generateClassroomId.mockReturnValue('stagereask1');
   });
 
+  it('keeps a usable board plan for local edits and pauses on unresolved order errors', async () => {
+    const { generateClassroom } = await import('@/lib/server/classroom-generation');
+    const issue = { ...ORDER_VIOLATION, outlineIndex: 0, outlineId: outline.id };
+    outlineAnswers(answer('original board'));
+    const reaskPlan = vi.fn(() => [issue]);
+    const reviewPlan = vi.fn(async () => null);
+    await expect(
+      generateClassroom(
+        {
+          requirement: 'Teach geometry',
+          teachingMode: 'whiteboard',
+          language: 'ar',
+          governed: { ...GOVERNED_CONTEXT, teachingModel: { key: 'g5', version: 'g5.v16' } },
+        },
+        {
+          baseUrl: 'http://localhost',
+          correction: { reaskPlan, collectOutlineIssues: () => [issue], reviewPlan },
+        },
+      ),
+    ).rejects.toMatchObject({
+      code: 'GENERATION_CORRECTION_REQUIRED',
+      candidate: { phase: 'outline', diagnostics: [issue] },
+    });
+    expect(reaskPlan).not.toHaveBeenCalled();
+    expect(outlineCalls()).toHaveLength(1);
+    expect(reviewPlan).toHaveBeenCalledWith(
+      [expect.objectContaining({ title: 'original board' })],
+      [issue],
+      expect.any(Function),
+    );
+  });
+
   it('asks the planner once more, on the same call, with each violation in the prompt', async () => {
     outlineAnswers(answer('first plan'), answer('second plan'));
     const reaskPlan = vi.fn((_outlines: unknown) => [ORDER_VIOLATION]);

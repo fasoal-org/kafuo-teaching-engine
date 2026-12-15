@@ -229,7 +229,7 @@ export async function pauseAttemptForCorrection(
       step: candidate.phase === 'outline' ? 'generating_outlines' : 'generating_scenes',
       progress: candidate.phase === 'outline' ? 30 : 90,
       message: `Needs admin correction: ${candidate.diagnostics.length} issue(s)`,
-      scenesGenerated: 0,
+      scenesGenerated: sourceRefs.partialWhiteboard?.filter((row) => !row.pending).length ?? 0,
       totalScenes: candidate.outlines.length,
     });
     if (!paused) return { paused: false };
@@ -937,7 +937,8 @@ export async function resumeGenerationAttempt(
           step: checkpoint.phase === 'outline' ? 'generating_outlines' : 'generating_scenes',
           progress: checkpoint.phase === 'outline' ? 30 : 90,
           message: 'Resuming after admin correction',
-          scenesGenerated: 0,
+          scenesGenerated:
+            checkpoint.sourceRefs.partialWhiteboard?.filter((row) => !row.pending).length ?? 0,
           totalScenes: checkpoint.outlines.length,
         })
       : null;

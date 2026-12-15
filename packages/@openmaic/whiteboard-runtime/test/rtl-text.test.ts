@@ -515,3 +515,17 @@ browserTest(
   },
   30000,
 );
+
+it('expands a measured Arabic callout without changing the stored ops or geometry', async () => {
+  const { fitWhiteboardFrames } = await import('../src/ext/frames');
+  const frame = { op: 'rect', x: 130, y: 100, w: 1340, h: 150 };
+  const text = { op: 'write', x: 800, y: 120, anchor: 'middle', text: 'نظرية الزاوية الثالثة' };
+  const measure = () => ({ x: 75, y: 110, width: 1450, height: 136 });
+  const fitted = fitWhiteboardFrames([frame, text], measure);
+  expect(fitted[0]).toEqual({ ...frame, x: 59, w: 1482, h: 156 });
+  expect(fitted[1]).toBe(text);
+  expect(frame.w).toBe(1340);
+  expect(fitWhiteboardFrames(fitted, measure)).toEqual(fitted);
+  const grouped = { ...frame, groupId: 'diagram' };
+  expect(fitWhiteboardFrames([grouped, text], measure)[0]).toBe(grouped);
+});

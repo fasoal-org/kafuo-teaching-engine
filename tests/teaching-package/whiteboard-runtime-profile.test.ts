@@ -48,10 +48,10 @@ describe('Whiteboard runtime negotiated from the exact Stage', () => {
 });
 
 it.each([
-  ['default', '41aca0d15339c734556023c7ceb5293eb004a040568f7ca66c090e337c03a471'],
-  ['laser', 'b0b1ce8d4ac8a426398f3b63661643155f96f3a1460af17abdf89991462605e3'],
-  ['image', 'cfb30bbd433fb0ceda7c29d2614cd221818b800893bf82483fbc6e5864ded20c'],
-  ['widget', 'e0258ee79571f302830302f5bdea8a0cca28cc6af0c8d8d73a85accee04af306'],
+  ['default', '5c1f1dffe68158caf5b62e642bae892d313e27c5cda4f9f718e7bc364785f75f'],
+  ['laser', 'ee036bb4f1f0c7e64eb0ffa6e547b7b4ceb2bee63c6cfa924c367574d326a699'],
+  ['image', '5c0d094ae9da358580b5133aea11b48ce21f2c705150113ffafc64aecb80eefc'],
+  ['widget', 'dd21d3d3f17801cb194ab5ca920f488c27871f4320a4566968aa15409e749f28'],
 ])(
   'selects the Arabic layout without replacing legacy runtime bytes for %s',
   async (op, digest) => {

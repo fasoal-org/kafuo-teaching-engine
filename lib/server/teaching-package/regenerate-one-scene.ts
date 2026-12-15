@@ -1,3 +1,4 @@
+import { citedReadings } from '../speech/book-readings';
 import type { WriterIssues } from '@/lib/server/teaching-package/whiteboard-episode/writer-repair';
 /**
  * Generate the replacement for ONE slide Scene (single-slide-regeneration-plan
@@ -1482,7 +1483,11 @@ async function slideActions(
         return filterKnownActions(generated);
       },
       input.registerPolicy,
-      { title: pre.title, outlineId: outline.id },
+      {
+        title: pre.title,
+        outlineId: outline.id,
+        readingSources: citedReadings(outline, input.sourceUnits),
+      },
       { outline, ctx: sceneCtx },
       undefined,
       learnerFirstNarrationCheck(options.learnerFirst, content, undefined, outline.contentRole),
@@ -1943,7 +1948,11 @@ async function regenerateQuizScene(
           return filterKnownActions(generated);
         },
         input.registerPolicy,
-        { title: pre.title, outlineId: outline.id },
+        {
+          title: pre.title,
+          outlineId: outline.id,
+          readingSources: citedReadings(outline, input.sourceUnits),
+        },
         { outline: narrationOutline, ctx: sceneCtx },
         undefined,
         undefined,

@@ -703,6 +703,16 @@ export interface CheckpointSourceImage {
  * source is the one the candidate was planned from.
  */
 export interface GenerationCheckpointSourceRefs {
+  /** Private to the unbound teacher correction. No model replies, keys or media URLs. */
+  partialWhiteboard?: Array<{
+    outlineId: string;
+    title: string;
+    speech: string[];
+    notes: string[];
+    pending: boolean;
+    completedSections: number[];
+  }>;
+  retainedReports?: Record<string, import('@openmaic/generation').ScientificIssueReportInput[]>;
   /** sha256 of the attempt's authoritative `teachingFlow` (snapshot). */
   flowDigest: string;
   /** The attempt's canonical request digest; a resume must present the same. */
