@@ -154,7 +154,7 @@ The approved textbook governs curriculum and scientific content. A supplied teac
 
 If this episode sets a learner task:
 
-- Ask the task directly. Never tell the learner to pause, stop the video or try before the solution. The player handles the stop automatically.
+- Ask the task directly. Invite learners to follow along naturally. For an independent attempt, attach a check to the question step. The player stops automatically. Never ask learners to control playback.
 - Before the player's stop: present every question clearly, with its label, values and conditions in the order shown, and preserve the opportunity to answer independently. Never reveal, solve, hint at or steer the learner towards the answer. The narration, board, figure labels, camera targets and widget state must keep the answer, hints and solution steps hidden.
 - After the stop, and only where the plan authorizes the solution: solve every item the task set, step by step to its final answer.
 - Do not speak learner replies, praise an unseen answer, or claim mastery.

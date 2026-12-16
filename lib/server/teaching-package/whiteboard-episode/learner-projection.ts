@@ -1,7 +1,7 @@
 import { isWhiteboardEpisodeContent, type WhiteboardOp } from '@openmaic/dsl';
 
 import { whiteboardEpisodeCompatibility } from '@/lib/delivery/whiteboard-episode-capability';
-import { isStrongAttemptCue } from '@/lib/server/teaching-package/attempt-boundary';
+import { boardSpeechCue } from './participation-speech';
 import {
   isRecord,
   WHITEBOARD_EPISODE_LEARNER_REFUSAL,
@@ -217,7 +217,7 @@ function hasUnverifiedNativeBoundary(scene: Record<string, unknown>): boolean {
   if (!isWhiteboardScene(scene)) return false;
   return (
     !isWhiteboardEpisodeContent(scene.content) ||
-    scene.content.program.steps.some(({ say }) => isStrongAttemptCue(say)) ||
+    scene.content.program.steps.some(({ say }) => !!boardSpeechCue(say)) ||
     !Array.isArray(scene.actions) ||
     scene.actions.some(
       (action: unknown) =>
@@ -225,7 +225,7 @@ function hasUnverifiedNativeBoundary(scene: Record<string, unknown>): boolean {
         action.type !== 'speech' ||
         action.conditional !== undefined ||
         typeof action.text !== 'string' ||
-        isStrongAttemptCue(action.text),
+        !!boardSpeechCue(action.text),
     )
   );
 }

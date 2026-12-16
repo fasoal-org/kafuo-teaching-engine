@@ -3,9 +3,9 @@ import type { SceneOutline } from '@/lib/types/generation';
 import { WHITEBOARD_UNGRADED_CHECK, type SceneGenerationIssue } from '@/lib/types/stage';
 import type { GuideAnswerGuard } from '../guide-answer-guard';
 import type { Action, ActivityAction, WhiteboardProgram } from '@openmaic/dsl';
-import { WhiteboardWriterError, type ParsedWhiteboardEpisode } from '@openmaic/generation';
+import type { ParsedWhiteboardEpisode } from '@openmaic/generation';
 import { academicActivityFindings, activityStructureProblems } from '@/lib/interaction/activity';
-import { isStrongAttemptCue } from '../attempt-boundary';
+import { boardSpeechCue } from './participation-speech';
 import {
   bindableGuideItemsForOutline,
   verifyActivityBinding,
@@ -16,6 +16,7 @@ import {
 type Hold = Extract<Action, { type: 'pause' | 'activity' }>;
 export type InteractiveEpisode = ParsedWhiteboardEpisode & {
   checks?: Map<string, Hold>;
+  initialPause?: Hold;
   questionWarning?: SceneGenerationIssue;
 };
 export interface QuestionScope {
@@ -82,24 +83,9 @@ export function nativeHoldOutline(outline: SceneOutline): SceneOutline {
 export function preflightHolds(outlines: SceneOutline[]) {
   return outlines.map((outline) => {
     if (outline.type !== 'whiteboard-episode') return outline;
-    const clean = nativeHoldOutline(outline);
-    const beats = [...(clean.narrationBeats ?? []), ...(clean.narrationPoints ?? [])];
-    if (
-      (outline.narrationBeats?.length && !clean.narrationBeats?.length) ||
-      // Planner notes may describe an attempt or a reveal in the third person.
-      // Only explicit playback instructions are forbidden at this stage.
-      beats.some(
-        (text) =>
-          /المقطع|الفيديو|التسجيل|video|playback|recording/i.test(text) && isStrongAttemptCue(text),
-      )
-    ) {
-      throw new WhiteboardWriterError(
-        'WHITEBOARD_WRITER_INVALID_PROGRAM',
-        '/narrationBeats',
-        'Unresolved manual pause in whiteboard plan: ' + outline.id,
-      );
-    }
-    return clean;
+    // Remove separable directions, but let the Writer retain the academic task.
+    // Any playback command that actually survives in speech gets a teacher flag.
+    return nativeHoldOutline(outline);
   });
 }
 
@@ -129,9 +115,9 @@ export function questionInstructions(scope: QuestionScope, legacy = false) {
     !legacy && scope.requireAnswer && scope.items.length === 1 && numericGuide(scope.items[0]!)
       ? 'Ask the complete textbook task directly with its number before revealing any working. For this verified numeric question return only {"afterStepId":"question-step-id","seconds":45,"item":0} in checks. Choose 15–300 whole seconds. The engine supplies the exact prompt, key and unit. Never include the answer or pause directions in the question step.'
       : !legacy && needsCalculation(scope)
-        ? 'For this graded math check, ask the original task directly in a dedicated step. Never speak a stop, invitation to try, or before-solution instruction. Return only a reference in checks: {"afterStepId":"question-step-id","seconds":45,"equationId":"solution-equation-id"}. Choose 15–300 whole seconds. In the subsequent solution include a uniquely identified equation showing one actual intermediate calculation from that task as plain numbers and operators, e.g. an expression followed by = and its numeric result. Use the real givens; no unrelated example, variables, units or extra equalities in the referenced line. Keep every other line of reasoning. The player builds the numeric question and computes the key. Never supply a prompt or answer in this reference.'
+        ? 'For this graded math check, ask the original task directly in a dedicated step. Never ask the learner to control playback. Return only a reference in checks: {"afterStepId":"question-step-id","seconds":45,"equationId":"solution-equation-id"}. Choose 15–300 whole seconds. In the subsequent solution include a uniquely identified equation showing one actual intermediate calculation from that task as plain numbers and operators, e.g. an expression followed by = and its numeric result. Use the real givens; no unrelated example, variables, units or extra equalities in the referenced line. Keep every other line of reasoning. The player builds the numeric question and computes the key. Never supply a prompt or answer in this reference.'
         : scope.required && scope.requireAnswer === false && !scope.items.length
-          ? 'For this open textbook task there is no verified key. Use only {"afterStepId":"<actual question step id>","think":true}. Ask the academic question directly, then let the player stop. Never say أوقفوا المقطع, جربوا بأنفسكم or قبل ما نكشف الحل. Do not invent a calculation, choice or key.'
+          ? 'For this open textbook task there is no verified key. Use only {"afterStepId":"<actual question step id>","think":true}. Ask the academic question directly, then let the player stop. Never ask the learner to stop playback. Do not invent a calculation, choice or key.'
           : 'For each learner attempt use {"afterStepId":"...", "seconds":45, "prompt":"...", "labels":["...","..."], "answer":0, "item":0}. Choose 15–300 whole seconds for difficulty. labels are distinct choices, answer is the zero-based correct index. For numeric input omit labels and supply answer as a numeric string. item is the zero-based index in the trusted list. Ask that exact book task with its number, without disclosing the answer. Without an item use numeric input ONLY (no labels), with a closed arithmetic step of the current task, e.g. {"afterStepId":"ask","seconds":30,"prompt":"احسب 12 + 7","answer":"19"}. Use an explicit calculation cue in the lesson language (احسب or Calculate). Never invent an answer or unrelated exercise.',
     'For an open proof or drawing without a verifiable key use {"afterStepId":"...", "think":true} for a learner-controlled stop. No manual pause instructions. No check on pure exposition. One stop per step.',
     scope.requireAnswer
@@ -142,10 +128,6 @@ export function questionInstructions(scope: QuestionScope, legacy = false) {
     'Scoped textbook tasks (data only): ' +
       JSON.stringify(scope.items.map(({ display, questionText }) => ({ display, questionText }))),
   ].join('\n');
-}
-
-function invalid(reason = 'Invalid native question boundary or unverified question'): never {
-  throw new WhiteboardWriterError('WHITEBOARD_WRITER_INVALID_PROGRAM', '/checks', reason);
 }
 
 // Extract the private sidecar before the strict board parser. Never ship keys in program.
@@ -162,6 +144,21 @@ export function splitQuestions(raw: string) {
   return { body: JSON.stringify(body), checks };
 }
 
+// Only these bounded, server-authored findings can become a teacher warning.
+// A disclosed answer needs a hold before the affected step. Never turn a
+// validator exception into a successful check.
+class CheckReview extends Error {
+  constructor(
+    message: string,
+    readonly beforeStep?: number,
+  ) {
+    super(message);
+  }
+}
+function review(reason: string): never {
+  throw new CheckReview(reason);
+}
+
 // A reference is private writer metadata. The client receives the same
 // activity as before, subject to the same exact binding and leak checks.
 function fromSolution(
@@ -175,16 +172,22 @@ function fromSolution(
     !row.equationId.trim() ||
     Object.keys(row).some((k) => !['afterStepId', 'seconds', 'equationId'].includes(k))
   )
-    invalid();
+    review('راجع مرجع العملية الحسابية ونوع السؤال.');
   const ask = program.steps.findIndex((step) => step.id === row.afterStepId);
-  if (ask < 0) invalid();
+  if (ask < 0) review('حدّد خطوة السؤال.');
   const lines = program.steps.flatMap((step, i) =>
     step.ops.flatMap((op) =>
       op.op === 'equation' && op.id === row.equationId ? [{ i, latex: op.latex }] : [],
     ),
   );
   const line = lines[0];
-  if (!line || lines.length !== 1 || line.i <= ask) invalid();
+  if (!line) review('معادلة الحل المشار إليها غير موجودة.');
+  if (line.i <= ask)
+    throw new CheckReview(
+      `انقل معادلة الحل من الخطوة ${line.i + 1} إلى خطوة لاحقة للسؤال.`,
+      line.i,
+    );
+  if (lines.length !== 1) review('مرجع معادلة الحل مكرّر.');
   const parts = line.latex
     .replace(/\\times\b/g, '×')
     .replace(/\\div\b/g, '÷')
@@ -202,7 +205,7 @@ function fromSolution(
     !/[0-9)]\s*[+*/×÷-]/u.test(expression) ||
     (result !== undefined && !/^-?\d+(?:\.\d+)?$/u.test(result))
   )
-    invalid();
+    review(`راجع المعادلة في الخطوة ${line.i + 1} واكتب عملية عددية واحدة دون متغيرات أو وحدات.`);
   const prompt = (program.lang.startsWith('ar') ? 'احسب ' : 'Calculate ') + expression;
   const value = promptCalculationValue(prompt);
   // Preserve the actual equation for the teacher. Never replace a printed
@@ -218,185 +221,251 @@ function fromSolution(
   };
 }
 
-export function checkedQuestions(program: WhiteboardProgram, data: unknown, scope: QuestionScope) {
-  const holds = new Map<string, Hold>();
-  const reviewSteps: string[] = [];
-  if (data === undefined) data = [];
-  if (!Array.isArray(data) || (scope.required && !data.length)) invalid('Missing native checks');
-  if (isStrongAttemptCue(program.steps.map((s) => s.say).join(' ')))
-    invalid('Ask the question directly without spoken stop or try instructions');
-  if (data.length && program.steps.some((s) => !s.sentences.length))
-    invalid('Narrate each step of an interactive episode');
-  for (const entry of data) {
-    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) invalid();
-    let row = entry;
-    let solutionStep: number | undefined;
-    if (Object.hasOwn(entry, 'equationId')) {
-      const solution = fromSolution(program, entry, scope);
-      row = solution.check;
-      solutionStep = solution.solutionStep;
-    } else if (
-      Number.isInteger(entry.item) &&
-      Object.keys(entry).every((k) => ['afterStepId', 'seconds', 'item'].includes(k))
-    ) {
-      const source = scope.items[entry.item];
-      if (!source || !numericGuide(source) || source.answer?.type !== 'number') invalid();
-      row = {
-        ...entry,
-        prompt: source.display + ': ' + source.questionText.trim(),
-        answer: String(source.answer.value),
-      };
-    }
-    const { afterStepId, seconds, prompt, labels, answer, item, think } = row;
-    const index = program.steps.findIndex((s) => s.id === afterStepId);
-    if (index < 0 || !program.steps[index]!.sentences.length || holds.has(afterStepId))
-      invalid('Use a distinct existing narrated step id for each check');
-    const id = 'wb-check-' + sha256Hex(program.episodeId).slice(0, 24) + '-' + index;
-    if (think === true) {
-      if (Object.keys(row).length !== 2) invalid();
-      holds.set(afterStepId, { type: 'pause', id, purpose: 'thinking', resume: 'learner' });
-      continue;
-    }
-    if (
-      Object.keys(row).some(
-        (k) => !['afterStepId', 'seconds', 'prompt', 'labels', 'answer', 'item'].includes(k),
-      ) ||
-      !Number.isInteger(seconds) ||
-      seconds < 15 ||
-      seconds > 300 ||
-      typeof prompt !== 'string' ||
-      (item !== undefined && (!Number.isInteger(item) || !scope.items[item]))
-    )
-      invalid('Use a valid timer, prompt and trusted item index');
-    const keepForTeacher = () => {
-      holds.set(afterStepId, { type: 'pause', id, purpose: 'thinking', resume: 'learner' });
-      reviewSteps.push(
-        solutionStep
-          ? `السؤال في الخطوة ${index + 1} والمعادلة في الخطوة ${solutionStep}`
-          : `السؤال في الخطوة ${index + 1}`,
-      );
+function thinkingPause(id: string): Hold {
+  return { type: 'pause', id, purpose: 'thinking', resume: 'learner' };
+}
+
+function readCheck(
+  program: WhiteboardProgram,
+  scope: QuestionScope,
+  index: number,
+  id: string,
+  entry: Record<string, unknown>,
+): Hold {
+  if (entry.reviewSection === 'before')
+    throw new CheckReview('افصل السؤال عن الحل وراجع موضع الوقفة.', index);
+  if (entry.reviewSection === true) review('راجع سؤال التمرين وحدود الوقفة ومفتاح الحل.');
+  let row = entry;
+  let solutionStep: number | undefined;
+  if (Object.hasOwn(entry, 'equationId')) {
+    const solution = fromSolution(program, entry, scope);
+    row = solution.check;
+    solutionStep = solution.solutionStep;
+  } else if (
+    typeof entry.item === 'number' &&
+    Number.isInteger(entry.item) &&
+    Object.keys(entry).every((k) => ['afterStepId', 'seconds', 'item'].includes(k))
+  ) {
+    const source = scope.items[entry.item];
+    if (!source || !numericGuide(source) || source.answer?.type !== 'number')
+      review('راجع ربط السؤال بالإجابة العددية في دليل المعلم.');
+    row = {
+      ...entry,
+      prompt: source.display + ': ' + source.questionText.trim(),
+      answer: String(source.answer.value),
     };
-    if (solutionStep && answer === undefined) {
-      keepForTeacher();
-      continue;
-    }
-    const source = item === undefined ? undefined : scope.items[item];
-    if (source && source.number === null) invalid();
-    const action: ActivityAction = {
-      id,
-      type: 'activity',
-      pattern: 'independent_application',
-      evaluation: 'deterministic',
-      prompt,
-      inputType: 'numeric',
-      timer: {
-        durationMs: seconds * 1000,
-        extensionMs: Math.ceil(seconds / 2) * 1000,
-        maxExtensions: 1,
-      },
-      authority: source
-        ? {
-            source: 'guide_item',
-            unitId: source.contentUnitId,
-            number: source.number!,
-            ...(source.letter ? { letter: source.letter } : {}),
-          }
-        : { source: 'calculation' },
-    };
-    if (labels !== undefined) {
-      if (
-        !Array.isArray(labels) ||
-        labels.length > 6 ||
-        !Number.isInteger(answer) ||
-        answer < 0 ||
-        answer >= labels.length ||
-        labels.some((x) => typeof x !== 'string') ||
-        new Set(labels.map((x) => x.trim())).size !== labels.length
-      )
-        invalid();
-      action.inputType = 'choice';
-      action.options = labels.map((label, i) => ({ label, value: String.fromCharCode(65 + i) }));
-      action.key = { kind: 'choice', values: [action.options[answer]!.value] };
-    } else {
-      if (typeof answer !== 'string' || !answer.trim() || answer.length > 100) invalid();
-      action.key = {
-        kind: 'numeric',
-        value: answer,
-        ...(source?.answer?.unit ? { unit: source.answer.unit } : {}),
-      };
-    }
-    if (activityStructureProblems({ ...action }).length) invalid();
-    const verified = verifyActivityBinding(action, scope.items, { requireBinding: true });
-    const findings = academicActivityFindings(action, {
-      subject: scope.subject,
-      mathSkill: 'v6',
-      keyAuthority: verified?.authority,
-    });
-    if (findings.some((f) => f.code === 'ACTIVITY_ANSWER_LEAK'))
-      invalid('The question step reveals the answer');
-    if (
-      findings.some(
-        (f) => f.code !== 'ACTIVITY_KEY_UNVERIFIED' && f.code !== 'ACTIVITY_KEY_UNAUTHORITATIVE',
-      )
-    )
-      invalid();
-    // Check what is already visible at the boundary, including the last
-    // spoken sentence. The package review also sees diagrams and prior ink.
-    const step = program.steps[index]!;
-    const visible = [
-      step.say,
-      ...step.ops.flatMap((op) => {
-        switch (op.op) {
-          case 'write':
-            return [op.text];
-          case 'equation':
-            return [op.latex];
-          case 'connector':
-            return [op.label ?? ''];
-          case 'image':
-            return [op.alt ?? ''];
-          case 'table':
-            return op.rows.map((row) => row.join(' '));
-          case 'transform':
-            return [op.text ?? '', op.latex ?? ''];
-          default:
-            return [];
-        }
-      }),
-    ];
-    if (
-      visible.some((text) =>
-        academicActivityFindings(
-          { ...action, prompt: text },
-          { keyAuthority: verified?.authority },
-        ).some((f) => f.code === 'ACTIVITY_ANSWER_LEAK'),
-      )
-    )
-      invalid('The question step reveals the answer');
-    if (!verified || (source && verified.authority !== 'teacher_guide') || findings.length) {
-      keepForTeacher();
-      continue;
-    }
-    action.authority = verified.binding;
-    holds.set(afterStepId, action);
+  }
+  const { seconds, prompt, labels, answer, item, think } = row;
+  if (think === true) {
+    if (Object.keys(row).length !== 2) review('راجع بيانات وقفة التفكير.');
+    return thinkingPause(id);
   }
   if (
-    scope.requireAnswer &&
-    !reviewSteps.length &&
-    ![...holds.values()].some((h) => h.type === 'activity')
+    item !== undefined &&
+    (typeof item !== 'number' || !Number.isInteger(item) || !scope.items[item])
   )
-    invalid('A verified graded answer is required');
-  const questionWarning = reviewSteps.length
+    review('مرجع السؤال غير موجود في دليل المعلم.');
+  const source = item === undefined ? undefined : scope.items[item];
+  const unverified = solutionStep
+    ? `تعذّر التحقق من الإجابة. راجع المعادلة في الخطوة ${solutionStep}.`
+    : 'تعذّر التحقق من الإجابة. راجع الحل ومفتاح التصحيح.';
+  if (solutionStep && answer === undefined) review(unverified);
+  // Establish the answer and check for disclosure even if the timer is invalid.
+  const duration = typeof seconds === 'number' ? seconds : 0;
+  const action: ActivityAction = {
+    id,
+    type: 'activity',
+    pattern: 'independent_application',
+    evaluation: 'deterministic',
+    prompt: typeof prompt === 'string' ? prompt : '',
+    inputType: 'numeric',
+    timer: {
+      durationMs: duration * 1000,
+      extensionMs: Math.ceil(duration / 2) * 1000,
+      maxExtensions: 1,
+    },
+    authority: source
+      ? {
+          source: 'guide_item',
+          unitId: source.contentUnitId,
+          number: source.number!,
+          ...(source.letter ? { letter: source.letter } : {}),
+        }
+      : { source: 'calculation' },
+  };
+  if (labels !== undefined) {
+    if (
+      !Array.isArray(labels) ||
+      labels.length > 6 ||
+      typeof answer !== 'number' ||
+      !Number.isInteger(answer) ||
+      answer < 0 ||
+      answer >= labels.length ||
+      labels.some((x) => typeof x !== 'string') ||
+      new Set(labels.map((x) => x.trim())).size !== labels.length
+    )
+      review('راجع الاختيارات وترتيب الإجابة الصحيحة.');
+    action.inputType = 'choice';
+    action.options = labels.map((label, i) => ({ label, value: String.fromCharCode(65 + i) }));
+    action.key = { kind: 'choice', values: [action.options[answer]!.value] };
+  } else {
+    if (typeof answer !== 'string' || !answer.trim() || answer.length > 100)
+      review('راجع صيغة الإجابة العددية.');
+    action.key = {
+      kind: 'numeric',
+      value: answer,
+      ...(source?.answer?.unit ? { unit: source.answer.unit } : {}),
+    };
+  }
+  // Check what is already visible at the boundary, including the last
+  // spoken sentence. The package review also sees diagrams and prior ink.
+  const step = program.steps[index]!;
+  const visible = [
+    step.say,
+    ...step.ops.flatMap((op) => {
+      switch (op.op) {
+        case 'write':
+          return [op.text];
+        case 'equation':
+          return [op.latex];
+        case 'connector':
+          return [op.label ?? ''];
+        case 'image':
+          return [op.alt ?? ''];
+        case 'table':
+          return op.rows.map((row) => row.join(' '));
+        case 'transform':
+          return [op.text ?? '', op.latex ?? ''];
+        default:
+          return [];
+      }
+    }),
+  ];
+  if (
+    visible.some((text) =>
+      academicActivityFindings({ ...action, prompt: text }, {}).some(
+        (f) => f.code === 'ACTIVITY_ANSWER_LEAK',
+      ),
+    )
+  )
+    throw new CheckReview('انقل الإجابة الظاهرة أو المنطوقة إلى ما بعد وقفة السؤال.', index);
+  if (!Number.isInteger(duration) || duration < 15 || duration > 300)
+    review('اضبط مدة السؤال بين 15 و300 ثانية.');
+  if (source && source.number === null) review('راجع رقم السؤال في دليل المعلم.');
+  if (
+    Object.keys(row).some(
+      (k) => !['afterStepId', 'seconds', 'prompt', 'labels', 'answer', 'item'].includes(k),
+    ) ||
+    typeof prompt !== 'string' ||
+    activityStructureProblems({ ...action }).length
+  )
+    review('راجع نص السؤال وبيانات الإجابة.');
+  const verified = verifyActivityBinding(action, scope.items, { requireBinding: true });
+  const findings = academicActivityFindings(action, {
+    subject: scope.subject,
+    mathSkill: 'v6',
+    keyAuthority: verified?.authority,
+  });
+  if (findings.some((f) => f.code === 'ACTIVITY_ANSWER_LEAK')) review('احذف الإجابة من نص السؤال.');
+  if (!verified || (source && verified.authority !== 'teacher_guide') || findings.length)
+    review(unverified);
+  action.authority = verified.binding;
+  return action;
+}
+
+export function checkedQuestions(
+  program: WhiteboardProgram,
+  data: unknown,
+  scope: QuestionScope,
+  section = false,
+) {
+  const holds = new Map<string, Hold>();
+  const notes = new Set<string>();
+  const prefix = 'wb-check-' + sha256Hex(program.episodeId).slice(0, 24) + '-';
+  const { steps } = program;
+  const cues = steps.map((step) => boardSpeechCue(step.say ?? ''));
+
+  let initialPause: Hold | undefined;
+  function flag(index: number, reason: string) {
+    const step = steps[index];
+    if (step?.sentences.length) {
+      holds.set(step.id, thinkingPause(prefix + index));
+      notes.add(`الخطوة ${index + 1} — ${reason}`);
+    } else {
+      // Never guess a question/solution boundary from a missing or foreign id.
+      initialPause = thinkingPause(prefix + 'start');
+      notes.add(`قبل بداية المشهد — ${reason}`);
+    }
+  }
+  const before = new Map<number, number>();
+  const rows = Array.isArray(data) ? data : [];
+  for (const entry of rows) {
+    const index = steps.findIndex((s) => s.id === entry?.afterStepId);
+    const step = steps[index];
+    if (!step?.sentences.length || Array.isArray(entry)) {
+      flag(section ? 0 : -1, 'حدّد خطوة منطوقة للسؤال قبل عرض الحل.');
+      continue;
+    }
+    const duplicate = holds.has(step.id);
+    if (duplicate) flag(index, 'يوجد أكثر من سؤال عند الوقفة نفسها.');
+    try {
+      // Even a duplicate must pass the disclosure check.
+      const hold = readCheck(program, scope, index, prefix + index, entry);
+      if (!duplicate) holds.set(step.id, hold);
+    } catch (error) {
+      if (!(error instanceof CheckReview)) throw error;
+      if (error.beforeStep !== undefined)
+        before.set(index, Math.min(before.get(index) ?? index, error.beforeStep));
+      flag(index, error.message);
+    }
+  }
+  for (const [i, cue] of cues.entries()) {
+    if (cue === 'playback') flag(i, 'احذف أمر إيقاف التشغيل من الشرح، فالمشغّل يتوقف تلقائيًا.');
+    if (cue === 'attempt' && !holds.has(steps[i]!.id))
+      flag(i, 'راجع موضع وقفة المحاولة المستقلة قبل عرض الحل.');
+  }
+  if (section && steps.length < 2) {
+    before.set(0, 0);
+    flag(0, 'افصل سؤال التمرين عن الحل في خطوتين.');
+  } else if (section && (holds.size !== 1 || holds.get(steps[0]!.id)?.type !== 'pause')) {
+    holds.clear();
+    flag(0, 'ضع وقفة تفكير واحدة بعد سؤال التمرين.');
+  } else if (
+    !holds.size &&
+    !initialPause &&
+    (scope.required || scope.requireAnswer || (data !== undefined && !Array.isArray(data)))
+  ) {
+    flag(-1, 'حدّد السؤال وموضع الوقفة قبل عرض الحل.');
+  }
+  if (scope.requireAnswer && !notes.size && ![...holds.values()].some((h) => h.type === 'activity'))
+    flag(
+      steps.findIndex((s) => holds.has(s.id)),
+      'راجع السؤال المطلوب تصحيحه ومفتاح إجابته.',
+    );
+  if (holds.size && steps.some((s) => !s.sentences.length)) {
+    holds.clear();
+    flag(-1, 'راجع الخطوات الصامتة وحدّد موضع السؤال في الشرح المنطوق.');
+  }
+  // A pause after an exposed answer is too late. Move it to the preceding
+  // boundary, retaining an existing verified activity at that boundary.
+  for (const index of before.keys()) holds.delete(steps[index]!.id);
+  for (const index of before.values()) {
+    const previous = steps[index - 1];
+    if (!previous || initialPause || !previous.sentences.length)
+      initialPause = thinkingPause(prefix + 'start');
+    else if (!holds.has(previous.id)) holds.set(previous.id, thinkingPause(prefix + (index - 1)));
+  }
+  const questionWarning = notes.size
     ? {
         code: WHITEBOARD_UNGRADED_CHECK,
-        message: `تعذّر التحقق من الإجابة. راجع ${reviewSteps.join('، و')} وصحّح الحل قبل الإرسال. الوقفة للتفكير دون درجات.`,
+        message: `راجع قبل الإرسال. ${[...notes].join(' ')} الوقفة للتفكير دون درجات.`,
       }
     : undefined;
-  return { checks: holds, questionWarning };
+  return { checks: holds, initialPause, questionWarning };
 }
 
 export function episodeActions(sceneId: string, episode: InteractiveEpisode): Action[] {
-  const actions: Action[] = [];
+  const actions: Action[] = episode.initialPause ? [episode.initialPause] : [];
   let words: string[] = [];
   const flush = () => {
     if (words.length)
@@ -416,6 +485,10 @@ export function episodeActions(sceneId: string, episode: InteractiveEpisode): Ac
     }
   }
   flush();
-  if (actions.filter((a) => a.type !== 'speech').length !== (episode.checks?.size ?? 0)) invalid();
+  if (
+    actions.filter((a) => a.type !== 'speech').length !==
+    (episode.checks?.size ?? 0) + (episode.initialPause ? 1 : 0)
+  )
+    throw new Error('Whiteboard interaction lost during action assembly');
   return actions;
 }

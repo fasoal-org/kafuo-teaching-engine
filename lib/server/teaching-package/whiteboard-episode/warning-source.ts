@@ -58,7 +58,7 @@ export async function boardIssueWarnings({
             ? 'teachingPackage.warnings.boardSymbolReading'
             : 'teachingPackage.warnings.boardDerivedKey',
         message: ungraded
-          ? `راجع الحل في المشهد ${position} «${title}» وأكّد صحته بعد التصحيح. تعذّر التحقق من الإجابة آليًا، والوقفة للتفكير دون درجات.`
+          ? `راجع السؤال وموضع الوقفة والحل في المشهد ${position} «${title}». صحّح ما يلزم قبل التأكيد. الوقفة للتفكير دون درجات.`
           : pronunciation
             ? `راجع نطق الرموز في المشهد ${position} «${title}» واستمع إلى الصوت قبل تأكيد صحته.`
             : `تحقّق من السؤال ومفتاح التصحيح والتبرير في المشهد ${position} «${title}». اجتاز السؤال الحل المستقل من دون مفتاح من دليل المعلم.`,

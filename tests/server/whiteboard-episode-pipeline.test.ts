@@ -519,37 +519,60 @@ describe('governed Whiteboard-Only episode pipeline', () => {
     expect(observed[0]).toEqual(observed[1]);
   });
 
-  it('keeps a disputed check in the draft and finishes the dependent board without another writer call', async () => {
-    const reply = callLLM.getMockImplementation()!;
-    let calls = 0;
-    callLLM.mockImplementation(
-      async (params: { messages: { content: string }[] }, stage: string) => {
-        const result = await reply(params, stage);
-        if (stage !== 'scene-actions' || !params.messages[1]?.content.includes('Episode ID: axis'))
-          return result;
-        calls++;
-        const data = JSON.parse(result.text);
-        data.program.steps[0].id = 'ask';
-        data.checks = [{ afterStepId: 'ask', seconds: 30, prompt: 'Calculate 2 + 3', answer: '6' }];
-        return { ...result, text: JSON.stringify(data) };
-      },
-    );
-    const produced = await run({}, undefined, undefined, true);
-    expect(calls).toBe(1);
-    expect(produced.scenes.map((scene) => scene.outlineId)).toEqual([
-      'axis',
-      'origin-check',
-      'positive-side',
-    ]);
-    expect(produced.scenes[0]?.generationIssues).toContainEqual(
-      expect.objectContaining({ code: 'WHITEBOARD_UNGRADED_CHECK' }),
-    );
-    expect(produced.scenes[0]?.actions).toMatchObject([
-      { type: 'speech' },
-      { type: 'pause', resume: 'learner' },
-    ]);
-    expect(persist).toHaveBeenCalledOnce();
-  });
+  it.each(['disputed', 'unknown-step', 'invalid-choices', 'disclosure', 'playback'])(
+    'keeps a %s check in the draft and finishes the dependent board without another writer call',
+    async (kind) => {
+      const reply = callLLM.getMockImplementation()!;
+      let calls = 0;
+      callLLM.mockImplementation(
+        async (params: { messages: { content: string }[] }, stage: string) => {
+          const result = await reply(params, stage);
+          if (
+            stage !== 'scene-actions' ||
+            !params.messages[1]?.content.includes('Episode ID: axis')
+          )
+            return result;
+          calls++;
+          const data = JSON.parse(result.text);
+          const step = data.program.steps[0];
+          step.id = 'ask';
+          if (kind === 'disclosure')
+            step.ops.push({ op: 'write', id: 'shown', x: 400, y: 300, text: '2 + 3 = 6' });
+          if (kind === 'playback') {
+            step.sentences.push({ id: 'pause-speech', text: 'Pause the video.' });
+            step.say = step.sentences.map((s: { text: string }) => s.text).join(' ');
+          }
+          data.checks = [
+            {
+              afterStepId: kind === 'unknown-step' ? 'foreign' : 'ask',
+              seconds: 30,
+              prompt: 'Calculate 2 + 3',
+              answer: '6',
+              ...(kind === 'invalid-choices' && { labels: ['private', 'private'], answer: 1 }),
+            },
+          ];
+          return { ...result, text: JSON.stringify(data) };
+        },
+      );
+      const produced = await run({}, undefined, undefined, true);
+      expect(calls).toBe(1);
+      expect(produced.scenes.map((scene) => scene.outlineId)).toEqual([
+        'axis',
+        'origin-check',
+        'positive-side',
+      ]);
+      expect(produced.scenes[0]?.generationIssues).toContainEqual(
+        expect.objectContaining({ code: 'WHITEBOARD_UNGRADED_CHECK' }),
+      );
+      const speech = { type: 'speech' };
+      const hold = { type: 'pause', resume: 'learner' };
+      expect(produced.scenes[0]?.actions).toMatchObject(
+        kind === 'unknown-step' || kind === 'disclosure' ? [hold, speech] : [speech, hold],
+      );
+      expect(JSON.stringify(produced.scenes[0]?.actions)).not.toContain('private');
+      expect(persist).toHaveBeenCalledOnce();
+    },
+  );
 
   it.each([false, true])(
     'prepares measured evaluation audio in the isolated stage with timed check %s',

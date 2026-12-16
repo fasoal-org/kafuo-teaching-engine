@@ -144,6 +144,25 @@ describe('immutable native episode progression metadata', () => {
     expect(deriveNativeEpisodeProgressMetadata(longest, pin)?.stepIds[0]).toBe(boundedId);
   });
 
+  it('matches independent speech to a measured learner hold and keeps the solution protected', () => {
+    const ask = { ...first, text: 'جرّب تحل بنفسك قبل ما نشوف الحل.' };
+    const hold = { type: 'pause', purpose: 'thinking', resume: 'learner', id: 'try' } as const;
+    const layer = [speech('lead', ask), hold, speech('tail', second)];
+    const measured = deriveNativeEpisodeProgressMetadata(scene(layer, [[ask], [second]]), pin);
+    expect(measured?.firstUnverifiedStepId).toBe('step-2');
+    expect(measured?.sentenceHolds).toMatchObject([{ actionId: 'try', afterSentenceId: ask.id }]);
+    const unpaired = scene([speech('all', ask, second)], [[ask], [second]]);
+    expect(deriveNativeEpisodeProgressMetadata(unpaired, pin)?.firstUnverifiedStepId).toBe(
+      'step-1',
+    );
+    const guided = { ...first, text: 'قبل ما نحلّل البيانات، وش نلاحظ؟' };
+    expect(
+      deriveNativeEpisodeProgressMetadata(
+        scene([speech('all', guided, second)], [[guided], [second]]),
+        pin,
+      )?.firstUnverifiedStepId,
+    ).toBeNull();
+  });
   it('places the first fully unprovable step after the measured pre-hold run', () => {
     const input = scene([speech('lead', first), observation, speech('tail', second)]);
     expect(deriveNativeEpisodeProgressMetadata(input, pin)?.firstUnverifiedStepId).toBe('step-2');

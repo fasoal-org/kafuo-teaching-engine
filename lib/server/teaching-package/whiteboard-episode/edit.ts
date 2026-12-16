@@ -429,7 +429,9 @@ export async function writeEditedWhiteboardEpisode(input: NativeSceneWriterInput
   }
   // Adding a first question changes the speech boundaries even if every
   // board operation and sentence is identical. Existing holds stay protected.
-  const addsHold = !!answer.checks?.size && !previous?.actions?.some((a) => a.type !== 'speech');
+  const addsHold =
+    (!!answer.initialPause || !!answer.checks?.size) &&
+    !previous?.actions?.some((a) => a.type !== 'speech');
   if (previous && unchanged && !addsHold) {
     return {
       scene: previous,

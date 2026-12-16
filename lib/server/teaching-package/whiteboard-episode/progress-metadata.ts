@@ -8,7 +8,7 @@ import {
 
 import { sha256Hex } from '@/lib/server/speech/delivery-instructions';
 import { episodeSentenceTimeMap } from '@/lib/server/speech/episode-alignment';
-import { isStrongAttemptCue } from '@/lib/server/teaching-package/attempt-boundary';
+import { boardSpeechCue } from './participation-speech';
 import { releaseEventsFor } from '@/lib/server/teaching-package/attempt-release';
 import { canonicalJson } from '@/lib/server/teaching-package/package-review-input';
 import type { AppScene } from '@/lib/types/stage';
@@ -150,8 +150,7 @@ function countStepsBeforeHold(
         // Silent steps have no measured placement relative to the hold.
         !sentences.length || sentences.some(({ id }) => !precedingSentences.has(id)),
     );
-    // A terminal hold still needs proof before the Backend may complete this episode.
-    return unverified < 0 ? steps.length - 1 : unverified;
+    return unverified < 0 ? steps.length : unverified;
   } catch {
     return 0;
   }
@@ -192,18 +191,17 @@ function firstUnverifiedStep(
     .join(' ');
   if (storedText !== authoredText) return first;
 
-  const cue = steps.findIndex(({ say }) => isStrongAttemptCue(say));
-  // Wording across steps can signal a hold without identifying its exact step.
-  const beforeCue =
-    cue < 0
-      ? authoredText
-      : steps
-          .slice(0, cue)
-          .map(({ say }) => say)
-          .join(' ');
-  if (isStrongAttemptCue(beforeCue)) return first;
   const hold = hasHold ? countStepsBeforeHold(content, actions, speech) : steps.length;
-  return steps[Math.min(cue < 0 ? steps.length : cue, hold)]?.id ?? null;
+  const firstHold = actions.find((a) => a.type === 'pause' || a.type === 'activity');
+  const paired =
+    firstHold?.type === 'activity' ||
+    (firstHold?.type === 'pause' && firstHold.resume === 'learner');
+  for (let i = 0; i < hold; i++) {
+    const cue = boardSpeechCue(steps[i]!.say);
+    if (cue && !(cue === 'attempt' && paired && i + 1 === hold)) return steps[i]!.id;
+  }
+  // A terminal hold still needs proof before the Backend may complete this episode.
+  return hasHold ? steps[Math.min(hold, steps.length - 1)]!.id : null;
 }
 
 function sentenceProgress(
@@ -243,17 +241,25 @@ function sentenceProgress(
     }
 
     const sentenceHolds: NativeSentenceHold[] = [];
-    const firstCue = ordered.findIndex(({ text }) => isStrongAttemptCue(text));
-    let hardStop = firstCue === -1 ? ordered.length : firstCue;
-    if (
-      isStrongAttemptCue(
-        ordered
-          .slice(0, hardStop)
-          .map(({ text }) => text)
-          .join(' '),
-      )
-    )
-      return undefined;
+    let hardStop = ordered.length;
+    // Only a measured native learner hold directly after this step can satisfy
+    // a spoken attempt. Unpaired attempts still withhold the unverified suffix.
+    const paired = new Set<number>();
+    for (const hold of timeline.participation ?? []) {
+      const action = byId.get(hold.actionId);
+      if (action?.type === 'activity' || (action?.type === 'pause' && action.resume === 'learner'))
+        paired.add(byBoundary[hold.runBoundary]!);
+    }
+    let offset = 0;
+    for (const step of content.program.steps) {
+      const cue = boardSpeechCue(step.say);
+      const end = offset + step.sentences.length;
+      if (cue && !(cue === 'attempt' && paired.has(end))) {
+        hardStop = offset;
+        break;
+      }
+      offset = end;
+    }
     for (const hold of timeline.participation ?? []) {
       const boundary = byBoundary[hold.runBoundary]!;
       if (boundary > hardStop) break;

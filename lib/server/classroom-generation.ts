@@ -305,7 +305,6 @@ import {
   preparePatch,
   saudiSpeechPatch,
   cleanHoldSpeech,
-  questionPatch,
   type WriterDiagnostic,
 } from '@/lib/server/teaching-package/whiteboard-episode/writer-repair';
 import type { ResolvedSubjectPolicy } from '@/lib/server/teaching-model/resolve-policy';
@@ -790,7 +789,7 @@ export function currencyConflict(reference: string, candidate: string): boolean 
 // Only contract rules and numeric locations enter a retry, never rejected output.
 function whiteboardRetryHint(path: string): string {
   if (path === '/checks')
-    return ' Repair the checks array. Use exact step IDs, no manual pause instructions, and only verified keys. Put the solution in a later step.';
+    return ' Remove manual playback commands. Keep the question and the solution in separate steps. Never reveal the answer before the hold.';
   if (path.endsWith('/target'))
     return '. Use a separate live object for each indicated feature. Mark its exact location from verified source geometry, or draw a separate labelled comparison when the location is unknown. Do not point to the same image for different lines.';
   if (path.endsWith('/say')) return '. Omit say. Keep all speech in sentences in spoken order.';
@@ -952,7 +951,7 @@ export async function generateClassroomWhiteboardEpisode(
 
   let attempt = 0;
   const rejected = new Set<string>();
-  let pending: ReturnType<typeof preparePatch> | ReturnType<typeof questionPatch>;
+  let pending: ReturnType<typeof preparePatch>;
   let firstPrompt: string[] | undefined;
   const acceptedRaw = new WeakMap<ParsedWhiteboardEpisode, string>();
   let orderPatchUsed = false;
@@ -1154,21 +1153,17 @@ export async function generateClassroomWhiteboardEpisode(
           'Distinct lines cannot target the same whole image',
         );
       if (options.questions) {
-        const questions = checkedQuestions(result.content.program, sidecar, options.questions);
+        const questions = checkedQuestions(
+          result.content.program,
+          sidecar,
+          options.questions,
+          !!options.sectionReports,
+        );
         result.checks = questions.checks;
+        result.initialPause = questions.initialPause;
         result.questionWarning = questions.questionWarning;
         if (options.sectionReports) {
           const program = result.content.program;
-          if (
-            program.steps.length < 2 ||
-            result.checks.size !== 1 ||
-            result.checks.get(program.steps[0]!.id)?.type !== 'pause'
-          )
-            throw new WhiteboardWriterError(
-              'WHITEBOARD_WRITER_INVALID_PROGRAM',
-              '/checks',
-              'Ask first with a single thinking pause, then solve',
-            );
           if (
             !preservesWhiteboardPrefix(program, options.predecessorBoard ?? []) ||
             program.steps.some((step) =>
@@ -1305,19 +1300,6 @@ export async function generateClassroomWhiteboardEpisode(
         return undefined;
       }
       const issue = describeRejection(error);
-      // A manual stop must be fixed before the checks gate can accept the
-      // program. An unsafe edit gets one more try against the unchanged base.
-      if (
-        !speechRetry &&
-        saudi &&
-        options.questions?.required &&
-        error.path === '/checks' &&
-        error.message.startsWith('Ask the question') &&
-        raw
-      ) {
-        speechBase = raw;
-        speechRetry = saudiSpeechPatch(raw, [], true, false, options.readingSources);
-      }
       if (speechRetry) {
         const stop = attempt >= SPEECH_REGISTER_MAX_ATTEMPTS;
         diagnostic = {
@@ -1338,7 +1320,7 @@ export async function generateClassroomWhiteboardEpisode(
         return { code: error.code, correction: issue.reason, stop };
       }
       // A different model phrasing is not a new repair strategy. Treat the
-      // checks gate as the same failure even after a sidecar-only correction.
+      // checks gate as the same failure after a rewrite.
       const transport =
         /^\/program\/steps\/\d+$/.test(issue.path) &&
         /spoken part|parts array|part operations|each part|Part ops|Sentence parts/.test(
@@ -1374,9 +1356,7 @@ export async function generateClassroomWhiteboardEpisode(
         attempt === 1 ||
         (attempt < SPEECH_REGISTER_MAX_ATTEMPTS && orderFailure && !wasPatch && !orderPatchUsed)
       ) {
-        pending =
-          (options.questions && questionPatch(raw, options.questions, error)) ??
-          preparePatch(raw, error, options.episodeId);
+        pending = preparePatch(raw, error, options.episodeId);
         if (orderFailure && pending) orderPatchUsed = true;
       }
       diagnostic = {
@@ -1408,7 +1388,8 @@ export async function generateClassroomWhiteboardEpisode(
     const split = splitQuestions(acceptedRaw.get(result)!);
     options.sectionReports(
       JSON.parse(split.body).scientificIssueReports ?? [],
-      result.questionWarning ? split.checks[0] : undefined,
+      // Section assembly must not discard a warning or revive a rejected key.
+      result.questionWarning ? { reviewSection: result.initialPause ? 'before' : true } : undefined,
     );
   }
   if (firstPrompt && options.recoveryScene) {

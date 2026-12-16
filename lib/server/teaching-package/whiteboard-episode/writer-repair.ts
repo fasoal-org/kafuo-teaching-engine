@@ -1,7 +1,7 @@
 import { teacherSpeech, type ReadingSource } from '../../speech/book-readings';
 import { whiteboardCueSpans } from '@openmaic/dsl';
-import { stripPause, questionInstructions, type QuestionScope } from './questions';
-import { isStrongAttemptCue } from '../attempt-boundary';
+import { stripPause } from './questions';
+import { boardSpeechCue } from './participation-speech';
 import { bindWriterAnchors, schedulePointers, selectedCue, spokenWords } from './writer-anchors';
 import { explanationTokens, formalPassages } from '@/lib/server/speech/whiteboard-saudi';
 import { compileSpokenInk, WhiteboardWriterError } from '@openmaic/generation';
@@ -20,7 +20,7 @@ function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 export function boardOutput(format: BoardFormat) {
-  return { ...episodeOutput, openaiBoard: boardContract(format) };
+  return { ...episodeOutput, boardContract: boardContract(format) };
 }
 
 const episodeOutput = {
@@ -64,7 +64,7 @@ const knownReasons = new Set([
   'Use fresh ink and reference only available objects',
   'Ask first with a single thinking pause, then solve',
   'Invalid native question boundary or unverified question',
-  'Ask the question directly without spoken stop or try instructions',
+  'Ask the question directly without spoken stop instructions',
   'Narrate each step of an interactive episode',
   'Use a distinct existing narrated step id for each check',
   'A verified graded answer is required',
@@ -206,46 +206,8 @@ export function cleanHoldSpeech(raw: string) {
     const before = sentences.map((row) => row.text).join(' ');
     if (step.say !== undefined && step.say !== before) continue;
     const next = sentences.flatMap((row) => {
-      if (!isStrongAttemptCue(row.text) && !/جرّ?ب|حاول|وقت المحاولة/u.test(row.text)) return [row];
-      const text = stripPause(row.text)
-        // Keep the actual work (drawing, finding values, etc.) in the question.
-        // Only a redundant invitation at a sentence boundary can disappear.
-        .replace(
-          /(^|[.!؟?]\s+)(?:جرّ?ب(?:وا)? (?:الأجزاء|الأسئلة|التمارين) (?:الثلاثة|الأربعة|الخمسة|الستة|كلها)|جرّ?ب(?:وا)? (?:تكتب )?(?:البرهانين|المسألتين|السؤالين|التمرينين) (?:بنفسك(?:م)?(?: أولًا)?|قبل ما نعرض الحل))[.!]?$/u,
-          '$1',
-        )
-        .replace(
-          /(^|[.!؟?]\s+)جرّ?ب رسمهما وإيجاد (القيمتين|القيمة|الناتج)([.!]?)$/u,
-          '$1ارسمهما وأوجد $2$3',
-        )
-        // The player owns the pause. Keep the task, including its justification,
-        // and leave any wording that would invalidate a pen anchor untouched.
-        .replace(/(^|[.!؟?]\s+)خذ وقتك وحاول في (?:الطلبين|السؤالين|المسألتين)[.!]?$/u, '$1')
-        .replace(
-          /(^|[.!؟?]\s+)جرّ?ب (?:تكتب )?(البرهانين|السؤالين|المسألتين) بنفسك قبل ما نعرضهما[.!]?$/u,
-          '$1',
-        )
-        .replace(/(^|[.!؟?]\s+)جرّ?ب(?:وا)? (?:الطلبين|السؤالين|المسألتين)[.!]?$/u, '$1')
-        .replace(
-          /(^|[.!؟?]\s+)جرّ?بوا الأجزاء (?:الثلاثة|الأربعة|الخمسة) قبل عرض الحل[.!]?$/u,
-          '$1',
-        )
-        .replace(
-          /(^|[.!؟?]\s+)جرّ?بوا الأجزاء (الثلاثة|الأربعة|الخمسة) مع التبرير([.!]?)$/u,
-          '$1أجيبوا عن الأجزاء $2 مع التبرير$3',
-        )
-        .replace(/^الحين دورك(?:م)? في (?=مسأل|سؤال|تمرين)/u, 'الحين عندنا ')
-        .replace(/^الآن وقت المحاولة في /u, 'الآن ننتقل إلى ')
-        .replace(/، وبعدها جرّ?بوا إيجاد /u, '، وبعدها أوجدوا ')
-        .replace(/^جرّ?بوا تحديد ([^.!؟]+) وحساب ([^.!؟]+)([.!]?)$/u, 'حدّدوا $1 واحسبوا $2$3')
-        .replace(/(عندنا [^،.!؟]+ طلبات)، جرّ?بها كلها[.!]?$/u, '$1.')
-        .replace(/^الحين جرّ?ب مسألة /u, 'الحين عندنا مسألة ')
-        .replace(/بعدين حاولوا ترسمون /u, 'بعدين ارسموا ')
-        .replace(
-          /(^|[.!؟?]\s+)(?:جرّ?بوا|حاولوا)(?: الحل| تحلّ?ون)? (?:بأنفسكم|بنفسكم)(?: قبل ما نكشف الحل)?[.!]?$/u,
-          '$1',
-        )
-        .trimEnd();
+      if (boardSpeechCue(row.text) !== 'playback') return [row];
+      const text = stripPause(row.text);
       if (text === row.text.trimEnd()) return [row];
       // Never drop timing anchors or extra sentence metadata.
       if (!text && Object.keys(row).some((key) => key !== 'text' && key !== 'id')) return [row];
@@ -271,45 +233,6 @@ export function cleanHoldSpeech(raw: string) {
     changed = true;
   }
   return changed ? JSON.stringify(root) : raw;
-}
-
-// The Writer can replace the private checks only. Re-run every normal gate
-// on the assembled episode, including authority, leak and timer checks.
-export function questionPatch(raw: string, scope: QuestionScope, error: WhiteboardWriterError) {
-  if (
-    error.path !== '/checks' ||
-    error.message.startsWith('Ask the question') ||
-    error.message.startsWith('Narrate each') ||
-    error.message === 'The question step reveals the answer'
-  )
-    return;
-  const root = episodeOutput.validate(raw);
-  if (!record(root.program) || !Array.isArray(root.program.steps)) return;
-  return {
-    system: patchSystem,
-    format: 'checks' as const,
-    user: [
-      'Return only {"checks":[...]} for the existing question step(s). No edits to speech, drawings or solution. Fix: ' +
-        describeRejection(error).reason,
-      questionInstructions(scope),
-      JSON.stringify({ steps: root.program.steps, checks: root.checks }),
-    ].join('\n'),
-    apply(text: string) {
-      let patch;
-      try {
-        patch = episodeOutput.validate(text);
-      } catch {
-        patch = undefined;
-      }
-      if (!patch || Object.keys(patch).length !== 1 || !Array.isArray(patch.checks))
-        throw new WhiteboardWriterError(
-          'WHITEBOARD_WRITER_INVALID_PROGRAM',
-          '/checks',
-          'Invalid field correction',
-        );
-      return JSON.stringify({ ...root, checks: patch.checks });
-    },
-  };
 }
 
 export function preparePatch(raw: string, error: WhiteboardWriterError, episodeId: string) {
@@ -522,7 +445,7 @@ export function saudiSpeechPatch(
     delete step.say;
   }
   const stops = nativeAttempt
-    ? rows.flatMap((row, index) => (isStrongAttemptCue(row.text) ? [index] : []))
+    ? rows.flatMap((row, index) => (boardSpeechCue(row.text) === 'playback' ? [index] : []))
     : [];
 
   const explanation = teacherSpeech(
@@ -552,7 +475,7 @@ export function saudiSpeechPatch(
       'Every highlighted group needs direct interaction within the reasoning. Turn the flagged explanations into everyday Saudi classroom speech, e.g. «وش نلاحظ هنا؟» or «الحين نقدر نحدّد ... عشان ...». Vary the phrasing. In a list ask students to follow the matching order. Do not pad or interrupt formulas. Omit unchanged rows.',
       ...(nativeAttempt
         ? [
-            'The player already stops for the question. For every index in stops replace the manual attempt instruction with a direct academic question about the same task. No pause, try-it-yourself or before-solution phrases anywhere. Do not reveal the solution. Keep all anchors. Do not edit other rows outside the highlighted groups.',
+            'The player already stops for the question. For every index in stops replace the manual attempt instruction with a direct academic question about the same task. Remove playback commands. Preserve guided participation and the independent question. Do not reveal the solution. Keep all anchors. Do not edit other rows outside the highlighted groups.',
           ]
         : []),
       JSON.stringify({

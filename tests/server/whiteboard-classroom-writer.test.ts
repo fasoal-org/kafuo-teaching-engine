@@ -130,6 +130,7 @@ describe('whiteboard episode system prompt', () => {
     expect(system).toContain('at most two short, source-grounded sentences in total');
     expect(system).not.toContain(sacredLine);
     expect(system).toContain('## Learner checks');
+    expect(system).toContain('For an independent attempt, attach a check to the question step.');
     expect(system).toContain('## Scientific issue reports');
     expect(system.endsWith('Return only the JSON object, with no review notes.')).toBe(true);
     expect(user).toContain('Native interaction contract');
@@ -137,7 +138,7 @@ describe('whiteboard episode system prompt', () => {
       /REJECTED|Use a later occurrence|English chemical symbol|Plan 30 scenes/,
     );
     expect(createHash('sha256').update(system).digest('hex')).toBe(
-      'c4835cfacce41066edc17290e5347d16b1dec7623367686394c2aa2ea304168e',
+      '47bdb4271ffec217dbc24fe79a58daf336f0ce4bcf831c4952e8017c49117f8d',
     );
   });
 
@@ -810,7 +811,7 @@ describe('native timed interaction contract', () => {
     });
     return JSON.stringify({ ...input, checks });
   }
-  it('rejects manual stops and solution disclosures in non-prose ink before a graded hold', async () => {
+  it('delegates playback commands and protects early disclosures in non-prose ink', async () => {
     const { checkedQuestions } =
       await import('@/lib/server/teaching-package/whiteboard-episode/questions');
     const program = JSON.parse(response([check])).program;
@@ -824,12 +825,17 @@ describe('native timed interaction contract', () => {
       { op: 'connector', label: 'الجواب 19' },
     ]) {
       ask.ops = [ink];
-      expect(() => checkedQuestions(program, [check], questions)).toThrow();
+      const result = checkedQuestions(program, [check], questions);
+      expect(result.initialPause?.type).toBe('pause');
+      expect(result.checks.size).toBe(0);
+      expect(result.questionWarning?.message).toContain('انقل الإجابة');
     }
     ask.ops = [];
     for (const text of ['وقفوا المقطع الحين', 'Pause this recording']) {
       ask.say = text;
-      expect(() => checkedQuestions(program, [], { items: [], required: false })).toThrow();
+      expect(
+        checkedQuestions(program, [], { items: [], required: false }).questionWarning?.message,
+      ).toContain('إيقاف التشغيل');
     }
   });
   it('splits measured speech runs and delivers the timer without a key', async () => {
@@ -851,36 +857,75 @@ describe('native timed interaction contract', () => {
     expect(delivered).not.toHaveProperty('authority');
     expect(episode.content).not.toHaveProperty('checks');
   });
-  it.each([[], [check, check], [{ ...check, seconds: 0 }], [{ ...check, afterStepId: 'missing' }]])(
-    'rejects an invalid or missing question before accepting a checks-only edit %#',
-    async (...args) => {
-      const call = vi
-        .fn()
-        .mockResolvedValueOnce(response(args))
-        .mockResolvedValue(JSON.stringify({ checks: [check] }));
+  it.each([
+    'خلونا نتأكد قبل ما نحل المسألة.',
+    'قبل ما نحلّل البيانات، وش نلاحظ؟',
+    'جرّب تقرأ الرسم معاي.',
+    'جرّبوا تغيير قيمة الميل معي.',
+    'جرّب الخيار الأول. تلاحظ الفرق؟',
+    'وش تتوقعون يصير لو زاد الميل؟',
+  ])('preserves guided speech without requiring a check: %s', async (words) => {
+    const call = vi.fn().mockResolvedValue(response([], words));
+    const episode = await generateClassroomWhiteboardEpisode(outline, call, {
+      ...opts,
+      questions: { ...questions, required: false },
+    });
+    expect(call).toHaveBeenCalledOnce();
+    expect(episode.content.program.steps[0]!.say).toBe(words);
+    expect(episode.checks?.size).toBe(0);
+    expect(episode.questionWarning).toBeUndefined();
+  });
+  it('pairs independent invitations only with their own step and keeps the original speech', async () => {
+    const words = 'كم يكون المجموع؟ جرّب تحل بنفسك قبل ما نشوف الحل.';
+    for (const rows of [[check], []]) {
+      const call = vi.fn().mockResolvedValue(response(rows, words));
       const episode = await generateClassroomWhiteboardEpisode(outline, call, {
         ...opts,
-        questions,
+        questions: { ...questions, required: false },
       });
-      expect(episode.checks?.size).toBe(1);
-      expect(call).toHaveBeenCalledTimes(2);
-    },
-  );
-  it('refuses to let a question repair rewrite a step or expose an answer', async () => {
-    const call = vi
-      .fn()
-      .mockResolvedValueOnce(response([]))
-      .mockResolvedValueOnce(JSON.stringify({ checks: [check], program: { steps: [] } }))
-      .mockResolvedValueOnce(response([check]));
-    const episode = await generateClassroomWhiteboardEpisode(outline, call, { ...opts, questions });
-    expect(call.mock.calls.map((args) => args[3])).toEqual([
-      'episode_checks',
-      'checks',
-      'episode_checks',
-    ]);
-    expect(episode.content.program.steps[0]!.say).toBe('كم يكون المجموع؟');
+      expect(call).toHaveBeenCalledOnce();
+      expect(episode.content.program.steps[0]!.say).toBe(words);
+      expect(episode.checks?.get('ask')?.type).toBe(rows.length ? 'activity' : 'pause');
+      expect(!!episode.questionWarning).toBe(!rows.length);
+    }
   });
-  it('blocks ambiguous video instructions before writing, keeps the academic task and rejects stripping a cue', async () => {
+  it.each([
+    { rows: [], initial: true },
+    { rows: [check, check], initial: false },
+    { rows: [{ ...check, seconds: 0 }], initial: false },
+    { rows: [{ ...check, afterStepId: 'missing' }], initial: true },
+    { rows: [null], initial: true },
+    { rows: 'PRIVATE', initial: true },
+    { rows: [{ ...check, labels: ['a', 'a'], answer: 1 }], initial: false },
+  ])('delegates invalid checks without retries or exposing a key %#', async ({ rows, initial }) => {
+    const { episodeActions } =
+      await import('@/lib/server/teaching-package/whiteboard-episode/questions');
+    const call = vi.fn().mockResolvedValue(response(rows));
+    const episode = await generateClassroomWhiteboardEpisode(outline, call, { ...opts, questions });
+    expect(call).toHaveBeenCalledOnce();
+    const actions = episodeActions('scene', episode);
+    expect(actions[initial ? 0 : 1]).toMatchObject({
+      type: 'pause',
+      purpose: 'thinking',
+      resume: 'learner',
+    });
+    expect(episode.questionWarning?.code).toBe('WHITEBOARD_UNGRADED_CHECK');
+    expect(episode.questionWarning?.message).toContain(initial ? 'بداية المشهد' : 'الخطوة 1');
+    expect(JSON.stringify([episode.questionWarning, actions])).not.toMatch(
+      /PRIVATE|"key"|"authority"|"activity"/,
+    );
+    expect(episode.content).not.toHaveProperty('checks');
+  });
+  it('protects the leaked step even if the timer also needs review', async () => {
+    const { checkedQuestions } =
+      await import('@/lib/server/teaching-package/whiteboard-episode/questions');
+    const data = JSON.parse(response([check]));
+    data.program.steps[0].ops[0].text = '12 + 7 = 19';
+    const result = checkedQuestions(data.program, [{ ...check, seconds: 0 }], questions);
+    expect(result.initialPause?.type).toBe('pause');
+    expect(result.questionWarning?.message).toContain('انقل الإجابة');
+  });
+  it('cleans the plan without aborting or stripping a pen cue', async () => {
     const { preflightHolds } =
       await import('@/lib/server/teaching-package/whiteboard-episode/questions');
     const { cleanHoldSpeech } =
@@ -897,9 +942,9 @@ describe('native timed interaction contract', () => {
       'أوجدوا قيمة كل من إكس وواي.',
       'اكتبوا البرهان.',
     ]);
-    expect(() =>
-      preflightHolds([{ ...plan, narrationBeats: ['أوقفوا المقطع وجربوا.'] }]),
-    ).toThrow();
+    expect(
+      preflightHolds([{ ...plan, narrationBeats: ['أوقفوا المقطع وجربوا.'] }])[0]?.narrationBeats,
+    ).toEqual([]);
     const raw = JSON.parse(response([check], 'كم الناتج؟ أوقفوا المقطع وجربوا.'));
     raw.program.steps[0].ops[0].cue = { sentenceId: 'voice', text: 'المقطع' };
     expect(cleanHoldSpeech(JSON.stringify(raw))).toBe(JSON.stringify(raw));
@@ -942,9 +987,10 @@ describe('native timed interaction contract', () => {
     expect(
       checkedQuestions(JSON.parse(response([], task)).program, hold, scope).checks.get('ask')?.type,
     ).toBe('pause');
-    expect(() =>
-      checkedQuestions(JSON.parse(response([], plan.narrationBeats[0])).program, hold, scope),
-    ).toThrow(/spoken stop/);
+    expect(
+      checkedQuestions(JSON.parse(response([], plan.narrationBeats[0])).program, hold, scope)
+        .questionWarning?.message,
+    ).toContain('إيقاف التشغيل');
   });
   it('deterministically removes only the spoken stop while keeping the question and the solution separate', async () => {
     const call = vi
@@ -967,7 +1013,7 @@ describe('native timed interaction contract', () => {
       'الناتج تسعة عشر.',
     ]);
   });
-  it('requires a graded stop for a calculation and rejects early answer ink', async () => {
+  it('flags a missing grade and withholds early answer ink', async () => {
     const { nativeQuestionScope, checkedQuestions } =
       await import('@/lib/server/teaching-package/whiteboard-episode/questions');
     const scope = nativeQuestionScope(
@@ -977,9 +1023,11 @@ describe('native timed interaction contract', () => {
       'MATH',
     );
     const program = JSON.parse(response([])).program;
-    expect(() => checkedQuestions(program, [{ afterStepId: 'ask', think: true }], scope)).toThrow();
+    expect(
+      checkedQuestions(program, [{ afterStepId: 'ask', think: true }], scope).questionWarning?.code,
+    ).toBe('WHITEBOARD_UNGRADED_CHECK');
     program.steps[0].ops[0].text = '12 + 7 = 19';
-    expect(() => checkedQuestions(program, [check], scope)).toThrow();
+    expect(checkedQuestions(program, [check], scope).initialPause?.type).toBe('pause');
   });
   it('builds a timed question from a later calculation, protecting the full multi-value solution', async () => {
     const scope = {
@@ -1027,7 +1075,7 @@ describe('native timed interaction contract', () => {
     const { cleanHoldSpeech } =
       await import('@/lib/server/teaching-package/whiteboard-episode/writer-repair');
     const spoken = response([check], 'كم يكون المجموع؟ جربوا بأنفسكم.');
-    expect(JSON.parse(cleanHoldSpeech(spoken)).program.steps[0].say).toBe('كم يكون المجموع؟');
+    expect(cleanHoldSpeech(spoken)).toBe(spoken);
     const academic = response([check], 'جربوا تحديد الرؤوس المتناظرة بأنفسكم.');
     expect(cleanHoldSpeech(academic)).toBe(academic);
     for (const latex of [
@@ -1048,16 +1096,27 @@ describe('native timed interaction contract', () => {
     }
     for (const latex of ['12=12', 'x+1=12']) {
       data.program.steps[1].ops[0].latex = latex;
-      expect(() => checkedQuestions(data.program, [ref], scope)).toThrow();
+      expect(checkedQuestions(data.program, [ref], scope).questionWarning?.message).toContain(
+        'عملية عددية',
+      );
     }
     data.program.steps[1].ops[0].latex = '180-90-78=12';
-    expect(() => checkedQuestions(data.program, [{ ...ref, answer: '12' }], scope)).toThrow();
-    expect(() =>
-      checkedQuestions(data.program, [{ ...ref, afterStepId: 'answer' }], scope),
-    ).toThrow();
-    expect(() =>
-      checkedQuestions(data.program, [{ ...ref, equationId: 'missing' }], scope),
-    ).toThrow();
+    for (const [row, reason] of [
+      [{ ...ref, answer: '12' }, 'مرجع العملية'],
+      [{ ...ref, afterStepId: 'answer' }, 'خطوة لاحقة'],
+      [{ ...ref, equationId: 'missing' }, 'غير موجودة'],
+    ] as const) {
+      const reviewed = checkedQuestions(data.program, [row], scope);
+      expect(reviewed.questionWarning?.message).toContain(reason);
+      const boundary = row.afterStepId === 'answer' ? 'ask' : row.afterStepId;
+      expect(reviewed.checks.get(boundary)?.type).toBe('pause');
+    }
+    data.program.steps[0].ops = data.program.steps[1].ops;
+    data.program.steps[1].ops = [];
+    const premature = checkedQuestions(data.program, [{ ...ref, afterStepId: 'answer' }], scope);
+    expect(premature.initialPause?.type).toBe('pause');
+    expect(premature.checks.size).toBe(0);
+    expect(premature.questionWarning?.message).toContain('معادلة الحل من الخطوة 1');
   });
   it('keeps a wrong displayed calculation editable on the final writer attempt', async () => {
     const data = JSON.parse(response([{ afterStepId: 'ask', seconds: 45, equationId: 'work' }]));
@@ -1065,7 +1124,9 @@ describe('native timed interaction contract', () => {
     const call = vi
       .fn()
       .mockResolvedValueOnce('invalid')
-      .mockResolvedValueOnce(response([]))
+      .mockResolvedValueOnce(
+        JSON.stringify({ ...data, program: { ...data.program, steps: ['invalid'] } }),
+      )
       .mockResolvedValue(JSON.stringify(data));
     const result = await generateClassroomWhiteboardEpisode(outline, call, {
       ...opts,
@@ -1099,11 +1160,14 @@ describe('native timed interaction contract', () => {
       authority: { source: 'guide_item' },
     });
     expect(questionInstructions(scope)).not.toContain('86');
-    expect(() => checkedQuestions(data.program, [ref], { ...scope, items: [] })).toThrow();
-    expect(() => checkedQuestions(data.program, [{ ...ref, seconds: 0 }], scope)).toThrow();
-    expect(() =>
+    for (const invalid of [
+      checkedQuestions(data.program, [ref], { ...scope, items: [] }),
+      checkedQuestions(data.program, [{ ...ref, seconds: 0 }], scope),
       checkedQuestions(data.program, [ref], { ...scope, items: [{ ...item, ownQuestion: false }] }),
-    ).toThrow();
+    ]) {
+      expect(invalid.checks.get('ask')?.type).toBe('pause');
+      expect(invalid.questionWarning?.code).toBe('WHITEBOARD_UNGRADED_CHECK');
+    }
   });
   it('keeps an unverifiable required check for the teacher without a retry or grade', async () => {
     const call = vi.fn().mockResolvedValue(response([{ ...check, answer: '20' }]));
@@ -1124,7 +1188,7 @@ describe('native timed interaction contract', () => {
     expect(onAttemptIssues).not.toHaveBeenCalled();
     expect(result.content).not.toHaveProperty('checks');
   });
-  it('keeps verified siblings and still rejects leaks and duplicate boundaries', async () => {
+  it('preserves verified siblings, flags duplicate boundaries and pauses before leaks', async () => {
     const { checkedQuestions } =
       await import('@/lib/server/teaching-package/whiteboard-episode/questions');
     const program = JSON.parse(response([])).program;
@@ -1132,9 +1196,15 @@ describe('native timed interaction contract', () => {
     const result = checkedQuestions(program, [check, wrong], questions);
     expect(result.checks.get('ask')?.type).toBe('activity');
     expect(result.checks.get('answer')?.type).toBe('pause');
-    expect(() => checkedQuestions(program, [wrong, wrong], questions)).toThrow();
+    const duplicate = checkedQuestions(program, [check, wrong, wrong], questions);
+    expect(duplicate.checks.get('ask')?.type).toBe('activity');
+    expect(duplicate.checks.get('answer')?.type).toBe('pause');
+    expect(duplicate.questionWarning?.message).toContain('أكثر من سؤال');
     program.steps[1].say = 'الجواب 20';
-    expect(() => checkedQuestions(program, [wrong], questions)).toThrow(/reveals/);
+    const leaked = checkedQuestions(program, [wrong], questions);
+    expect(leaked.checks.get('ask')?.type).toBe('pause');
+    expect(leaked.checks.has('answer')).toBe(false);
+    expect(leaked.questionWarning?.message).toContain('الخطوة 2');
   });
   it('supports a choice bound to the exact approved guide item', async () => {
     const { checkedQuestions } =
@@ -1182,6 +1252,8 @@ describe('native timed interaction contract', () => {
       questions: { ...questions, required: false },
     });
     expect(episode.checks?.get('ask')).toMatchObject({ type: 'pause', resume: 'learner' });
+    expect(episode.questionWarning?.message).toContain('إيقاف التشغيل');
+    expect(call).toHaveBeenCalledOnce();
   });
 });
 

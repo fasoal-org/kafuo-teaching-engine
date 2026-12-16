@@ -131,38 +131,44 @@ it('checkpoints siblings, retries only the failed task, and reassembles in order
     vi.unstubAllEnvs();
   }
 });
-it('keeps a disputed check on the correct merged step and on checkpoint replay', async () => {
-  const call = vi.fn(async (_stage: string, _system: string, user: string) => {
-    const i = Number(user.match(/Independent exercise (\d+)/)?.[1]) - 1;
-    const part = JSON.parse(reply(i));
-    if (i === 1)
-      part.checks = [{ afterStepId: 'ask', seconds: 30, prompt: 'احسب 2 + 3', answer: '6' }];
-    return JSON.stringify(part);
-  });
-  let saved: string | null = null;
-  const recoveryScene = {
-    reuse: async () => saved,
-    replayQuizCall: vi.fn(),
-    record: (_input: unknown, raw: string) => {
-      saved = raw;
-    },
-    commit: async () => {},
-  };
-  for (let i = 0; i < 2; i++) {
-    const result = await generateClassroomWhiteboardEpisode(outline, call, {
-      ...options,
-      recoveryScene,
+it.each(['wrong', 'missing'])(
+  'keeps a %s check on the correct merged step and on checkpoint replay',
+  async (kind) => {
+    const call = vi.fn(async (_stage: string, _system: string, user: string) => {
+      const i = Number(user.match(/Independent exercise (\d+)/)?.[1]) - 1;
+      const part = JSON.parse(reply(i));
+      if (i === 1)
+        part.checks =
+          kind === 'missing'
+            ? []
+            : [{ afterStepId: 'ask', seconds: 30, prompt: 'احسب 2 + 3', answer: '6' }];
+      return JSON.stringify(part);
     });
-    expect(result.questionWarning?.message).toContain('الخطوة 3');
-    expect([...result.checks!.values()].map((hold) => hold.type)).toEqual([
-      'pause',
-      'pause',
-      'pause',
-    ]);
-    expect(result.content).not.toHaveProperty('checks');
-  }
-  expect(call).toHaveBeenCalledTimes(3);
-});
+    let saved: string | null = null;
+    const recoveryScene = {
+      reuse: async () => saved,
+      replayQuizCall: vi.fn(),
+      record: (_input: unknown, raw: string) => {
+        saved = raw;
+      },
+      commit: async () => {},
+    };
+    for (let i = 0; i < 2; i++) {
+      const result = await generateClassroomWhiteboardEpisode(outline, call, {
+        ...options,
+        recoveryScene,
+      });
+      expect(result.questionWarning?.message).toContain('الخطوة 3');
+      expect([...result.checks!.values()].map((hold) => hold.type)).toEqual([
+        'pause',
+        'pause',
+        'pause',
+      ]);
+      expect(result.content).not.toHaveProperty('checks');
+    }
+    expect(call).toHaveBeenCalledTimes(3);
+  },
+);
 it('keeps a required question on the ordinary route', async () => {
   const call = vi.fn(async () => reply(0));
   await generateClassroomWhiteboardEpisode(outline, call, {
@@ -176,7 +182,7 @@ it('keeps academic work and never strips an anchor or unpaired speech', () => {
   const step = data.program.steps[0];
   step.sentences[0].text += ' جرّب الأجزاء الثلاثة.';
   const raw = JSON.stringify(data);
-  expect(JSON.parse(cleanHoldSpeech(raw)).program.steps[0].sentences[0].text).toBe('ما الحرارة؟');
+  expect(cleanHoldSpeech(raw)).toBe(raw);
   step.ops[0].cue.text = 'جرّب';
   expect(cleanHoldSpeech(JSON.stringify(data))).toBe(JSON.stringify(data));
   data.checks = [];
@@ -206,12 +212,7 @@ it('preserves the academic instruction, justification and original cues around a
   );
   const cleaned = cleanHoldSpeech(JSON.stringify(data));
   const result = JSON.parse(cleaned).program.steps[0];
-  expect(result.sentences.map((s: { text: string }) => s.text)).toEqual([
-    'ما الحرارة؟',
-    'ارسموا وسمّوا المثلثات، وبعدها أوجدوا القيم في المسألتين.',
-    'أجيبوا عن الأجزاء الأربعة مع التبرير.',
-    'أوجد القيم.',
-  ]);
+  expect(result.sentences).toEqual(step.sentences);
   expect(result.ops).toEqual(step.ops);
   expect(cleanHoldSpeech(cleaned)).toBe(cleaned);
 });
