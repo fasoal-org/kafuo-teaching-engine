@@ -1123,6 +1123,17 @@ describe('executeTeachingCall / executeTeachingStream', () => {
           const result = await execute.executeTeachingCall(policy, ctx, params, opts());
           expect(aborted).toEqual([false, !started, true]);
           expect(result.text).toBe('{"safe":2}');
+          const observed = await pool.query(
+            'SELECT attempt_id, failure_text, metrics FROM teaching_whiteboard_stream_diagnostics',
+          );
+          expect(observed.rows).toMatchObject([
+            {
+              attempt_id: 'tma-1',
+              failure_text: started ? '{"unsafe":1}' : null,
+              metrics: { abortCause: 'text_idle' },
+            },
+          ]);
+          expect(JSON.stringify(observed.rows)).not.toContain('private');
           expect(result.servedBy).toBe('fallback');
           expect(mocks.callLLM).toHaveBeenCalledOnce();
           expect(await rows('tma-1', 'tma-2')).toMatchObject([
@@ -1134,6 +1145,47 @@ describe('executeTeachingCall / executeTeachingStream', () => {
         }
       },
     );
+
+    it('observes repeated and whitespace output without cancelling, switching or editing a valid response', async () => {
+      const text = JSON.stringify({ text: 'عربي'.repeat(90) });
+      const padding = ' '.repeat(300);
+      mocks.streamLLM.mockReturnValueOnce(
+        streamOf([
+          { type: 'text-delta', text: text.slice(0, 10), at: 2 },
+          { type: 'text-delta', text: text.slice(10), at: 35000 },
+          { type: 'text-delta', text: padding, at: 40000 },
+          { type: 'finish', finishReason: 'stop' },
+        ]),
+      );
+      const result = await execute.executeTeachingCall(policy, ctx, params, opts());
+      expect(result.text).toBe(text + padding);
+      expect(result.servedBy).toBe('primary');
+      expect(mocks.callLLM).not.toHaveBeenCalled();
+      expect(
+        (
+          await pool.query(
+            'SELECT failure_text, metrics FROM teaching_whiteboard_stream_diagnostics',
+          )
+        ).rows,
+      ).toMatchObject([
+        {
+          failure_text: null,
+          metrics: {
+            flags: { repetition: true, whitespace: true, afterJson: true, structureStall: true },
+          },
+        },
+      ]);
+    });
+
+    it('ignores a diagnostic write failure and preserves the original fallback', async () => {
+      await pool.query('DROP TABLE teaching_whiteboard_stream_diagnostics');
+      mocks.streamLLM.mockReturnValueOnce(streamOf([{ type: 'text-delta', text: '{"partial":' }]));
+      mocks.callLLM.mockResolvedValueOnce(ok('{"complete":true}'));
+      const result = await execute.executeTeachingCall(policy, ctx, params, opts());
+      expect(result.servedBy).toBe('fallback');
+      expect(result.parsed).toEqual({ complete: true });
+      expect(result.captureBoardRejection).toBeUndefined();
+    });
 
     it('allows a long board to finish while text keeps arriving', async () => {
       mocks.streamLLM.mockImplementationOnce(() => ({

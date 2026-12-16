@@ -33,11 +33,23 @@
  */
 import { randomUUID } from 'node:crypto';
 
-import { jsonSchema, Output, type JSONValue, type ModelMessage, type SystemModelMessage } from 'ai';
+import {
+  jsonSchema,
+  Output,
+  wrapLanguageModel,
+  type JSONValue,
+  type ModelMessage,
+  type SystemModelMessage,
+} from 'ai';
 import type { Queryable } from '@openmaic/storage/document/pg';
 
 import { callLLM, resolveThinkingProviderOptions, streamLLM } from '@/lib/ai/llm';
 import { createLogger } from '@/lib/logger';
+import {
+  saveStreamDiagnostic,
+  saveWriterRejection,
+} from '@/lib/persistence/whiteboard-stream-diagnostics';
+import { WhiteboardStreamMonitor } from './whiteboard-stream-monitor';
 import { getServerPersistenceProvider } from '@/lib/persistence/server-provider';
 import {
   completeAttempt,
@@ -186,6 +198,8 @@ export interface TeachingCallResult {
   outcomes?: TeachingCallOutcome[];
   usage: AttributedUsage | null;
   timings: TeachingCallTimings;
+  /** Only for a completed OpenAI board response later rejected by the Writer. */
+  captureBoardRejection?: () => Promise<void>;
 }
 
 export interface TeachingStreamSink {
@@ -478,6 +492,13 @@ interface AttemptOutcomeRecord {
   deltasEmitted: boolean;
   /** The provider's own ids (S8-O2), NULL when it sent none. */
   providerIds: ProviderIds;
+  boardMetrics?: ReturnType<WhiteboardStreamMonitor['summary']> & {
+    firstEventMs: number | null;
+    lastTextMs: number | null;
+    abortCause: string | null;
+    providerFailureCode: string | null;
+    finishReason: FinishReason;
+  };
 }
 
 interface ProviderIds {
@@ -731,6 +752,35 @@ async function runCall(plan: CallPlan, deps: Deps): Promise<AttemptOutcomeRecord
   }
 }
 
+// stream.response can reject before finish-step. Observe the provider's
+// headers and response.created metadata as soon as the adapter exposes them.
+// The wrapper and id holder belong to one attempt, even for concurrent scenes.
+function observeBoardIds(model: ResolvedTarget['model'], ids: ProviderIds) {
+  if (typeof model === 'string' || model.specificationVersion !== 'v3') return model;
+  return wrapLanguageModel({
+    model,
+    middleware: {
+      specificationVersion: 'v3',
+      async wrapStream({ doStream }) {
+        const result = await doStream();
+        ids.requestId = providerIdsOf(result.response).requestId;
+        return {
+          ...result,
+          stream: result.stream.pipeThrough(
+            new TransformStream({
+              transform(part, controller) {
+                if (part.type === 'response-metadata')
+                  ids.responseId ??= providerIdsOf(part).responseId;
+                controller.enqueue(part);
+              },
+            }),
+          ),
+        };
+      },
+    },
+  });
+}
+
 interface StreamPartShape {
   type: string;
   text?: string;
@@ -760,6 +810,9 @@ async function runStream(
   const startedAt = deps.now();
   const timeoutSignal = AbortSignal.timeout(plan.timeoutMs);
   const board = !onDelta;
+  let monitor = board ? new WhiteboardStreamMonitor() : undefined;
+  let providerFailureCode: string | null = null;
+  const earlyIds = { ...NO_PROVIDER_IDS };
   // Keep the hard ceiling even when text keeps arriving. A single eligible
   // route (e.g. a vision request) retains its entire window.
   const idle = board && plan.hasNext ? new AbortController() : undefined;
@@ -789,6 +842,7 @@ async function runStream(
       board
         ? {
             ...params,
+            model: observeBoardIds(plan.target.model, earlyIds),
             // Keep JSON mode on the wire. Parsing a partial board on every token
             // would delay deltas and repeatedly parse the growing document.
             output: { ...Output.json(), parsePartialOutput: Output.text().parsePartialOutput },
@@ -806,7 +860,15 @@ async function runStream(
         const delta = part.text ?? '';
         if (delta.length === 0) continue;
         idleTimer?.refresh();
-        if (board) lastTextMs = deps.now() - startedAt;
+        if (monitor) {
+          lastTextMs = deps.now() - startedAt;
+          try {
+            monitor.observe(delta, lastTextMs);
+          } catch {
+            monitor = undefined;
+            log.warn('Whiteboard observation unavailable', { attemptId: plan.attemptId });
+          }
+        }
         if (!deltasEmitted) {
           deltasEmitted = true;
           ttftMs = lastTextMs ?? deps.now() - startedAt;
@@ -816,6 +878,14 @@ async function runStream(
       } else if (part.type === 'error') {
         sawError = true;
         streamError = part.error;
+        // The Responses adapter puts late failures under response.error.
+        // Observe only the code, leaving classification and fallback untouched.
+        if (monitor && part.error && typeof part.error === 'object') {
+          const event = part.error as { type?: string; response?: { error?: { code?: unknown } } };
+          const code = event.type === 'response.failed' && event.response?.error?.code;
+          if (typeof code === 'string' && /^[a-z0-9_]{1,64}$/i.test(code))
+            providerFailureCode = code;
+        }
       } else if (part.type === 'abort') {
         sawError = true;
         streamError =
@@ -832,6 +902,13 @@ async function runStream(
   }
 
   const totalMs = deps.now() - startedAt;
+  const abortCause = !abortSignal.aborted
+    ? null
+    : plan.callerSignal?.aborted
+      ? 'caller'
+      : idle?.signal.aborted
+        ? 'text_idle'
+        : 'deadline';
   if (board && abortSignal.aborted) {
     sawError = true;
     streamError = abortSignal.reason;
@@ -839,11 +916,7 @@ async function runStream(
       JSON.stringify({
         event: 'whiteboard.writer.stream_aborted',
         attemptId: plan.attemptId,
-        cause: plan.callerSignal?.aborted
-          ? 'caller'
-          : idle?.signal.aborted
-            ? 'text_idle'
-            : 'deadline',
+        cause: abortCause,
         firstEventMs,
         ttftMs,
         lastTextMs,
@@ -884,6 +957,26 @@ async function runStream(
   const usage = usageFrom(rawUsage, plan.target, deps.rateCard);
   const ttftUnavailableReason = deltasEmitted ? null : 'no_visible_delta';
 
+  providerIds = {
+    requestId: providerIds.requestId ?? earlyIds.requestId,
+    responseId: providerIds.responseId ?? earlyIds.responseId,
+  };
+  let boardMetrics: AttemptOutcomeRecord['boardMetrics'];
+  if (monitor) {
+    try {
+      boardMetrics = {
+        ...monitor.summary(text, totalMs),
+        firstEventMs,
+        lastTextMs,
+        abortCause,
+        finishReason,
+        providerFailureCode,
+      };
+    } catch {
+      log.warn('Whiteboard stream summary unavailable', { attemptId: plan.attemptId });
+    }
+  }
+
   // A dropped connection can leave syntactically valid JSON in the buffer.
   // Only a normal stop may be committed. Preserve the existing refusal path.
   if (board && !sawError && finishReason !== 'stop' && finishReason !== 'content-filter') {
@@ -901,6 +994,7 @@ async function runStream(
       totalMs,
       deltasEmitted,
       providerIds,
+      boardMetrics,
     };
   }
   const judged = judgeOutput(plan.params, text, finishReason);
@@ -915,6 +1009,7 @@ async function runStream(
     totalMs,
     deltasEmitted,
     providerIds,
+    boardMetrics,
   };
 }
 
@@ -1150,6 +1245,17 @@ async function execute(
         completedAtMs,
       }),
     );
+    // Separate from accounting and replay. Start the best-effort write without
+    // delaying a fallback. No successful body is stored on the normal path.
+    const observation =
+      record.boardMetrics &&
+      saveStreamDiagnostic(
+        deps.queryable,
+        attemptId,
+        completedAtMs / 1000,
+        record.boardMetrics,
+        succeeded ? undefined : record.text,
+      );
     outcomes.push({
       role: target.role,
       outcome: record.classification.outcome,
@@ -1159,6 +1265,14 @@ async function execute(
     if (succeeded) {
       return {
         text: record.text,
+        ...(observation
+          ? {
+              captureBoardRejection: async () => {
+                await observation;
+                await saveWriterRejection(deps.queryable, attemptId, record.text);
+              },
+            }
+          : {}),
         ...(record.parsed !== undefined ? { parsed: record.parsed } : {}),
         servedBy: target.role,
         attemptIds,

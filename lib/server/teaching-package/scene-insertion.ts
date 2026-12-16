@@ -1299,6 +1299,7 @@ export async function insertGeneratedSlide(
         const attemptId = route.lastAttemptIdFor?.('scene-actions');
         if (!attemptId || codes.length === 0) return;
         try {
+          if (diagnostic) route.captureBoardRejection?.();
           await recordNarrationRejectionCodes(pool, attemptId, codes, diagnostic);
         } catch (err) {
           log.warn(

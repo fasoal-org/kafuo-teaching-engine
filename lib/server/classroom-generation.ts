@@ -2479,10 +2479,11 @@ export async function generateClassroom(
   // C5.6 (N1 narration): a narration that runs in a pool keeps the id of its own latest
   // `scene-actions` ledger row in `actionsAttempt`, as the serial loop's one
   // `lastSceneActionsAttemptId` did for one call at a time; a content prefetch has none.
+  type ActionsAttempt = { id: string | null; captureBoardRejection?: () => Promise<void> };
   const contentRefusalScopes = new AsyncLocalStorage<{
     scope: { refusals: TeachingModelUnavailableError[] } | null;
     sceneId: string | null;
-    actionsAttempt?: { id: string | null };
+    actionsAttempt?: ActionsAttempt;
     sectionUsage?: { calls: number; costUsd: number | null; refs: string[]; attemptIds: string[] };
   }>();
   // S5.5 / S8-O1 (model per slide): each outline's Scene id is minted before its first
@@ -2526,11 +2527,12 @@ export async function generateClassroom(
   const recordSceneActionsIssues = async (
     codes: readonly string[],
     /** C5.6: a pooled narration's own row; absent → the serial loop's last narration call. */
-    attempt?: { id: string | null },
+    attempt?: ActionsAttempt,
     diagnostic?: WriterDiagnostic,
   ): Promise<void> => {
     const attemptId = attempt ? attempt.id : lastSceneActionsAttemptId;
     if (!routed || !attemptId || codes.length === 0) return;
+    if (diagnostic) void attempt?.captureBoardRejection?.();
     try {
       const provider = await getServerPersistenceProvider(process.env.DATABASE_URL ?? '');
       await recordNarrationRejectionCodes(
@@ -2600,8 +2602,10 @@ export async function generateClassroom(
               ? null
               : u.costUsd + cost;
         }
-        if (holder?.actionsAttempt) holder.actionsAttempt.id = attemptId;
-        else lastSceneActionsAttemptId = attemptId;
+        if (holder?.actionsAttempt) {
+          holder.actionsAttempt.id = attemptId;
+          holder.actionsAttempt.captureBoardRejection = result.captureBoardRejection;
+        } else lastSceneActionsAttemptId = attemptId;
       }
       return result.text;
     } catch (error) {

@@ -20,6 +20,7 @@
  *
  * Timestamps are DOUBLE PRECISION epoch SECONDS (contracts §1).
  */
+import { ensureStreamDiagnosticsSafely } from './whiteboard-stream-diagnostics';
 import { splitSqlStatements, type Queryable } from '@openmaic/storage/document/pg';
 
 export type TeachingCapability =
@@ -296,6 +297,7 @@ export async function ensureTeachingModelAttemptsSchema(queryable: Queryable): P
   for (const statement of splitSqlStatements(TEACHING_MODEL_ATTEMPT_EVOLUTION)) {
     await queryable.query(statement);
   }
+  await ensureStreamDiagnosticsSafely(queryable);
 }
 
 // ---------------------------------------------------------------------------

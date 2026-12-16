@@ -1146,6 +1146,12 @@ describe('governed Whiteboard-Only episode pipeline', () => {
     await expect(run()).rejects.toMatchObject({ code: 'WHITEBOARD_WRITER_INVALID_PROGRAM' });
     expect(providerStages).not.toContain('scene-content:slide');
     expect((await ledger()).filter(({ stage }) => stage === 'scene-actions')).toHaveLength(2);
+    const diagnostics = await db.query(
+      'SELECT failure_text FROM teaching_whiteboard_stream_diagnostics',
+    );
+    expect(diagnostics.rows).toEqual(
+      Array(2).fill({ failure_text: '{"type":"whiteboard-episode","formatVersion":1}' }),
+    );
     expect(persist).not.toHaveBeenCalled();
   });
 

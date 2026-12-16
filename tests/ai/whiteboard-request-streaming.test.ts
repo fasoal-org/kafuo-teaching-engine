@@ -13,7 +13,7 @@ vi.mock('@/lib/server/usage-storage', () => ({ recordUsage: vi.fn() }));
 
 /** Exercise the installed Responses SDK down to the wire, with no provider traffic. */
 describe('OpenAI board transport', () => {
-  it.each(['complete', 'truncated', 'stalled', 'rejected'])(
+  it.each(['complete', 'truncated', 'stalled', 'rejected', 'partial', 'failed'])(
     'reads %s SSE through the production SDK',
     async (mode) => {
       const db = new PGlite();
@@ -39,6 +39,7 @@ describe('OpenAI board transport', () => {
             { type: 'response.output_text.delta', item_id: item.id, delta: 'التطابق"}' },
             { type: 'response.output_item.done', output_index: 0, item },
           ];
+          if (mode === 'partial' || mode === 'failed') events.splice(3);
           const body = new ReadableStream({
             start(controller) {
               const send = (event: unknown) =>
@@ -46,7 +47,7 @@ describe('OpenAI board transport', () => {
                   new TextEncoder().encode('data: ' + JSON.stringify(event) + '\n\n'),
                 );
               for (const event of events) send(event);
-              if (mode === 'stalled') {
+              if (mode === 'stalled' || mode === 'partial') {
                 init!.signal!.addEventListener(
                   'abort',
                   () => controller.error(init!.signal!.reason),
@@ -54,6 +55,14 @@ describe('OpenAI board transport', () => {
                 );
                 return;
               }
+              if (mode === 'failed')
+                send({
+                  type: 'response.failed',
+                  sequence_number: 3,
+                  response: {
+                    error: { code: 'invalid_prompt', message: 'Private provider error' },
+                  },
+                });
               if (mode === 'complete')
                 send({
                   type: 'response.completed',
@@ -103,7 +112,7 @@ describe('OpenAI board transport', () => {
             workerId: 'w',
             idFactory: () => 'tma-1',
             primaryOnly: true,
-            timeoutMs: mode === 'stalled' ? 500 : 5000,
+            timeoutMs: mode === 'stalled' || mode === 'partial' ? 500 : 5000,
           },
         );
         if (mode === 'complete') {
@@ -115,11 +124,46 @@ describe('OpenAI board transport', () => {
         expect(String(fetchImpl.mock.calls[0]![0])).toMatch(/\/responses$/);
         expect(JSON.parse(String(fetchImpl.mock.calls[0]![1]?.body))).toMatchObject({
           stream: true,
+          max_output_tokens: 128000,
           model: modelId,
           text: { format: { type: 'json_object' } },
           reasoning: { effort: 'low' },
         });
         const row = await readAttempt(db as never, 'tma-1');
+        const {
+          rows: [diagnostic],
+        } = await db.query(
+          "SELECT failure_text, metrics FROM teaching_whiteboard_stream_diagnostics WHERE attempt_id = 'tma-1'",
+        );
+        if (mode === 'partial' || mode === 'stalled') {
+          expect(row).toMatchObject({
+            provider_response_id: 'resp_board',
+            provider_request_id: 'req_board',
+          });
+          expect(diagnostic).toMatchObject({
+            failure_text: mode === 'partial' ? '{"title":"' : '{"title":"التطابق"}',
+            metrics: { abortCause: 'deadline', deltas: mode === 'partial' ? 1 : 2 },
+          });
+        }
+        if (mode === 'complete') {
+          expect(diagnostic).toMatchObject({
+            failure_text: null,
+            metrics: { deltas: 2, abortCause: null },
+          });
+          const result = await call;
+          await result.captureBoardRejection?.();
+          expect(
+            (await db.query('SELECT failure_text FROM teaching_whiteboard_stream_diagnostics'))
+              .rows,
+          ).toEqual([{ failure_text: '{"title":"التطابق"}' }]);
+        }
+        if (mode === 'failed') {
+          expect(diagnostic).toMatchObject({
+            failure_text: '{"title":"',
+            metrics: { providerFailureCode: 'invalid_prompt' },
+          });
+          expect(JSON.stringify(diagnostic)).not.toContain('Private provider error');
+        }
         if (mode === 'rejected') {
           expect(row).toMatchObject({
             outcome: 'request_rejected',
@@ -130,7 +174,11 @@ describe('OpenAI board transport', () => {
         } else {
           expect(row?.ttft_ms).toEqual(expect.any(Number));
           expect(row?.outcome).toBe(
-            mode === 'complete' ? 'succeeded' : mode === 'stalled' ? 'timeout' : 'provider_error',
+            mode === 'complete'
+              ? 'succeeded'
+              : mode === 'stalled' || mode === 'partial'
+                ? 'timeout'
+                : 'provider_error',
           );
           if (mode === 'complete')
             expect(row).toMatchObject({

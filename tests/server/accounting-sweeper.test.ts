@@ -89,6 +89,32 @@ describe('accounting sweeper', () => {
     vi.unstubAllEnvs();
   });
 
+  it('deletes private whiteboard observations after seven days, leaving accounting intact', async () => {
+    const { runAccountingSweepOnce } =
+      await import('@/lib/server/teaching-model/accounting-sweeper');
+    const { saveStreamDiagnostic } =
+      await import('@/lib/persistence/whiteboard-stream-diagnostics');
+    await insertStartedAttempt(
+      pool,
+      started({
+        id: 'board',
+        stage: 'scene-actions',
+        capability: 'package_generation',
+        association: { kind: 'generation', generationAttemptId: 'ga' },
+      }),
+    );
+    await saveStreamDiagnostic(pool, 'board', NOW_MS / 1000, {}, 'partial');
+    const expiry = NOW_MS + 7 * 86400000;
+    const count = async () =>
+      (await pool.query('SELECT attempt_id FROM teaching_whiteboard_stream_diagnostics')).rows
+        .length;
+    await runAccountingSweepOnce({ pool: cq(), now: () => expiry - 1 });
+    expect(await count()).toBe(1);
+    await runAccountingSweepOnce({ pool: cq(), now: () => expiry });
+    expect(await count()).toBe(0);
+    expect(await readAttempt(pool, 'board')).toBeTruthy();
+  });
+
   it('instance replacement: worker A vanishes, fresh worker B marks its row process_exit_before_completion', async () => {
     const { runAccountingSweepOnce, HEARTBEAT_STALE_S, accountingSweeperStatus } =
       await import('@/lib/server/teaching-model/accounting-sweeper');

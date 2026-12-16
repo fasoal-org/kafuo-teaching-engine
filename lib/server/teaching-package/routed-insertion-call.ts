@@ -43,6 +43,7 @@ export interface InsertionRoute {
    * none (an unrouted run).
    */
   lastAttemptIdFor?: (stage: string) => string | null;
+  captureBoardRejection?: () => void;
   /** Diagnostic description stored on the insertion row. */
   description: Record<string, unknown>;
 }
@@ -110,6 +111,7 @@ export async function createInsertionRoute(input: InsertionRouteInput): Promise<
   let failure: TeachingPackageError | null = null;
   const generationAttemptId = input.generationAttemptId;
   const lastAttemptIds = new Map<string, string>();
+  let captureBoardRejection: (() => Promise<void>) | undefined;
 
   const aiCallFor =
     (stage: string, whiteboardWriter = false): AICallFn =>
@@ -152,6 +154,7 @@ export async function createInsertionRoute(input: InsertionRouteInput): Promise<
         );
         const attemptId = result.attemptIds?.at(-1);
         if (attemptId) lastAttemptIds.set(stage, attemptId);
+        if (stage === 'scene-actions') captureBoardRejection = result.captureBoardRejection;
         return result.text;
       } catch (error) {
         if (error instanceof TeachingModelUnavailableError) {
@@ -173,6 +176,9 @@ export async function createInsertionRoute(input: InsertionRouteInput): Promise<
   return {
     aiCallFor,
     lastAttemptIdFor: (stage: string) => lastAttemptIds.get(stage) ?? null,
+    captureBoardRejection: () => {
+      void captureBoardRejection?.();
+    },
     assertAvailable: () => {
       if (failure) throw failure;
     },

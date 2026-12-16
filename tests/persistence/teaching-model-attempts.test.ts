@@ -111,6 +111,27 @@ describe('teaching_model_attempts ledger', () => {
     await pool.end();
   });
 
+  it('keeps the ledger available if whiteboard stream monitoring DDL fails', async () => {
+    let attempted = false;
+    await ensureTeachingModelAttemptsSchema({
+      query: (sql, values) => {
+        if (sql.includes('teaching_whiteboard_stream_diagnostics')) {
+          attempted = true;
+          throw new Error('diagnostic permissions');
+        }
+        return pool.query(sql, values);
+      },
+    });
+    expect(attempted).toBe(true);
+    expect(
+      (
+        await pool.query(
+          "SELECT relrowsecurity FROM pg_class WHERE oid='teaching_whiteboard_stream_diagnostics'::regclass",
+        )
+      ).rows,
+    ).toEqual([{ relrowsecurity: true }]);
+  });
+
   it('DDL is idempotent (runs twice; tables and indexes present once)', async () => {
     await ensureTeachingModelAttemptsSchema(pool);
     const tables = await pool.query<{ tablename: string }>(

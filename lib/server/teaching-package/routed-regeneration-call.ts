@@ -39,6 +39,7 @@ export interface RegenerationRoute {
   aiCallFor(stage: string, whiteboardWriter?: boolean): AICallFn;
   /** Latest ledger attempt id recorded for a stage (Natural narration W1). */
   lastAttemptIdFor?: (stage: string) => string | null;
+  captureBoardRejection?: () => void;
   /** Re-raise a route failure the generators swallowed. */
   assertAvailable(): void;
   /** Diagnostic description stored on the regeneration row. */
@@ -117,6 +118,7 @@ export async function createRegenerationRoute(
   let failure: TeachingPackageError | null = null;
   const generationAttemptId = input.generationAttemptId;
   const lastAttemptIds = new Map<string, string>();
+  let captureBoardRejection: (() => Promise<void>) | undefined;
 
   const aiCallFor =
     (stage: string, whiteboardWriter = false): AICallFn =>
@@ -161,6 +163,7 @@ export async function createRegenerationRoute(
         );
         const attemptId = result.attemptIds.at(-1);
         if (attemptId) lastAttemptIds.set(stage, attemptId);
+        if (stage === 'scene-actions') captureBoardRejection = result.captureBoardRejection;
         return result.text;
       } catch (error) {
         if (input.signal?.aborted && error instanceof TeachingCallAbortedError) {
@@ -190,6 +193,9 @@ export async function createRegenerationRoute(
   return {
     aiCallFor,
     lastAttemptIdFor: (stage: string) => lastAttemptIds.get(stage) ?? null,
+    captureBoardRejection: () => {
+      void captureBoardRejection?.();
+    },
     assertAvailable: () => {
       if (failure) throw failure;
     },

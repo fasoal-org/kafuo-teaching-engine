@@ -37,3 +37,37 @@ provider resolution can run existing schema ensure logic as it already does else
 no cross-database privileges are introduced. Tables are deployment-owned: no environment
 filter can reach another deployment. See the Backend `docs/ai-consumption/investigation.md`
 and final implementation report for the full ownership audit and rollout gates.
+
+## OpenAI whiteboard stream diagnostics
+
+For a suspected stalled board, use the generation attempt ID and tenant ID from the lesson workflow. Run this read-only query in the Teaching Engine database with an authorized diagnostic connection. Bind both psql variables. It returns one row per provider attempt, including fallbacks, without returning lesson text.
+
+```sql
+SELECT a.scene_id, a.id AS attempt_id, a.role, a.model_id,
+       to_timestamp(a.started_at) AS started_at, a.outcome, a.ttft_ms, a.total_ms,
+       a.provider_request_id, a.provider_response_id, a.narration_rejection_codes,
+       d.metrics, d.failure_text IS NOT NULL AS has_sample, d.truncated
+FROM teaching_model_attempts a
+LEFT JOIN teaching_whiteboard_stream_diagnostics d
+  ON d.attempt_id = a.id AND d.expires_at > extract(epoch FROM now())
+WHERE a.tenant_id = :'tenant_id' AND a.generation_attempt_id = :'attempt_id'
+  AND a.stage = 'scene-actions'
+ORDER BY a.started_at, a.attempt_index;
+```
+
+Only buffered OpenAI board generation streams have observations. A missing observation can also mean expiry, an interrupted process, or a failed diagnostic write. Request and response IDs are read from the provider headers and metadata if available and saved at attempt completion. The monitor never cancels a request or changes the answer, validator, fallback, timeouts, or token limits.
+
+### Read the signals
+
+- Compare `lastTextMs`, `lastNonWhitespaceMs` and `lastStructureMs` with the ledger's `total_ms`. Times are relative to dispatch. They describe when the application observed text. They cannot establish when the provider generated it.
+- `whitespace` flags a run of at least 256 whitespace characters. Character counts use UTF-16 code units. `whitespaceRatio` counts whitespace anywhere, including inside strings.
+- `repetition` estimates recurring text after ignoring whitespace. Every 96 non-space units and at the end, the monitor looks for at least four copies of a period up to 256 units covering at least 96 units. `sampledRepetitionRatio` is the fraction of non-space units in flagged blocks.
+- `structureStall` flags a gap of at least 30 seconds without structural JSON punctuation outside strings. Measurement starts at first text and ends at the closing bracket of the root or the end of the stream. Long legitimate strings can trigger it.
+- `afterJson` flags non-whitespace or at least 256 trailing units after a parseable root. A closing brace alone does not establish success. Check `finishReason`, `abortCause`, `providerFailureCode` and the ledger outcome together.
+- Compare against successful calls of the same role. A flag alone does not diagnose a provider failure.
+
+### Private evidence
+
+The table has row-level security with no end-user policy. Access is restricted to the table owner and privileged database roles. The accounting sweep deletes observations after seven days. No sample is part of lesson replay or a reporting API.
+
+Only failed streams or Writer-rejected responses with visible output get a text sample. Known URL, media path and credential patterns are scrubbed. Samples above 256 KiB keep the beginning and end. Treat them as sensitive even after scrubbing. Inspect only the specific authorized attempt in place and keep samples out of logs and tickets. The monitor records no input messages or reasoning events.

@@ -58,6 +58,22 @@ const base = {
 };
 
 describe('createInsertionRoute', () => {
+  it('keeps rejection capture scoped to the last board attempt', async () => {
+    const capture = vi.fn();
+    const execute = vi
+      .fn()
+      .mockResolvedValueOnce({ text: 'first', attemptIds: ['a'], captureBoardRejection: capture })
+      .mockResolvedValueOnce({ text: 'fallback', attemptIds: ['b', 'c'] });
+    const route = await createInsertionRoute({ ...base, execute });
+    const call = route.aiCallFor('scene-actions', true);
+    await call('system', 'user');
+    expect(capture).not.toHaveBeenCalled();
+    route.captureBoardRejection?.();
+    await call('system', 'retry');
+    route.captureBoardRejection?.();
+    expect(capture).toHaveBeenCalledOnce();
+  });
+
   it('attributes EVERY callback stage to scene_insertion + the producing attempt + the insertion', async () => {
     const execute = vi.fn(async () => ({ text: 'ok' }));
     const route = await createInsertionRoute({ ...base, execute: execute as never });

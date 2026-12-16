@@ -29,6 +29,7 @@ import {
 } from '@/lib/persistence/teaching-model-attempts';
 import { getServerPersistenceProvider } from '@/lib/persistence/server-provider';
 import { describeErrorSafely } from '@/lib/server/teaching-package/safe-error';
+import { purgeStreamDiagnostics } from '@/lib/persistence/whiteboard-stream-diagnostics';
 import { getRetentionSweeps } from '@/lib/server/teaching-model/sweep-registry';
 import { currentWorkerId } from '@/lib/server/teaching-model/worker-id';
 
@@ -122,6 +123,11 @@ export async function runAccountingSweepOnce(options?: SweepOptions): Promise<{ 
     );
   }
   await pruneStaleWorkers(pool, { now: nowS, olderThanS: WORKER_RETENTION_S });
+  try {
+    await purgeStreamDiagnostics(pool, nowS);
+  } catch {
+    log.warn('Whiteboard stream diagnostic cleanup unavailable');
+  }
   // Registered retention passes (P6: legacy_help_turns 7-day delete). Each is
   // isolated: one failing pass never blocks the accounting marks above.
   for (const [name, sweep] of getRetentionSweeps()) {
