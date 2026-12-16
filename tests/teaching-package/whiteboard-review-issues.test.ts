@@ -81,6 +81,24 @@ describe('board review decisions', () => {
       { codes: ['WHITEBOARD_LAYOUT_OVERLAP'] },
     ]);
   });
+  it('requires a teacher decision on provisional timing without demanding regeneration', async () => {
+    const { slidesNeedingRegeneration } = await import('@/lib/server/teaching-package/lifecycle');
+    const scene = whiteboardEpisodeScene('b', 'st', 1);
+    const code = 'WHITEBOARD_TIMING_REVIEW';
+    scene.generationIssues = [{ code, message: 'Check timing' }];
+    const version = {
+      teachingMode: 'whiteboard',
+      teachingModel: { key: 'g5', version: 'g5.v16' },
+    } as const;
+    expect(slidesNeedingRegeneration([scene], [], version)).toEqual([]);
+    const warnings = (gate: string) =>
+      boardIssueWarnings({ gate, version, scenes: async () => [scene] } as never);
+    expect(await warnings('submit')).toMatchObject([
+      { code, accepterRole: 'teacher', reasonRequired: true },
+    ]);
+    expect(await warnings('approve')).toMatchObject([{ code, accepterRole: 'reviewer' }]);
+    expect(isBoardReviewIssue({ ...scene, type: 'slide' } as AppScene, code)).toBe(false);
+  });
   it('never routes an invalid derived key or other question type to acceptance', () => {
     const q = {
       type: 'single',

@@ -257,7 +257,8 @@ describe('Whiteboard-Only draft surface', () => {
   it('shows the teacher the ungraded step on the board rail and opens it for correction', async () => {
     const { BoardRail } = await import('@/components/edit/surfaces/whiteboard/BoardRail');
     const issue = { code: 'WHITEBOARD_UNGRADED_CHECK', message: 'راجع المعادلة في الخطوة 2' };
-    const scene = { ...native, generationIssues: [issue] };
+    const timing = { code: 'WHITEBOARD_TIMING_REVIEW', message: 'راجع توقيت الرسم في الخطوة 3' };
+    const scene = { ...native, generationIssues: [issue, timing] };
     const host = document.createElement('div');
     const root = createRoot(host);
     const open = vi.fn();
@@ -269,7 +270,9 @@ describe('Whiteboard-Only draft surface', () => {
       );
       const warning = host.querySelector<HTMLElement>('[role="status"]')!;
       expect(warning.textContent).toBe(issue.message);
-      act(() => warning.click());
+      const timingWarning = host.querySelectorAll<HTMLElement>('[role="status"]')[1]!;
+      expect(timingWarning.textContent).toBe(timing.message);
+      act(() => timingWarning.click());
       expect(open).toHaveBeenCalledWith(scene.id);
     } finally {
       act(() => root.unmount());

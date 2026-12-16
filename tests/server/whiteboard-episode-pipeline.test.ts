@@ -1115,8 +1115,16 @@ describe('governed Whiteboard-Only episode pipeline', () => {
         },
       );
       if (persistent) {
-        await expect(run()).rejects.toMatchObject({ code: 'WHITEBOARD_NARRATION_ORDER' });
-        expect(persist).not.toHaveBeenCalled();
+        const { scenes } = await run();
+        expect(scenes.map((s) => s.outlineId)).toEqual(['axis', 'origin-check', 'positive-side']);
+        expect(scenes[0]?.generationIssues).toContainEqual(
+          expect.objectContaining({
+            code: 'WHITEBOARD_TIMING_REVIEW',
+            message: expect.stringContaining('الخطوة 1'),
+          }),
+        );
+        expect(JSON.stringify(scenes[0]?.actions)).not.toContain('WHITEBOARD_TIMING_REVIEW');
+        expect(persist).toHaveBeenCalledOnce();
         expect(prompts).toHaveLength(SPEECH_REGISTER_MAX_ATTEMPTS);
       } else {
         const { scenes } = await run();

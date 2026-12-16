@@ -5,6 +5,7 @@ import type { GuideAnswerGuard } from '../guide-answer-guard';
 import type { Action, ActivityAction, WhiteboardProgram } from '@openmaic/dsl';
 import type { ParsedWhiteboardEpisode } from '@openmaic/generation';
 import { academicActivityFindings, activityStructureProblems } from '@/lib/interaction/activity';
+import type { TimingReview } from './timing-repair';
 import { boardSpeechCue } from './participation-speech';
 import {
   bindableGuideItemsForOutline,
@@ -18,6 +19,7 @@ export type InteractiveEpisode = ParsedWhiteboardEpisode & {
   checks?: Map<string, Hold>;
   initialPause?: Hold;
   questionWarning?: SceneGenerationIssue;
+  timingReview?: TimingReview[];
 };
 export interface QuestionScope {
   items: BindableGuideItem[];

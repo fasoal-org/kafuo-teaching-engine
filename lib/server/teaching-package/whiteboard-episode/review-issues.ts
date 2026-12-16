@@ -1,5 +1,9 @@
 import { verifiedCheckShape } from './source-quality';
-import { WHITEBOARD_UNGRADED_CHECK, type AppScene } from '@/lib/types/stage';
+import {
+  WHITEBOARD_TIMING_REVIEW,
+  WHITEBOARD_UNGRADED_CHECK,
+  type AppScene,
+} from '@/lib/types/stage';
 import type { SceneOutline } from '@openmaic/generation';
 
 export const DERIVED_KEY_REVIEW = 'QUIZ_DERIVED_KEY_REVIEW';
@@ -17,7 +21,7 @@ export function isBoardReviewIssue(scene: AppScene, code: string): boolean {
           action.type === 'pause' && action.purpose === 'thinking' && action.resume === 'learner',
       )
     );
-  if (code === SYMBOL_REVIEW)
+  if (code === SYMBOL_REVIEW || code === WHITEBOARD_TIMING_REVIEW)
     return scene.type === 'whiteboard-episode' && scene.content.type === 'whiteboard-episode';
   if (
     code !== DERIVED_KEY_REVIEW ||

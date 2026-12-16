@@ -1,3 +1,4 @@
+import type { TimingReview } from './timing-repair';
 import type { WriterDiagnostic } from './writer-repair';
 import { createHash, randomUUID } from 'node:crypto';
 import type { Queryable } from '@openmaic/storage/document/pg';
@@ -150,7 +151,7 @@ function transcript(store: WhiteboardRecovery, index: number, stageId: string, s
   const neutral = '/api/classroom-media/{current-stage}/media/';
   const normalize = (value: string) => value.replaceAll(prefix, neutral);
   const key = (input: unknown) => recoveryHash(normalize(JSON.stringify(input)));
-  type Answer = { key: string; text: string };
+  type Answer = { key: string; text: string; timingReview?: TimingReview[] };
   let loaded: Promise<Answer[]> | undefined;
   const replies: Answer[] = [];
   let committedLength = 0;
@@ -182,7 +183,7 @@ function transcript(store: WhiteboardRecovery, index: number, stageId: string, s
         }),
       );
     },
-    async reuse(input: unknown) {
+    async reuse(input: unknown, onTimingReview?: (review: TimingReview[]) => void) {
       loaded ??= store.read(part).then((text) => {
         if (text === null) return [];
         try {
@@ -202,7 +203,9 @@ function transcript(store: WhiteboardRecovery, index: number, stageId: string, s
         return [];
       });
       const answer = (await loaded)[replies.length];
-      return answer?.key === key(input) ? answer.text.replaceAll(neutral, prefix) : null;
+      if (answer?.key !== key(input)) return null;
+      if (answer.timingReview) onTimingReview?.(answer.timingReview);
+      return answer.text.replaceAll(neutral, prefix);
     },
     // Quiz creation, audit and narration share one ordered transcript. Reuse
     // must advance it without overwriting a longer checkpoint on interruption.
@@ -215,8 +218,8 @@ function transcript(store: WhiteboardRecovery, index: number, stageId: string, s
       }
       return text;
     },
-    record(input: unknown, text: string) {
-      replies.push({ key: key(input), text: normalize(text) });
+    record(input: unknown, text: string, timingReview?: TimingReview[]) {
+      replies.push({ key: key(input), text: normalize(text), timingReview });
     },
     async commit() {
       if (replies.length <= committedLength) return;

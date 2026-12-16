@@ -216,3 +216,44 @@ it('preserves the academic instruction, justification and original cues around a
   expect(result.ops).toEqual(step.ops);
   expect(cleanHoldSpeech(cleaned)).toBe(cleaned);
 });
+
+it('preserves provisional timing positions through section merge and checkpoint replay', async () => {
+  const rows = new Map<string, string>();
+  const recovery = () =>
+    sceneRecovery(
+      {
+        read: async (k) => rows.get(k) ?? null,
+        save: async (k, v) => {
+          rows.set(k, v);
+        },
+        discard: async (k) => {
+          rows.delete(k);
+        },
+      },
+      0,
+      'stage',
+    );
+  const call = vi.fn(async (_: string, system: string, user: string) => {
+    if (system.includes('Timing Correction')) return '{"edits":[]}';
+    const i = Number(user.match(/Independent exercise (\d+)/)?.[1]) - 1;
+    const data = JSON.parse(reply(i));
+    if (i === 1) data.program.steps[1].ops[1].cue.text = 'غائب';
+    return JSON.stringify(data);
+  });
+  const recoveryScene = recovery();
+  const first = await generateClassroomWhiteboardEpisode(outline, call, {
+    ...options,
+    recoveryScene,
+  });
+  expect(first.timingReview).toEqual([{ step: 4, operations: [2] }]);
+  expect(first.checks?.size).toBe(3);
+  await recoveryScene.commit();
+  call.mockClear();
+  const replay = await generateClassroomWhiteboardEpisode(outline, call, {
+    ...options,
+    recoveryScene: recovery(),
+  });
+  expect(call).not.toHaveBeenCalled();
+  expect(replay.timingReview).toEqual(first.timingReview);
+  expect(replay.content).toEqual(first.content);
+});

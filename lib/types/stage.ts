@@ -394,6 +394,7 @@ export interface SceneVisualValidation {
   whiteboardEpisode?: SceneWhiteboardRenderedEvidence;
 }
 
+export const WHITEBOARD_TIMING_REVIEW = 'WHITEBOARD_TIMING_REVIEW';
 export const WHITEBOARD_UNGRADED_CHECK = 'WHITEBOARD_UNGRADED_CHECK';
 
 /** One problem package generation recorded on a scene it kept. */

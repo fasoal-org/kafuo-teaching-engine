@@ -385,9 +385,10 @@ describe('classroom whiteboard Writer', () => {
     expect(call).toHaveBeenCalledTimes(4);
     expect(result.content.program.steps[0]?.say).toBe('نرسم المثلث.');
     const bad = model('المربع');
-    await expect(generateClassroomWhiteboardEpisode(outline, bad, opts)).rejects.toMatchObject({
-      code: 'WHITEBOARD_WRITER_INVALID_PROGRAM',
-    });
+    const provisional = await generateClassroomWhiteboardEpisode(outline, bad, opts);
+    expect(provisional.timingReview).toEqual([{ step: 1, operations: [1] }]);
+    expect(provisional.content.program.steps[0]!.ops[0]!.cue?.text).toBe('المثلث');
+    expect(bad.mock.calls.at(-1)?.[2]).toContain('Final repair');
     expect(bad).toHaveBeenCalledTimes(4);
   });
 
@@ -1302,6 +1303,152 @@ describe('step-wide correction of backwards pen cues', () => {
     step.ops.push({ op: 'laser', target: 'part2', cue: 'same' });
     return JSON.stringify(data);
   }
+  it('treats empty standard timing edits as a rewrite request and keeps a clean rewrite', async () => {
+    const call = vi
+      .fn()
+      .mockResolvedValueOnce(backwards())
+      .mockResolvedValueOnce('{"edits":[]}')
+      .mockResolvedValueOnce(reply('شرح صحيح.'));
+    const onAttemptIssues = vi.fn();
+    const result = await generateClassroomWhiteboardEpisode(outline, call, {
+      ...opts,
+      onAttemptIssues,
+    });
+    expect(call.mock.calls[1]![1]).toContain('Kafuo Whiteboard Timing Correction');
+    expect(call.mock.calls[1]![2]).toContain('Standard repair');
+    expect(call.mock.calls[1]![2]).not.toContain('Final repair');
+    expect(onAttemptIssues.mock.calls[1][1]).toMatchObject({
+      code: 'WHITEBOARD_TIMING_REWRITE_REQUESTED',
+      next: 'rewrite',
+    });
+    expect(result.timingReview).toBeUndefined();
+    expect(call).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([
+    '{"edits":[]}',
+    '{"edits":[{"operation":1,"words":[55,56]}]}',
+    '{"edits":[{"operation":2,"words":[4,4]}]}',
+  ])(
+    'uses provisional timing when the last scheduled patch cannot resolve the sequence %s',
+    async (response) => {
+      const call = vi
+        .fn()
+        .mockResolvedValueOnce('{}')
+        .mockResolvedValueOnce(backwards())
+        .mockResolvedValueOnce(response);
+      const onAttemptIssues = vi.fn();
+      const result = await generateClassroomWhiteboardEpisode(outline, call, {
+        ...opts,
+        onAttemptIssues,
+      });
+      expect(call).toHaveBeenCalledTimes(3);
+      expect(call.mock.calls[2][2]).toContain('Final repair');
+      expect(call.mock.calls[2][2]).not.toContain('Standard repair');
+      expect(result.timingReview).toEqual([{ step: 1, operations: [2, 3, 4] }]);
+      const step = result.content.program.steps[0]!;
+      expect(step.say).toBe('نرسم الرأس ثم الضلع ثم الزاوية.');
+      expect(step.ops.map((o) => o.op)).toEqual(['write', 'write', 'write', 'laser']);
+      expect(step.ops[3]!.cue).toEqual(step.ops[2]!.cue);
+      expect(onAttemptIssues.mock.calls.at(-1)![1]).toMatchObject({
+        next: 'review',
+        mode: 'patch',
+      });
+      if (response === '{"edits":[]}')
+        expect(onAttemptIssues.mock.calls.at(-1)![0]).toEqual([
+          'WHITEBOARD_TIMING_REPAIR_UNRESOLVED',
+        ]);
+    },
+  );
+
+  it('repairs multiple steps after the last narrow timing call without losing a learner boundary', async () => {
+    const data = JSON.parse(backwards());
+    const step = data.program.steps[0];
+    step.id = 'ask';
+    step.ops[0].cue.text = 'غائب';
+    data.program.steps.push({
+      id: 'answer',
+      title: 'الحل',
+      sentences: [{ id: 'after', text: 'نشوف الحل ثم الحل.' }],
+      ops: [
+        { op: 'laser', target: 'part0', cue: { sentenceId: 'after', text: 'ثم' } },
+        {
+          op: 'write',
+          id: 'solution',
+          text: 'الحل',
+          x: 80,
+          y: 400,
+          cue: { sentenceId: 'after', text: 'الحل', occurrence: 1 },
+        },
+      ],
+    });
+    data.checks = [{ afterStepId: 'ask', think: true }];
+    const call = vi
+      .fn()
+      .mockResolvedValueOnce('{}')
+      .mockResolvedValueOnce('{"type":"whiteboard-episode","formatVersion":0}')
+      .mockResolvedValueOnce(JSON.stringify(data))
+      .mockResolvedValueOnce('{"edits":[]}');
+    const result = await generateClassroomWhiteboardEpisode(outline, call, {
+      ...opts,
+      questions: { required: true, items: [] },
+    });
+    expect(result.timingReview?.map((r) => r.step)).toEqual([1, 2]);
+    expect(result.checks?.get('ask')).toMatchObject({ type: 'pause' });
+    expect(result.content.program.steps[1]!.ops[1]!.cue).toMatchObject({
+      sentenceId: 'after',
+      text: 'الحل',
+      occurrence: 2,
+    });
+    expect(call).toHaveBeenCalledTimes(4);
+  });
+
+  it.each(['missing sentence', 'missing pointer cue', 'orphan same'])(
+    'uses provisional timing for a final %s while preserving other anchors',
+    async (kind) => {
+      const data = JSON.parse(backwards());
+      const step = data.program.steps[0];
+      step.ops.slice(0, 3).forEach((op: { text: string; cue: unknown }) => {
+        op.cue = cue(op.text);
+      });
+      if (kind === 'missing sentence') step.ops[0].cue.sentenceId = 'unknown';
+      if (kind === 'missing pointer cue') delete step.ops[3].cue;
+      if (kind === 'orphan same') step.ops[0].cue = 'same';
+      const call = vi
+        .fn()
+        .mockResolvedValueOnce('{}')
+        .mockResolvedValueOnce('{"type":"whiteboard-episode","formatVersion":0}')
+        .mockResolvedValueOnce(JSON.stringify(data));
+      const result = await generateClassroomWhiteboardEpisode(outline, call, opts);
+      expect(result.timingReview).toEqual([
+        { step: 1, operations: [kind === 'missing pointer cue' ? 4 : 1] },
+      ]);
+      expect(result.content.program.steps[0]!.ops.map((op) => op.cue?.text)).toEqual([
+        'الرأس',
+        'الضلع',
+        'الزاوية',
+        'الزاوية',
+      ]);
+      expect(call).toHaveBeenCalledTimes(3);
+    },
+  );
+  it('keeps unrelated invalid operations blocking even on the last timing fallback', async () => {
+    const data = JSON.parse(backwards());
+    data.program.steps[0].ops[0].cue.text = 'غائب';
+    data.program.steps[0].ops[2].x = 'bad';
+    const call = vi
+      .fn()
+      .mockResolvedValueOnce('{}')
+      .mockResolvedValueOnce('{"type":"whiteboard-episode","formatVersion":0}')
+      .mockResolvedValueOnce(JSON.stringify(data))
+      .mockResolvedValueOnce('{"edits":[]}');
+    await expect(generateClassroomWhiteboardEpisode(outline, call, opts)).rejects.toMatchObject({
+      code: 'WHITEBOARD_WRITER_INVALID_PROGRAM',
+      path: '/program/steps/0/ops/2',
+    });
+    expect(call).toHaveBeenCalledTimes(4);
+  });
+
   it('fixes multiple inversions in one patch and preserves speech, positions and shared references', async () => {
     const call = vi
       .fn()

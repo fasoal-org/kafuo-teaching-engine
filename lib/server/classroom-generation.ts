@@ -297,12 +297,19 @@ import {
   type BoardAICall,
   boardContract,
 } from './teaching-package/whiteboard-episode/writer-output';
+import {
+  type TimingReview,
+  timingWarning,
+  isTimingError,
+  provisionalTiming,
+} from './teaching-package/whiteboard-episode/timing-repair';
 import { legacyEpisodeInputs } from './teaching-package/whiteboard-episode/spoken-ink';
 import {
   bindEpisodeAnchors,
   describeRejection,
   boardOutput,
   preparePatch,
+  TimingRepairUnavailable,
   saudiSpeechPatch,
   cleanHoldSpeech,
   type WriterDiagnostic,
@@ -866,7 +873,12 @@ async function writeExerciseSections(
             .join('\n'),
         });
         await recoveryScene?.commit();
-        return { content: result.content, reports, disputedCheck };
+        return {
+          content: result.content,
+          reports,
+          disputedCheck,
+          timingReview: result.timingReview,
+        };
       };
       return options.sectionScope ? options.sectionScope(i, refs, run) : run();
     });
@@ -889,7 +901,13 @@ async function writeExerciseSections(
     return result.value;
   });
   if (callback) completed.push(await writePart(closing, parts.length - 1, completed));
-  return mergeSections(completed, parts[0]!.title);
+  let offset = 0;
+  const timingReview = completed.flatMap((part) => {
+    const notes = (part.timingReview ?? []).map((r) => ({ ...r, step: r.step + offset }));
+    offset += part.content.program.steps.length;
+    return notes;
+  });
+  return { raw: mergeSections(completed, parts[0]!.title), timingReview };
 }
 
 /** The WR04 pipeline uses this entry point with its existing scene-actions route. */
@@ -984,6 +1002,10 @@ export async function generateClassroomWhiteboardEpisode(
       raw = '';
       lastResponse = '';
       let replayedRaw: string | undefined;
+      let timingReview: TimingReview[] = [];
+      const restoreReview = (review: TimingReview[]) => {
+        timingReview = review;
+      };
       const episode = options.questions?.required ? nativeHoldOutline(outline) : outline;
       const policy = options.registerPolicy;
       const subjectCode =
@@ -1037,7 +1059,8 @@ export async function generateClassroomWhiteboardEpisode(
       };
       const writerCall: WhiteboardWriterModelCall = async (stage, system, user) => {
         firstPrompt ??= [system, user];
-        let replay = attempt === 1 ? await options.recoveryScene?.reuse(firstPrompt) : null;
+        let replay =
+          attempt === 1 ? await options.recoveryScene?.reuse(firstPrompt, restoreReview) : null;
         // Old checkpoints are reusable only against their own complete, exact inputs.
         if (attempt === 1 && replay == null && options.recoveryScene) {
           const previousInputs = legacyEpisodeInputs(
@@ -1052,7 +1075,7 @@ export async function generateClassroomWhiteboardEpisode(
             options.questions,
           );
           for (const nativePrompt of previousInputs) {
-            replay = await options.recoveryScene.reuse(nativePrompt);
+            replay = await options.recoveryScene.reuse(nativePrompt, restoreReview);
             if (replay != null) {
               firstPrompt = nativePrompt;
               break;
@@ -1068,7 +1091,7 @@ export async function generateClassroomWhiteboardEpisode(
             );
           assembled = true;
           try {
-            raw = await writeExerciseSections(parts, call, options);
+            ({ raw, timingReview } = await writeExerciseSections(parts, call, options));
           } catch (error) {
             if (
               error instanceof WhiteboardWriterError &&
@@ -1104,47 +1127,80 @@ export async function generateClassroomWhiteboardEpisode(
           },
           writerOptions,
         );
+      const lastAttempt = attempt === SPEECH_REGISTER_MAX_ATTEMPTS;
+      let timingBase = patch?.format === 'timing' ? patch.original : undefined;
+      const writeCandidate = async () => {
+        const edit = speechRetry;
+        if (edit)
+          return write(async (stage) => {
+            raw = speechBase;
+            raw = edit.apply(await request(stage, edit.system, edit.user, edit.format));
+            return raw;
+          });
+        try {
+          return await write(writerCall);
+        } catch (error) {
+          // One narrow correction is allowed after the last full rewrite.
+          // A scheduled patch on the last attempt never gets another call.
+          if (
+            !lastAttempt ||
+            assembled ||
+            wasPatch ||
+            !(error instanceof WhiteboardWriterError) ||
+            (!error.path.endsWith('/cue/text') &&
+              (error.code !== 'WHITEBOARD_NARRATION_ORDER' || orderPatchUsed))
+          )
+            throw error;
+          const fix = preparePatch(raw, error, options.episodeId, false);
+          if (!fix) throw error;
+          await options.onAttemptIssues?.([error.code], {
+            ...describeRejection(error),
+            attempt,
+            mode: 'episode',
+            next: 'patch',
+          });
+          if (fix.format === 'timing') timingBase = fix.original;
+          wasPatch = true;
+          return write(async (stage) => {
+            raw = bindEpisodeAnchors(
+              fix.apply(await request(stage, fix.system, fix.user, fix.format)),
+            );
+            return raw;
+          });
+        }
+      };
       let result: InteractiveEpisode;
       try {
-        const edit = speechRetry;
-        result = await write(
-          edit
-            ? async (stage) => {
-                raw = speechBase;
-                raw = edit.apply(await request(stage, edit.system, edit.user, edit.format));
-                return raw;
-              }
-            : writerCall,
-        );
+        result = await writeCandidate();
       } catch (error) {
-        // On the last rewrite only, allow one narrow cue fix. Reparse the
-        // complete response; do not retry the patch or edit the spoken text.
+        // Rebuild from the unmodified step. Never turn service failures or
+        // unrelated validation errors into review notes.
+        const empty = error instanceof TimingRepairUnavailable;
+        const issue = empty ? error.original : error;
         if (
+          !lastAttempt ||
           assembled ||
-          attempt !== SPEECH_REGISTER_MAX_ATTEMPTS ||
-          wasPatch ||
-          !(error instanceof WhiteboardWriterError) ||
-          (!error.path.endsWith('/cue/text') &&
-            (error.code !== 'WHITEBOARD_NARRATION_ORDER' || orderPatchUsed))
-        ) {
+          speechRetry ||
+          !(issue instanceof WhiteboardWriterError) ||
+          !(isTimingError(issue) || (timingBase && issue.message === 'Invalid field correction'))
+        )
           throw error;
-        }
-        const fix = preparePatch(raw, error, options.episodeId);
-        if (!fix) throw error;
-        await options.onAttemptIssues?.([error.code], {
-          ...describeRejection(error),
+        const fallback = provisionalTiming(timingBase ?? raw);
+        if (!fallback) throw issue;
+        raw = fallback.raw;
+        result = await write(async () => raw);
+        timingReview = fallback.review;
+        const detail = describeRejection(issue);
+        const code = empty ? 'WHITEBOARD_TIMING_REPAIR_UNRESOLVED' : detail.code;
+        await options.onAttemptIssues?.([code], {
+          ...detail,
+          code,
           attempt,
-          mode: 'episode',
-          next: 'patch',
-        });
-        wasPatch = true;
-        result = await write(async (stage) => {
-          raw = bindEpisodeAnchors(
-            fix.apply(await request(stage, fix.system, fix.user, fix.format)),
-          );
-          return raw;
+          mode: wasPatch ? 'patch' : 'episode',
+          next: 'review',
         });
       }
+      if (timingReview.length) result.timingReview = timingReview;
       const focusConflict = conflictingFigureFocus(result.content.program);
       if (focusConflict)
         throw new WhiteboardWriterError(
@@ -1286,6 +1342,21 @@ export async function generateClassroomWhiteboardEpisode(
     },
     undefined,
     (error) => {
+      if (error instanceof TimingRepairUnavailable) {
+        const code = 'WHITEBOARD_TIMING_REWRITE_REQUESTED';
+        diagnostic = {
+          ...describeRejection(error.original),
+          code,
+          attempt,
+          mode: 'patch',
+          next: 'rewrite',
+        };
+        return {
+          code,
+          correction:
+            'Rewrite the complete episode. Revise the narration and drawing together so every operation appears in the spoken part it illustrates. Keep dependent actions in order. Do not supply explicit cues or occurrence numbers.',
+        };
+      }
       if (error === incompleteNote) {
         return {
           code: incompleteNote.message,
@@ -1356,7 +1427,12 @@ export async function generateClassroomWhiteboardEpisode(
         attempt === 1 ||
         (attempt < SPEECH_REGISTER_MAX_ATTEMPTS && orderFailure && !wasPatch && !orderPatchUsed)
       ) {
-        pending = preparePatch(raw, error, options.episodeId);
+        pending = preparePatch(
+          raw,
+          error,
+          options.episodeId,
+          attempt + 1 < SPEECH_REGISTER_MAX_ATTEMPTS,
+        );
         if (orderFailure && pending) orderPatchUsed = true;
       }
       diagnostic = {
@@ -1393,7 +1469,7 @@ export async function generateClassroomWhiteboardEpisode(
     );
   }
   if (firstPrompt && options.recoveryScene) {
-    options.recoveryScene.record(firstPrompt, acceptedRaw.get(result)!);
+    options.recoveryScene.record(firstPrompt, acceptedRaw.get(result)!, result.timingReview);
   }
   return result;
 }
@@ -5091,6 +5167,7 @@ export async function generateClassroom(
         ),
       );
       if (result.questionWarning) sceneIssues.push(result.questionWarning);
+      if (result.timingReview) sceneIssues.push(timingWarning(result.timingReview));
       if (missingNoteFacts(result.content, notes).length)
         sceneIssues.push({
           code: 'WHITEBOARD_NOTE_INCOMPLETE',

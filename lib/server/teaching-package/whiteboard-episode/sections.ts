@@ -1,3 +1,4 @@
+import type { TimingReview } from './timing-repair';
 import type { SceneOutline } from '@/lib/types/generation';
 import type { WhiteboardEpisodeContent } from '@openmaic/dsl';
 import { flowWhiteboardEpisode } from './checker';
@@ -57,6 +58,7 @@ export function exerciseSections(o: SceneOutline) {
 }
 
 export interface SectionResult {
+  timingReview?: TimingReview[];
   content: WhiteboardEpisodeContent;
   reports: unknown[];
   disputedCheck?: Record<string, unknown>;

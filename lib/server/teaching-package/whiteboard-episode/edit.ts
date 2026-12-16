@@ -1,3 +1,4 @@
+import { timingWarning } from './timing-repair';
 import { attemptReviewContext } from '../attempt-quizzes';
 import { episodeActions, nativeQuestionScope } from './questions';
 import type { BoardAICall } from './writer-output';
@@ -66,6 +67,7 @@ import {
 import {
   makeScene,
   resolveTextDirection,
+  WHITEBOARD_TIMING_REVIEW,
   WHITEBOARD_UNGRADED_CHECK,
   type AppScene,
 } from '@/lib/types/stage';
@@ -469,10 +471,13 @@ export async function writeEditedWhiteboardEpisode(input: NativeSceneWriterInput
   }
   const now = (input.now ?? Date.now)();
   const generationIssues = [
+    ...(answer.timingReview ? [timingWarning(answer.timingReview)] : []),
     ...sceneIssues,
     ...(heldStyleSource
       ? (heldStyleSource.generationIssues ?? []).filter(
-          (issue) => issue.code === WHITEBOARD_UNGRADED_CHECK,
+          (issue) =>
+            issue.code === WHITEBOARD_UNGRADED_CHECK ||
+            (!answer.timingReview && issue.code === WHITEBOARD_TIMING_REVIEW),
         )
       : answer.questionWarning
         ? [answer.questionWarning]
