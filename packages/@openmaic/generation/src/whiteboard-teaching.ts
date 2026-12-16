@@ -57,11 +57,11 @@ function detailedFlow(
       .replace(', citing that unit.', '.')
       .replace('Plan one simple visual for the slide.', 'Use one simple visual.')
       .replace(
-        /This objective is one part of the lesson\..*?Give each objective a share that fits its content\. ?/s,
+        /This objective is one part of the lesson\.[\s\S]*?Give each objective a share that fits its content\. ?/,
         '',
       )
       .replace(
-        /Plan one teaching slide per concept:.*?(?=Once per concept, on its first slide)/s,
+        /Plan one teaching slide per concept:[\s\S]*?(?=Once per concept, on its first slide)/,
         '',
       )
       .replace(
@@ -74,7 +74,7 @@ function detailedFlow(
         'Solve the assigned example as the book solves it.',
       )
       .replace(
-        /CHECKS: plan the book's checks.*?the check's solution slide states/s,
+        /CHECKS: plan the book's checks[\s\S]*?the check's solution slide states/,
         'CHECKS: the authorized solution states',
       )
       .replace(
@@ -82,15 +82,15 @@ function detailedFlow(
         '',
       )
       .replace(
-        /a supporting unit with its own task, questions or problem gets its own slide.*?That slide states/s,
+        /a supporting unit with its own task, questions or problem gets its own slide[\s\S]*?That slide states/,
         'for an assigned task, state',
       )
       .replace(
-        /The slide that carries a side note or a supporting unit cites.*?plan no such slide to open a part or a key concept\. ?/s,
+        /The slide that carries a side note or a supporting unit cites[\s\S]*?plan no such slide to open a part or a key concept\. ?/,
         '',
       )
       .replace(
-        /EXERCISES: only in the lesson's last objective,.*?Each exercise slide states/s,
+        /EXERCISES: only in the lesson's last objective,[\s\S]*?Each exercise slide states/,
         'EXERCISES: the authorized solution states',
       )
       .replace(
@@ -120,7 +120,7 @@ function mathRoleRequirements(text: string, role: SceneOutline['teachingRole']) 
   return [
     text.match(/WORKED EXAMPLES: A part with no key concept[^.]+\./)?.[0],
     text.match(/CHECKS: for an item that asks to guess or predict[^.]+\./)?.[0],
-    ...Array.from(text.matchAll(/VISIBLE WORKING: (.+?)(?=LESSON CONTENT RULES:)/gs), (m) =>
+    ...Array.from(text.matchAll(/VISIBLE WORKING: ([\s\S]+?)(?=LESSON CONTENT RULES:)/g), (m) =>
       m[0].trim(),
     ),
   ]

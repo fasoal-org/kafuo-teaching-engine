@@ -195,6 +195,46 @@ describe('whiteboard episode system prompt', () => {
     expect(system).not.toMatch(/Plan 30 scenes|Choose quiz units/);
   });
 
+  it('keeps every multiline working block up to its own content boundary', async () => {
+    const instructions = [
+      'VISIBLE WORKING: Start with the givens.\nShow the substitution.',
+      'LESSON CONTENT RULES: Planner-only detail.',
+      'VISIBLE WORKING: Check the units.\r\nCompare the results.',
+      'LESSON CONTENT RULES: Another planner-only detail.',
+    ].join('\n');
+    const { system } = await capture(
+      { ...math, teachingRole: 'worked_example' },
+      { ...config, flowContext: { ...config.flowContext!, instructions } },
+    );
+    expect(system).toContain('Start with the givens.');
+    expect(system).toContain('Show the substitution.');
+    expect(system).toContain('Check the units.');
+    expect(system).toContain('Compare the results.');
+    expect(system).not.toMatch(/planner-only detail/i);
+  });
+
+  it('removes multiline planning spans without losing the adjacent teaching instructions', async () => {
+    const instructions = [
+      'This objective is one part of the lesson.\nBudget only. Give each objective a share that fits its content.',
+      'Plan one teaching slide per concept:\r\nAllocate slides. Once per concept, on its first slide, define the term.',
+      "CHECKS: plan the book's checks\nPick a quiz. The text on the check's solution slide states the method.",
+      'a supporting unit with its own task, questions or problem gets its own slide.\nAssign a slide. That slide states the task.',
+      'The slide that carries a side note or a supporting unit cites\nUnit metadata. Do not plan such a slide. Instead, plan no such slide to open a part or a key concept.',
+      "EXERCISES: only in the lesson's last objective,\nSet a budget. Each exercise slide states the result.",
+    ].join('\n');
+    const { system } = await capture(
+      { ...outline, teachingRole: undefined },
+      { ...config, flowContext: { ...config.flowContext!, instructions } },
+    );
+    expect(system).toContain('Once per concept, on its first slide, define the term.');
+    expect(system).toContain('CHECKS: the authorized solution states the method.');
+    expect(system).toContain('for an assigned task, state the task.');
+    expect(system).toContain('EXERCISES: the authorized solution states the result.');
+    expect(system).not.toMatch(
+      /Budget only|Allocate slides|Pick a quiz|Assign a slide|Unit metadata|Set a budget/,
+    );
+  });
+
   it('keeps chemistry readings and teaching depth without passing the planning budget or a manual stop', async () => {
     const chemistry = resolveSpeechRegisterPolicy({
       language: 'ar',
