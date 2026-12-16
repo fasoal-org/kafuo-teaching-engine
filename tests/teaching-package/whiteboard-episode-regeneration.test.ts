@@ -577,6 +577,19 @@ describe('Whiteboard-Only scene editing through the authorized services', () => 
     expect(stages).toEqual(['scene-actions']);
   });
 
+  it('stores a teacher warning and no unsafe grade on a regenerated board', async () => {
+    const result = await regenerate(() => ({
+      ...axis.content,
+      checks: [{ afterStepId: 'step', prompt: 'Calculate 2 + 3', seconds: 30, answer: '6' }],
+    }));
+    expect(result.status).toBe(200);
+    const saved = (await store.loadDocument(id))!.scenes[0]!;
+    expect(saved.actions).toMatchObject([{ type: 'speech' }, { type: 'pause', resume: 'learner' }]);
+    expect(saved.generationIssues).toContainEqual(
+      expect.objectContaining({ code: 'WHITEBOARD_UNGRADED_CHECK' }),
+    );
+  });
+
   it('adds a verified question even if the underlying board is unchanged', async () => {
     const result = await regenerate(() => ({
       ...axis.content,

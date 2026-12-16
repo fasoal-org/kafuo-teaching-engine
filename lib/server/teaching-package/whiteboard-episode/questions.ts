@@ -1,5 +1,6 @@
 import { sha256Hex } from '@/lib/server/speech/delivery-instructions';
 import type { SceneOutline } from '@/lib/types/generation';
+import { WHITEBOARD_UNGRADED_CHECK, type SceneGenerationIssue } from '@/lib/types/stage';
 import type { GuideAnswerGuard } from '../guide-answer-guard';
 import type { Action, ActivityAction, WhiteboardProgram } from '@openmaic/dsl';
 import { WhiteboardWriterError, type ParsedWhiteboardEpisode } from '@openmaic/generation';
@@ -13,7 +14,10 @@ import {
 } from '../activity-key-authority';
 
 type Hold = Extract<Action, { type: 'pause' | 'activity' }>;
-export type InteractiveEpisode = ParsedWhiteboardEpisode & { checks?: Map<string, Hold> };
+export type InteractiveEpisode = ParsedWhiteboardEpisode & {
+  checks?: Map<string, Hold>;
+  questionWarning?: SceneGenerationIssue;
+};
 export interface QuestionScope {
   items: BindableGuideItem[];
   required: boolean;
@@ -201,25 +205,22 @@ function fromSolution(
     invalid();
   const prompt = (program.lang.startsWith('ar') ? 'احسب ' : 'Calculate ') + expression;
   const value = promptCalculationValue(prompt);
-  if (
-    value === null ||
-    !Number.isFinite(value) ||
-    (result !== undefined &&
-      Math.abs(Number(result) - value) > Number.EPSILON * Math.max(1, Math.abs(value)))
-  )
-    invalid('Verify the grade against the guide or an explicit closed calculation');
-  // The displayed result must itself pass exact verification, even if two
-  // different decimal strings would round to the same JS number.
+  // Preserve the actual equation for the teacher. Never replace a printed
+  // result with the computed value to manufacture a passing key.
   return {
-    afterStepId: row.afterStepId,
-    seconds: row.seconds,
-    prompt,
-    answer: result ?? String(value),
+    solutionStep: line.i + 1,
+    check: {
+      afterStepId: row.afterStepId,
+      seconds: row.seconds,
+      prompt,
+      answer: result ?? value?.toString(),
+    },
   };
 }
 
 export function checkedQuestions(program: WhiteboardProgram, data: unknown, scope: QuestionScope) {
   const holds = new Map<string, Hold>();
+  const reviewSteps: string[] = [];
   if (data === undefined) data = [];
   if (!Array.isArray(data) || (scope.required && !data.length)) invalid('Missing native checks');
   if (isStrongAttemptCue(program.steps.map((s) => s.say).join(' ')))
@@ -229,8 +230,12 @@ export function checkedQuestions(program: WhiteboardProgram, data: unknown, scop
   for (const entry of data) {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) invalid();
     let row = entry;
-    if (Object.hasOwn(entry, 'equationId')) row = fromSolution(program, entry, scope);
-    else if (
+    let solutionStep: number | undefined;
+    if (Object.hasOwn(entry, 'equationId')) {
+      const solution = fromSolution(program, entry, scope);
+      row = solution.check;
+      solutionStep = solution.solutionStep;
+    } else if (
       Number.isInteger(entry.item) &&
       Object.keys(entry).every((k) => ['afterStepId', 'seconds', 'item'].includes(k))
     ) {
@@ -263,6 +268,18 @@ export function checkedQuestions(program: WhiteboardProgram, data: unknown, scop
       (item !== undefined && (!Number.isInteger(item) || !scope.items[item]))
     )
       invalid('Use a valid timer, prompt and trusted item index');
+    const keepForTeacher = () => {
+      holds.set(afterStepId, { type: 'pause', id, purpose: 'thinking', resume: 'learner' });
+      reviewSteps.push(
+        solutionStep
+          ? `السؤال في الخطوة ${index + 1} والمعادلة في الخطوة ${solutionStep}`
+          : `السؤال في الخطوة ${index + 1}`,
+      );
+    };
+    if (solutionStep && answer === undefined) {
+      keepForTeacher();
+      continue;
+    }
     const source = item === undefined ? undefined : scope.items[item];
     if (source && source.number === null) invalid();
     const action: ActivityAction = {
@@ -310,16 +327,19 @@ export function checkedQuestions(program: WhiteboardProgram, data: unknown, scop
     }
     if (activityStructureProblems({ ...action }).length) invalid();
     const verified = verifyActivityBinding(action, scope.items, { requireBinding: true });
+    const findings = academicActivityFindings(action, {
+      subject: scope.subject,
+      mathSkill: 'v6',
+      keyAuthority: verified?.authority,
+    });
+    if (findings.some((f) => f.code === 'ACTIVITY_ANSWER_LEAK'))
+      invalid('The question step reveals the answer');
     if (
-      !verified ||
-      (source && verified.authority !== 'teacher_guide') ||
-      academicActivityFindings(action, {
-        subject: scope.subject,
-        mathSkill: 'v6',
-        keyAuthority: verified.authority,
-      }).length
+      findings.some(
+        (f) => f.code !== 'ACTIVITY_KEY_UNVERIFIED' && f.code !== 'ACTIVITY_KEY_UNAUTHORITATIVE',
+      )
     )
-      invalid('Verify the grade against the guide or an explicit closed calculation');
+      invalid();
     // Check what is already visible at the boundary, including the last
     // spoken sentence. The package review also sees diagrams and prior ink.
     const step = program.steps[index]!;
@@ -348,17 +368,31 @@ export function checkedQuestions(program: WhiteboardProgram, data: unknown, scop
       visible.some((text) =>
         academicActivityFindings(
           { ...action, prompt: text },
-          { keyAuthority: verified.authority },
+          { keyAuthority: verified?.authority },
         ).some((f) => f.code === 'ACTIVITY_ANSWER_LEAK'),
       )
     )
       invalid('The question step reveals the answer');
+    if (!verified || (source && verified.authority !== 'teacher_guide') || findings.length) {
+      keepForTeacher();
+      continue;
+    }
     action.authority = verified.binding;
     holds.set(afterStepId, action);
   }
-  if (scope.requireAnswer && ![...holds.values()].some((h) => h.type === 'activity'))
+  if (
+    scope.requireAnswer &&
+    !reviewSteps.length &&
+    ![...holds.values()].some((h) => h.type === 'activity')
+  )
     invalid('A verified graded answer is required');
-  return holds;
+  const questionWarning = reviewSteps.length
+    ? {
+        code: WHITEBOARD_UNGRADED_CHECK,
+        message: `تعذّر التحقق من الإجابة. راجع ${reviewSteps.join('، و')} وصحّح الحل قبل الإرسال. الوقفة للتفكير دون درجات.`,
+      }
+    : undefined;
+  return { checks: holds, questionWarning };
 }
 
 export function episodeActions(sceneId: string, episode: InteractiveEpisode): Action[] {

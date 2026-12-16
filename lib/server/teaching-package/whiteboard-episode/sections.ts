@@ -59,6 +59,7 @@ export function exerciseSections(o: SceneOutline) {
 export interface SectionResult {
   content: WhiteboardEpisodeContent;
   reports: unknown[];
+  disputedCheck?: Record<string, unknown>;
 }
 
 // Merge in textbook order regardless of completion order. The ordinary
@@ -66,8 +67,8 @@ export interface SectionResult {
 export function mergeSections(parts: SectionResult[], title: string) {
   const placed: WhiteboardEpisodeContent[] = [];
   const earlier = new Map<string, string>();
-  const checks: { afterStepId: string; think: true }[] = [];
-  for (const [i, { content }] of parts.entries()) {
+  const checks: Record<string, unknown>[] = [];
+  for (const [i, { content, disputedCheck }] of parts.entries()) {
     const item = flowWhiteboardEpisode(content, placed, true);
     const name = (id: string) => item.program.episodeId + '-section' + i + '-' + id;
     const local = new Map<string, string>();
@@ -89,7 +90,9 @@ export function mergeSections(parts: SectionResult[], title: string) {
         if (op.op === 'refer') op.ids = op.ids.map(target);
       }
     }
-    checks.push({ afterStepId: item.program.steps[0]!.id, think: true });
+    // Revalidate the private check on assembly and replay so the teacher sees
+    // the correct step number. The learner still receives only the pause.
+    checks.push({ ...(disputedCheck ?? { think: true }), afterStepId: item.program.steps[0]!.id });
     for (const [id, qualified] of local) earlier.set(id, qualified);
     placed.push(item);
   }

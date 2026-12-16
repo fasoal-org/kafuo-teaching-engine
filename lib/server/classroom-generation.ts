@@ -720,7 +720,7 @@ export interface ClassroomWhiteboardWriterOptions extends WhiteboardWriterOption
     run: () => Promise<SectionResult>,
   ) => Promise<SectionResult>;
   readonly sectionInstruction?: (index: number) => string | undefined;
-  readonly sectionReports?: (reports: unknown[]) => void;
+  readonly sectionReports?: (reports: unknown[], check?: Record<string, unknown>) => void;
   readonly registerPolicy: SpeechRegisterPolicy | null;
   readonly digitStyle: LessonDigitStyle;
   readonly signposting?: NarrationSceneContext;
@@ -821,14 +821,16 @@ async function writeExerciseSections(
       const run = async () => {
         const recoveryScene = options.recoveryScene?.section?.(i);
         let reports: unknown[] = [];
+        let disputedCheck: SectionResult['disputedCheck'];
         const result = await generateClassroomWhiteboardEpisode(part, call, {
           ...options,
           recoveryScene,
           approvedSourceAssets: options.sectionAssets
             ? options.approvedSourceAssets?.filter((a) => refs.includes(a.ref))
             : options.approvedSourceAssets,
-          sectionReports: (value) => {
+          sectionReports: (value, check) => {
             reports = value;
+            disputedCheck = check;
           },
           signposting: undefined,
           predecessorBoard: [...board.values()],
@@ -854,7 +856,7 @@ async function writeExerciseSections(
             .join('\n'),
         });
         await recoveryScene?.commit();
-        return { content: result.content, reports };
+        return { content: result.content, reports, disputedCheck };
       };
       return options.sectionScope ? options.sectionScope(i, refs, run) : run();
     });
@@ -1125,7 +1127,9 @@ export async function generateClassroomWhiteboardEpisode(
           'Distinct lines cannot target the same whole image',
         );
       if (options.questions) {
-        result.checks = checkedQuestions(result.content.program, sidecar, options.questions);
+        const questions = checkedQuestions(result.content.program, sidecar, options.questions);
+        result.checks = questions.checks;
+        result.questionWarning = questions.questionWarning;
         if (options.sectionReports) {
           const program = result.content.program;
           if (
@@ -1374,10 +1378,13 @@ export async function generateClassroomWhiteboardEpisode(
     },
   );
   const result = accepted.get(chosen)!.result;
-  if (options.sectionReports)
+  if (options.sectionReports) {
+    const split = splitQuestions(acceptedRaw.get(result)!);
     options.sectionReports(
-      JSON.parse(splitQuestions(acceptedRaw.get(result)!).body).scientificIssueReports ?? [],
+      JSON.parse(split.body).scientificIssueReports ?? [],
+      result.questionWarning ? split.checks[0] : undefined,
     );
+  }
   if (firstPrompt && options.recoveryScene) {
     options.recoveryScene.record(firstPrompt, acceptedRaw.get(result)!);
   }
@@ -5079,6 +5086,7 @@ export async function generateClassroom(
           },
         ),
       );
+      if (result.questionWarning) sceneIssues.push(result.questionWarning);
       if (missingNoteFacts(result.content, notes).length)
         sceneIssues.push({
           code: 'WHITEBOARD_NOTE_INCOMPLETE',

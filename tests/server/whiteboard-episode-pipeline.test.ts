@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { streamReply } from '../fixtures/whiteboard-episode/stream-reply';
 import { stripContentUnitIdLabels } from '@/lib/server/teaching-package/outline-unit-labels';
 import { createGuideAnswerGuard } from '@/lib/server/teaching-package/guide-answer-guard';
 import {
@@ -66,7 +67,9 @@ const callLLM = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/ai/llm', async (original) => ({
   ...(await original<typeof import('@/lib/ai/llm')>()),
   callLLM,
-  streamLLM: vi.fn(),
+  streamLLM: vi.fn((params, stage, thinking) =>
+    streamReply(callLLM(params, stage, undefined, thinking)),
+  ),
 }));
 vi.mock('@/lib/ai/providers', async (original) => ({
   ...(await original<typeof import('@/lib/ai/providers')>()),
@@ -492,6 +495,14 @@ describe('governed Whiteboard-Only episode pipeline', () => {
       for (const scene of [scenes[0]!, scenes[2]!]) {
         const rowsForScene = rows.filter((row) => row.scene_id === scene.id);
         expect(rowsForScene.map((row) => row.stage)).toEqual(['scene-actions']);
+        const timing = await db.query(
+          'SELECT ttft_ms,ttft_unavailable_reason FROM teaching_model_attempts WHERE id = $1',
+          [rowsForScene[0]!.id],
+        );
+        expect(timing.rows[0]).toMatchObject({
+          ttft_ms: expect.any(Number),
+          ttft_unavailable_reason: null,
+        });
       }
       expect(rows.some((row) => row.stage === 'scene-content:slide')).toBe(false);
       observed.push(
@@ -506,6 +517,38 @@ describe('governed Whiteboard-Only episode pipeline', () => {
       );
     }
     expect(observed[0]).toEqual(observed[1]);
+  });
+
+  it('keeps a disputed check in the draft and finishes the dependent board without another writer call', async () => {
+    const reply = callLLM.getMockImplementation()!;
+    let calls = 0;
+    callLLM.mockImplementation(
+      async (params: { messages: { content: string }[] }, stage: string) => {
+        const result = await reply(params, stage);
+        if (stage !== 'scene-actions' || !params.messages[1]?.content.includes('Episode ID: axis'))
+          return result;
+        calls++;
+        const data = JSON.parse(result.text);
+        data.program.steps[0].id = 'ask';
+        data.checks = [{ afterStepId: 'ask', seconds: 30, prompt: 'Calculate 2 + 3', answer: '6' }];
+        return { ...result, text: JSON.stringify(data) };
+      },
+    );
+    const produced = await run({}, undefined, undefined, true);
+    expect(calls).toBe(1);
+    expect(produced.scenes.map((scene) => scene.outlineId)).toEqual([
+      'axis',
+      'origin-check',
+      'positive-side',
+    ]);
+    expect(produced.scenes[0]?.generationIssues).toContainEqual(
+      expect.objectContaining({ code: 'WHITEBOARD_UNGRADED_CHECK' }),
+    );
+    expect(produced.scenes[0]?.actions).toMatchObject([
+      { type: 'speech' },
+      { type: 'pause', resume: 'learner' },
+    ]);
+    expect(persist).toHaveBeenCalledOnce();
   });
 
   it.each([false, true])(

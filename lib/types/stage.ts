@@ -394,6 +394,8 @@ export interface SceneVisualValidation {
   whiteboardEpisode?: SceneWhiteboardRenderedEvidence;
 }
 
+export const WHITEBOARD_UNGRADED_CHECK = 'WHITEBOARD_UNGRADED_CHECK';
+
 /** One problem package generation recorded on a scene it kept. */
 export interface SceneGenerationIssue {
   /** The typed failure code that used to fail the package (e.g. ORIENTATION_VISUAL_MISSING). */

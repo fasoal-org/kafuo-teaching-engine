@@ -1055,6 +1055,170 @@ describe('executeTeachingCall / executeTeachingStream', () => {
     });
   });
 
+  describe('buffered OpenAI board streaming', () => {
+    const ctx = { ...generationCtx, stage: 'scene-actions' };
+    const params = {
+      ...SMALL,
+      output: { kind: 'json' as const, nativeJson: true, validate: JSON.parse },
+    };
+
+    it('records the first text only and validates the fully assembled JSON once', async () => {
+      const validate = vi.fn(JSON.parse);
+      mocks.streamLLM.mockReturnValueOnce({
+        ...streamOf([
+          { type: 'start-step', at: 10 },
+          { type: 'reasoning-delta', text: 'private', at: 30 },
+          { type: 'text-delta', text: '', at: 10 },
+          { type: 'text-delta', text: '{"title":"', at: 30 },
+          { type: 'text-delta', text: 'تطابق"}', at: 80 },
+          { type: 'finish', finishReason: 'stop', at: 20 },
+        ]),
+        response: Promise.resolve({ id: 'resp_board', headers: { 'x-request-id': 'req_board' } }),
+      });
+      const result = await execute.executeTeachingCall(
+        policy,
+        ctx,
+        { ...params, output: { ...params.output, validate } },
+        opts(),
+      );
+      expect(result.parsed).toEqual({ title: 'تطابق' });
+      expect(validate).toHaveBeenCalledOnce();
+      expect(mocks.callLLM).not.toHaveBeenCalled();
+      expect(mocks.streamLLM).toHaveBeenCalledOnce();
+      expect(mocks.streamLLM.mock.calls[0]![0].maxRetries).toBe(0);
+      expect(await mocks.streamLLM.mock.calls[0]![0].output.responseFormat).toMatchObject({
+        type: 'json',
+      });
+      expect((await rows('tma-1'))[0]).toMatchObject({
+        outcome: 'succeeded',
+        ttft_ms: 80,
+        total_ms: 180,
+        provider_request_id: 'req_board',
+        provider_response_id: 'resp_board',
+        usage_available: true,
+      });
+    });
+
+    it.each([false, true])(
+      'switches after 60s of silence, discarding any partial output (started=%s)',
+      async (started) => {
+        const aborted: boolean[] = [];
+        mocks.streamLLM.mockImplementationOnce(({ abortSignal }) => ({
+          fullStream: (async function* () {
+            await vi.advanceTimersByTimeAsync(59_000);
+            aborted.push(abortSignal.aborted);
+            tick(59_000);
+            if (started) yield { type: 'text-delta', text: '{"unsafe":1}' };
+            else yield { type: 'reasoning-delta', text: 'private' };
+            await vi.advanceTimersByTimeAsync(1000);
+            aborted.push(abortSignal.aborted);
+            if (started) await vi.advanceTimersByTimeAsync(59_000);
+            aborted.push(abortSignal.aborted);
+            yield { type: 'abort' };
+          })(),
+        }));
+        mocks.callLLM.mockResolvedValueOnce(ok('{"safe":2}'));
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        try {
+          const result = await execute.executeTeachingCall(policy, ctx, params, opts());
+          expect(aborted).toEqual([false, !started, true]);
+          expect(result.text).toBe('{"safe":2}');
+          expect(result.servedBy).toBe('fallback');
+          expect(mocks.callLLM).toHaveBeenCalledOnce();
+          expect(await rows('tma-1', 'tma-2')).toMatchObject([
+            { outcome: 'timeout', ttft_ms: started ? 59_000 : null, fallback_triggered: true },
+            { outcome: 'succeeded', ttft_unavailable_reason: 'non_streaming' },
+          ]);
+        } finally {
+          vi.useRealTimers();
+        }
+      },
+    );
+
+    it('allows a long board to finish while text keeps arriving', async () => {
+      mocks.streamLLM.mockImplementationOnce(() => ({
+        fullStream: (async function* () {
+          for (const text of ['{"title":', '"تطابق"', '}']) {
+            await vi.advanceTimersByTimeAsync(50_000);
+            tick(50_000);
+            yield { type: 'text-delta', text };
+          }
+          yield { type: 'finish', finishReason: 'stop' };
+        })(),
+      }));
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const result = await execute.executeTeachingCall(policy, ctx, params, {
+          ...opts(),
+          primaryTimeoutMs: 220_000,
+          timeoutMs: 360_000,
+        });
+        expect(result.parsed).toEqual({ title: 'تطابق' });
+        expect(result.timings).toMatchObject({ ttftMs: 50_000, totalMs: 150_000 });
+        expect(mocks.callLLM).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('keeps the full window without an eligible fallback and honors caller cancellation', async () => {
+      const controller = new AbortController();
+      mocks.streamLLM.mockImplementationOnce(({ abortSignal }) => ({
+        fullStream: (async function* () {
+          await vi.advanceTimersByTimeAsync(65_000);
+          expect(abortSignal.aborted).toBe(false);
+          yield { type: 'text-delta', text: '{"ok":true}' };
+          controller.abort();
+          yield { type: 'abort' };
+        })(),
+      }));
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        await expect(
+          execute.executeTeachingCall(policy, ctx, params, {
+            ...opts(),
+            primaryOnly: true,
+            signal: controller.signal,
+          }),
+        ).rejects.toBeInstanceOf(execute.TeachingCallAbortedError);
+        expect(mocks.callLLM).not.toHaveBeenCalled();
+        expect((await rows('tma-1'))[0]).toMatchObject({
+          outcome: 'aborted',
+          fallback_triggered: false,
+        });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it.each([undefined, 'length', 'error', 'other'])(
+      'never accepts a JSON prefix without a clean end (%s)',
+      async (reason) => {
+        mocks.streamLLM.mockReturnValueOnce(
+          streamOf([
+            { type: 'text-delta', text: '{"partial":true}' },
+            ...(reason ? [{ type: 'finish', finishReason: reason }] : []),
+          ]),
+        );
+        mocks.callLLM.mockResolvedValueOnce(ok('{"complete":true}'));
+        const result = await execute.executeTeachingCall(policy, ctx, params, opts());
+        expect(result.parsed).toEqual({ complete: true });
+        expect(result.servedBy).toBe('fallback');
+      },
+    );
+
+    it('preserves hard refusals and does not send the board to another provider', async () => {
+      mocks.streamLLM.mockReturnValueOnce(
+        streamOf([{ type: 'finish', finishReason: 'content-filter' }]),
+      );
+      await expect(execute.executeTeachingCall(policy, ctx, params, opts())).rejects.toMatchObject({
+        retryable: false,
+      });
+      expect((await rows('tma-1'))[0]?.outcome).toBe('safety_refused');
+      expect(mocks.callLLM).not.toHaveBeenCalled();
+    });
+  });
+
   describe('streaming', () => {
     const sink = () => ({ onDelta: vi.fn(), onRestart: vi.fn(), onFinish: vi.fn() });
 

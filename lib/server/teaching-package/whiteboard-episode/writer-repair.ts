@@ -65,7 +65,6 @@ const knownReasons = new Set([
   'Use a distinct existing narrated step id for each check',
   'A verified graded answer is required',
   'Use a valid timer, prompt and trusted item index',
-  'Verify the grade against the guide or an explicit closed calculation',
   'The question step reveals the answer',
 
   'Put operations inside spoken parts only',

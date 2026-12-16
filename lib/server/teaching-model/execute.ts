@@ -196,6 +196,7 @@ export interface TeachingStreamSink {
 }
 
 export const DEFAULT_TIMEOUT_MS = 110_000;
+const BOARD_TEXT_IDLE_MS = 60_000;
 const COMPLETION_RETRY_DELAYS_MS = [100, 300, 900] as const;
 const CONVERSATIONAL: ReadonlySet<TeachingCapability> = new Set(['free_chat', 'help']);
 
@@ -536,6 +537,8 @@ function providerIdsOfError(error: unknown): ProviderIds {
 }
 
 interface CallPlan {
+  attemptId: string;
+  hasNext: boolean;
   target: ResolvedTarget;
   params: TeachingCallParams;
   timeoutMs: number;
@@ -747,20 +750,25 @@ interface StreamResultShape {
 /**
  * One streaming provider call. Visible text deltas go to `onDelta` as they
  * arrive; TTFT is the first NON-EMPTY visible text delta (reasoning deltas
- * excluded). "Unrenderable" is judged on the complete text at finish.
+ * excluded). Without a sink, buffer the board privately until a clean finish.
  */
 async function runStream(
   plan: CallPlan,
   deps: Deps,
-  onDelta: (text: string) => void,
+  onDelta?: (text: string) => void,
 ): Promise<AttemptOutcomeRecord> {
   const startedAt = deps.now();
   const timeoutSignal = AbortSignal.timeout(plan.timeoutMs);
-  const abortSignal = plan.callerSignal
-    ? AbortSignal.any([plan.callerSignal, timeoutSignal])
-    : timeoutSignal;
+  const board = !onDelta;
+  // Keep the hard ceiling even when text keeps arriving. A single eligible
+  // route (e.g. a vision request) retains its entire window.
+  const idle = board && plan.hasNext ? new AbortController() : undefined;
+  const signals = [timeoutSignal];
+  if (plan.callerSignal) signals.push(plan.callerSignal);
+  if (idle) signals.push(idle.signal);
+  const abortSignal = AbortSignal.any(signals);
   const context = () => ({
-    timedOut: timeoutSignal.aborted,
+    timedOut: timeoutSignal.aborted || idle?.signal.aborted === true,
     callerAborted: plan.callerSignal?.aborted === true,
   });
 
@@ -771,24 +779,40 @@ async function runStream(
   let sawError = false;
   let finishReason: FinishReason;
   let stream: StreamResultShape | undefined;
+  let firstEventMs: number | null = null;
+  let lastTextMs: number | null = null;
+  const idleTimer = idle ? setTimeout(() => idle.abort(), BOARD_TEXT_IDLE_MS) : undefined;
 
   try {
+    const params = providerParams(plan, abortSignal) as Parameters<typeof streamLLM>[0];
     stream = streamLLM(
-      providerParams(plan, abortSignal) as Parameters<typeof streamLLM>[0],
+      board
+        ? {
+            ...params,
+            // Keep JSON mode on the wire. Parsing a partial board on every token
+            // would delay deltas and repeatedly parse the growing document.
+            output: { ...Output.json(), parsePartialOutput: Output.text().parsePartialOutput },
+            // The error part below is classified without printing provider payloads.
+            onError: () => {},
+          }
+        : params,
       plan.stage,
       plan.target.thinking,
     ) as unknown as StreamResultShape;
     for await (const raw of stream.fullStream) {
       const part = raw as StreamPartShape;
+      if (board && part.type === 'start-step') firstEventMs ??= deps.now() - startedAt;
       if (part.type === 'text-delta') {
         const delta = part.text ?? '';
         if (delta.length === 0) continue;
+        idleTimer?.refresh();
+        if (board) lastTextMs = deps.now() - startedAt;
         if (!deltasEmitted) {
           deltasEmitted = true;
-          ttftMs = deps.now() - startedAt;
+          ttftMs = lastTextMs ?? deps.now() - startedAt;
         }
         text += delta;
-        onDelta(delta);
+        onDelta?.(delta);
       } else if (part.type === 'error') {
         sawError = true;
         streamError = part.error;
@@ -803,9 +827,30 @@ async function runStream(
   } catch (error) {
     sawError = true;
     streamError = error;
+  } finally {
+    clearTimeout(idleTimer);
   }
 
   const totalMs = deps.now() - startedAt;
+  if (board && abortSignal.aborted) {
+    sawError = true;
+    streamError = abortSignal.reason;
+    log.warn(
+      JSON.stringify({
+        event: 'whiteboard.writer.stream_aborted',
+        attemptId: plan.attemptId,
+        cause: plan.callerSignal?.aborted
+          ? 'caller'
+          : idle?.signal.aborted
+            ? 'text_idle'
+            : 'deadline',
+        firstEventMs,
+        ttftMs,
+        lastTextMs,
+        totalMs,
+      }),
+    );
+  }
   let rawUsage: unknown;
   let providerIds: ProviderIds = sawError ? providerIdsOfError(streamError) : NO_PROVIDER_IDS;
   if (stream) {
@@ -814,20 +859,21 @@ async function runStream(
     } catch {
       rawUsage = undefined;
     }
-    if (stream.response) {
-      // Settled by the same flush as `totalUsage` (rejected when no step finished).
-      try {
-        const response = (await stream.response) as { id?: unknown; headers?: unknown };
+    // The SDK creates a new promise on each getter access. Read it only
+    // once, inside the catch, including when the first step was aborted.
+    try {
+      const response = (await stream.response) as { id?: unknown; headers?: unknown } | undefined;
+      if (response) {
         const fromResponse = providerIdsOf(response);
         providerIds = {
           requestId: fromResponse.requestId ?? providerIds.requestId,
           responseId: fromResponse.responseId,
         };
-      } catch {
-        /* no finished step: the error's headers (if any) stand */
       }
+    } catch {
+      /* no finished step: the error's headers (if any) stand */
     }
-    if (finishReason === undefined && stream.finishReason) {
+    if (finishReason === undefined) {
       try {
         finishReason = (await stream.finishReason) as FinishReason;
       } catch {
@@ -838,6 +884,12 @@ async function runStream(
   const usage = usageFrom(rawUsage, plan.target, deps.rateCard);
   const ttftUnavailableReason = deltasEmitted ? null : 'no_visible_delta';
 
+  // A dropped connection can leave syntactically valid JSON in the buffer.
+  // Only a normal stop may be committed. Preserve the existing refusal path.
+  if (board && !sawError && finishReason !== 'stop' && finishReason !== 'content-filter') {
+    sawError = true;
+    streamError = new Error('Incomplete whiteboard response stream');
+  }
   if (sawError) {
     return {
       classification: classifyError(streamError, context()),
@@ -1064,6 +1116,8 @@ async function execute(
 
     const record = await withReservedEvaluationModel(dispatch, () =>
       run({
+        attemptId,
+        hasNext,
         target,
         params,
         timeoutMs:
@@ -1162,7 +1216,16 @@ export async function executeTeachingCall(
   opts: TeachingCallOptions = {},
 ): Promise<TeachingCallResult> {
   const deps = await resolveDeps(opts);
-  return execute(policy, ctx, params, opts, deps, (plan) => runCall(plan, deps));
+  return execute(policy, ctx, params, opts, deps, (plan) =>
+    plan.associationKind === 'generation' &&
+    plan.stage === 'scene-actions' &&
+    plan.target.providerId === 'openai' &&
+    params.output &&
+    params.output !== 'text' &&
+    params.output.nativeJson
+      ? runStream(plan, deps)
+      : runCall(plan, deps),
+  );
 }
 
 export async function executeTeachingStream(

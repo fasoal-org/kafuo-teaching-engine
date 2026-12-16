@@ -254,6 +254,28 @@ describe('Whiteboard-Only draft surface', () => {
     expect(edit().history).toBeNull();
   });
 
+  it('shows the teacher the ungraded step on the board rail and opens it for correction', async () => {
+    const { BoardRail } = await import('@/components/edit/surfaces/whiteboard/BoardRail');
+    const issue = { code: 'WHITEBOARD_UNGRADED_CHECK', message: 'راجع المعادلة في الخطوة 2' };
+    const scene = { ...native, generationIssues: [issue] };
+    const host = document.createElement('div');
+    const root = createRoot(host);
+    const open = vi.fn();
+    try {
+      act(() =>
+        root.render(
+          createElement(BoardRail, { scenes: [scene], active: null, open, locked: false }),
+        ),
+      );
+      const warning = host.querySelector<HTMLElement>('[role="status"]')!;
+      expect(warning.textContent).toBe(issue.message);
+      act(() => warning.click());
+      expect(open).toHaveBeenCalledWith(scene.id);
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
   it('round-trips typed text, equation, geometry and styles through the shared scene validator', () => {
     edit().seed(native);
     edit().select(first);
@@ -591,6 +613,31 @@ describe('registered whiteboard visual Save', () => {
       await act(async () => root.unmount());
       liveStore.setState({ mode: 'playback' });
     }
+  });
+  it('saves a teacher correction while retaining the ungraded pause and review warning', async () => {
+    serverScene.generationIssues = [
+      { code: 'WHITEBOARD_UNGRADED_CHECK', message: 'Review the solution' },
+    ];
+    Object.assign(serverScene.content.program.steps[0]!.ops[1]!, { latex: '2+3=6' });
+    serverScene.actions!.push({
+      type: 'pause',
+      purpose: 'thinking',
+      id: 'hold',
+      resume: 'learner',
+    });
+    const original = serverScene;
+    resetSource(original);
+    await withDraft(async ({ container, save }) => {
+      await act(async () => {
+        edit().select(equation);
+        edit().apply({ latex: '2+3=5' });
+      });
+      await save();
+      expect(container.textContent).toContain(en.edit.whiteboard.saveVisual.saved);
+      expect(serverScene.content.program.steps[0]!.ops[1]).toMatchObject({ latex: '2+3=5' });
+      expect(serverScene.actions).toEqual(original.actions);
+      expect(serverScene.generationIssues).toEqual(original.generationIssues);
+    }, false);
   });
   it('sends one exact CAS and confirms the saved bytes and revision through a reload', async () => {
     await withDraft(async ({ container, button, save }) => {

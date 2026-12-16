@@ -50,6 +50,37 @@ describe('board review decisions', () => {
     Object.assign(scene.actions![0]!, { audioId: 'new.mp3' });
     expect((await warnings('submit'))[0]!.scope.digest).not.toBe(submit[0]!.scope.digest);
   });
+  it('routes the ungraded pause to teacher and reviewer decisions tied to the edited solution', async () => {
+    const { slidesNeedingRegeneration } = await import('@/lib/server/teaching-package/lifecycle');
+    const scene = whiteboardEpisodeScene('b', 'st', 1);
+    const code = 'WHITEBOARD_UNGRADED_CHECK';
+    scene.generationIssues = [{ code, message: 'Review the calculation' }];
+    expect(isBoardReviewIssue(scene, code)).toBe(false);
+    scene.actions!.push({ type: 'pause', id: 'hold', resume: 'learner', purpose: 'thinking' });
+    const version = {
+      teachingMode: 'whiteboard',
+      teachingModel: { key: 'g5', version: 'g5.v16' },
+    } as const;
+    const warnings = (gate: string) =>
+      boardIssueWarnings({
+        gate,
+        version,
+        scenes: async () => [scene],
+      } as never);
+    expect(slidesNeedingRegeneration([scene], [], version)).toEqual([]);
+    const submit = await warnings('submit');
+    expect(submit).toMatchObject([{ code, accepterRole: 'teacher', reasonRequired: true }]);
+    expect(await warnings('approve')).toMatchObject([
+      { code, accepterRole: 'reviewer', reasonRequired: true },
+    ]);
+    if (scene.content.type !== 'whiteboard-episode') throw new Error('fixture');
+    Object.assign(scene.content.program.steps[0]!.ops[0]!, { latex: '2+3=5' });
+    expect((await warnings('submit'))[0]!.scope.digest).not.toBe(submit[0]!.scope.digest);
+    scene.generationIssues.push({ code: 'WHITEBOARD_LAYOUT_OVERLAP', message: 'overlap' });
+    expect(slidesNeedingRegeneration([scene], [], version)).toMatchObject([
+      { codes: ['WHITEBOARD_LAYOUT_OVERLAP'] },
+    ]);
+  });
   it('never routes an invalid derived key or other question type to acceptance', () => {
     const q = {
       type: 'single',

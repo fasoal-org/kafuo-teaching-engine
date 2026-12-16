@@ -2,7 +2,7 @@
 import { useState } from 'react';
 import { ChevronUp, ChevronDown } from 'lucide-react';
 import { useI18n } from '@/lib/hooks/use-i18n';
-import type { Scene } from '@/lib/types/stage';
+import { WHITEBOARD_UNGRADED_CHECK, type Scene } from '@/lib/types/stage';
 import { keepsTeachingOrder } from '@/lib/edit/scene-defaults';
 import { WhiteboardDraftRepair } from './WhiteboardDraftRepair';
 import { useWhiteboardEditSession } from './whiteboard-edit-session';
@@ -57,6 +57,9 @@ export function BoardRail({
       <ol className="space-y-2">
         {order.map((id, i) => {
           const scene = byId.get(id)!;
+          const warning = scene.generationIssues?.find(
+            (issue) => issue.code === WHITEBOARD_UNGRADED_CHECK,
+          );
           return (
             <li
               key={id}
@@ -89,6 +92,14 @@ export function BoardRail({
                   {i + 1} {scene.type === 'quiz' && t('edit.whiteboard.quizLabel')}
                 </span>
                 <span className="line-clamp-3">{scene.title}</span>
+                {warning && (
+                  <span
+                    role="status"
+                    className="mt-1 block rounded bg-amber-50 p-1 text-amber-900 dark:bg-amber-950 dark:text-amber-200"
+                  >
+                    {warning.message}
+                  </span>
+                )}
               </button>
               <div className="flex flex-col">
                 {([-1, 1] as const).map((delta) => (

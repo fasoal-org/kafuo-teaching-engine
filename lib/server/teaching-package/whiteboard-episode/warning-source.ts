@@ -19,7 +19,7 @@ import {
   whiteboardEvidenceInput,
   whiteboardEvidenceRuntimeHash,
 } from '@/lib/server/teaching-package/whiteboard-episode/rendered-evidence';
-import type { AppScene } from '@/lib/types/stage';
+import { WHITEBOARD_UNGRADED_CHECK, type AppScene } from '@/lib/types/stage';
 import type { TeachingPackageVersion } from '@/lib/types/teaching-package';
 
 import { sceneMaterialFingerprint } from '../alignment';
@@ -42,6 +42,7 @@ export async function boardIssueWarnings({
       const position = positions.get(scene.id) ?? scene.order;
       const title = scene.title ?? '';
       const pronunciation = code === SYMBOL_REVIEW;
+      const ungraded = code === WHITEBOARD_UNGRADED_CHECK;
       warnings.push({
         code,
         gate,
@@ -51,12 +52,16 @@ export async function boardIssueWarnings({
           unitIds: [],
           digest: sceneMaterialFingerprint(scene),
         },
-        messageKey: pronunciation
-          ? 'teachingPackage.warnings.boardSymbolReading'
-          : 'teachingPackage.warnings.boardDerivedKey',
-        message: pronunciation
-          ? `راجع نطق الرموز في المشهد ${position} «${title}» واستمع إلى الصوت قبل تأكيد صحته.`
-          : `تحقّق من السؤال ومفتاح التصحيح والتبرير في المشهد ${position} «${title}». اجتاز السؤال الحل المستقل من دون مفتاح من دليل المعلم.`,
+        messageKey: ungraded
+          ? 'teachingPackage.warnings.boardUngradedCheck'
+          : pronunciation
+            ? 'teachingPackage.warnings.boardSymbolReading'
+            : 'teachingPackage.warnings.boardDerivedKey',
+        message: ungraded
+          ? `راجع الحل في المشهد ${position} «${title}» وأكّد صحته بعد التصحيح. تعذّر التحقق من الإجابة آليًا، والوقفة للتفكير دون درجات.`
+          : pronunciation
+            ? `راجع نطق الرموز في المشهد ${position} «${title}» واستمع إلى الصوت قبل تأكيد صحته.`
+            : `تحقّق من السؤال ومفتاح التصحيح والتبرير في المشهد ${position} «${title}». اجتاز السؤال الحل المستقل من دون مفتاح من دليل المعلم.`,
         params: { position, title },
         scenes: [{ id: scene.id, position, title }],
         accepterRole: gate === 'submit' ? 'teacher' : 'reviewer',

@@ -1,13 +1,14 @@
 import { vi } from 'vitest';
+import { streamReply } from './stream-reply';
 
 const callLLM = vi.hoisted(() => vi.fn());
 
 vi.mock('@/lib/ai/llm', async (original) => ({
   ...(await original<typeof import('@/lib/ai/llm')>()),
   callLLM,
-  streamLLM: vi.fn(() => {
-    throw new Error('This Writer fixture provides only non-streaming replies');
-  }),
+  streamLLM: vi.fn((params, stage, thinking) =>
+    streamReply(callLLM(params, stage, undefined, thinking)),
+  ),
 }));
 
 vi.mock('@/lib/ai/providers', async (original) => ({

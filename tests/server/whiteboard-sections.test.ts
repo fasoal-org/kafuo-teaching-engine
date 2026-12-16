@@ -131,6 +131,38 @@ it('checkpoints siblings, retries only the failed task, and reassembles in order
     vi.unstubAllEnvs();
   }
 });
+it('keeps a disputed check on the correct merged step and on checkpoint replay', async () => {
+  const call = vi.fn(async (_stage: string, _system: string, user: string) => {
+    const i = Number(user.match(/Independent exercise (\d+)/)?.[1]) - 1;
+    const part = JSON.parse(reply(i));
+    if (i === 1)
+      part.checks = [{ afterStepId: 'ask', seconds: 30, prompt: 'احسب 2 + 3', answer: '6' }];
+    return JSON.stringify(part);
+  });
+  let saved: string | null = null;
+  const recoveryScene = {
+    reuse: async () => saved,
+    replayQuizCall: vi.fn(),
+    record: (_input: unknown, raw: string) => {
+      saved = raw;
+    },
+    commit: async () => {},
+  };
+  for (let i = 0; i < 2; i++) {
+    const result = await generateClassroomWhiteboardEpisode(outline, call, {
+      ...options,
+      recoveryScene,
+    });
+    expect(result.questionWarning?.message).toContain('الخطوة 3');
+    expect([...result.checks!.values()].map((hold) => hold.type)).toEqual([
+      'pause',
+      'pause',
+      'pause',
+    ]);
+    expect(result.content).not.toHaveProperty('checks');
+  }
+  expect(call).toHaveBeenCalledTimes(3);
+});
 it('keeps a required question on the ordinary route', async () => {
   const call = vi.fn(async () => reply(0));
   await generateClassroomWhiteboardEpisode(outline, call, {

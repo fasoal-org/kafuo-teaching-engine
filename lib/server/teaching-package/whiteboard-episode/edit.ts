@@ -63,7 +63,12 @@ import {
   buildEpisodeDependencyGraph,
   WhiteboardEpisodeDependencyError,
 } from '@/lib/server/teaching-package/whiteboard-episode/dependencies';
-import { makeScene, resolveTextDirection, type AppScene } from '@/lib/types/stage';
+import {
+  makeScene,
+  resolveTextDirection,
+  WHITEBOARD_UNGRADED_CHECK,
+  type AppScene,
+} from '@/lib/types/stage';
 import type { SourceVisualManifestEntry, TeachingModelLineage } from '@/lib/types/teaching-package';
 import { retainsMeasuredObservationForLineColor } from './held-style-repair';
 
@@ -463,6 +468,13 @@ export async function writeEditedWhiteboardEpisode(input: NativeSceneWriterInput
   const now = (input.now ?? Date.now)();
   const generationIssues = [
     ...sceneIssues,
+    ...(heldStyleSource
+      ? (heldStyleSource.generationIssues ?? []).filter(
+          (issue) => issue.code === WHITEBOARD_UNGRADED_CHECK,
+        )
+      : answer.questionWarning
+        ? [answer.questionWarning]
+        : []),
     ...checked.findings.map(({ code, message }) => ({ code, message })),
   ];
   let scene: AppScene;
