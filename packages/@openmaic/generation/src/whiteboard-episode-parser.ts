@@ -227,7 +227,9 @@ export function compileSpokenInk(step: Fields, index: number, reserved: Set<stri
       const occurrence = spans.findIndex((span) => span.start === start + word.index) + 1;
       if (!occurrence) return fail('Anchor operations to a complete word');
       for (const op of part.ops) {
-        if (!record(op) || 'cue' in op) return fail('Remove explicit cues from part operations');
+        if (!record(op)) return fail('Each spoken part operation must be an object');
+        // The spoken part owns timing. Overwrite any redundant cue and keep
+        // every other field for the normal operation and reference checks.
         ops.push({ ...op, cue: { sentenceId: id, text: word[0], occurrence } });
       }
     }

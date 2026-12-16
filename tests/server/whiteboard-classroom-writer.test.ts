@@ -1749,14 +1749,32 @@ describe('speech and ink authored together', () => {
     expect(record).toHaveBeenCalledOnce();
     expect(record.mock.calls[0][1]).not.toBe(original);
   });
-  it('rejects competing operations, misplaced answers, and nested timing overrides', () => {
-    for (const extra of [{ ops: [{ op: 'erase', all: true }] }, { ops: undefined }]) {
-      const data = spoken();
-      const step = data.program.steps[0];
-      Object.assign(step, extra);
-      if (!step.ops) step.sentences[0].parts[1].ops[0].cue = { text: 'spoof' };
-      expect(() => bindEpisodeAnchors(JSON.stringify(data))).toThrow();
-    }
+  it('uses the spoken part for redundant cues without retrying or requesting timing review', async () => {
+    const data = spoken();
+    const parts = data.program.steps[0].sentences[0].parts;
+    parts[1].ops[0].cue = { text: 'spoof' };
+    parts[3].ops[0].cue = { sentenceId: 'voice', text: 'المُثلّث', occurrence: 1 };
+    const call = vi.fn().mockResolvedValue(JSON.stringify(data));
+    const onAttemptIssues = vi.fn();
+    const result = await generateClassroomWhiteboardEpisode(outline, call, {
+      ...opts,
+      onAttemptIssues,
+    });
+    expect(call).toHaveBeenCalledOnce();
+    expect(onAttemptIssues).not.toHaveBeenCalled();
+    expect(result.timingReview).toBeUndefined();
+    expect(result.content.program.steps[0]).toMatchObject({
+      say: 'نشوف المُثلّث، ثم نشوف المُثلّث مرّة ثانية.',
+      ops: [
+        { id: 'first', cue: { sentenceId: 'voice', text: 'المُثلّث', occurrence: 1 } },
+        { target: 'first', cue: { sentenceId: 'voice', text: 'المُثلّث', occurrence: 2 } },
+      ],
+    });
+  });
+  it('rejects competing operations and misplaced answers', () => {
+    const mixed = spoken();
+    mixed.program.steps[0].ops = [{ op: 'erase', all: true }];
+    expect(() => bindEpisodeAnchors(JSON.stringify(mixed))).toThrow();
     const data = spoken();
     data.program.steps[0].sentences[0].parts[0].answer = 'no';
     expect(() => bindEpisodeAnchors(JSON.stringify(data))).toThrow();

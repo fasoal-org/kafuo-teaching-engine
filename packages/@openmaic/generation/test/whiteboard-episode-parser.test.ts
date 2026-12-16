@@ -62,6 +62,37 @@ const outline: SceneOutline = {
 };
 
 describe('native episode response', () => {
+  function parsePart(ops: unknown[], text = 'الطرفين.') {
+    const input = response();
+    const steps = [{ title: 'الميزان', sentences: [{ id: 'teacher', parts: [{ text, ops }] }] }];
+    const raw = JSON.stringify({ ...input, program: { ...input.program, steps } });
+    return parseWhiteboardEpisodeResponse(raw, options).content.program.steps[0]!;
+  }
+
+  it('overwrites only nested cues for simultaneous operations in a spoken part', () => {
+    const step = parsePart([
+      { ...shape, cue: 'same' },
+      { op: 'laser', target: 'shape', cue: { sentenceId: 'other', text: 'elsewhere' } },
+    ]);
+    const cue = { sentenceId: 'teacher', text: 'الطرفين', occurrence: 1 };
+    expect(step.ops).toEqual([
+      { ...shape, cue },
+      { op: 'laser', target: 'shape', cue },
+    ]);
+  });
+
+  it('still validates each operation and its spoken word when replacing a redundant cue', () => {
+    expect(() => parsePart([null])).toThrow('Each spoken part operation must be an object');
+    expect(() => parsePart([{ ...shape, cue: teachingCue }], '…')).toThrow(
+      'Anchor operations to a spoken word',
+    );
+    for (const op of [{ ...shape, w: 'bad' }, { ...write, unknown: true }, { op: 'laser' }]) {
+      expect(() => parsePart([{ ...op, cue: teachingCue }])).toThrow(
+        expect.objectContaining({ code: 'WHITEBOARD_WRITER_INVALID_PROGRAM' }),
+      );
+    }
+  });
+
   it('parses every documented operation and erase selector through C1 without losing authored order', () => {
     const ops = [
       write,

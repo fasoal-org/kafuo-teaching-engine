@@ -84,7 +84,7 @@ const knownReasons = new Set([
   'Part ops must be an array',
   'Anchor operations to a spoken word',
   'Anchor operations to a complete word',
-  'Remove explicit cues from part operations',
+  'Each spoken part operation must be an object',
   'Remove conflicting sentence text and use parts only',
 
   'Invalid field correction',
