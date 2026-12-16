@@ -1213,7 +1213,7 @@ describe('executeTeachingCall / executeTeachingStream', () => {
       expect(result.captureBoardRejection).toBeUndefined();
     });
 
-    it('caps a continuously streaming primary at 60s and gives its fallback 120s', async () => {
+    it('caps a continuously streaming primary at 120s and gives its fallback 120s', async () => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       const deadlines = vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
         const controller = new AbortController();
@@ -1223,7 +1223,7 @@ describe('executeTeachingCall / executeTeachingStream', () => {
       const observations: boolean[] = [];
       mocks.streamLLM.mockImplementationOnce(({ abortSignal }) => ({
         fullStream: (async function* () {
-          for (const elapsed of [20_000, 20_000, 19_999, 1]) {
+          for (const elapsed of [20_000, 20_000, 20_000, 20_000, 20_000, 19_999, 1]) {
             await vi.advanceTimersByTimeAsync(elapsed);
             tick(elapsed);
             observations.push(abortSignal.aborted);
@@ -1239,8 +1239,8 @@ describe('executeTeachingCall / executeTeachingStream', () => {
           ...opts(),
           ...WHITEBOARD_TIMEOUTS,
         });
-        expect(observations).toEqual([false, false, false, true]);
-        expect(deadlines).toHaveBeenCalledWith(60_000);
+        expect(observations).toEqual([false, false, false, false, false, false, true]);
+        expect(deadlines).toHaveBeenCalledWith(WHITEBOARD_TIMEOUTS.primaryTimeoutMs);
         expect(deadlines).toHaveBeenCalledWith(120_000);
         expect(result.servedBy).toBe('fallback');
         expect(result.parsed).toEqual({ complete: true });

@@ -83,7 +83,7 @@ describe('createInsertionRoute', () => {
     route.captureBoardRejection?.();
     expect(capture).toHaveBeenCalledOnce();
     for (const args of execute.mock.calls) {
-      expect(args[3]).toMatchObject({ primaryTimeoutMs: 60_000, timeoutMs: 120_000 });
+      expect(args[3]).toMatchObject({ primaryTimeoutMs: 120_000, timeoutMs: 120_000 });
     }
   });
 
