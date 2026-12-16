@@ -133,6 +133,7 @@ export {
   OUTLINE_TEACHING_FLOW_ERROR,
   analyzeOutlines,
   QUIZ_OPEN_ANSWER_REMOVED,
+  QUIZ_BOARD_FIGURES_REMOVED,
   applyOutlineFallbacks,
   blockingOutlineDiagnostics,
   resolveImageTextPolicyText,

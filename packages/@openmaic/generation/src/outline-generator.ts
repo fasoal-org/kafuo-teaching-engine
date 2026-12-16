@@ -540,6 +540,38 @@ function keepKeyedQuizTypes(outlines: readonly SceneOutline[]): {
   return { outlines: next, repairs };
 }
 
+/** Diagnostic code recorded when a quiz plan loses a board-figure selection. */
+export const QUIZ_BOARD_FIGURES_REMOVED = 'QUIZ_BOARD_FIGURES_REMOVED';
+
+/**
+ * `sourceFigureIds` is the board writer's figure selection: only a whiteboard
+ * episode reads it. A Whiteboard planner that repeats those ids on an objective
+ * quiz selected nothing a quiz can show, so the field is removed here rather
+ * than pausing the whole plan for an administrator.
+ */
+function dropQuizBoardFigures(outlines: readonly SceneOutline[]): {
+  outlines: SceneOutline[];
+  repairs: OutlineDiagnostic[];
+} {
+  const repairs: OutlineDiagnostic[] = [];
+  const next = outlines.map((outline, index): SceneOutline => {
+    if (outline.type !== 'quiz' || outline.sourceFigureIds === undefined) return outline;
+    const { sourceFigureIds, ...rest } = outline;
+    repairs.push({
+      code: QUIZ_BOARD_FIGURES_REMOVED,
+      disposition: 'repaired',
+      outlineIndex: index,
+      ...(outline.id ? { outlineId: outline.id } : {}),
+      field: 'sourceFigureIds',
+      previousValue: sourceFigureIds,
+      message:
+        'the board figure selection was removed from the quiz: only a whiteboard episode shows source figures',
+    });
+    return rest;
+  });
+  return { outlines: next, repairs };
+}
+
 /**
  * A candidate outline list after deterministic normalisation, with every
  * finding sorted by disposition. `repairs` were applied; the three
@@ -568,6 +600,7 @@ export function blockingOutlineDiagnostics(analysis: OutlineAnalysis): OutlineDi
  * The ONE outline check, shared by generation, an administrator's correction
  * and the revalidation before a resume:
  *
+ * 0. in Whiteboard mode, remove a board figure selection from a quiz;
  * 1. drop empty semantic fields (never a classification);
  * 2. repair metadata that cannot be valid beside the chosen purpose — an
  *    incompatible `contentKind` is dropped and the `contentRole` kept;
@@ -582,12 +615,16 @@ export function analyzeOutlines(
   outlines: readonly SceneOutline[],
   context: OutlineAnalysisContext = {},
 ): OutlineAnalysis {
+  const figureRepair =
+    context.teachingMode === 'whiteboard'
+      ? dropQuizBoardFigures(outlines)
+      : { outlines, repairs: [] as OutlineDiagnostic[] };
   const episodeDiagnostics = outlineEpisodeDiagnostics(
-    outlines,
+    figureRepair.outlines,
     context.teachingMode,
     context.sourceImages,
   );
-  const stripped = outlines.map((outline) =>
+  const stripped = figureRepair.outlines.map((outline) =>
     outline.type === 'whiteboard-episode' ? outline : stripEmptyOutlineSemantics(outline),
   );
   const quizRepair = context.keyedQuizzesOnly
@@ -673,6 +710,7 @@ export function analyzeOutlines(
   return {
     outlines: normalized,
     repairs: [
+      ...figureRepair.repairs,
       ...quizRepair.repairs,
       ...semanticRepair.repairs,
       ...roleRepair.repairs,

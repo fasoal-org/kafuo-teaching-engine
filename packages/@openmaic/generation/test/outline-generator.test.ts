@@ -3,6 +3,8 @@
 import { describe, expect, test, vi } from 'vitest';
 import {
   DEFAULT_LANGUAGE_DIRECTIVE,
+  QUIZ_BOARD_FIGURES_REMOVED,
+  analyzeOutlines,
   applyOutlineFallbacks,
   buildOutlinePrompt,
   generateSceneOutlinesFromRequirements,
@@ -1023,6 +1025,43 @@ describe('explicit native whiteboard planning', () => {
         message: expect.stringContaining('different Content Unit'),
       }),
     ]);
+  });
+
+  test('removes a board figure selection the planner repeated on an objective quiz', async () => {
+    const outlines = mathPlanOutlines();
+    outlines[5] = { ...outlines[5]!, sourceFigureIds: ['approved-slope-diagram'] };
+    const { result } = plan(outlines, { ...mathPlannerOptions, collectCorrectableIssues: true });
+    const response = await result;
+    expect(response.success).toBe(true);
+    expect(response.data?.outlines[5]).toMatchObject({ id: 'objective', type: 'quiz' });
+    expect(response.data?.outlines[5]).not.toHaveProperty('sourceFigureIds');
+    expect(response.data?.outlines[1]?.sourceFigureIds).toEqual(['approved-slope-diagram']);
+    expect(response.data?.diagnostics).toEqual([
+      expect.objectContaining({
+        code: QUIZ_BOARD_FIGURES_REMOVED,
+        disposition: 'repaired',
+        outlineId: 'objective',
+        field: 'sourceFigureIds',
+        previousValue: ['approved-slope-diagram'],
+      }),
+    ]);
+  });
+
+  test('still refuses a board figure selection on a slide planned in Whiteboard mode', () => {
+    const outlines = mathPlanOutlines();
+    outlines[5] = {
+      ...outlines[5]!,
+      type: 'slide',
+      sourceFigureIds: ['approved-slope-diagram'],
+    };
+    const analysis = analyzeOutlines(outlines, { teachingMode: 'whiteboard' });
+    expect(analysis.repairs.map(({ code }) => code)).not.toContain(QUIZ_BOARD_FIGURES_REMOVED);
+    expect(analysis.semantics).toContainEqual(
+      expect.objectContaining({
+        field: 'sourceFigureIds',
+        message: 'sourceFigureIds belongs to a whiteboard episode',
+      }),
+    );
   });
 
   test('refuses a Flow reorder without changing the plan on the model’s behalf', async () => {
