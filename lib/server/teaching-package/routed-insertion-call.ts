@@ -1,4 +1,5 @@
-import { episodeOutput } from './whiteboard-episode/writer-repair';
+import type { BoardAICall } from './whiteboard-episode/writer-output';
+import { boardOutput } from './whiteboard-episode/writer-repair';
 /**
  * The model route of a reviewer-generated slide insertion (reviewer-generated-
  * slide-for-lesson-part-plan §14.2). Same structure and rules as
@@ -18,9 +19,10 @@ import { episodeOutput } from './whiteboard-episode/writer-repair';
  * The generators swallow call errors into `null` / fallback Actions, so a
  * failed route is remembered and re-raised by `assertAvailable`.
  */
-import { buildVisionUserContent, type AICallFn } from '@openmaic/generation';
+import { buildVisionUserContent } from '@openmaic/generation';
 import type { Queryable } from '@openmaic/storage/document/pg';
 
+import { WHITEBOARD_TIMEOUTS } from '@/lib/server/teaching-model/whiteboard-timeouts';
 import { createGenerationAiCallFactory } from '@/lib/server/agent-runtime/generation-ai-call';
 import type { LlmStage } from '@/lib/server/model-routes';
 import {
@@ -34,7 +36,7 @@ import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
 
 export interface InsertionRoute {
   /** The provider-bound call for one ledger stage label. */
-  aiCallFor(stage: string, whiteboardWriter?: boolean): AICallFn;
+  aiCallFor(stage: string, whiteboardWriter?: boolean): BoardAICall;
   /** Re-raise a route failure the generators swallowed. */
   assertAvailable(): void;
   /**
@@ -114,9 +116,10 @@ export async function createInsertionRoute(input: InsertionRouteInput): Promise<
   let captureBoardRejection: (() => Promise<void>) | undefined;
 
   const aiCallFor =
-    (stage: string, whiteboardWriter = false): AICallFn =>
-    async (systemPrompt, userPrompt, images) => {
+    (stage: string, whiteboardWriter = false): BoardAICall =>
+    async (systemPrompt, userPrompt, images, format) => {
       const withImages = images !== undefined && images.length > 0;
+      const board = whiteboardWriter && stage === 'scene-actions';
       try {
         const result = await execute(
           policy,
@@ -136,7 +139,7 @@ export async function createInsertionRoute(input: InsertionRouteInput): Promise<
             },
           },
           {
-            ...(whiteboardWriter && stage === 'scene-actions' ? { output: episodeOutput } : {}),
+            ...(board ? { output: boardOutput(format ?? 'episode') } : {}),
             messages: [
               { role: 'system', content: systemPrompt },
               {
@@ -148,6 +151,7 @@ export async function createInsertionRoute(input: InsertionRouteInput): Promise<
             ],
           },
           {
+            ...(board ? WHITEBOARD_TIMEOUTS : {}),
             ...(withImages ? { images } : {}),
             ...(input.queryable ? { queryable: input.queryable } : {}),
           },

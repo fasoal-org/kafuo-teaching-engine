@@ -7,7 +7,7 @@ import {
 } from '@/lib/persistence/teaching-model-attempts';
 import { executeTeachingCall } from '@/lib/server/teaching-model/execute';
 import type { ResolvedTarget } from '@/lib/server/teaching-model/resolve-policy';
-import { episodeOutput } from '@/lib/server/teaching-package/whiteboard-episode/writer-repair';
+import { boardOutput } from '@/lib/server/teaching-package/whiteboard-episode/writer-repair';
 
 vi.mock('@/lib/server/usage-storage', () => ({ recordUsage: vi.fn() }));
 
@@ -20,6 +20,24 @@ describe('OpenAI board transport', () => {
       try {
         await db.waitReady;
         await ensureTeachingModelAttemptsSchema(db as never);
+        const raw = JSON.stringify({
+          type: 'whiteboard-episode',
+          formatVersion: 1,
+          program: {
+            episodeId: 'ep',
+            title: 'التطابق',
+            lang: 'ar-SA',
+            steps: [
+              {
+                id: 'step',
+                title: 'التطابق',
+                sentences: [{ id: 'a', parts: [{ text: 'التطابق', ops: [] }] }],
+              },
+            ],
+          },
+          checks: [],
+          scientificIssueReports: null,
+        });
         const modelId = 'gpt-6-luna';
         const fetchImpl = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
           const headers = { 'x-request-id': 'req_board' };
@@ -35,8 +53,8 @@ describe('OpenAI board transport', () => {
               response: { id: 'resp_board', created_at: 1, model: modelId },
             },
             { type: 'response.output_item.added', output_index: 0, item },
-            { type: 'response.output_text.delta', item_id: item.id, delta: '{"title":"' },
-            { type: 'response.output_text.delta', item_id: item.id, delta: 'التطابق"}' },
+            { type: 'response.output_text.delta', item_id: item.id, delta: raw.slice(0, 10) },
+            { type: 'response.output_text.delta', item_id: item.id, delta: raw.slice(10) },
             { type: 'response.output_item.done', output_index: 0, item },
           ];
           if (mode === 'partial' || mode === 'failed') events.splice(3);
@@ -106,7 +124,7 @@ describe('OpenAI board transport', () => {
             origin: 'openmaic_runtime',
             association: { kind: 'generation', generationAttemptId: 'ga-1', generationRun: 1 },
           },
-          { prompt: 'Return a JSON object', output: episodeOutput },
+          { prompt: 'Return a JSON object', output: boardOutput('episode_checks_reports') },
           {
             queryable: db as never,
             workerId: 'w',
@@ -116,7 +134,9 @@ describe('OpenAI board transport', () => {
           },
         );
         if (mode === 'complete') {
-          await expect(call).resolves.toMatchObject({ parsed: { title: 'التطابق' } });
+          await expect(call).resolves.toMatchObject({
+            parsed: { program: { title: 'التطابق' }, checks: [] },
+          });
         } else {
           await expect(call).rejects.toMatchObject({ attemptIds: ['tma-1'] });
         }
@@ -126,7 +146,18 @@ describe('OpenAI board transport', () => {
           stream: true,
           max_output_tokens: 128000,
           model: modelId,
-          text: { format: { type: 'json_object' } },
+          text: {
+            format: {
+              type: 'json_schema',
+              name: 'kafuo_whiteboard_episode_checks_reports',
+              strict: true,
+              schema: {
+                type: 'object',
+                additionalProperties: false,
+                required: ['type', 'formatVersion', 'program', 'checks', 'scientificIssueReports'],
+              },
+            },
+          },
           reasoning: { effort: 'low' },
         });
         const row = await readAttempt(db as never, 'tma-1');
@@ -141,7 +172,7 @@ describe('OpenAI board transport', () => {
             provider_request_id: 'req_board',
           });
           expect(diagnostic).toMatchObject({
-            failure_text: mode === 'partial' ? '{"title":"' : '{"title":"التطابق"}',
+            failure_text: mode === 'partial' ? raw.slice(0, 10) : raw,
             metrics: { abortCause: 'deadline', deltas: mode === 'partial' ? 1 : 2 },
           });
         }
@@ -151,15 +182,16 @@ describe('OpenAI board transport', () => {
             metrics: { deltas: 2, abortCause: null },
           });
           const result = await call;
+          expect(JSON.parse(result.text)).not.toHaveProperty('scientificIssueReports');
           await result.captureBoardRejection?.();
           expect(
             (await db.query('SELECT failure_text FROM teaching_whiteboard_stream_diagnostics'))
               .rows,
-          ).toEqual([{ failure_text: '{"title":"التطابق"}' }]);
+          ).toEqual([{ failure_text: raw }]);
         }
         if (mode === 'failed') {
           expect(diagnostic).toMatchObject({
-            failure_text: '{"title":"',
+            failure_text: raw.slice(0, 10),
             metrics: { providerFailureCode: 'invalid_prompt' },
           });
           expect(JSON.stringify(diagnostic)).not.toContain('Private provider error');

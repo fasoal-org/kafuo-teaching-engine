@@ -1,7 +1,3 @@
-/**
- * The lesson-plan (outline) call and full-scene content calls get the longer per-attempt
- * limit; every other teaching stage keeps the executor's 110 s default.
- */
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -28,15 +24,15 @@ describe('routedCallOptions', () => {
     expect(routedCallOptions('scene-content:slide', undefined)).toEqual({ timeoutMs: 360_000 });
   });
 
-  it('fails over a stalled whiteboard primary earlier, preserving the last attempt and quiz budgets', () => {
-    expect(routedCallOptions('scene-actions', undefined, true)).toEqual({
-      timeoutMs: 360_000,
-      primaryTimeoutMs: 2 * DEFAULT_TIMEOUT_MS,
-    });
-    expect(routedCallOptions('scene-actions', undefined, true, true)).toEqual({
-      timeoutMs: 360_000,
-      primaryTimeoutMs: DEFAULT_TIMEOUT_MS,
-    });
+  it('sets the board primary and final deadlines without changing quizzes or narration', () => {
+    const images = [{ id: 'figure', src: 'image' }];
+    for (const input of [undefined, images]) {
+      expect(routedCallOptions('scene-actions', input, true)).toEqual({
+        ...(input ? { images: input } : {}),
+        timeoutMs: 120_000,
+        primaryTimeoutMs: 60_000,
+      });
+    }
     expect(routedCallOptions('scene-actions', undefined, false)).toEqual({});
     expect(routedCallOptions('scene-content:quiz', undefined, true)).toEqual({});
   });

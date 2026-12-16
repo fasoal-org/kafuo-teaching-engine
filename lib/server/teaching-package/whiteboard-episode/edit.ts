@@ -1,11 +1,11 @@
 import { attemptReviewContext } from '../attempt-quizzes';
 import { episodeActions, nativeQuestionScope } from './questions';
+import type { BoardAICall } from './writer-output';
 import type { WriterIssues } from '@/lib/server/teaching-package/whiteboard-episode/writer-repair';
 import type { WhiteboardEpisodeContent, WhiteboardOp } from '@openmaic/dsl';
 import {
   buildSceneSourceContext,
   liveIntentsFor,
-  type AICallFn,
   type SceneOutline,
   type SourceUnitText,
   type WhiteboardWriterBoardObject,
@@ -87,7 +87,7 @@ interface NativeSceneWriterInput {
   teachingModel?: TeachingModelLineage | null;
   governed?: GovernedRegenerationContext;
   registerPolicy: SpeechRegisterPolicy | null;
-  aiCallFor: (stage: string, whiteboardWriter?: boolean) => AICallFn;
+  aiCallFor: (stage: string, whiteboardWriter?: boolean) => BoardAICall;
   assertRouteAvailable?: () => void;
   onNarrationIssues?: WriterIssues;
   now?: () => number;
@@ -349,7 +349,7 @@ export async function writeEditedWhiteboardEpisode(input: NativeSceneWriterInput
   try {
     answer = await generateClassroomWhiteboardEpisode(
       whiteboardSolutionWriterOutline(safe, guide),
-      (_route, system, user) => call(system, user),
+      (_route, system, user, format) => call(system, user, undefined, format),
       {
         questions: nativeQuestionScope(safe, guide, sourceUnits, stage.subjectCode),
         episodeId: safe.id,

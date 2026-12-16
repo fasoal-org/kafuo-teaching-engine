@@ -310,6 +310,7 @@ describe('classroom whiteboard Writer', () => {
       onAttemptIssues,
     });
     expect(call).toHaveBeenCalledTimes(2);
+    expect(call.mock.calls.map((args) => args[3])).toEqual(['episode_reports', 'coordinate']);
     expect(call.mock.calls[1][2]).not.toContain('original');
     expect(result.content.program.steps[0]).toMatchObject({
       say: 'نقرأ القيمة.',
@@ -566,6 +567,7 @@ describe('Saudi whiteboard explanations', () => {
     });
     expect(call.mock.calls[0]![1]).toContain('Saudi whiteboard classroom speech');
     expect(onAttemptIssues.mock.calls[0]![0]).toContain('FORMAL_NARRATION');
+    expect(call.mock.calls[1]![3]).toBe('speech');
     expect(call.mock.calls[1]![2]).toContain('حيث بي');
     expect(call.mock.calls[1]![1]).toContain('Whiteboard field correction');
     expect(accepted.content.program.steps[0]?.say).toBe([...passage.slice(0, 2), good].join(' '));
@@ -871,7 +873,11 @@ describe('native timed interaction contract', () => {
       .mockResolvedValueOnce(JSON.stringify({ checks: [check], program: { steps: [] } }))
       .mockResolvedValueOnce(response([check]));
     const episode = await generateClassroomWhiteboardEpisode(outline, call, { ...opts, questions });
-    expect(call).toHaveBeenCalledTimes(3);
+    expect(call.mock.calls.map((args) => args[3])).toEqual([
+      'episode_checks',
+      'checks',
+      'episode_checks',
+    ]);
     expect(episode.content.program.steps[0]!.say).toBe('كم يكون المجموع؟');
   });
   it('blocks ambiguous video instructions before writing, keeps the academic task and rejects stripping a cue', async () => {

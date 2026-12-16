@@ -280,8 +280,8 @@ import {
   isMathSubject,
   normalizeSceneLogicNotation,
 } from '@/lib/server/teaching-package/math-logic-notation';
+import { WHITEBOARD_TIMEOUTS, singleBoardSignal } from './teaching-model/whiteboard-timeouts';
 import {
-  DEFAULT_TIMEOUT_MS,
   executeTeachingCall,
   TeachingModelUnavailableError,
   type TeachingCallContext,
@@ -291,11 +291,17 @@ import {
   type WhiteboardRecovery,
   type SceneRecovery,
 } from './teaching-package/whiteboard-episode/recovery';
+import {
+  episodeFormat,
+  type BoardFormat,
+  type BoardAICall,
+  boardContract,
+} from './teaching-package/whiteboard-episode/writer-output';
 import { legacyEpisodeInputs } from './teaching-package/whiteboard-episode/spoken-ink';
 import {
   bindEpisodeAnchors,
   describeRejection,
-  episodeOutput,
+  boardOutput,
   preparePatch,
   saudiSpeechPatch,
   cleanHoldSpeech,
@@ -797,9 +803,13 @@ function whiteboardRetryHint(path: string): string {
   return '';
 }
 
+type BoardWriterCall = (
+  ...args: [...Parameters<WhiteboardWriterModelCall>, format: BoardFormat]
+) => Promise<string>;
+
 async function writeExerciseSections(
   parts: SceneOutline[],
-  call: WhiteboardWriterModelCall,
+  call: BoardWriterCall,
   options: ClassroomWhiteboardWriterOptions,
 ) {
   const pool = createConcurrencyLimiter(Math.min(2, sceneContentConcurrency()));
@@ -886,7 +896,7 @@ async function writeExerciseSections(
 /** The WR04 pipeline uses this entry point with its existing scene-actions route. */
 export async function generateClassroomWhiteboardEpisode(
   outline: SceneOutline,
-  call: WhiteboardWriterModelCall,
+  call: BoardWriterCall,
   options: ClassroomWhiteboardWriterOptions,
 ): Promise<InteractiveEpisode> {
   const accepted = new WeakMap<
@@ -954,8 +964,9 @@ export async function generateClassroomWhiteboardEpisode(
   let wasPatch = false;
   let raw = '';
   let lastResponse = '';
-  const request: WhiteboardWriterModelCall = async (stage, system, user) => {
-    lastResponse = await call(stage, system, user);
+  const format = episodeFormat(!!options.questions, options.scientificIssueReporting === true);
+  const request: BoardWriterCall = async (stage, system, user, responseFormat) => {
+    lastResponse = await call(stage, system, user, responseFormat);
     return lastResponse;
   };
   let diagnostic: WriterDiagnostic | undefined;
@@ -1075,8 +1086,8 @@ export async function generateClassroomWhiteboardEpisode(
         raw =
           replay ??
           (patch
-            ? patch.apply(await request(stage, patch.system, patch.user))
-            : await request(stage, system, user));
+            ? patch.apply(await request(stage, patch.system, patch.user, patch.format))
+            : await request(stage, system, user, format));
         if (replay == null) raw = bindEpisodeAnchors(raw);
         else replayedRaw = raw;
         return raw;
@@ -1101,7 +1112,7 @@ export async function generateClassroomWhiteboardEpisode(
           edit
             ? async (stage) => {
                 raw = speechBase;
-                raw = edit.apply(await request(stage, edit.system, edit.user));
+                raw = edit.apply(await request(stage, edit.system, edit.user, edit.format));
                 return raw;
               }
             : writerCall,
@@ -1129,7 +1140,9 @@ export async function generateClassroomWhiteboardEpisode(
         });
         wasPatch = true;
         result = await write(async (stage) => {
-          raw = bindEpisodeAnchors(fix.apply(await request(stage, fix.system, fix.user)));
+          raw = bindEpisodeAnchors(
+            fix.apply(await request(stage, fix.system, fix.user, fix.format)),
+          );
           return raw;
         });
       }
@@ -1566,10 +1579,6 @@ const SLIDE_CONTENT_STAGE = 'scene-content:slide';
 // whole build failed. Slide-content calls get 360 s.
 export const SLIDE_CONTENT_TIMEOUT_MS = 360_000;
 
-// The native Writer builds the entire scene (drawing program and speech) in
-// one call. Ordinary scene-actions only write narration and keep the default.
-const WHITEBOARD_WRITER_TIMEOUT_MS = 360_000;
-
 /** Preserve the vision budget while giving diagram-dependent checks the first slots. */
 export function prioritizeMathChecks(images: PdfImage[]): PdfImage[] {
   const first = Math.max(0, ...images.map((image) => image.visionPriority ?? 0)) + 1;
@@ -1605,19 +1614,11 @@ export function routedCallOptions(
   stage: string,
   images: ReadonlyArray<unknown> | undefined,
   whiteboardWriter = false,
-  fieldCorrection = false,
 ): { images?: ReadonlyArray<unknown>; timeoutMs?: number; primaryTimeoutMs?: number } {
   return {
     ...(images !== undefined ? { images } : {}),
     ...(stage === OUTLINE_STAGE ? { timeoutMs: OUTLINE_TIMEOUT_MS } : {}),
-    ...(stage === 'scene-actions' && whiteboardWriter
-      ? // Full board programs carry more output than field edits. Give the
-        // primary up to two ordinary windows without extending the last route.
-        {
-          timeoutMs: WHITEBOARD_WRITER_TIMEOUT_MS,
-          primaryTimeoutMs: fieldCorrection ? DEFAULT_TIMEOUT_MS : 2 * DEFAULT_TIMEOUT_MS,
-        }
-      : {}),
+    ...(stage === 'scene-actions' && whiteboardWriter ? WHITEBOARD_TIMEOUTS : {}),
     ...(stage === SLIDE_CONTENT_STAGE ? { timeoutMs: SLIDE_CONTENT_TIMEOUT_MS } : {}),
   };
 }
@@ -2556,7 +2557,7 @@ export async function generateClassroom(
     images?: Array<{ id: string; src: string; width?: number; height?: number }>,
     // §3c: the planning calls pass `routed.planPolicy`; every other stage the generation policy.
     policy: ResolvedSubjectPolicy = routed!.policy,
-    whiteboardWriter = false,
+    whiteboardWriter?: BoardFormat,
   ): Promise<string> => {
     const withImages = images !== undefined && images.length > 0;
     const requestScene = contentRefusalScopes.getStore()?.sceneId ?? loopSceneId;
@@ -2569,7 +2570,7 @@ export async function generateClassroom(
         policy,
         teachingContext(stage),
         {
-          ...(whiteboardWriter ? { output: episodeOutput } : {}),
+          ...(whiteboardWriter ? { output: boardOutput(whiteboardWriter) } : {}),
           messages: [
             { role: 'system', content: systemPrompt },
             {
@@ -2580,12 +2581,7 @@ export async function generateClassroom(
             },
           ],
         },
-        routedCallOptions(
-          stage,
-          withImages ? images : undefined,
-          whiteboardWriter,
-          systemPrompt.startsWith('# Whiteboard field correction'),
-        ),
+        routedCallOptions(stage, withImages ? images : undefined, !!whiteboardWriter),
       );
       quiz?.record(prompt, result.text);
       if (stage === 'scene-actions') {
@@ -2927,8 +2923,8 @@ export async function generateClassroom(
   };
 
   // scene-actions routes via the `scene-actions` stage.
-  let sceneActionsAiCall: AICallFn | undefined;
-  const getSceneActionsAiCall = async (): Promise<AICallFn> => {
+  let sceneActionsAiCall: BoardAICall | undefined;
+  const getSceneActionsAiCall = async (): Promise<BoardAICall> => {
     if (sceneActionsAiCall) return sceneActionsAiCall;
     if (routed) {
       sceneActionsAiCall = (systemPrompt, userPrompt) =>
@@ -2936,10 +2932,16 @@ export async function generateClassroom(
       return sceneActionsAiCall;
     }
     const { model, outputWindow, thinking } = await resolveStageModel('scene-actions');
-    sceneActionsAiCall = async (systemPrompt, userPrompt, _images) => {
+    sceneActionsAiCall = async (systemPrompt, userPrompt, _images, format) => {
+      const contract =
+        format && typeof model !== 'string' && model.provider.startsWith('openai.')
+          ? boardContract(format)
+          : undefined;
       const result = await callLLM(
         {
           model,
+          ...(contract ? { output: contract.output } : {}),
+          ...(format ? { abortSignal: singleBoardSignal() } : {}),
           messages: [
             { role: 'system', content: systemPrompt },
             { role: 'user', content: userPrompt },
@@ -2951,7 +2953,7 @@ export async function generateClassroom(
         undefined,
         thinking,
       );
-      return result.text;
+      return contract ? JSON.stringify(contract.normalize(JSON.parse(result.text))) : result.text;
     };
     return sceneActionsAiCall;
   };
@@ -4956,8 +4958,8 @@ export async function generateClassroom(
             safeOutline.sourceContentUnitIds ?? [],
           )
         : [];
-      const actionsCall = routed
-        ? (system: string, user: string) => {
+      const actionsCall: BoardAICall = routed
+        ? (system, user, _images, format) => {
             assertRouteAvailable();
             const refs = contentRefusalScopes.getStore()?.sectionUsage?.refs;
             const images = refs ? evidence.filter((image) => refs.includes(image.id)) : evidence;
@@ -4967,7 +4969,7 @@ export async function generateClassroom(
               user,
               images.length ? images : undefined,
               routed.policy,
-              true,
+              format,
             );
           }
         : await getSceneActionsAiCall();
@@ -4991,8 +4993,10 @@ export async function generateClassroom(
       const result = await contentRefusalScopes.run(holder, () =>
         generateClassroomWhiteboardEpisode(
           writerOutline,
-          (_route, system, user) =>
-            writerPool.run(AsyncLocalStorage.bind(async () => actionsCall(system, user))),
+          (_route, system, user, format) =>
+            writerPool.run(
+              AsyncLocalStorage.bind(async () => actionsCall(system, user, undefined, format)),
+            ),
           {
             recoveryScene,
             sectionInstruction: (i) => (savedSections.includes(i + 1) ? undefined : instruction),

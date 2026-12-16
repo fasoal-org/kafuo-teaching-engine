@@ -49,6 +49,8 @@ import {
   saveStreamDiagnostic,
   saveWriterRejection,
 } from '@/lib/persistence/whiteboard-stream-diagnostics';
+import type { BoardContract } from '../teaching-package/whiteboard-episode/writer-output';
+import { BOARD_TEXT_IDLE_MS } from './whiteboard-timeouts';
 import { WhiteboardStreamMonitor } from './whiteboard-stream-monitor';
 import { getServerPersistenceProvider } from '@/lib/persistence/server-provider';
 import {
@@ -125,7 +127,8 @@ export interface TeachingCallContext {
 }
 
 export type StructuredOutputSpec = {
-  /** Request JSON object mode for the native board writer only. */
+  /** Request native JSON for the board writer. Only OpenAI gets the strict wire contract. */
+  openaiBoard?: BoardContract;
   nativeJson?: boolean;
   kind: 'json';
   validate(text: string): unknown;
@@ -210,7 +213,6 @@ export interface TeachingStreamSink {
 }
 
 export const DEFAULT_TIMEOUT_MS = 110_000;
-const BOARD_TEXT_IDLE_MS = 60_000;
 const COMPLETION_RETRY_DELAYS_MS = [100, 300, 900] as const;
 const CONVERSATIONAL: ReadonlySet<TeachingCapability> = new Set(['free_chat', 'help']);
 
@@ -480,6 +482,7 @@ async function finishRow(
 }
 
 interface AttemptOutcomeRecord {
+  normalizedBoardText?: string;
   classification: Classification;
   text: string;
   parsed?: unknown;
@@ -618,7 +621,12 @@ function nativeStructuredOutput(
     structured?.nativeJson &&
     (target.providerId === 'openai' || target.modelString === 'qwen:qwen3.7-flash')
   ) {
-    return { output: Output.json() };
+    return {
+      output:
+        target.providerId === 'openai' && structured.openaiBoard
+          ? structured.openaiBoard.output
+          : Output.json(),
+    };
   }
   if (!structured?.jsonSchema || target.providerId !== 'anthropic') return {};
   const thinkingOptions = resolveThinkingProviderOptions(target.model, target.thinking) ?? {};
@@ -843,9 +851,12 @@ async function runStream(
         ? {
             ...params,
             model: observeBoardIds(plan.target.model, earlyIds),
-            // Keep JSON mode on the wire. Parsing a partial board on every token
+            // Preserve the selected wire schema. Parsing a partial board on every token
             // would delay deltas and repeatedly parse the growing document.
-            output: { ...Output.json(), parsePartialOutput: Output.text().parsePartialOutput },
+            output: {
+              ...(params.output ?? Output.json()),
+              parsePartialOutput: Output.text().parsePartialOutput,
+            },
             // The error part below is classified without printing provider payloads.
             onError: () => {},
           }
@@ -997,11 +1008,18 @@ async function runStream(
       boardMetrics,
     };
   }
+  const contract =
+    board && plan.params.output && plan.params.output !== 'text'
+      ? plan.params.output.openaiBoard
+      : undefined;
   const judged = judgeOutput(plan.params, text, finishReason);
+  const parsed =
+    contract && judged.parsed !== undefined ? contract.normalize(judged.parsed) : judged.parsed;
   return {
+    normalizedBoardText: contract && parsed !== judged.parsed ? JSON.stringify(parsed) : undefined,
     classification: judged.classification,
     text,
-    parsed: judged.parsed,
+    parsed,
     usage,
     finishReason,
     ttftMs,
@@ -1264,7 +1282,8 @@ async function execute(
 
     if (succeeded) {
       return {
-        text: record.text,
+        // Keep the raw stream for diagnostics. The writer consumes the normalized object.
+        text: record.normalizedBoardText ?? record.text,
         ...(observation
           ? {
               captureBoardRejection: async () => {

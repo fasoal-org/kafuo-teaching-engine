@@ -1,4 +1,5 @@
-import { episodeOutput } from './whiteboard-episode/writer-repair';
+import type { BoardAICall } from './whiteboard-episode/writer-output';
+import { boardOutput } from './whiteboard-episode/writer-repair';
 /**
  * The model route of a reviewer-driven slide regeneration
  * (single-slide-regeneration-plan §8).
@@ -19,9 +20,10 @@ import { episodeOutput } from './whiteboard-episode/writer-repair';
  * is remembered here and re-raised by {@link RegenerationRoute.assertAvailable}
  * at the service's checkpoints — the classroom pipeline's own pattern.
  */
-import { buildVisionUserContent, type AICallFn } from '@openmaic/generation';
+import { buildVisionUserContent } from '@openmaic/generation';
 import type { Queryable } from '@openmaic/storage/document/pg';
 
+import { WHITEBOARD_TIMEOUTS } from '@/lib/server/teaching-model/whiteboard-timeouts';
 import { createGenerationAiCallFactory } from '@/lib/server/agent-runtime/generation-ai-call';
 import type { LlmStage } from '@/lib/server/model-routes';
 import {
@@ -36,7 +38,7 @@ import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
 
 export interface RegenerationRoute {
   /** The provider-bound call for one ledger stage (`scene-content:slide`, `scene-actions`). */
-  aiCallFor(stage: string, whiteboardWriter?: boolean): AICallFn;
+  aiCallFor(stage: string, whiteboardWriter?: boolean): BoardAICall;
   /** Latest ledger attempt id recorded for a stage (Natural narration W1). */
   lastAttemptIdFor?: (stage: string) => string | null;
   captureBoardRejection?: () => void;
@@ -121,9 +123,10 @@ export async function createRegenerationRoute(
   let captureBoardRejection: (() => Promise<void>) | undefined;
 
   const aiCallFor =
-    (stage: string, whiteboardWriter = false): AICallFn =>
-    async (systemPrompt, userPrompt, images) => {
+    (stage: string, whiteboardWriter = false): BoardAICall =>
+    async (systemPrompt, userPrompt, images, format) => {
       const withImages = images !== undefined && images.length > 0;
+      const board = whiteboardWriter && stage === 'scene-actions';
       try {
         const result = await execute(
           policy,
@@ -144,7 +147,7 @@ export async function createRegenerationRoute(
             },
           },
           {
-            ...(whiteboardWriter && stage === 'scene-actions' ? { output: episodeOutput } : {}),
+            ...(board ? { output: boardOutput(format ?? 'episode') } : {}),
             messages: [
               { role: 'system', content: systemPrompt },
               {
@@ -156,6 +159,7 @@ export async function createRegenerationRoute(
             ],
           },
           {
+            ...(board ? WHITEBOARD_TIMEOUTS : {}),
             ...(withImages ? { images } : {}),
             ...(input.queryable ? { queryable: input.queryable } : {}),
             ...(input.signal ? { signal: input.signal } : {}),

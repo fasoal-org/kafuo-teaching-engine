@@ -63,12 +63,21 @@ describe('createRegenerationRoute', () => {
       .mockResolvedValueOnce({ text: 'fallback', attemptIds: ['b', 'c'] });
     const route = await createRegenerationRoute({ ...base, execute });
     const call = route.aiCallFor('scene-actions', true);
-    await call('system', 'user');
+    await call('system', 'user', undefined, 'episode_checks_reports');
+    expect(await execute.mock.calls[0][2].output.openaiBoard.output.responseFormat).toMatchObject({
+      name: 'kafuo_whiteboard_episode_checks_reports',
+    });
     expect(capture).not.toHaveBeenCalled();
     route.captureBoardRejection?.();
-    await call('system', 'retry');
+    await call('system', 'retry', undefined, 'checks');
+    expect(await execute.mock.calls[1][2].output.openaiBoard.output.responseFormat).toMatchObject({
+      name: 'kafuo_whiteboard_checks',
+    });
     route.captureBoardRejection?.();
     expect(capture).toHaveBeenCalledOnce();
+    for (const args of execute.mock.calls) {
+      expect(args[3]).toMatchObject({ primaryTimeoutMs: 60_000, timeoutMs: 120_000 });
+    }
   });
 
   it('attributes every call to scene_regeneration, the producing attempt and the regeneration', async () => {

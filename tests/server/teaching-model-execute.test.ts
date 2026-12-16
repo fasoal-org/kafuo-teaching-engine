@@ -2,6 +2,11 @@ import { PGlite } from '@electric-sql/pglite';
 import { APICallError } from 'ai';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import {
+  WHITEBOARD_TIMEOUTS,
+  singleBoardSignal,
+} from '@/lib/server/teaching-model/whiteboard-timeouts';
+import { boardContract } from '@/lib/server/teaching-package/whiteboard-episode/writer-output';
 import { getModelInfo } from '@/lib/ai/providers';
 import {
   ensureTeachingModelAttemptsSchema,
@@ -1099,20 +1104,39 @@ describe('executeTeachingCall / executeTeachingStream', () => {
       });
     });
 
+    it('sends a strict repair schema only to OpenAI and keeps Qwen in JSON mode', async () => {
+      mocks.streamLLM.mockReturnValueOnce(
+        streamOf([{ type: 'error', error: apiError(429), at: 1 }]),
+      );
+      mocks.callLLM.mockResolvedValueOnce(ok('{"value":12}'));
+      const result = await execute.executeTeachingCall(
+        policy,
+        ctx,
+        { ...params, output: { ...params.output, openaiBoard: boardContract('coordinate') } },
+        opts(),
+      );
+      expect(result.servedBy).toBe('fallback');
+      expect(await mocks.streamLLM.mock.calls[0]![0].output.responseFormat).toMatchObject({
+        name: 'kafuo_whiteboard_coordinate',
+        schema: { required: ['value'], additionalProperties: false },
+      });
+      expect(await mocks.callLLM.mock.calls[0]![0].output.responseFormat).toEqual({ type: 'json' });
+    });
+
     it.each([false, true])(
-      'switches after 60s of silence, discarding any partial output (started=%s)',
+      'switches after 30s of silence, discarding any partial output (started=%s)',
       async (started) => {
         const aborted: boolean[] = [];
         mocks.streamLLM.mockImplementationOnce(({ abortSignal }) => ({
           fullStream: (async function* () {
-            await vi.advanceTimersByTimeAsync(59_000);
+            await vi.advanceTimersByTimeAsync(29_000);
             aborted.push(abortSignal.aborted);
-            tick(59_000);
+            tick(29_000);
             if (started) yield { type: 'text-delta', text: '{"unsafe":1}' };
             else yield { type: 'reasoning-delta', text: 'private' };
             await vi.advanceTimersByTimeAsync(1000);
             aborted.push(abortSignal.aborted);
-            if (started) await vi.advanceTimersByTimeAsync(59_000);
+            if (started) await vi.advanceTimersByTimeAsync(29_000);
             aborted.push(abortSignal.aborted);
             yield { type: 'abort' };
           })(),
@@ -1137,7 +1161,7 @@ describe('executeTeachingCall / executeTeachingStream', () => {
           expect(result.servedBy).toBe('fallback');
           expect(mocks.callLLM).toHaveBeenCalledOnce();
           expect(await rows('tma-1', 'tma-2')).toMatchObject([
-            { outcome: 'timeout', ttft_ms: started ? 59_000 : null, fallback_triggered: true },
+            { outcome: 'timeout', ttft_ms: started ? 29_000 : null, fallback_triggered: true },
             { outcome: 'succeeded', ttft_unavailable_reason: 'non_streaming' },
           ]);
         } finally {
@@ -1187,12 +1211,53 @@ describe('executeTeachingCall / executeTeachingStream', () => {
       expect(result.captureBoardRejection).toBeUndefined();
     });
 
-    it('allows a long board to finish while text keeps arriving', async () => {
+    it('caps a continuously streaming primary at 60s and gives its fallback 120s', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const deadlines = vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+        const controller = new AbortController();
+        setTimeout(() => controller.abort(new DOMException('Deadline', 'TimeoutError')), ms);
+        return controller.signal;
+      });
+      const observations: boolean[] = [];
+      mocks.streamLLM.mockImplementationOnce(({ abortSignal }) => ({
+        fullStream: (async function* () {
+          for (const elapsed of [20_000, 20_000, 19_999, 1]) {
+            await vi.advanceTimersByTimeAsync(elapsed);
+            tick(elapsed);
+            observations.push(abortSignal.aborted);
+            if (abortSignal.aborted) break;
+            yield { type: 'text-delta', text: 'partial' };
+          }
+          yield { type: 'abort' };
+        })(),
+      }));
+      mocks.callLLM.mockResolvedValueOnce(ok('{"complete":true}'));
+      try {
+        const result = await execute.executeTeachingCall(policy, ctx, params, {
+          ...opts(),
+          ...WHITEBOARD_TIMEOUTS,
+        });
+        expect(observations).toEqual([false, false, false, true]);
+        expect(deadlines).toHaveBeenCalledWith(60_000);
+        expect(deadlines).toHaveBeenCalledWith(120_000);
+        expect(result.servedBy).toBe('fallback');
+        expect(result.parsed).toEqual({ complete: true });
+        const diag = await pool.query(
+          "SELECT metrics FROM teaching_whiteboard_stream_diagnostics WHERE attempt_id = 'tma-1'",
+        );
+        expect(diag.rows[0]).toMatchObject({ metrics: { abortCause: 'deadline' } });
+      } finally {
+        deadlines.mockRestore();
+        vi.useRealTimers();
+      }
+    });
+
+    it('finishes an active board before the primary deadline', async () => {
       mocks.streamLLM.mockImplementationOnce(() => ({
         fullStream: (async function* () {
           for (const text of ['{"title":', '"تطابق"', '}']) {
-            await vi.advanceTimersByTimeAsync(50_000);
-            tick(50_000);
+            await vi.advanceTimersByTimeAsync(19_000);
+            tick(19_000);
             yield { type: 'text-delta', text };
           }
           yield { type: 'finish', finishReason: 'stop' };
@@ -1202,14 +1267,27 @@ describe('executeTeachingCall / executeTeachingStream', () => {
       try {
         const result = await execute.executeTeachingCall(policy, ctx, params, {
           ...opts(),
-          primaryTimeoutMs: 220_000,
-          timeoutMs: 360_000,
+          ...WHITEBOARD_TIMEOUTS,
         });
         expect(result.parsed).toEqual({ title: 'تطابق' });
-        expect(result.timings).toMatchObject({ ttftMs: 50_000, totalMs: 150_000 });
+        expect(result.timings).toMatchObject({ ttftMs: 19_000, totalMs: 57_000 });
         expect(mocks.callLLM).not.toHaveBeenCalled();
       } finally {
         vi.useRealTimers();
+      }
+    });
+
+    it('keeps the single-route deadline and forwards cancellation when routing is off', () => {
+      const timeout = vi.spyOn(AbortSignal, 'timeout');
+      try {
+        const caller = new AbortController();
+        const signal = singleBoardSignal(caller.signal);
+        expect(timeout).toHaveBeenCalledWith(120_000);
+        expect(signal.aborted).toBe(false);
+        caller.abort();
+        expect(signal.aborted).toBe(true);
+      } finally {
+        timeout.mockRestore();
       }
     });
 
@@ -1229,6 +1307,7 @@ describe('executeTeachingCall / executeTeachingStream', () => {
         await expect(
           execute.executeTeachingCall(policy, ctx, params, {
             ...opts(),
+            ...WHITEBOARD_TIMEOUTS,
             primaryOnly: true,
             signal: controller.signal,
           }),
