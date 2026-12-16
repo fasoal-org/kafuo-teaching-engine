@@ -226,3 +226,107 @@ describe('OpenAI board transport', () => {
     },
   );
 });
+
+describe('Qwen board transport', () => {
+  it.each([
+    ['qwen3.7-flash', false],
+    ['qwen4-max', true],
+  ] as const)(
+    'sends the strict episode schema and normalizes %s replies',
+    async (modelId, thinking) => {
+      const db = new PGlite();
+      try {
+        await db.waitReady;
+        await ensureTeachingModelAttemptsSchema(db as never);
+        const episode = {
+          type: 'whiteboard-episode',
+          formatVersion: 1,
+          program: {
+            episodeId: 'ep',
+            title: 'الميل',
+            lang: 'ar-SA',
+            steps: [
+              {
+                id: 'step',
+                title: 'الميل',
+                sentences: [{ id: 's', parts: [{ text: 'الميل', ops: [] }] }],
+              },
+            ],
+          },
+          checks: [],
+        };
+        const fetchImpl = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) =>
+          Response.json({
+            model: modelId,
+            choices: [
+              {
+                index: 0,
+                finish_reason: 'stop',
+                message: {
+                  role: 'assistant',
+                  content: JSON.stringify({ ...episode, scientificIssueReports: null }),
+                },
+              },
+            ],
+            usage: { prompt_tokens: 10, completion_tokens: 20, total_tokens: 30 },
+          }),
+        );
+        const { model } = getModel({
+          providerId: 'qwen',
+          modelId,
+          apiKey: 'test-only',
+          baseUrl: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1',
+          fetchImpl,
+        });
+        const primary: ResolvedTarget = {
+          role: 'primary',
+          modelString: 'qwen:' + modelId,
+          providerId: 'qwen',
+          modelId,
+          model,
+          modelInfo: getModelInfo('qwen', modelId)!,
+          thinking: { mode: thinking ? 'enabled' : 'disabled' },
+          thinkingLabel: thinking ? 'on' : 'off',
+          counterKind: 'proxy',
+        };
+        const result = await executeTeachingCall(
+          {
+            subjectCode: 'MATH',
+            policyVersion: 'fixture',
+            primary,
+            fallback: { ...primary, role: 'fallback' },
+          },
+          {
+            tenantId: '1',
+            capability: 'package_generation',
+            stage: 'scene-actions',
+            origin: 'openmaic_runtime',
+            association: { kind: 'generation', generationAttemptId: 'ga-1', generationRun: 1 },
+          },
+          { prompt: 'Return JSON', output: boardOutput('episode_checks_reports') },
+          { queryable: db as never, workerId: 'w', idFactory: () => 'tma-1', primaryOnly: true },
+        );
+        expect(fetchImpl).toHaveBeenCalledOnce();
+        const [url, init] = fetchImpl.mock.calls[0]!;
+        expect(String(url)).toMatch(/\/compatible-mode\/v1\/chat\/completions$/);
+        expect(JSON.parse(String(init?.body))).toMatchObject({
+          model: modelId,
+          enable_thinking: thinking,
+          response_format: {
+            type: 'json_schema',
+            json_schema: {
+              name: 'kafuo_whiteboard_episode_checks_reports',
+              strict: true,
+              schema: { additionalProperties: false, properties: { program: {}, checks: {} } },
+            },
+          },
+        });
+        expect(JSON.parse(result.text)).toEqual(episode);
+        expect(result.parsed).toEqual(episode);
+      } finally {
+        await db.close();
+      }
+    },
+    15000,
+  );
+});

@@ -127,8 +127,8 @@ export interface TeachingCallContext {
 }
 
 export type StructuredOutputSpec = {
-  /** Request native JSON for the board writer. Only OpenAI gets the strict wire contract. */
-  openaiBoard?: BoardContract;
+  /** Select the board schema independently for the primary and fallback models. */
+  boardContract?: BoardContract;
   nativeJson?: boolean;
   kind: 'json';
   validate(text: string): unknown;
@@ -603,6 +603,13 @@ function systemParam(
   return { system };
 }
 
+function selectedBoardContract(structured: StructuredOutputSpec, target: ResolvedTarget) {
+  const contract = structured.boardContract;
+  return structured.nativeJson && contract?.supports(target.providerId, target.modelId)
+    ? contract
+    : undefined;
+}
+
 /**
  * Native structured output for an Anthropic target whose call carries a JSON
  * schema (`StructuredOutputSpec.jsonSchema`, ai-reviewer-layer plan §4.2).
@@ -617,16 +624,12 @@ function nativeStructuredOutput(
   target: ResolvedTarget,
 ): Record<string, unknown> {
   const structured = params.output && params.output !== 'text' ? params.output : null;
-  if (
-    structured?.nativeJson &&
-    (target.providerId === 'openai' || target.modelString === 'qwen:qwen3.7-flash')
-  ) {
-    return {
-      output:
-        target.providerId === 'openai' && structured.openaiBoard
-          ? structured.openaiBoard.output
-          : Output.json(),
-    };
+  if (structured?.nativeJson) {
+    const contract = selectedBoardContract(structured, target);
+    if (contract) return { output: contract.output };
+    if (target.providerId === 'openai' || target.modelString === 'qwen:qwen3.7-flash') {
+      return { output: Output.json() };
+    }
   }
   if (!structured?.jsonSchema || target.providerId !== 'anthropic') return {};
   const thinkingOptions = resolveThinkingProviderOptions(target.model, target.thinking) ?? {};
@@ -677,12 +680,13 @@ function providerParams(plan: CallPlan, abortSignal: AbortSignal): ProviderCallP
 }
 
 function judgeOutput(
-  params: TeachingCallParams,
+  { params, target }: CallPlan,
   text: string,
   finishReason: FinishReason,
 ): {
   classification: Classification;
   parsed?: unknown;
+  normalizedBoardText?: string;
 } {
   const structured = params.output && params.output !== 'text' ? params.output : null;
   if (structured) {
@@ -694,7 +698,17 @@ function judgeOutput(
       structuredValid: check.ok,
       structuredError: check.ok ? null : check.error,
     });
-    return check.ok ? { classification, parsed: check.parsed } : { classification };
+    if (!check.ok) return { classification };
+    const contract = selectedBoardContract(structured, target);
+    if (!contract) return { classification, parsed: check.parsed };
+    // Normalize optional fields for both streamed and buffered responses.
+    // Preserve the raw response separately for rejection diagnostics.
+    const parsed = contract.normalize(check.parsed);
+    return {
+      classification,
+      parsed,
+      normalizedBoardText: parsed !== check.parsed ? JSON.stringify(parsed) : undefined,
+    };
   }
   return {
     classification: classifyResult({
@@ -732,11 +746,9 @@ async function runCall(plan: CallPlan, deps: Deps): Promise<AttemptOutcomeRecord
     const text = typeof result.text === 'string' ? result.text : '';
     const finishReason = result.finishReason as FinishReason;
     const usage = usageFrom(result.totalUsage ?? result.usage, plan.target, deps.rateCard);
-    const judged = judgeOutput(plan.params, text, finishReason);
     return {
-      classification: judged.classification,
+      ...judgeOutput(plan, text, finishReason),
       text,
-      parsed: judged.parsed,
       usage,
       finishReason,
       ttftMs: null,
@@ -1008,18 +1020,9 @@ async function runStream(
       boardMetrics,
     };
   }
-  const contract =
-    board && plan.params.output && plan.params.output !== 'text'
-      ? plan.params.output.openaiBoard
-      : undefined;
-  const judged = judgeOutput(plan.params, text, finishReason);
-  const parsed =
-    contract && judged.parsed !== undefined ? contract.normalize(judged.parsed) : judged.parsed;
   return {
-    normalizedBoardText: contract && parsed !== judged.parsed ? JSON.stringify(parsed) : undefined,
-    classification: judged.classification,
+    ...judgeOutput(plan, text, finishReason),
     text,
-    parsed,
     usage,
     finishReason,
     ttftMs,

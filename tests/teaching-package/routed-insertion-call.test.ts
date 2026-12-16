@@ -67,15 +67,19 @@ describe('createInsertionRoute', () => {
     const route = await createInsertionRoute({ ...base, execute });
     const call = route.aiCallFor('scene-actions', true);
     await call('system', 'user', undefined, 'episode_checks_reports');
-    expect(await execute.mock.calls[0][2].output.openaiBoard.output.responseFormat).toMatchObject({
-      name: 'kafuo_whiteboard_episode_checks_reports',
-    });
+    expect(await execute.mock.calls[0][2].output.boardContract.output.responseFormat).toMatchObject(
+      {
+        name: 'kafuo_whiteboard_episode_checks_reports',
+      },
+    );
     expect(capture).not.toHaveBeenCalled();
     route.captureBoardRejection?.();
     await call('system', 'retry', undefined, 'checks');
-    expect(await execute.mock.calls[1][2].output.openaiBoard.output.responseFormat).toMatchObject({
-      name: 'kafuo_whiteboard_checks',
-    });
+    expect(await execute.mock.calls[1][2].output.boardContract.output.responseFormat).toMatchObject(
+      {
+        name: 'kafuo_whiteboard_checks',
+      },
+    );
     route.captureBoardRejection?.();
     expect(capture).toHaveBeenCalledOnce();
     for (const args of execute.mock.calls) {

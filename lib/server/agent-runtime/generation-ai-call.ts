@@ -26,7 +26,10 @@ export function createGenerationAiCallFactory(options?: {
     const call: BoardAICall = async (systemPrompt, userPrompt, _images, format) => {
       resolved ??= await resolveModel({ stage });
       const board = stage === 'scene-actions' && format;
-      const contract = board && resolved.providerId === 'openai' ? boardContract(board) : undefined;
+      const candidate = board ? boardContract(board) : undefined;
+      const contract = candidate?.supports(resolved.providerId, resolved.modelId)
+        ? candidate
+        : undefined;
       const result = await callLLM(
         {
           model: resolved.model,

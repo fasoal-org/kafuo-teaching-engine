@@ -32,6 +32,14 @@ async function wire(format: BoardFormat) {
 }
 
 describe('Whiteboard strict output', () => {
+  it('scopes strict schemas to OpenAI and the two enabled Qwen models', () => {
+    const contract = boardContract('episode');
+    expect(contract.supports('openai', 'gpt-6-luna')).toBe(true);
+    expect(contract.supports('qwen', 'qwen3.7-flash')).toBe(true);
+    expect(contract.supports('qwen', 'qwen4-max')).toBe(true);
+    expect(contract.supports('qwen', 'qwen3.6-flash')).toBe(false);
+    expect(contract.supports('custom', 'qwen4-max')).toBe(false);
+  });
   it('closes every object in the actual provider schema and requires every declared key', async () => {
     function visit(node: unknown) {
       if (!node || typeof node !== 'object') return;

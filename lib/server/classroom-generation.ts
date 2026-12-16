@@ -2914,9 +2914,11 @@ export async function generateClassroom(
     }
     const { model, outputWindow, thinking } = await resolveStageModel('scene-actions');
     sceneActionsAiCall = async (systemPrompt, userPrompt, _images, format) => {
+      const candidate = format ? boardContract(format) : undefined;
       const contract =
-        format && typeof model !== 'string' && model.provider.startsWith('openai.')
-          ? boardContract(format)
+        typeof model !== 'string' &&
+        candidate?.supports(model.provider.split('.')[0], model.modelId)
+          ? candidate
           : undefined;
       const result = await callLLM(
         {

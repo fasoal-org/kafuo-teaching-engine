@@ -1104,7 +1104,7 @@ describe('executeTeachingCall / executeTeachingStream', () => {
       });
     });
 
-    it('sends a strict repair schema only to OpenAI and keeps Qwen in JSON mode', async () => {
+    it('keeps the strict repair schema when OpenAI falls back to Qwen Flash', async () => {
       mocks.streamLLM.mockReturnValueOnce(
         streamOf([{ type: 'error', error: apiError(429), at: 1 }]),
       );
@@ -1112,7 +1112,7 @@ describe('executeTeachingCall / executeTeachingStream', () => {
       const result = await execute.executeTeachingCall(
         policy,
         ctx,
-        { ...params, output: { ...params.output, openaiBoard: boardContract('coordinate') } },
+        { ...params, output: { ...params.output, boardContract: boardContract('coordinate') } },
         opts(),
       );
       expect(result.servedBy).toBe('fallback');
@@ -1120,7 +1120,9 @@ describe('executeTeachingCall / executeTeachingStream', () => {
         name: 'kafuo_whiteboard_coordinate',
         schema: { required: ['value'], additionalProperties: false },
       });
-      expect(await mocks.callLLM.mock.calls[0]![0].output.responseFormat).toEqual({ type: 'json' });
+      expect(await mocks.callLLM.mock.calls[0]![0].output.responseFormat).toEqual(
+        await mocks.streamLLM.mock.calls[0]![0].output.responseFormat,
+      );
     });
 
     it.each([false, true])(

@@ -238,6 +238,12 @@ function createContract(format: BoardFormat) {
   });
   return {
     output,
+    supports(providerId: string, modelId: string) {
+      return (
+        providerId === 'openai' ||
+        (providerId === 'qwen' && (modelId === 'qwen3.7-flash' || modelId === 'qwen4-max'))
+      );
+    },
     // The schema constrains generation. The existing Writer owns validation,
     // compatibility and targeted repair. Never turn a legacy reply or a board
     // error into a provider failure (which would spend a fallback request).
