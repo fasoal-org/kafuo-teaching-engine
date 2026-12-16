@@ -98,14 +98,57 @@ function browserFault(error: unknown, phase: string): Fault {
   return phase === 'launch' ? 'WB_CHROMIUM_UNAVAILABLE' : 'WB_BROWSER_EVALUATION_FAILED';
 }
 
+const isProse = (text: string) => /[ء-ي]{2,}\s+[^\n]*[ء-ي]/u.test(text);
+const framePadding = 32;
+
+function wrapSpace(op: Extract<TextOp, { op: 'write' }>, drawings: Drawing[]) {
+  const full = { maxWidth: width - 2 * margin, maxHeight: null };
+  if (!isProse(op.text)) return full;
+  const height = (op.size ?? 40) * 1.3;
+  // Only rewrap a standalone callout. A rectangle in a chart or a table
+  // does not authorize moving the chart labels or consuming another row.
+  for (const frame of drawings) {
+    if (
+      frame.op !== 'rect' ||
+      frame.groupId ||
+      frame.w < 480 ||
+      op.x < frame.x ||
+      op.x > frame.x + frame.w ||
+      op.y < frame.y ||
+      op.y + height > frame.y + frame.h
+    )
+      continue;
+    const occupied = drawings.some((peer) => {
+      if (peer === op || peer === frame) return false;
+      const box = layoutBox(peer);
+      return (
+        box &&
+        box.y < frame.y + frame.h &&
+        box.y + box.height > op.y &&
+        box.x < frame.x + frame.w &&
+        box.x + box.width > frame.x
+      );
+    });
+    if (!occupied)
+      return {
+        maxWidth: Math.min(full.maxWidth, frame.w - 2 * framePadding),
+        maxHeight: frame.y + frame.h - op.y - 8,
+      };
+  }
+  return full;
+}
+
 // The page receives plain strings and trusted KaTeX output, no URLs or scripts.
 // Prepare once outside the retry loop. Do not commit a partially measured batch.
-async function measureInk(ops: TextOp[], wrap = false) {
+async function measureInk(ops: TextOp[], drawings?: Drawing[]) {
   if (!ops.length) return;
   const rows = ops.map((op, index) => ({
     size: op.size ?? (op.op === 'table' ? 32 : 40),
     table: op.op === 'table',
-    wrap: wrap && op.op === 'write' && !op.groupId && arabic.test(op.text),
+    wrap:
+      drawings && op.op === 'write' && !op.groupId && arabic.test(op.text)
+        ? wrapSpace(op, drawings)
+        : null,
     cells:
       op.op === 'table'
         ? op.rows
@@ -138,7 +181,11 @@ async function measureInk(ops: TextOp[], wrap = false) {
       for (const [i, op] of ops.entries()) {
         const metric = metrics[i]!;
         if (op.op === 'write' && 'wrapped' in metric && metric.wrapped) op.text = metric.wrapped;
-        registerBoardMeasurement(op, { width: metric.width, height: metric.height });
+        registerBoardMeasurement(op, {
+          width: metric.width,
+          height: metric.height,
+          ...('spans' in metric && metric.spans ? { spans: metric.spans } : {}),
+        });
       }
       return;
     } catch (error) {
@@ -156,7 +203,13 @@ async function measureInk(ops: TextOp[], wrap = false) {
 }
 
 async function measureInBrowser(
-  rows: { size: number; table: boolean; wrap: boolean; cells: string[][]; math: string }[],
+  rows: {
+    size: number;
+    table: boolean;
+    wrap: { maxWidth: number; maxHeight: number | null } | null;
+    cells: string[][];
+    math: string;
+  }[],
   setPhase: (phase: string) => void,
 ) {
   const { chromium } = await import('playwright-core');
@@ -205,45 +258,75 @@ async function measureInBrowser(
           const { width, height } = math.getBoundingClientRect();
           return { width, height };
         }
-        const widths: number[] = [];
         t.style.fontSize = size + 'px';
+        t.style.fontWeight = 'normal';
+        // Match the player's appendBoardText and whiteboardTextLayout per line.
+        // The same "start" can extend in opposite directions within one write.
+        function setLine(value: string) {
+          const ar = /\p{Script=Arabic}/u;
+          const rtl = ar.test(value.match(/\p{Letter}/u)?.[0] ?? '');
+          t.setAttribute('direction', rtl ? 'rtl' : 'ltr');
+          t.setAttribute('unicode-bidi', ar.test(value) ? 'embed' : 'normal');
+          t.style.fontFamily =
+            (ar.test(value) ? 'Board,' : '') +
+            '"Ink Free","Segoe Print",KaiTi,STKaiti,"Microsoft YaHei",cursive';
+          t.textContent = value;
+        }
+        t.setAttribute('text-anchor', 'middle');
+        if (row.table) {
+          const widths: number[] = [];
+          row.cells.forEach((cells, i) =>
+            cells.forEach((value, j) => {
+              setLine(value);
+              t.style.fontWeight = i === 0 ? 'bold' : 'normal';
+              widths[j] = Math.max(widths[j] ?? 0, size * 2, t.getBBox().width + size);
+            }),
+          );
+          return {
+            width: widths.reduce((a, b) => a + b, 0),
+            height: row.cells.length * size * 1.65,
+          };
+        }
         if (row.wrap) {
-          t.style.fontFamily = 'Board,cursive';
-          t.style.fontWeight = 'normal';
-          row.cells = row.cells.flatMap(([line]) => {
-            if (!line) return [['']];
-            t.textContent = line;
-            if (t.getBBox().width <= 1488) return [[line]];
+          const { maxWidth, maxHeight } = row.wrap;
+          const lines = row.cells.flatMap(([line]) => {
+            setLine(line!);
+            if (t.getBBox().width <= maxWidth) return [[line!]];
             const wrapped: string[][] = [];
             let current = '';
-            for (const word of line.split(' ')) {
-              t.textContent = current ? current + ' ' + word : word;
-              if (current && t.getBBox().width > 1488) {
+            for (const word of line!.split(' ')) {
+              const next = current ? current + ' ' + word : word;
+              setLine(next);
+              if (current && t.getBBox().width > maxWidth) {
                 wrapped.push([current]);
                 current = word;
-              } else current = t.textContent;
+              } else current = next;
             }
             return [...wrapped, [current]];
           });
+          if (maxHeight === null || lines.length * size * 1.3 <= maxHeight) row.cells = lines;
         }
-        row.cells.forEach((cells, i) =>
-          cells.forEach((value, j) => {
-            t.style.fontFamily = /[ء-ي]/u.test(value)
-              ? 'Board,cursive'
-              : '"Ink Free","Segoe Print",KaiTi,STKaiti,"Microsoft YaHei",cursive';
-            t.style.fontWeight = row.table && i === 0 ? 'bold' : 'normal';
-            t.textContent = value;
-            widths[j] = Math.max(
-              widths[j] ?? 0,
-              row.table ? size * 2 : 0,
-              t.getBBox().width + (row.table ? size : 0),
-            );
-          }),
-        );
+        const spans = {
+          start: { left: Infinity, right: -Infinity },
+          middle: { left: Infinity, right: -Infinity },
+          end: { left: Infinity, right: -Infinity },
+        };
+        for (const [line] of row.cells) {
+          if (!line) continue;
+          setLine(line);
+          for (const anchor of ['start', 'middle', 'end'] as const) {
+            t.setAttribute('text-anchor', anchor);
+            const box = t.getBBox();
+            const span = spans[anchor];
+            span.left = Math.min(span.left, box.x);
+            span.right = Math.max(span.right, box.x + box.width);
+          }
+        }
         return {
           wrapped: row.wrap ? row.cells.map((c) => c[0]).join('\n') : undefined,
-          width: widths.reduce((a, b) => a + b, 0),
-          height: row.cells.length * size * (row.table ? 1.65 : 1.3),
+          width: spans.middle.right - spans.middle.left,
+          height: row.cells.length * size * 1.3,
+          spans,
         };
       });
     }, rows);
@@ -362,8 +445,7 @@ export function alignArabicRows(drawings: Drawing[]) {
     !pointLabels.has(op) &&
     textOp(op) &&
     !op.groupId &&
-    (op.op === 'table' ||
-      (op.op === 'equation' ? op.latex.length > 3 : /[ء-ي]{2,}\s+[^\n]*[ء-ي]/u.test(op.text)));
+    (op.op === 'table' || (op.op === 'equation' ? op.latex.length > 3 : isProse(op.text)));
   const framed = new Set(
     boxes.filter((a) =>
       boxes.some(
@@ -371,15 +453,16 @@ export function alignArabicRows(drawings: Drawing[]) {
           b.op.op === 'rect' &&
           b.y <= a.y &&
           b.y + b.height >= a.y + a.height &&
-          a.x + a.width / 2 >= b.x &&
-          a.x + a.width / 2 <= b.x + b.width,
+          textOp(a.op) &&
+          a.op.x >= b.x &&
+          a.op.x <= b.x + b.width,
       ),
     ),
   );
   for (const row of boxes) {
     const { op } = row;
     if (!textOp(op) || op.groupId || pointLabels.has(op)) continue;
-    const prose = op.op === 'write' && /[ء-ي]{2,}\s+[^\n]*[ء-ي]/u.test(op.text);
+    const prose = op.op === 'write' && isProse(op.text);
     // Figure labels, graphs and math symbols have physical coordinates.
     if (op.op === 'write' && !prose) continue;
     if (op.op === 'equation' && op.latex.trim().length === 1) continue;
@@ -393,11 +476,11 @@ export function alignArabicRows(drawings: Drawing[]) {
         peer.op.op === 'rect' &&
         peer.y <= row.y &&
         peer.y + peer.height >= row.y + row.height &&
-        peer.x <= center &&
-        center <= peer.x + peer.width
+        peer.x <= op.x &&
+        op.x <= peer.x + peer.width
       ) {
-        left = Math.max(left, peer.x + 32);
-        right = Math.min(right, peer.x + peer.width - 32);
+        left = Math.max(left, peer.x + framePadding);
+        right = Math.min(right, peer.x + peer.width - framePadding);
         continue;
       }
       // Anchor parallel headings to the divider, not the previous position
@@ -423,20 +506,49 @@ export function alignArabicRows(drawings: Drawing[]) {
       else if (peer.x >= center) right = Math.min(right, peer.x - 24);
       else blocked = true;
     }
-    if (blocked || right - left < row.width) {
-      if (prose && (!op.anchor || op.anchor === 'start')) {
-        op.x = row.x + row.width / 2;
-        op.anchor = 'middle';
-      }
-      continue;
-    }
-    const x = prose ? right - row.width : Math.max(left, Math.min(row.x, right - row.width));
+    // Opposite-direction lines can shrink to a narrower union when centered.
+    // Use that measured union now so replay and a second layout agree.
+    const middle = boardMeasurement(op)?.spans?.middle;
+    const placedWidth = middle ? middle.right - middle.left : row.width;
+    if (blocked || right - left < placedWidth) continue;
+    const x = prose ? right - placedWidth : Math.max(left, Math.min(row.x, right - placedWidth));
     if (op.op === 'table') op.x = x;
     else {
       op.anchor = 'middle';
-      op.x = x + row.width / 2;
+      op.x = x - (middle?.left ?? -placedWidth / 2);
     }
     row.x = x;
+    row.width = placedWidth;
+  }
+  // A short label or a mixed-script line may not qualify for prose flow.
+  // Repair only a clear horizontal move. Keep point labels, diagrams and
+  // groups intact and let the normal checker surface unresolved warnings.
+  for (const row of boxes) {
+    const { op } = row;
+    if (
+      !textOp(op) ||
+      op.groupId ||
+      pointLabels.has(op) ||
+      framed.has(row) ||
+      (row.x >= 0 && row.x + row.width <= width) ||
+      row.width > width - 2 * margin
+    )
+      continue;
+    const target = Math.max(margin, Math.min(row.x, width - margin - row.width));
+    const blocked = boxes.some((peer) => {
+      if (peer === row) return false;
+      const gap = textOp(peer.op) ? 12 : Math.max(24, row.height);
+      return (
+        peer.y <= row.y + row.height + gap &&
+        peer.y + peer.height >= row.y - gap &&
+        peer.x <= Math.max(row.x, target) + row.width + gap &&
+        peer.x + peer.width >= Math.min(row.x, target) - gap
+      );
+    });
+    if (!blocked) {
+      op.x += target - row.x;
+      row.x = target;
+    }
   }
   // Resolve actual collisions after alignment. Keep the source order of
   // prose and allow the board to grow downward instead of shrinking glyphs.
@@ -488,7 +600,7 @@ export function alignArabicRows(drawings: Drawing[]) {
       if (!occupied) {
         row.x = target;
         op.anchor = 'middle';
-        op.x = target + row.width / 2;
+        op.x = target - (boardMeasurement(op)?.spans?.middle.left ?? -row.width / 2);
       }
     }
   }
@@ -561,7 +673,7 @@ export async function layoutEpisode(
   // Measure the placed objects, so the final checker sees the very same ink.
   const placed = flowWhiteboardEpisode(draft, prior, compact, true);
   const placedInk = ink(placed);
-  await measureInk(placedInk.filter(textOp), true);
+  await measureInk(placedInk.filter(textOp), placedInk);
   alignArabicRows(placedInk);
   for (const step of placed.program.steps) {
     step.ops = fitWhiteboardFrames(step.ops, (op) => ('id' in op ? (layoutBox(op) ?? null) : null));

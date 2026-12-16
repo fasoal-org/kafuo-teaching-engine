@@ -135,7 +135,12 @@ function textWidth(text: string, size: number): number {
 
 // Never trust model-provided metrics. A change to text, size or table cells
 // invalidates the measurement even if the editor reused the operation object.
-type Metrics = { width: number; height: number };
+type Metrics = {
+  width: number;
+  height: number;
+  // Measured relative to x=0. Reflow can change the anchor without changing the glyphs.
+  spans?: Record<'start' | 'middle' | 'end', { left: number; right: number }>;
+};
 const measuredText = new WeakMap<TextDrawing, { key: string; size: Metrics }>();
 const measurementKey = (op: TextDrawing) =>
   JSON.stringify([
@@ -163,6 +168,14 @@ function textFootprint(op: TextDrawing): BoardBox {
   const measured = boardMeasurement(op);
   if (measured) {
     const anchor = op.op === 'table' ? 'start' : op.anchor;
+    const span = measured.spans?.[anchor ?? 'start'];
+    if (span)
+      return {
+        x: op.x + span.left,
+        y: op.y,
+        width: span.right - span.left,
+        height: measured.height,
+      };
     const offset = anchor === 'middle' ? measured.width / 2 : anchor === 'end' ? measured.width : 0;
     return { x: op.x - offset, y: op.y, ...measured };
   }

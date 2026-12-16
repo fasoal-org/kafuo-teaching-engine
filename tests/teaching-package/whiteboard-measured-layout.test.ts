@@ -363,3 +363,120 @@ it('reserves the title above a triangle and moves a retained summary below a rec
   expect(next.program.steps[0]!.ops[0]).toMatchObject({ y: 536 });
   expect(settleSavedEpisode(next, [after])).toEqual(next);
 });
+
+// Only numerical geometry is from the five saved scenes. No lesson content.
+it('fits the eight observed spans, retaining both already-visible RTL starts', () => {
+  const cases = [
+    [1480, 1009.41, 1950.59, 'middle'],
+    [1450, 1049.55, 1450, 'start'],
+    [1490, 1187.38, 1792.62, 'middle'],
+    [1490, 1366.34, 1613.66, 'middle'],
+    [1510, 1345.08, 1675.28, 'middle'],
+    [1470, 1342.73, 1925.13, 'start'],
+    [1470, 1002.53, 1470, 'start'],
+    [1470, 1470, 2395.91, 'start'],
+  ] as const;
+  for (const [x, left, right, anchor] of cases) {
+    const label = { op: 'write' as const, id: 'a', x, y: 120, text: 'قيمة', anchor };
+    const span = { left: left - x, right: right - x };
+    registerBoardMeasurement(label, {
+      width: right - left,
+      height: 48,
+      spans: { start: span, middle: span, end: span },
+    });
+    expect(layoutBox(label)!.x).toBeCloseTo(left);
+    alignArabicRows([label]);
+    const placed = layoutBox(label)!;
+    expect(placed.x + placed.width).toBeCloseTo(right <= 1600 ? right : 1544);
+    if (right <= 1600) expect(label.x).toBe(x);
+    const once = { ...label };
+    alignArabicRows([label]);
+    expect(label).toEqual(once);
+  }
+});
+
+it('keeps a blocked label and grouped ink for teacher review without stopping the episode', () => {
+  const episode = board('x');
+  const dot = { op: 'ellipse' as const, id: 'point', cx: 1490, cy: 100, rx: 6, ry: 6 };
+  const label = {
+    op: 'write' as const,
+    id: 'caption',
+    anchor: 'middle' as const,
+    x: 1490,
+    y: 114,
+    text: 'نقطة',
+  };
+  const grouped = { ...label, id: 'fixed', y: 230, groupId: 'wbg_1' as const };
+  const blocked = { ...label, id: 'near', y: 380 };
+  const obstacle = { op: 'rect' as const, id: 'left', x: 980, y: 380, w: 220, h: 60 };
+  const ops = [dot, label, grouped, obstacle, blocked];
+  episode.program.steps[0]!.ops = ops;
+  for (const item of [label, grouped, blocked])
+    registerBoardMeasurement(item, { width: 400, height: 52 });
+  const before = structuredClone(ops);
+  alignArabicRows(ops);
+  expect(ops).toEqual(before);
+  const checked = checkWhiteboardEpisode(episode);
+  expect(checked.verdict).toBe('pass');
+  expect(
+    checked.findings.filter(
+      (f) => f.code === 'WHITEBOARD_OUT_OF_BOUNDS' && f.severity === 'warning',
+    ),
+  ).toHaveLength(3);
+});
+
+it.runIf(process.env.WHITEBOARD_RTL_BROWSER === '1')(
+  'uses SVG direction for each saved line and reflows only the overflowing standalone frame',
+  async () => {
+    const episode = board('x');
+    const text = 'هذا شرح للخطوات الأولى في المثال مع توضيح الفكرة';
+    const frame = { op: 'rect' as const, id: 'frame', x: 820, y: 1900, w: 680, h: 180 };
+    const caption = {
+      op: 'write' as const,
+      id: 'caption',
+      text,
+      x: 1480,
+      y: 1940,
+      size: 38,
+      anchor: 'middle' as const,
+    };
+    const rtl = {
+      op: 'write' as const,
+      id: 'rtl',
+      text: 'القيمةالتجريبية',
+      x: 1450,
+      y: 2200,
+      size: 38,
+      anchor: 'start' as const,
+    };
+    const mixed = { ...rtl, id: 'mixed', text: 'القيمة\nABC123456789 قيمة', y: 2350 };
+    const end = { ...rtl, id: 'end', x: 80, y: 2550, anchor: 'end' as const };
+    episode.program.steps[0]!.ops = [frame, caption, rtl, mixed, end];
+    const before = JSON.stringify(episode);
+    const original = await checkMeasuredEpisode(episode, []);
+    expect(
+      original.findings
+        .filter((f) => f.code === 'WHITEBOARD_OUT_OF_BOUNDS')
+        .map((f) => f.objectIds),
+    ).toEqual([['caption'], ['mixed']]);
+    expect(layoutBox(rtl)!.x).toBeLessThan(1300);
+    expect(layoutBox(mixed)!.x).toBeLessThan(mixed.x);
+    expect(layoutBox(end)!.x).toBeCloseTo(80, 0);
+    const placed = await layoutEpisode(episode, []);
+    expect(JSON.stringify(episode)).toBe(before);
+    const ops = placed.program.steps[0]!.ops;
+    const wrapped = ops[1]!;
+    if (wrapped.op !== 'write') throw Error();
+    expect(wrapped.text).toContain('\n');
+    expect(wrapped.text.replaceAll('\n', ' ')).toBe(text);
+    const box = layoutBox(wrapped)!;
+    expect(box.x).toBeGreaterThanOrEqual(frame.x + 31);
+    expect(box.x + box.width).toBeCloseTo(1468, 0);
+    expect(box.y + box.height).toBeLessThanOrEqual(frame.y + frame.h);
+    expect(ops[2]).toEqual(rtl);
+    expect(ops[4]).toEqual(end);
+    expect((await checkMeasuredEpisode(structuredClone(placed), [])).findings).toEqual([]);
+    expect(await layoutEpisode(placed, [])).toEqual(placed);
+  },
+  30000,
+);
