@@ -808,6 +808,66 @@ describe('sanitizeProceduralSkillOutline', () => {
 });
 
 describe('explicit native whiteboard planning', () => {
+  test('attaches all 34 small board figures and leaves the slide budget unchanged', async () => {
+    const figures = Array.from({ length: 34 }, (_, i) => ({
+      id: 'src-' + (i + 1),
+      src: 'pixels-' + i,
+      pageNumber: i + 1,
+      sourceContentUnitIds: [i === 0 ? '4512' : 'slope'],
+    }));
+    const imageMapping = Object.fromEntries(figures.map(({ id, src }) => [id, src]));
+    const outlines = mathPlanOutlines();
+    outlines[1] = { ...outlines[1]!, sourceFigureIds: ['src-1'] };
+    const model = vi.fn<AICallFn>(async () => JSON.stringify({ outlines }));
+    const result = await generateSceneOutlinesFromRequirements(
+      mathRequirements,
+      mathSource,
+      figures,
+      model,
+      { ...mathPlannerOptions, visionEnabled: true, imageMapping, collectCorrectableIssues: true },
+    );
+    expect(model.mock.calls[0]![2]?.map(({ id, src }) => [id, src])).toEqual(
+      Object.entries(imageMapping),
+    );
+    expect(model.mock.calls[0]![1]).toContain('Content Units: 4512 [see attached]');
+    expect(result.data?.diagnostics).toContainEqual(
+      expect.objectContaining({
+        message: expect.stringContaining('different Content Unit'),
+      }),
+    );
+    await generateSceneOutlinesFromRequirements(mathRequirements, mathSource, figures, model, {
+      visionEnabled: true,
+      imageMapping,
+    });
+    expect(model.mock.calls[1]![2]).toHaveLength(20);
+    expect(model.mock.calls[1]![1]).toContain('**src-34**: from PDF');
+  });
+
+  test('omits unseen figures from both the board catalogue and validation while admitting later small images', async () => {
+    const figures = ['large', 'missing', 'small'].map((id) => ({ ...mathFigures[0]!, id }));
+    const outlines = mathPlanOutlines();
+    outlines[1] = { ...outlines[1]!, sourceFigureIds: ['large', 'missing', 'small'] };
+    const model = vi.fn<AICallFn>(async () => JSON.stringify({ outlines }));
+    const result = await generateSceneOutlinesFromRequirements(
+      mathRequirements,
+      mathSource,
+      figures,
+      model,
+      {
+        ...mathPlannerOptions,
+        visionEnabled: true,
+        imageMapping: { large: 'a'.repeat(20_000_001), small: 'pixels' },
+        collectCorrectableIssues: true,
+      },
+    );
+    expect(model.mock.calls[0]![2]?.map(({ id }) => id)).toEqual(['small']);
+    expect(model.mock.calls[0]![1]).not.toMatch(/\*\*(large|missing)\*\*/);
+    expect(result.data?.diagnostics?.map(({ message }) => message)).toEqual([
+      expect.stringContaining('"large" was not supplied'),
+      expect.stringContaining('"missing" was not supplied'),
+    ]);
+  });
+
   const plan = (outlines = mathPlanOutlines(), options = mathPlannerOptions) => {
     const fakeModel = vi.fn<AICallFn>(async () =>
       JSON.stringify({ courseTitle: 'ميل المستقيم', outlines }),
@@ -823,6 +883,22 @@ describe('explicit native whiteboard planning', () => {
       ),
     };
   };
+
+  test('does not offer text-only board references when vision is disabled', async () => {
+    const { fakeModel, result } = plan(undefined, {
+      ...mathPlannerOptions,
+      visionEnabled: false,
+      collectCorrectableIssues: true,
+    });
+    const response = await result;
+    expect(fakeModel.mock.calls[0]![1]).not.toContain('approved-slope-diagram');
+    expect(fakeModel.mock.calls[0]![2]).toBeUndefined();
+    expect(response.data?.diagnostics).toContainEqual(
+      expect.objectContaining({
+        message: expect.stringContaining('was not supplied'),
+      }),
+    );
+  });
 
   test('keeps the book sequence, episode roles, one-episode check and separate objective quiz', async () => {
     const { fakeModel, result } = plan();

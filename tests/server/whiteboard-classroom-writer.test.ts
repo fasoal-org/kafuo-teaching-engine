@@ -9,7 +9,7 @@ import { whiteboardRegisterDrift } from '@/lib/server/speech/whiteboard-saudi';
 import { describe, expect, it, vi } from 'vitest';
 import {
   generateClassroomWhiteboardEpisode,
-  prioritizeMathChecks,
+  whiteboardPlannerImages,
   whiteboardFigureInputs,
   type ClassroomWhiteboardWriterOptions,
 } from '@/lib/server/classroom-generation';
@@ -720,13 +720,58 @@ it('prioritizes checks without changing source data and scopes writer pixels by 
     sourceRole: i === 0 ? 'UNDERSTANDING_CHECK' : 'OTHER',
     sourceContentUnitIds: [i === 2 ? 'other' : 'check'],
   }));
-  expect(prioritizeMathChecks(images)[0]?.visionPriority).toBeGreaterThan(2);
+  const units = [{ id: 'other' }, { id: 'check' }];
+  expect(
+    whiteboardPlannerImages(images, units, true).map(({ id, visionPriority }) => [
+      id,
+      visionPriority,
+    ]),
+  ).toEqual([
+    ['a', 3],
+    ['c', 2],
+    ['b', 1],
+  ]);
+  expect(whiteboardPlannerImages(images, units, false).map(({ id }) => id)).toEqual([
+    'c',
+    'a',
+    'b',
+  ]);
   expect(images[0]?.visionPriority).toBe(0);
   const figures = ['a', 'c', 'guide'].map((id) => ({ id, servingPath: '/' + id }));
   expect(whiteboardFigureInputs(images, figures, ['check'])).toEqual([
     { id: '/a', src: 'pixels-a' },
   ]);
   expect(whiteboardFigureInputs(images, figures, [])).toEqual([]);
+});
+
+it('removes stale figure requests from resumed board prompts and resolves selected IDs to serving refs', async () => {
+  const calls = vi.fn(async (_stage: string, _system: string, _user: string) =>
+    reply('نلاحظ الرسم معًا.'),
+  );
+  await generateClassroomWhiteboardEpisode(
+    {
+      ...outline,
+      sourceFigureIds: ['src-10'],
+      boardNeeds: [
+        'اعرض نموذج المثلثين من src-1، وأثبت بجانبه تعريف الكتاب كاملًا داخل صندوق تعريف.',
+        'اعرض src-10',
+      ],
+      cameraNeeds: ['Focus on src-1.'],
+      narrationBeats: ['Explain src-1.'],
+    },
+    calls,
+    {
+      ...opts,
+      sectionAssets: new Map([['src-10', '/approved/ten']]),
+      approvedSourceAssets: [{ ref: '/approved/ten' }],
+    },
+  );
+  const user = calls.mock.calls[0]![2];
+  expect(user).not.toContain('src-1');
+  expect(user).toContain('اعرض /approved/ten');
+  expect(user).toContain('تعريف الكتاب كاملًا داخل صندوق تعريف');
+  expect(user).toContain('دون استخدام صورة');
+  expect(calls).toHaveBeenCalledTimes(1);
 });
 
 it('repairs a long spoken explanation while preserving the original board, cue and values', async () => {

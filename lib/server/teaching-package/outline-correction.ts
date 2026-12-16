@@ -32,6 +32,7 @@ import {
 } from '@openmaic/generation';
 
 import { teachingFigureIdsOf, teachingRoleOf } from '@/lib/server/teaching-package/teaching-scene';
+import { resolveBoardFigureReferences } from './whiteboard-episode/figure-references';
 import {
   buildEpisodeDependencyGraph,
   WHITEBOARD_EPISODE_DEPENDENCY_INVALID,
@@ -1007,7 +1008,7 @@ function setField(
       if (outline.type === 'whiteboard-episode') {
         if (clear) {
           delete next.sourceFigureIds;
-          return next;
+          return resolveBoardFigureReferences(next);
         }
         const ids = stringList(value, 'suggestedImageIds', 10);
         const units = new Set(outline.sourceContentUnitIds?.map(String));
@@ -1026,7 +1027,7 @@ function setField(
           );
         }
         next.sourceFigureIds = ids;
-        return next;
+        return resolveBoardFigureReferences(next);
       }
       if (clear) {
         delete next.suggestedImageIds;

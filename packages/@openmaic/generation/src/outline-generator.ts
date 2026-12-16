@@ -341,39 +341,63 @@ export interface OutlineFallbackOptions {
   logger?: GenerationLogger;
 }
 
+// Normalized textbook images arrive as ASCII data URLs. Bound their combined
+// encoded size, so a lesson with many small diagrams need not lose figure 21.
+const BOARD_PLANNER_IMAGE_BYTES = 20_000_000;
+
 function buildAvailableImages(
   pdfImages: PdfImage[] | undefined,
   context: OutlinePromptContext,
-): { availableImagesText: string; visionImages?: Array<{ id: string; src: string }> } {
-  let availableImagesText = 'No images available';
-  let visionImages: Array<{ id: string; src: string }> | undefined;
-
-  if (pdfImages && pdfImages.length > 0) {
-    if (context.visionEnabled && context.imageMapping) {
-      const sortedImages = sortDocumentImagesForVision(pdfImages);
-      const allWithSrc = sortedImages.filter((image) => context.imageMapping![image.id]);
-      const visionSlice = allWithSrc.slice(0, MAX_VISION_IMAGES);
-      const textOnlySlice = allWithSrc.slice(MAX_VISION_IMAGES);
-      const noSrcImages = sortedImages.filter((image) => !context.imageMapping![image.id]);
-
-      const visionDescriptions = visionSlice.map((image) => formatImagePlaceholder(image));
-      const textDescriptions = [...textOnlySlice, ...noSrcImages].map((image) =>
-        formatImageDescription(image),
-      );
-      availableImagesText = [...visionDescriptions, ...textDescriptions].join('\n');
-
-      visionImages = visionSlice.map((image) => ({
-        id: image.id,
-        src: context.imageMapping![image.id],
-        width: image.width,
-        height: image.height,
-      }));
-    } else {
-      availableImagesText = pdfImages.map((image) => formatImageDescription(image)).join('\n');
-    }
+): {
+  availableImagesText: string;
+  visionImages?: Array<{ id: string; src: string }>;
+  attachedFigures?: PdfImage[];
+} {
+  const board = context.teachingMode === 'whiteboard';
+  const mapping = context.visionEnabled && context.imageMapping;
+  if (!mapping || !pdfImages?.length) {
+    if (board) return { availableImagesText: 'No images available', attachedFigures: [] };
+    return {
+      availableImagesText:
+        pdfImages?.map(formatImageDescription).join('\n') || 'No images available',
+    };
   }
 
-  return { availableImagesText, visionImages };
+  const sorted = sortDocumentImagesForVision(pdfImages);
+  const mapped = sorted.filter(({ id }) => mapping[id]);
+  let remaining = BOARD_PLANNER_IMAGE_BYTES;
+  const attached = board
+    ? mapped.filter(({ id }) => {
+        const bytes = mapping[id]!.length;
+        if (bytes > remaining) return false;
+        remaining -= bytes;
+        return true;
+      })
+    : mapped.slice(0, MAX_VISION_IMAGES);
+
+  // Only slides can re-plan an unseen selection with its image attached later.
+  const descriptions = attached.map(formatImagePlaceholder);
+  if (!board) {
+    const textOnly = [
+      ...mapped.slice(MAX_VISION_IMAGES),
+      ...sorted.filter(({ id }) => !mapping[id]),
+    ];
+    descriptions.push(...textOnly.map(formatImageDescription));
+  } else if (attached.length) {
+    descriptions.unshift(
+      'Inspect each attached image. Select it only if it shows the required content and belongs to this episode’s Content Units. Use its ID in boardNeeds only when selected in sourceFigureIds. Otherwise plan a native drawing from the supplied facts without guessing missing details.',
+    );
+  }
+  return {
+    availableImagesText: descriptions.join('\n') || 'No images available',
+    visionImages: attached.map(({ id, width, height }) => ({
+      id,
+      src: mapping[id]!,
+      width,
+      height,
+    })),
+    attachedFigures: board ? attached : undefined,
+  };
 }
 
 function buildSkillPolicyText(teachingFlow: TeachingFlowEntry[] | undefined): string {
@@ -753,7 +777,7 @@ export function buildOutlinePrompt(
 ): { system: string; user: string } {
   const { pdfText, pdfImages } = context;
   const whiteboardPlanner = context.teachingMode === 'whiteboard';
-  const { availableImagesText } = buildAvailableImages(pdfImages, context);
+  const { availableImagesText, attachedFigures } = buildAvailableImages(pdfImages, context);
 
   const userProfileText =
     requirements.userNickname || requirements.userBio
@@ -763,7 +787,7 @@ export function buildOutlinePrompt(
   const imageEnabled = context.imageGenerationEnabled ?? false;
   const videoEnabled = context.videoGenerationEnabled ?? false;
   const mediaEnabled = imageEnabled || videoEnabled;
-  const hasSourceImages = (pdfImages?.length ?? 0) > 0;
+  const hasSourceImages = (attachedFigures?.length ?? pdfImages?.length ?? 0) > 0;
 
   const teachingFlow = context.teachingFlow;
   const hasTeachingFlow = Array.isArray(teachingFlow) && teachingFlow.length > 0;
@@ -969,7 +993,7 @@ export async function generateSceneOutlinesFromRequirements(
     throw error;
   }
 
-  const { visionImages } = buildAvailableImages(pdfImages, context);
+  const { visionImages, attachedFigures } = buildAvailableImages(pdfImages, context);
 
   let answer: OutlineAnswerReport | undefined;
   // The answer report rides the result only for a caller that asked for the
@@ -1112,7 +1136,7 @@ export async function generateSceneOutlinesFromRequirements(
     const analysis = analyzeOutlines(stamped, {
       teachingMode: context.teachingMode ?? 'slide',
       ...(hasFlow ? { teachingFlow: context.teachingFlow } : {}),
-      sourceImages: pdfImages ?? [],
+      sourceImages: attachedFigures ?? pdfImages ?? [],
       ...(context.prohibitedWidgetTypes?.length
         ? { prohibitedWidgetTypes: context.prohibitedWidgetTypes }
         : {}),

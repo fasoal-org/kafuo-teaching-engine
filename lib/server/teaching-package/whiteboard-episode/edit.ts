@@ -383,6 +383,7 @@ export async function writeEditedWhiteboardEpisode(input: NativeSceneWriterInput
         }),
         predecessorBoard: prefix,
         correctiveContext,
+        sectionAssets: new Map(visuals.map(({ id, servingPath }) => [id, servingPath])),
         approvedSourceAssets: visuals.map((entry) => ({
           ref: entry.servingPath,
           alt: entry.caption ?? entry.description,

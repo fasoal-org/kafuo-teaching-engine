@@ -191,7 +191,7 @@ describe('native episode book rules', () => {
       visuals: [
         {
           id: 'approved-check',
-          src: '',
+          src: 'check-pixels',
           sourceContentUnitIds: ['check'],
           description: 'The textbook check figure.',
         },
@@ -280,6 +280,25 @@ describe('native episode book rules', () => {
     );
     expect(policyConflict.outlines).toEqual(candidate);
     expect(fakeModel).not.toHaveBeenCalled();
+  });
+
+  it('keeps board instructions consistent when a cross-unit figure is removed', () => {
+    const original = {
+      ...plan(true)[0]!,
+      sourceFigureIds: ['src-1'],
+      boardNeeds: ['اعرض نموذج المثلثين من src-1، وأثبت التعريف.'],
+    };
+    for (const value of [[], null]) {
+      const [changed] = applyCorrectionOperations(
+        [original],
+        [{ op: 'set', outlineId: 'example', field: 'suggestedImageIds', value }],
+        correctionContext(),
+      );
+      expect(changed?.sourceFigureIds ?? []).toEqual([]);
+      expect(changed?.boardNeeds?.[0]).not.toContain('src-1');
+      expect(changed?.boardNeeds?.[0]).toContain('وأثبت التعريف');
+    }
+    expect(original.boardNeeds[0]).toContain('src-1');
   });
 
   it('keeps correction aliases native and refuses incompatible figure, slide insertion and predecessor edits', () => {

@@ -117,6 +117,7 @@ import {
   type WhiteboardProgram,
 } from '@openmaic/dsl';
 import { foldWhiteboardWriterBoard } from './teaching-package/whiteboard-episode/board-replay';
+import { resolveBoardFigureReferences } from './teaching-package/whiteboard-episode/figure-references';
 import { attemptReviewContext } from './teaching-package/attempt-quizzes';
 import {
   exerciseSections,
@@ -1006,7 +1007,10 @@ export async function generateClassroomWhiteboardEpisode(
       const restoreReview = (review: TimingReview[]) => {
         timingReview = review;
       };
-      const episode = options.questions?.required ? nativeHoldOutline(outline) : outline;
+      const episode = resolveBoardFigureReferences(
+        options.questions?.required ? nativeHoldOutline(outline) : outline,
+        options.sectionAssets ?? new Map(),
+      );
       const policy = options.registerPolicy;
       const subjectCode =
         options.questions?.subject ?? options.subjectCode ?? policy?.notationSubject;
@@ -1636,12 +1640,28 @@ const SLIDE_CONTENT_STAGE = 'scene-content:slide';
 // whole build failed. Slide-content calls get 360 s.
 export const SLIDE_CONTENT_TIMEOUT_MS = 360_000;
 
-/** Preserve the vision budget while giving diagram-dependent checks the first slots. */
-export function prioritizeMathChecks(images: PdfImage[]): PdfImage[] {
-  const first = Math.max(0, ...images.map((image) => image.visionPriority ?? 0)) + 1;
-  return images.map((image) =>
-    image.sourceRole === 'UNDERSTANDING_CHECK' ? { ...image, visionPriority: first } : image,
-  );
+/** The normalized export numbers database rows, not educational importance.
+ * Rank a copy for the board only. Higher priorities are attached first. */
+export function whiteboardPlannerImages(
+  images: readonly PdfImage[],
+  units: readonly { id: string }[],
+  math: boolean,
+): PdfImage[] {
+  const positions = new Map(units.map(({ id }, index) => [id, index]));
+  return images
+    .map((image) => ({
+      image,
+      check: Number(math && image.sourceRole === 'UNDERSTANDING_CHECK'),
+      position: Math.min(
+        units.length,
+        ...(image.sourceContentUnitIds ?? []).map((id) => positions.get(id) ?? units.length),
+      ),
+    }))
+    .sort(
+      (a, b) =>
+        b.check - a.check || a.position - b.position || a.image.pageNumber - b.image.pageNumber,
+    )
+    .map(({ image }, index) => ({ ...image, visionPriority: images.length - index }));
 }
 
 /** Only the episode's authorized textbook figures, never guide or sibling images. */
@@ -3267,7 +3287,9 @@ export async function generateClassroom(
     };
     const mathBoard = whiteboardOnly && isMathLessonBudgetRun;
     const plannerImages =
-      mathBoard && sourceImages ? prioritizeMathChecks(sourceImages) : sourceImages;
+      whiteboardOnly && sourceImages
+        ? whiteboardPlannerImages(sourceImages, input.sourceUnits ?? [], mathBoard)
+        : sourceImages;
     const callOutlines = (aiCallForOutline: AICallFn, rejectMalformedAnswer: boolean) =>
       generateSceneOutlinesFromRequirements(
         requirements,

@@ -88,6 +88,8 @@ const mathFlow: TeachingFlowEntry[] = [
 
 export const mathPlannerOptions: OutlineGenerationOptions = {
   teachingMode: 'whiteboard',
+  visionEnabled: true,
+  imageMapping: { 'approved-slope-diagram': 'slope-pixels' },
   teachingFlow: mathFlow,
   authoritativeLanguageDirective: 'Teach in Saudi Arabic. Preserve the textbook notation.',
   normalizedGrounding: true,

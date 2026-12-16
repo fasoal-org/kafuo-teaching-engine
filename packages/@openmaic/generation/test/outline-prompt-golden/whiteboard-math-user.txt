@@ -15,7 +15,8 @@ Teach the book section on equations of straight lines in Saudi Arabic.
 
 ### Approved source figures
 
-- **approved-slope-diagram**: from PDF page 1 | Content Units: slope | The approved diagram shows the rise and run.
+Inspect each attached image. Select it only if it shows the required content and belongs to this episode’s Content Units. Use its ID in boardNeeds only when selected in sourceFigureIds. Otherwise plan a native drawing from the supplied facts without guessing missing details.
+- **approved-slope-diagram**: image from PDF page 1 | Content Units: slope [see attached]
 
 ### Supporting reference
 
