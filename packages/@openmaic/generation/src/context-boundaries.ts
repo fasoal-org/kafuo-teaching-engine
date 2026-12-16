@@ -18,7 +18,7 @@ const EVERY_ROLE = [
   'History of science: never an invented dialogue with a real scientist, and no name, date or «scientists found that…» claim beyond what a printed sidebar of the book states.',
   "In an Arabic-language lesson, a labelled situation may frame only the book's own example sentences; never write new example sentences for the grammar point. In a lesson of another subject with no subject Teaching Skill (English, social studies), a labelled framing may use only the book's content, and no real-world context the book does not print.",
   'Humor that is imagined (a playful scenario, a comic exaggeration, a personified object) follows the same limits as this slide role, is said as playful, never changes the meaning, and is left out wherever it would distract.',
-].join(' ');
+] as const;
 
 /** D-1…D-6 by slide role (the narration's own `contentRole`). */
 const BY_ROLE: Readonly<Record<string, string>> = {
@@ -42,7 +42,17 @@ export function contextBoundariesFor(contentRole: string | null | undefined): st
   return [
     '**Imagined framing and real-world context (this lesson):**',
     ...(role ? [role] : []),
-    EVERY_ROLE,
+    ...EVERY_ROLE,
     FIXED,
   ].join(' ');
+}
+
+// The episode Writer places this after the stable Skill text.
+export function episodeContextBoundaries(role: string | undefined, math: boolean): string {
+  const [history, otherSubjects, humor] = EVERY_ROLE;
+  return [BY_ROLE[role ?? ''], history, math ? '' : otherSubjects, humor, FIXED]
+    .filter(Boolean)
+    .join(' ')
+    .replace('this slide role', "this episode's role")
+    .replaceAll('slide', 'episode');
 }

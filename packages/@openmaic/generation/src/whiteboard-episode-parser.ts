@@ -152,6 +152,99 @@ function hydrateSingleSentenceCue(step: Fields, op: Fields): void {
   if (record(sentence) && typeof sentence.id === 'string') op.cue.sentenceId = sentence.id;
 }
 
+export function compileSpokenInk(step: Fields, index: number, reserved: Set<string>) {
+  if (!Array.isArray(step.sentences) || !step.sentences.some((s) => record(s) && 'parts' in s))
+    return;
+  const fail = (message: string): never => {
+    throw new WhiteboardWriterError(
+      'WHITEBOARD_WRITER_INVALID_PROGRAM',
+      '/program/steps/' + index,
+      message,
+    );
+  };
+  const external = step.ops;
+  if (external !== undefined && !Array.isArray(external))
+    return fail('Step operations must be an array');
+  const ops: Fields[] = [];
+  const sentences = step.sentences.map((s: unknown, si: number) => {
+    if (!record(s)) return fail('Each sentence must be an object');
+    if (!('parts' in s) && typeof s.text === 'string') return s;
+    if (Object.keys(s).some((k) => !['id', 'text', 'parts'].includes(k)))
+      return fail('Use only id and parts on the sentence, put ops on each spoken part');
+    if (!Array.isArray(s.parts)) return fail('Sentence parts must be an array');
+    if (!s.parts.length) {
+      if (typeof s.text === 'string' && s.text.trim()) return { id: s.id, text: s.text };
+      return fail('Sentence parts cannot be empty without spoken text');
+    }
+    let id = s.id;
+    if (id === undefined) {
+      const base = 'spoken-' + (index + 1) + '-' + (si + 1);
+      id = base;
+      let suffix = 1;
+      while (reserved.has(String(id))) id = base + '-' + suffix++;
+      reserved.add(String(id));
+    }
+    if (typeof id !== 'string' || !id.trim()) return fail('Use a nonempty sentence id');
+    let text = '';
+    for (const input of s.parts) {
+      // Some JSON providers collapse text-only parts to strings or include
+      // empty separators. Never infer timing for an operation with no words.
+      const part =
+        typeof input === 'string'
+          ? { text: input }
+          : record(input) &&
+              'speech' in input &&
+              !('text' in input) &&
+              Object.keys(input).every((k) => k === 'speech' || k === 'ops')
+            ? { text: input.speech, ops: input.ops }
+            : input;
+      if (
+        record(part) &&
+        typeof part.text === 'string' &&
+        !part.text.trim() &&
+        (part.ops === undefined || (Array.isArray(part.ops) && !part.ops.length)) &&
+        Object.keys(part).every((k) => k === 'text' || k === 'ops')
+      )
+        continue;
+      if (
+        !record(part) ||
+        typeof part.text !== 'string' ||
+        !part.text.trim() ||
+        Object.keys(part).some((k) => k !== 'text' && k !== 'ops')
+      )
+        return fail('Use nonempty spoken text and optional ops in each part');
+      const phrase = part.text.trim();
+      const start = text.length + (text ? 1 : 0);
+      text += (text ? ' ' : '') + phrase;
+      if (part.ops === undefined) continue;
+      if (!Array.isArray(part.ops)) return fail('Part ops must be an array');
+      if (!part.ops.length) continue;
+      // Use the actual spoken slice, including attached Arabic particles.
+      // Pick the first complete lexical word so punctuation cannot skew timing.
+      const word = /[\p{L}\p{M}\p{N}_]+/u.exec(phrase);
+      if (!word) return fail('Anchor operations to a spoken word');
+      const spans = whiteboardCueSpans(text, word[0]);
+      const occurrence = spans.findIndex((span) => span.start === start + word.index) + 1;
+      if (!occurrence) return fail('Anchor operations to a complete word');
+      for (const op of part.ops) {
+        if (!record(op) || 'cue' in op) return fail('Remove explicit cues from part operations');
+        ops.push({ ...op, cue: { sentenceId: id, text: word[0], occurrence } });
+      }
+    }
+    if (!text) return fail('Sentence parts cannot be empty without spoken text');
+    if (s.text !== undefined && s.text !== text)
+      return fail('Remove conflicting sentence text and use parts only');
+    return { id, text };
+  });
+  // Accept the native layout only when it is the sole source of actions.
+  // Every external action must carry a real anchor for the native parser.
+  if (Array.isArray(external) && external.length) {
+    if (ops.length || external.some((op) => !record(op) || (!record(op.cue) && op.cue !== 'same')))
+      return fail('Put operations inside spoken parts only');
+  } else step.ops = ops;
+  step.sentences = sentences;
+}
+
 function hydrateProgram(program: Fields, options: WhiteboardEpisodeParseOptions): void {
   if (program.episodeId === undefined) program.episodeId = options.episodeId;
   if (!Array.isArray(program.steps)) return;
@@ -169,6 +262,7 @@ function hydrateProgram(program: Fields, options: WhiteboardEpisodeParseOptions)
     if (!record(step)) continue;
     const base = options.episodeId + '-step-' + (index + 1);
     supplyId(step, steps, base);
+    compileSpokenInk(step, index, sentences);
     hydrateSay(step);
     if (Array.isArray(step.sentences)) {
       for (const [i, sentence] of step.sentences.entries()) {

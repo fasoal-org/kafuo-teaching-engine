@@ -377,10 +377,12 @@ export type {
 export * from './prompts/index.js';
 export {
   writeWhiteboardEpisode,
+  buildWhiteboardRecoveryPrompt,
   type WhiteboardWriterModelCall,
   type WhiteboardWriterOptions,
 } from './whiteboard-writer.js';
 export {
+  compileSpokenInk,
   parseWhiteboardEpisodeResponse,
   WhiteboardWriterError,
   type ParsedWhiteboardEpisode,

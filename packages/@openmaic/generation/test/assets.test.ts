@@ -87,10 +87,13 @@ function listFiles(directory: string): string[] {
 }
 
 describe('packaged prompt assets', () => {
-  const expectedTemplateFiles = PROMPT_IDS.flatMap((promptId) => [
-    `templates/${promptId}/system.md`,
-    `templates/${promptId}/user.md`,
-  ]).sort();
+  const expectedTemplateFiles = [
+    'templates/whiteboard-episode/recovery-v1.md',
+    ...PROMPT_IDS.flatMap((promptId) => [
+      `templates/${promptId}/system.md`,
+      `templates/${promptId}/user.md`,
+    ]),
+  ].sort();
   const expectedSnippetFiles = SNIPPET_IDS.map((snippetId) => `snippets/${snippetId}.md`).sort();
   // Per-role guidance is resolved in TypeScript (`slide-role-guidance.ts`), not
   // via `{{snippet:…}}`: one file per approved variant (20) plus `structural`.

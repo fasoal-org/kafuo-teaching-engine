@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { formalPassages } from '@/lib/server/speech/whiteboard-saudi';
 import {
   bindEpisodeAnchors,
@@ -62,6 +64,185 @@ function reply(text: string, label = '12.5 H2O', report?: string) {
       : {}),
   });
 }
+
+describe('whiteboard episode system prompt', () => {
+  const sacredLine = 'لا تؤلّف آياتٍ قرآنية أو أحاديث نبوية، ولا تنسبها لغير مصدرها.';
+  const primary = { skillId: 'mathematics-academic-teaching', version: 'v6' };
+  const definition = readFileSync(
+    'skills/agent-runtime/mathematics-academic-teaching/versions/v6/SKILL.md',
+    'utf8',
+  );
+  const math: SceneOutline = {
+    ...outline,
+    title: 'ميل المستقيم',
+    sourceContentUnitIds: ['line'],
+    teachingSkills: { classification: 'instructional', primary },
+  };
+  const registerPolicy = resolveSpeechRegisterPolicy({
+    language: 'ar',
+    subjectCode: 'MATH',
+    teachingModelVersion: 'g5.v16',
+  })!;
+  const config: ClassroomWhiteboardWriterOptions = {
+    ...opts,
+    registerPolicy,
+    languageDirective: registerPolicy.directive,
+    spokenLanguagePolicy: registerPolicy.directive,
+    spokenScript: {
+      language: 'arabic',
+      register: 'saudi-white-spoken',
+      oneSlideCheckPauseRule: true,
+      chemicalSymbolsByName: true,
+    },
+    scientificIssueReporting: true,
+    questions: { required: false, items: [], subject: 'MATH' },
+    sacredText: { mode: 'short', quotes: [] },
+    resolvedSkills: [{ ...primary, definition }],
+    flowContext: {
+      teachingModelKey: 'g5',
+      teachingModelVersion: 'g5.v16',
+      stageKey: 'outcome_visual_explanations',
+      flowIndex: 1,
+      instructions: 'Plan 30 scenes. Allocate time across objectives.',
+    },
+  };
+
+  async function capture(episode: SceneOutline, options: ClassroomWhiteboardWriterOptions) {
+    const call = vi.fn().mockResolvedValue(
+      JSON.stringify({
+        ...JSON.parse(reply('الحين نرسم الخط.', 'الميل')),
+        ...(options.questions && { checks: [] }),
+      }),
+    );
+    await generateClassroomWhiteboardEpisode(episode, call, options);
+    const [, system, user] = call.mock.calls[0]! as [string, string, string];
+    return { system, user };
+  }
+
+  it('matches the reviewed ten-part Saudi mathematics prompt byte for byte', async () => {
+    const { system, user } = await capture(math, config);
+    expect(system).not.toMatch(
+      /Plan 30 scenes|When you plan the lesson|## 9\. Depth|with the term in bold|Chemical formulas and symbols|One-slide check|Never invent Quran|upstream_protocol|\{\{/,
+    );
+    expect(system).toContain('Rhetorical predictions, a single authored pause');
+    expect(system).toContain('When you write one scene, follow what the plan assigned');
+    expect(system).toContain('Always use "middle" for Arabic text');
+    expect(system).toContain('at most two short, source-grounded sentences in total');
+    expect(system).not.toContain(sacredLine);
+    expect(system).toContain('## Learner checks');
+    expect(system).toContain('## Scientific issue reports');
+    expect(system.endsWith('Return only the JSON object, with no review notes.')).toBe(true);
+    expect(user).toContain('Native interaction contract');
+    expect(user).not.toMatch(
+      /REJECTED|Use a later occurrence|English chemical symbol|Plan 30 scenes/,
+    );
+    expect(createHash('sha256').update(system).digest('hex')).toBe(
+      'c4835cfacce41066edc17290e5347d16b1dec7623367686394c2aa2ea304168e',
+    );
+  });
+
+  it('protects the attempt and keeps the continuity, framing and decision map rules consistent', async () => {
+    const { system } = await capture(math, config);
+    expect(system).toContain('do not name the method or the result before the attempt.');
+    expect(system).toContain('Build only on what the live board and any earlier narration');
+    expect(system).not.toMatch(/^- First episode:|^### Transforms and erasing/m);
+    expect(system).toContain('- Opening episode: greet once');
+    expect(system).toContain("in the book's names. A map never replaces");
+    expect(system).toMatch(/## 8\. By scene role[\s\S]+## 10\. Internal self-review/);
+    expect(system).toMatch(
+      /### Imagined Framing and Real-World Context\n\n[^\n]+\n\n"Definitions come first"/,
+    );
+    expect(system).toContain('Recognise a textbook unit by its printed heading');
+    expect(system).toContain('keep the complete rendered bounds');
+    expect(system).toContain('dash and underline are booleans.');
+  });
+
+  it('keeps the Skill prefix stable and scopes textbook rules to the cited units', async () => {
+    const { system } = await capture(math, config);
+    const other = await capture(
+      { ...math, teachingRole: 'worked_example' },
+      {
+        ...config,
+        scientificIssueReporting: false,
+        readingSources: [
+          { id: 'line', text: '...', subtype: 'HISTORY_NOTE' },
+          { id: 'uncited', text: '...', subtype: 'LESSON_OPENER' },
+        ],
+      },
+    );
+    const beforeRole = (text: string) => text.split('### Imagined Framing')[0];
+    expect(beforeRole(other.system)).toBe(beforeRole(system));
+    expect(other.system).toContain('On a worked example:');
+    expect(other.system).toContain('(HISTORY_NOTE)');
+    expect(other.system).not.toMatch(
+      /\(LESSON_OPENER\)|\(MATH_READING\)|## Scientific issue reports/,
+    );
+    expect(other.system).toContain('## Learner checks');
+  });
+
+  it('keeps the supported solution rules and drops quiz planning in a worked example', async () => {
+    const instructions =
+      'Plan 30 scenes. WORKED EXAMPLES: A part with no key concept states its decision rule. ' +
+      'CHECKS: for an item that asks to guess or predict, explain the estimate. Choose quiz units. ' +
+      'VISIBLE WORKING: Write out the reasoning. LESSON CONTENT RULES: Only assigned units.';
+    const { system } = await capture(
+      { ...math, teachingRole: 'worked_example' },
+      { ...config, flowContext: { ...config.flowContext!, instructions } },
+    );
+    expect(system).toContain('Write out the reasoning.');
+    expect(system).toContain('explain the estimate.');
+    expect(system).not.toMatch(/Plan 30 scenes|Choose quiz units/);
+  });
+
+  it('keeps chemistry readings and teaching depth without passing the planning budget or a manual stop', async () => {
+    const chemistry = resolveSpeechRegisterPolicy({
+      language: 'ar',
+      subjectCode: 'CHEMISTRY',
+      teachingModelVersion: 'g5.v16',
+    })!;
+    const instructions =
+      'This objective is one part of the lesson. The whole lesson has at most 20 scenes. Give each objective a share that fits its content. ' +
+      'For each key concept, explain the chemical reaction; after a worked example the narration may invite the learner to pause and try the next item.';
+    const { system } = await capture(outline, {
+      ...config,
+      registerPolicy: chemistry,
+      questions: undefined,
+      spokenLanguagePolicy: chemistry.directive,
+      languageDirective: chemistry.directive,
+      flowContext: { ...config.flowContext!, instructions },
+    });
+    expect(system).toContain('Chemical formulas and symbols');
+    expect(system).toContain('explain the chemical reaction.');
+    expect(system).not.toMatch(/20 scenes|pause and try|One-slide check narration/);
+  });
+
+  it('preserves other subjects and the authoritative Flow when there is no mathematics Skill', async () => {
+    const msa = resolveSpeechRegisterPolicy({
+      language: 'ar',
+      subjectCode: 'ARABIC',
+      teachingModelVersion: 'g5.v16',
+    })!;
+    const { system } = await capture(outline, {
+      ...config,
+      registerPolicy: msa,
+      questions: undefined,
+      spokenLanguagePolicy: msa.directive,
+      spokenScript: { language: 'arabic', register: 'msa' },
+      languageDirective: msa.directive,
+      flowContext: { ...config.flowContext!, instructions: 'Use the supplied grammar passage.' },
+      sacredText: { mode: 'full', quotes: [] },
+    });
+    expect(system).toContain(msa.directive);
+    expect(system).toContain('## Quran and hadith');
+    expect(system.split(sacredLine)).toHaveLength(2);
+    expect(system.indexOf(sacredLine)).toBeLessThan(system.indexOf('## Spoken Language'));
+    expect(system).toContain('Use the supplied grammar passage.');
+    expect(system).toContain('## Scientific issue reports');
+    expect(system).not.toMatch(
+      /Additional Textbook Requirements — Mathematics|Educated White Saudi Dialect|## Learner checks|PRIMARY SKILL/,
+    );
+  });
+});
 
 describe('classroom whiteboard Writer', () => {
   it('repairs polygon congruence on exact replay without rewriting the lesson or calling the model', async () => {
@@ -1258,7 +1439,7 @@ describe('speech and ink authored together', () => {
     expect(call).toHaveBeenCalledOnce();
     const [, system, user] = call.mock.calls[0]!;
     expect(system).toContain('sentence is');
-    expect(system).toContain('### Board layout and continuity');
+    expect(system).toContain('### Board continuity');
     expect(system).toContain('Choose a visual strategy');
     expect(system).not.toContain('For a word-anchored operation');
     expect(system).not.toContain('short title of this step');
@@ -1301,6 +1482,8 @@ describe('speech and ink authored together', () => {
     expect(result.content.program.steps[0]?.say).toBe('المشهد المحفوظ.');
     expect(call).not.toHaveBeenCalled();
     expect(record.mock.calls[0]?.[0]).toEqual(reuse.mock.calls[1]?.[0]);
+    expect(reuse.mock.calls[0]![0][0]).not.toContain('<upstream_protocol');
+    expect(reuse.mock.calls[1]![0][0]).toContain('<upstream_protocol_v1>');
   });
   it('normalizes text-only fallback parts without inventing or removing ink anchors', () => {
     const draft = spoken();
@@ -1314,7 +1497,7 @@ describe('speech and ink authored together', () => {
     parts[1].text = '';
     expect(() => bindEpisodeAnchors(JSON.stringify(draft))).toThrow();
   });
-  it('switches away from malformed part transport and captures the rejected response separately', async () => {
+  it('keeps the same parts contract after malformed parts and captures the rejected response separately', async () => {
     const draft = spoken();
     draft.program.steps[0].sentences[0].parts[1].text = '';
     const original = JSON.stringify(draft);
@@ -1335,7 +1518,9 @@ describe('speech and ink authored together', () => {
       },
     });
     expect(captureRejected.mock.calls[0]?.[1]).toBe(original);
-    expect(call.mock.calls[1][1]).toContain('For a word-anchored operation');
+    expect(call.mock.calls[1][1]).toEqual(call.mock.calls[0][1]);
+    expect(call.mock.calls[1][1]).toContain('### Spoken parts');
+    expect(call.mock.calls[1][2]).toContain('REJECTED');
     expect(record).toHaveBeenCalledOnce();
     expect(record.mock.calls[0][1]).not.toBe(original);
   });

@@ -352,7 +352,7 @@ describe('one native Writer attempt', () => {
     expect(call).toHaveBeenCalledOnce();
     const [stage, system, user] = call.mock.calls[0]!;
     expect(stage).toBe('scene-actions');
-    expect(system).toContain('Return a single JSON object');
+    expect(system).toContain('Return only one JSON object');
     for (const text of [
       'prior',
       'شكل ميزان',

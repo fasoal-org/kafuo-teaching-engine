@@ -1,0 +1,185 @@
+import { episodeContextBoundaries } from './context-boundaries.js';
+import { flowInstructionsForRole } from './flow-role-instructions.js';
+import { CHEMICAL_READINGS } from './narration-script.js';
+import type { SceneOutline } from './outline-types.js';
+import { buildSceneSkillContext, type ResolvedSkillDefinition } from './teaching-rules.js';
+import type { WhiteboardWriterOptions } from './whiteboard-writer.js';
+
+const mathV6 = (skill: { skillId: string; version: string } | undefined) =>
+  skill?.skillId === 'mathematics-academic-teaching' && skill.version === 'v6';
+
+// Keep the canonical Skill intact. Omit only the planning and slide-specific
+// clauses from the Writer copy, retaining the final instruction in §9.
+const omitted = [
+  ' When you plan the lesson, follow section 9 to decide where depth goes, including when an idea, a solution plan, a foundation, a decision map, or a contrast needs a scene of its own.',
+  '- Treat the scene and duration numbers the Teaching Model Flow gives as planning references and warnings: never compress teaching, drop a needed step, or merge separate ideas to meet them, and never pad a lesson to reach them.\n',
+  ' with the term in bold',
+  ', and spread dense content across scenes rather than crowding one slide',
+  'Give a map its own scene when its complexity needs it; ',
+  ' Do not require unsupported annotations, interactive graphs, or Whiteboard actions.',
+];
+
+function forBoard(skill: ResolvedSkillDefinition): ResolvedSkillDefinition {
+  if (!mathV6(skill)) return skill;
+  let definition = skill.definition.replace(/\r\n/g, '\n').replace(/^---\n[\s\S]*?\n---\n\n/, '');
+  for (const clause of omitted) {
+    if (definition.split(clause).length !== 2)
+      throw new Error('Unexpected mathematics v6 clause: ' + clause);
+    definition = definition.replace(clause, '');
+  }
+  // Removing the preceding clause in §7 leaves a new sentence boundary.
+  definition = definition.replace(
+    "in the book's names. a map never replaces",
+    "in the book's names. A map never replaces",
+  );
+  const start = definition.indexOf('## 9. Depth across the lesson (when planning)');
+  const end = definition.indexOf('When you write one scene, follow what the plan assigned', start);
+  if (start < 0 || end < start) throw new Error('Unexpected mathematics v6 planning section');
+  return { ...skill, definition: definition.slice(0, start) + definition.slice(end) };
+}
+
+// A lesson opener and subjects without a compact projection still need the
+// detailed teaching prose. Drop known g5.v16 planning spans only, preserving
+// subject-specific clauses (including the physics preamble) and custom Flows.
+function detailedFlow(
+  flow: WhiteboardWriterOptions['flowContext'],
+  role: SceneOutline['teachingRole'],
+) {
+  if (!flow) return '';
+  let text = flowInstructionsForRole(flow.instructions, role);
+  if (flow.teachingModelVersion === 'g5.v16') {
+    text = text
+      .replace(
+        'Create exactly one short intro slide, the way a teacher opens the lesson; the explanation starts on the next slide. It holds:',
+        'Open the lesson briefly. Include:',
+      )
+      .replace(', citing its unit', '')
+      .replace(', citing that unit.', '.')
+      .replace('Plan one simple visual for the slide.', 'Use one simple visual.')
+      .replace(
+        /This objective is one part of the lesson\..*?Give each objective a share that fits its content\. ?/s,
+        '',
+      )
+      .replace(
+        /Plan one teaching slide per concept:.*?(?=Once per concept, on its first slide)/s,
+        '',
+      )
+      .replace(
+        "one short slide after them says when to use which, in at most two steps; it cites only the last of those rules' unit.",
+        'explain when to use each in at most two steps.',
+      )
+      .replace('; every worked example the book prints as its own still gets its own slide.', '.')
+      .replace(
+        'For each worked example: its own slide (role worked_example), solved as the book solves it; never merge two examples.',
+        'Solve the assigned example as the book solves it.',
+      )
+      .replace(
+        /CHECKS: plan the book's checks.*?the check's solution slide states/s,
+        'CHECKS: the authorized solution states',
+      )
+      .replace(
+        'Only keep a separate check slide when the check needs a figure the attempt quiz cannot show. ',
+        '',
+      )
+      .replace(
+        /a supporting unit with its own task, questions or problem gets its own slide.*?That slide states/s,
+        'for an assigned task, state',
+      )
+      .replace(
+        /The slide that carries a side note or a supporting unit cites.*?plan no such slide to open a part or a key concept\. ?/s,
+        '',
+      )
+      .replace(
+        /EXERCISES: only in the lesson's last objective,.*?Each exercise slide states/s,
+        'EXERCISES: the authorized solution states',
+      )
+      .replace(
+        "Only in the lesson's last objective, end with one closing slide (role summary) that gathers",
+        'The summary gathers',
+      )
+      .replace('The book decides the slide count: no padding. ', '');
+  }
+  return text
+    .replace(
+      '; after a worked example the narration may invite the learner to pause and try the next item.',
+      '.',
+    )
+    .replace(
+      'the narration invites the learner to pause and try before revealing any answer',
+      'the learner gets an independent attempt before any answer is revealed',
+    )
+    .trim();
+}
+
+// Keep role-specific solution and closing rules that do not appear in the
+// reviewed explanation. Never bring across adjacent quiz or planning clauses.
+function mathRoleRequirements(text: string, role: SceneOutline['teachingRole']) {
+  if (role === 'summary') return text.match(/CLOSING: [^.]+\./)?.[0] ?? '';
+  if (!['worked_example', 'example', 'check_understanding', 'practice'].includes(role ?? ''))
+    return '';
+  return [
+    text.match(/WORKED EXAMPLES: A part with no key concept[^.]+\./)?.[0],
+    text.match(/CHECKS: for an item that asks to guess or predict[^.]+\./)?.[0],
+    ...Array.from(text.matchAll(/VISIBLE WORKING: (.+?)(?=LESSON CONTENT RULES:)/gs), (m) =>
+      m[0].trim(),
+    ),
+  ]
+    .filter(Boolean)
+    .join('\n')
+    .replaceAll('slide', 'episode');
+}
+
+export function whiteboardTeaching(outline: SceneOutline, options: WhiteboardWriterOptions) {
+  const { flowContext: flow, spokenScript, subjectCode, resolvedSkills } = options;
+  const primary = outline.teachingSkills?.primary;
+  const math =
+    mathV6(primary) &&
+    !!resolvedSkills?.some(mathV6) &&
+    (!subjectCode || subjectCode.toUpperCase() === 'MATH');
+  const compactMathFlow =
+    math &&
+    flow?.teachingModelVersion === 'g5.v16' &&
+    flow.stageKey === 'outcome_visual_explanations';
+  const skill = math ? buildSceneSkillContext(outline, resolvedSkills?.map(forBoard)) : undefined;
+  const arabic = spokenScript
+    ? spokenScript.language === 'arabic'
+    : /^ar(?:[-_]|$)/i.test(options.language);
+  const chemistry = subjectCode?.toUpperCase() === 'CHEMISTRY';
+  const useSaudi = !!options.whiteboardSaudiPolicy && arabic && !chemistry;
+  const role = options.independentAttempt ? 'practice' : outline.teachingRole;
+  // An incomplete classification must never suppress the book's supporting notes.
+  const types = new Map(options.readingSources?.map((u) => [u.id, u.subtype]));
+  const cited = outline.sourceContentUnitIds?.map((id) => types.get(id)?.trim().toUpperCase());
+  const needs = (...names: string[]) =>
+    compactMathFlow && (!cited?.length || cited.some((t) => !t || names.includes(t)));
+
+  return {
+    ...skill,
+    ...(skill && { skillContextText: skill.skillContextText.trimEnd() }),
+    whiteboardSaudiPolicy: useSaudi,
+    hasSpokenLanguagePolicy: !useSaudi && !!options.spokenLanguagePolicy,
+    legacyArabicRegisterRule: arabic && !useSaudi && !options.spokenLanguagePolicy && !spokenScript,
+    arabicNarration: arabic,
+    saudiExamples: useSaudi || spokenScript?.register === 'saudi-white-spoken',
+    chemicalReadings:
+      arabic && chemistry && spokenScript?.chemicalSymbolsByName ? CHEMICAL_READINGS : '',
+    hasVoiceGuidance: !!options.voiceGuidance,
+    voiceGuidance: options.voiceGuidance,
+    hasLearnerChecks: options.learnerChecks,
+    compactMathFlow,
+    flowContextText: compactMathFlow ? '' : detailedFlow(flow, outline.teachingRole),
+    mathRoleRequirements: compactMathFlow
+      ? mathRoleRequirements(flow.instructions, outline.teachingRole)
+      : '',
+    v16ContextBoundariesText: episodeContextBoundaries(role, math),
+    mathReadingNotes: needs(
+      'MATH_READING',
+      'VOCABULARY_LINK',
+      'STUDY_GUIDANCE',
+      'CAUTION',
+      'WARNING',
+    ),
+    mathHistoryNotes: needs('HISTORY_NOTE', 'REAL_WORLD_LINK'),
+    mathOpener: needs('LESSON_OPENER'),
+  };
+}

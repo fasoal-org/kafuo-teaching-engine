@@ -45,6 +45,7 @@ describe('native whiteboard Writer prompt', () => {
   test('pins the rendered Arabic system and user prompts', async () => {
     const prompt = buildPrompt(PROMPT_IDS.WHITEBOARD_EPISODE, {
       ...EPISODE,
+      arabicNarration: true,
       hasFlowContext: true,
       flowContextText:
         'Flow position: guided_practice. Open the question for an independent attempt.',
@@ -72,16 +73,17 @@ describe('native whiteboard Writer prompt', () => {
     expect(prompt).not.toBeNull();
     expect(prompt!.system).not.toMatch(/\{\{/);
     expect(prompt!.user).not.toMatch(/\{\{/);
-    const example = loadSnippet('whiteboard-kafuo-visual').match(/```json\n([\s\S]+?)\n```/);
+    const example = prompt!.system.match(/^Example episode: (.+)$/m);
     expect(example).not.toBeNull();
     const wire = JSON.parse(example![1]!);
     expect(wire.program.steps[0]).not.toHaveProperty('say');
     const { content } = parseWhiteboardEpisodeResponse(example![1]!, {
-      episodeId: 'given-episode-id',
+      episodeId: 'example_episode',
       language: 'ar-SA',
     });
     expect(whiteboardEpisodeIssues(content)).toEqual([]);
-    expect(content.program.steps[0]!.say).toBe('نربط بين طرفي المعادلة.');
+    expect(content.program.steps[0]!.say).toContain('الحين نكتب ميل المستقيم.');
+    expect(content.program.steps[0]!.ops[0]!.cue?.text).toBe('ميل');
     await expect(prompt!.system).toMatchFileSnapshot(
       './whiteboard-episode-prompt-golden/ar-episode.system.txt',
     );
@@ -101,15 +103,19 @@ describe('native whiteboard Writer prompt', () => {
       })!.system;
     const first = make('A');
     const next = make('B');
-    expect(first.indexOf('FLOW-A')).toBeGreaterThan(first.indexOf('</upstream_protocol_v1_1>'));
-    expect(first.slice(0, first.indexOf('FLOW-A'))).toEqual(next.slice(0, next.indexOf('FLOW-B')));
+    expect(first.indexOf('SKILL-A')).toBeGreaterThan(first.indexOf('## Native Kafuo contract'));
+    expect(first.indexOf('FLOW-A')).toBeGreaterThan(first.indexOf('SKILL-A'));
+    expect(first.slice(0, first.indexOf('SKILL-A'))).toEqual(
+      next.slice(0, next.indexOf('SKILL-B')),
+    );
     expect(next).toContain('SKILL-B');
     expect(next).not.toContain('SKILL-A');
   });
 
-  test('uses the exact same teaching prose as the Slide Writer with shared mode terms', () => {
+  test('shares the teaching mission and final review while keeping slide-specific rules on slides', () => {
     expect(sourceTeachingIncludes(PROMPT_IDS.SLIDE_ACTIONS)).toEqual(TEACHING_SNIPPETS);
-    expect(sourceTeachingIncludes(PROMPT_IDS.WHITEBOARD_EPISODE)).toEqual(TEACHING_SNIPPETS);
+    const shared = ['teaching-mission', 'teaching-saudi-register', 'teaching-self-review'];
+    expect(sourceTeachingIncludes(PROMPT_IDS.WHITEBOARD_EPISODE)).toEqual(shared);
 
     const variables = {
       teachingSurface: 'surface',
@@ -126,7 +132,7 @@ describe('native whiteboard Writer prompt', () => {
         variables,
       );
       expect(slide?.system).toContain(passage);
-      expect(whiteboard?.system).toContain(passage);
+      if (shared.includes(snippetId)) expect(whiteboard?.system).toContain(passage);
     }
   });
 
@@ -141,13 +147,14 @@ describe('native whiteboard Writer prompt', () => {
       'PROTOCOL-v1.1-widgets.md',
       '34b487fda74dfb1bb0e02e80d5c7f447adc60a27b9a85c9fc39ebfefbacb5366',
     ],
-  ])('ships and renders %s from the pinned upstream bytes', (snippet, protocol, digest) => {
+  ])('keeps pinned %s for recovery only', (snippet, protocol, digest) => {
     const bytes = readFileSync(join(PACKAGE_ROOT, 'snippets', snippet));
     expect(bytes.equals(readFileSync(join(UPSTREAM_ROOT, 'protocol', protocol)))).toBe(true);
     expect(createHash('sha256').update(bytes).digest('hex')).toBe(digest);
 
     const prompt = buildPrompt(PROMPT_IDS.WHITEBOARD_EPISODE, EPISODE);
-    expect(prompt?.system).toContain(bytes.toString('utf8').trim());
+    expect(prompt?.system).not.toContain(bytes.toString('utf8').trim());
+    expect(prompt?.system).not.toContain('<upstream_protocol');
   });
 
   test('ships the upstream copyright and license notice verbatim', () => {
@@ -161,7 +168,8 @@ describe('native whiteboard Writer prompt', () => {
   test('includes explicit SCI-02 report instructions only when reporting is enabled', () => {
     const prompt = buildPrompt(PROMPT_IDS.WHITEBOARD_EPISODE, EPISODE);
     expect(prompt?.system).toBeDefined();
-    expect(prompt?.system).not.toContain('scientificIssueReports');
+    expect(prompt?.system).not.toContain('## Scientific issue reports');
+    expect(prompt?.system).not.toContain('## Learner checks');
     expect(prompt?.user).not.toContain('[[CONTENT_UNIT');
 
     const review = buildPrompt(PROMPT_IDS.WHITEBOARD_EPISODE, {

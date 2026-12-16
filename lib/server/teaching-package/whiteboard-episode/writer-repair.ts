@@ -2,10 +2,9 @@ import { teacherSpeech, type ReadingSource } from '../../speech/book-readings';
 import { whiteboardCueSpans } from '@openmaic/dsl';
 import { stripPause, questionInstructions, type QuestionScope } from './questions';
 import { isStrongAttemptCue } from '../attempt-boundary';
-import { compileSpokenInk } from './spoken-ink';
 import { bindWriterAnchors, schedulePointers, selectedCue, spokenWords } from './writer-anchors';
 import { explanationTokens, formalPassages } from '@/lib/server/speech/whiteboard-saudi';
-import { WhiteboardWriterError } from '@openmaic/generation';
+import { compileSpokenInk, WhiteboardWriterError } from '@openmaic/generation';
 import { isRenderableText } from '@/lib/server/teaching-model/renderability';
 
 const patchSystem =

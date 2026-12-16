@@ -375,9 +375,7 @@ export function buildSpokenScriptContext(
     parts.push(loadPromptAsset('snippets/narration-signposting-msa.md'));
   }
   if (options.language === 'arabic' && options.chemicalSymbolsByName === true) {
-    parts.push(
-      '**Chemical formulas and symbols (g5.v13):** When speaking a chemical formula or symbol in Arabic narration, say the substance name — «الأكسجين» for O₂, «الأوزون» for O₃, «ذرة أكسجين» for O. When the formula itself must be read aloud, read its letters in English («O two», «O three»). Never write «أو» in Arabic for the letter O (never «أو اثنين»، «أو ثلاثة»، or «، أو.»).',
-    );
+    parts.push(CHEMICAL_READINGS);
   }
   if (options.language === 'arabic' && options.oneSlideCheckPauseRule === true) {
     parts.push(
@@ -409,3 +407,6 @@ export function buildSpokenScriptContext(
     sceneTransitionText: scene,
   };
 }
+
+export const CHEMICAL_READINGS =
+  '**Chemical formulas and symbols (g5.v13):** When speaking a chemical formula or symbol in Arabic narration, say the substance name — «الأكسجين» for O₂, «الأوزون» for O₃, «ذرة أكسجين» for O. When the formula itself must be read aloud, read its letters in English («O two», «O three»). Never write «أو» in Arabic for the letter O (never «أو اثنين»، «أو ثلاثة»، or «، أو.»).';

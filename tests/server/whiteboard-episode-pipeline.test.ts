@@ -1111,7 +1111,7 @@ describe('governed Whiteboard-Only episode pipeline', () => {
         });
         expect(prompts).toHaveLength(2);
       }
-      expect(prompts[0]).toContain('Cue order within each step');
+      expect(prompts[0]).toContain('Keep drawing dependencies in spoken order.');
       expect(prompts[1]).toContain('WHITEBOARD_NARRATION_ORDER at /program/steps/0/ops/1/cue');
       expect(prompts[1]).toContain('operation 2 cues earlier than operation 1');
       expect(providerStages).not.toContain('scene-content:slide');

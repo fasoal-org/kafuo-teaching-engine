@@ -4,6 +4,8 @@ import type { SceneOutline } from './outline-types.js';
 import type { WhiteboardWriterBoardObject } from './pipeline-types.js';
 import { buildCourseContext } from './prompt-formatters.js';
 import { buildPrompt, PROMPT_IDS } from './prompts/index.js';
+import { loadPromptAsset, processSnippets, renderPrompt } from './prompts/loader.js';
+import { whiteboardTeaching } from './whiteboard-teaching.js';
 import { withActionsCorrection, type SceneActionsOptions } from './scene-generator.js';
 import type { SceneSourceContext } from './source-unit-context.js';
 import { buildTeachingRuleVariables } from './teaching-rules.js';
@@ -43,7 +45,14 @@ export interface WhiteboardWriterOptions
   readonly sourceContext?: SceneSourceContext;
   readonly predecessorBoard?: readonly (Partial<WhiteboardWriterBoardObject> & { id: string })[];
   readonly approvedSourceAssets?: readonly { ref: string; alt?: string }[];
+  readonly episodeInstructions?: string;
   readonly correctiveContext?: string;
+  readonly subjectCode?: string | null;
+  readonly learnerChecks?: boolean;
+  readonly independentAttempt?: boolean;
+  readonly whiteboardSaudiPolicy?: boolean;
+  readonly voiceGuidance?: string;
+  readonly readingSources?: readonly { id: string; subtype?: string | null }[];
 }
 
 // Preserve paint order and every occupied object, even when an episode never
@@ -87,12 +96,7 @@ function episodeGuidance(outline: SceneOutline): string {
     .join('\n\n');
 }
 
-/** Build the already-approved prompt and invoke the routed model once for this attempt. */
-export async function writeWhiteboardEpisode(
-  outline: SceneOutline,
-  call: WhiteboardWriterModelCall,
-  options: WhiteboardWriterOptions,
-): Promise<ParsedWhiteboardEpisode> {
+function episodePrompt(outline: SceneOutline, options: WhiteboardWriterOptions, recovery: boolean) {
   if (outline.type !== 'whiteboard-episode') {
     throw new WhiteboardWriterError(
       'WHITEBOARD_WRITER_WRONG_EPISODE',
@@ -126,13 +130,15 @@ export async function writeWhiteboardEpisode(
       .replaceAll('spotlight it', 'use `spotlight` on its live board object at its narration cue')
       .replace(/\bslide\b/g, 'episode');
   }
-  const prompt = buildPrompt(PROMPT_IDS.WHITEBOARD_EPISODE, {
-    ...buildTeachingRuleVariables(
-      teachingOutline,
-      options,
-      source,
-      options.logger ?? noopGenerationLogger,
-    ),
+  const shared = buildTeachingRuleVariables(
+    teachingOutline,
+    options,
+    source,
+    options.logger ?? noopGenerationLogger,
+  );
+  const variables = {
+    ...shared,
+    ...(!recovery && whiteboardTeaching(outline, options)),
     ...learnerFirst,
     episodeId: options.episodeId,
     title: outline.title,
@@ -150,7 +156,21 @@ export async function writeWhiteboardEpisode(
     hasApprovedSourceAssets: Boolean(options.approvedSourceAssets?.length),
     approvedSourceAssets: JSON.stringify(options.approvedSourceAssets ?? []),
     hasScientificIssueReporting: options.scientificIssueReporting === true,
-  });
+  };
+  const prompt = recovery
+    ? renderPrompt(
+        {
+          id: PROMPT_IDS.WHITEBOARD_EPISODE,
+          systemPrompt: processSnippets(
+            loadPromptAsset('templates/whiteboard-episode/recovery-v1.md'),
+          ),
+          userPromptTemplate: processSnippets(
+            loadPromptAsset('templates/whiteboard-episode/user.md'),
+          ),
+        },
+        variables,
+      )
+    : buildPrompt(PROMPT_IDS.WHITEBOARD_EPISODE, variables);
   if (!prompt) {
     throw new WhiteboardWriterError(
       'WHITEBOARD_WRITER_PROMPT_UNAVAILABLE',
@@ -158,13 +178,34 @@ export async function writeWhiteboardEpisode(
       'Could not load the native Writer prompt',
     );
   }
-  const response = await call(
-    'scene-actions',
-    prompt.system,
-    options.correctiveContext
-      ? withActionsCorrection(prompt.user, options.correctiveContext, 'JSON object')
-      : prompt.user,
-  );
+  const user =
+    !recovery && options.episodeInstructions
+      ? prompt.user + '\n\n' + options.episodeInstructions
+      : prompt.user;
+  return {
+    system: prompt.system,
+    user: options.correctiveContext
+      ? withActionsCorrection(user, options.correctiveContext, 'JSON object')
+      : user,
+  };
+}
+
+/** Only for exact input matching against pre-migration checkpoints. Never sent to a model. */
+export function buildWhiteboardRecoveryPrompt(
+  outline: SceneOutline,
+  options: WhiteboardWriterOptions,
+) {
+  return episodePrompt(outline, options, true);
+}
+
+export async function writeWhiteboardEpisode(
+  outline: SceneOutline,
+  call: WhiteboardWriterModelCall,
+  options: WhiteboardWriterOptions,
+): Promise<ParsedWhiteboardEpisode> {
+  const source = options.sourceContext ?? NO_SOURCE;
+  const prompt = episodePrompt(outline, options, false);
+  const response = await call('scene-actions', prompt.system, prompt.user);
   return parseWhiteboardEpisodeResponse(response, {
     ...options,
     predecessorObjectIds: options.predecessorBoard?.map(({ id }) => id),

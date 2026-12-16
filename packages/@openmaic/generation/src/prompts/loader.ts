@@ -246,7 +246,11 @@ export function buildPrompt(
 ): { system: string; user: string } | null {
   const prompt = loadPrompt(promptId, promptsDir, variables.whiteboardPlanner === true);
   if (!prompt) return null;
-  const resolvedVariables = applyPromptVariableDefaults(promptId, variables);
+  return renderPrompt(prompt, variables);
+}
+
+export function renderPrompt(prompt: LoadedPrompt, variables: Record<string, unknown>) {
+  const resolvedVariables = applyPromptVariableDefaults(prompt.id, variables);
 
   return {
     system: interpolateVariables(
