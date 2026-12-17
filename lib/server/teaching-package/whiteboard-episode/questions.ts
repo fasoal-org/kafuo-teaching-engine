@@ -5,6 +5,7 @@ import type { GuideAnswerGuard } from '../guide-answer-guard';
 import type { Action, ActivityAction, WhiteboardProgram } from '@openmaic/dsl';
 import type { ParsedWhiteboardEpisode } from '@openmaic/generation';
 import { academicActivityFindings, activityStructureProblems } from '@/lib/interaction/activity';
+import { equal, normalizeDigits, normalizeText, readExactNumber } from '@/lib/math-evaluator';
 import type { TimingReview } from './timing-repair';
 import { boardSpeechCue } from './participation-speech';
 import {
@@ -232,12 +233,37 @@ function thinkingPause(id: string): Hold {
   return { type: 'pause', id, purpose: 'thinking', resume: 'learner' };
 }
 
+function visibleAt(step: WhiteboardProgram['steps'][number]) {
+  return [
+    step.say ?? '',
+    ...step.ops.flatMap((op) => {
+      switch (op.op) {
+        case 'write':
+          return [op.text];
+        case 'equation':
+          return [op.latex];
+        case 'connector':
+          return [op.label ?? ''];
+        case 'image':
+          return [op.alt ?? ''];
+        case 'table':
+          return op.rows.map((row) => row.join(' '));
+        case 'transform':
+          return [op.text ?? '', op.latex ?? ''];
+        default:
+          return [];
+      }
+    }),
+  ];
+}
+
 function readCheck(
   program: WhiteboardProgram,
   scope: QuestionScope,
   index: number,
   id: string,
   entry: Record<string, unknown>,
+  followsThink: boolean,
 ): Hold {
   if (entry.reviewSection === 'before')
     throw new CheckReview('افصل السؤال عن الحل وراجع موضع الوقفة.', index);
@@ -324,37 +350,38 @@ function readCheck(
       ...(source?.answer?.unit ? { unit: source.answer.unit } : {}),
     };
   }
-  // Check what is already visible at the boundary, including the last
-  // spoken sentence. The package review also sees diagrams and prior ink.
-  const step = program.steps[index]!;
-  const visible = [
-    step.say,
-    ...step.ops.flatMap((op) => {
-      switch (op.op) {
-        case 'write':
-          return [op.text];
-        case 'equation':
-          return [op.latex];
-        case 'connector':
-          return [op.label ?? ''];
-        case 'image':
-          return [op.alt ?? ''];
-        case 'table':
-          return op.rows.map((row) => row.join(' '));
-        case 'transform':
-          return [op.text ?? '', op.latex ?? ''];
-        default:
-          return [];
+  // Compare whole numbers following an explicit answer marker. A final
+  // period is punctuation, while trailing fractional zeros preserve value.
+  const numeric = action.key.kind === 'numeric' ? readExactNumber(action.key.value) : null;
+  const discloses = (text: string) => {
+    if (numeric && action.key?.kind === 'numeric') {
+      // An operand after '=' is not a stated result. Mask it for both
+      // matchers, retaining any subsequent result in the same sentence.
+      text = normalizeText(text)
+        .replace(/\^\s*(?:\\circ\b|\{\s*\\circ\s*\})|°/gu, '')
+        .replace(/\d+(?:\.\d+)?(?=\s*(?:[+*/×÷^-]|\\(?:times|div|cdot)\b)\s*\S)/gu, '#')
+        .replace(/#\s*(?:[+*/×÷^-]|\\(?:times|div|cdot)\b)\s*[+-]?\d+(?:\.\d+)?/gu, '#');
+      const answers = text.matchAll(
+        /(?:=|الجواب|الاجابه|الاجابة|\banswer)\s*[:：]?\s*([+-]?\d+(?:\.\d+)?)/gu,
+      );
+      for (const match of answers) {
+        const value = readExactNumber(match[1]!);
+        if (value && equal(value.value, numeric.value)) return true;
       }
-    }),
-  ];
-  if (
-    visible.some((text) =>
-      academicActivityFindings({ ...action, prompt: text }, {}).some(
-        (f) => f.code === 'ACTIVITY_ANSWER_LEAK',
-      ),
-    )
-  )
+      if (!text.match(/-?\d+(?:\.\d+)?/gu)?.includes(normalizeDigits(action.key.value)))
+        return false;
+    }
+    return academicActivityFindings({ ...action, prompt: text }, {}).some(
+      (f) => f.code === 'ACTIVITY_ANSWER_LEAK',
+    );
+  };
+  // Inspect the full-task stop first. A longer given such as 1100 must
+  // not count as a disclosure of 110 in the earlier problem statement.
+  if (followsThink && action.key.kind === 'numeric') {
+    if (visibleAt(program.steps[index - 1]!).some(discloses))
+      throw new CheckReview('انقل الإجابة الظاهرة أو المنطوقة إلى ما بعد وقفة السؤال.', index - 1);
+  }
+  if (visibleAt(program.steps[index]!).some(discloses))
     throw new CheckReview('انقل الإجابة الظاهرة أو المنطوقة إلى ما بعد وقفة السؤال.', index);
   if (!Number.isInteger(duration) || duration < 15 || duration > 300)
     review('اضبط مدة السؤال بين 15 و300 ثانية.');
@@ -394,12 +421,12 @@ export function checkedQuestions(
   const cues = steps.map((step) => boardSpeechCue(step.say ?? ''));
 
   let initialPause: Hold | undefined;
-  function flag(index: number, reason: string) {
+  function flag(index: number, reason: string, reviewAt = index) {
     const step = steps[index];
     if (step?.sentences.length) {
       holds.set(step.id, thinkingPause(prefix + index));
-      notes.add(`الخطوة ${index + 1} — ${reason}`);
-      targets.push({ stepId: step.id, message: reason + ' الوقفة للتفكير دون درجات.' });
+      notes.add(`الخطوة ${reviewAt + 1} — ${reason}`);
+      targets.push({ stepId: steps[reviewAt]!.id, message: reason + ' الوقفة للتفكير دون درجات.' });
     } else {
       // Never guess a question/solution boundary from a missing or foreign id.
       initialPause = thinkingPause(prefix + 'start');
@@ -407,7 +434,17 @@ export function checkedQuestions(
     }
   }
   const before = new Map<number, number>();
+  let exposedAttempt = false;
   const rows = Array.isArray(data) ? data : [];
+  // Link by adjacent program steps, irrespective of sidecar ordering.
+  // Never infer a pair from a fallback pause created by a failed check.
+  const explicitThinking = new Set(
+    rows.flatMap((row) =>
+      row?.think === true && typeof row.afterStepId === 'string' && Object.keys(row).length === 2
+        ? [row.afterStepId]
+        : [],
+    ),
+  );
   for (const entry of rows) {
     const index = steps.findIndex((s) => s.id === entry?.afterStepId);
     const step = steps[index];
@@ -416,16 +453,23 @@ export function checkedQuestions(
       continue;
     }
     const duplicate = holds.has(step.id);
+    const previous = steps[index - 1];
+    const followsThink = !!previous?.sentences.length && explicitThinking.has(previous.id);
     if (duplicate) flag(index, 'يوجد أكثر من سؤال عند الوقفة نفسها.');
     try {
       // Even a duplicate must pass the disclosure check.
-      const hold = readCheck(program, scope, index, prefix + index, entry);
+      const hold = readCheck(program, scope, index, prefix + index, entry, followsThink);
       if (!duplicate) holds.set(step.id, hold);
     } catch (error) {
       if (!(error instanceof CheckReview)) throw error;
       if (error.beforeStep !== undefined)
         before.set(index, Math.min(before.get(index) ?? index, error.beforeStep));
-      flag(index, error.message);
+      if (followsThink && error.beforeStep === index - 1) {
+        // Neither stop can remain after the disclosure.
+        exposedAttempt = true;
+        if (!before.has(index - 1)) before.set(index - 1, index - 1);
+        flag(index, error.message, index - 1);
+      } else flag(index, error.message);
     }
   }
   for (const [i, cue] of cues.entries()) {
@@ -464,6 +508,10 @@ export function checkedQuestions(
       initialPause = thinkingPause(prefix + 'start');
     else if (!holds.has(previous.id)) holds.set(previous.id, thinkingPause(prefix + (index - 1)));
   }
+  // A graded sibling can already occupy the only safe boundary. Preserve
+  // it and keep an actual thinking pause for the ungraded review.
+  if (exposedAttempt && !initialPause && ![...holds.values()].some((hold) => hold.type === 'pause'))
+    initialPause = thinkingPause(prefix + 'start');
   const questionWarning = notes.size
     ? {
         code: WHITEBOARD_UNGRADED_CHECK,

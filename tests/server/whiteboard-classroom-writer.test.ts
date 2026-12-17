@@ -1742,6 +1742,117 @@ describe('native timed interaction contract', () => {
       { type: 'speech', text: data.program.steps[2].sentences[0].text },
     ]);
   });
+  it.each(['١٢ + ٧ = ١٩.', 'الجواب ١٩.', 'الجواب ١٩٫٠٠.'])(
+    'moves a leaking full attempt before its first step without retrying the numeric check %#',
+    async (leak) => {
+      const data = JSON.parse(
+        response(
+          [
+            { afterStepId: 'number', seconds: 45, equationId: 'sum' },
+            { afterStepId: 'ask', think: true },
+          ],
+          'أوجد المجموع وفسّر إجابتك.',
+        ),
+      );
+      data.program.steps[0].ops[0].text = leak;
+      data.program.steps.splice(1, 0, {
+        id: 'number',
+        title: 'المجموع',
+        sentences: [{ id: 'partial', text: 'أدخل العدد فقط.' }],
+        ops: [],
+      });
+      data.program.steps[2].ops = [{ op: 'equation', id: 'sum', latex: '12+7=19', x: 80, y: 100 }];
+      const call = vi.fn().mockResolvedValue(JSON.stringify(data));
+      const episode = await generateClassroomWhiteboardEpisode(outline, call, {
+        ...opts,
+        questions: { ...questions, requireAnswer: true },
+      });
+      expect(call).toHaveBeenCalledOnce();
+      expect(episode.initialPause?.type).toBe('pause');
+      expect(episode.checks?.size).toBe(0);
+      expect(episode.questionWarning).toMatchObject({
+        code: 'WHITEBOARD_UNGRADED_CHECK',
+        boardTargets: [{ stepId: 'ask' }],
+      });
+      expect(episode.questionWarning?.message).not.toMatch(/19|١٩/);
+    },
+  );
+  it('keeps an operand in a continuing equation distinct from a stated numeric answer', async () => {
+    const { checkedQuestions } =
+      await import('@/lib/server/teaching-package/whiteboard-episode/questions');
+    const program = JSON.parse(response([check])).program;
+    const numeric = { ...check, afterStepId: 'answer' };
+    const rows = [{ afterStepId: 'ask', think: true }, numeric];
+    for (const given of ['x = 19+3', 'y = ١٩ / ٢', 'z = 19.5']) {
+      program.steps[0].ops[0].text = given;
+      expect(checkedQuestions(program, rows, questions).checks.get('answer')?.type).toBe(
+        'activity',
+      );
+    }
+    program.steps[0].ops[0].text = 'x = 19+3، الجواب 19.';
+    expect(checkedQuestions(program, rows, questions).initialPause?.type).toBe('pause');
+    for (const latex of ['m\\angle A=43^\\circ+43^\\circ=86^\\circ', 'm\\angle A=86^{\\circ}']) {
+      program.steps[0].ops = [{ op: 'equation', latex }];
+      const angle = (value: string) =>
+        checkedQuestions(
+          program,
+          [
+            rows[0],
+            { ...numeric, answer: value, prompt: value === '86' ? 'احسب 83 + 3' : 'احسب 40 + 3' },
+          ],
+          questions,
+        );
+      expect(angle('86').initialPause?.type).toBe('pause');
+      expect(angle('43').checks.get('answer')?.type).toBe('activity');
+    }
+  });
+  it('isolates a spoken guide leak from a graded sibling and ignores longer givens', async () => {
+    const { checkedQuestions } =
+      await import('@/lib/server/teaching-package/whiteboard-episode/questions');
+    const item = {
+      number: 8,
+      letter: null,
+      display: '8',
+      contentUnitId: 'parts',
+      questionText: 'أوجد عدد القطع وفسّر إجابتك.',
+      answer: { type: 'number' as const, value: 110 },
+    };
+    const scope = { ...questions, requireAnswer: true, items: [item] };
+    const rows = [
+      check,
+      { afterStepId: 'full', think: true },
+      { afterStepId: 'number', seconds: 45, item: 0 },
+    ];
+    const program = JSON.parse(response(rows)).program;
+    const full = {
+      id: 'full',
+      say: 'احسب عدد القطع.',
+      sentences: [{ id: 'q', text: 'احسب عدد القطع.' }],
+      ops: [
+        { op: 'write', text: 'الطول = ١١٠٠، طول القطعة = ١٠' },
+        { op: 'write', text: 'x = 3 + 110' },
+      ],
+    };
+    program.steps.splice(1, 0, full, {
+      id: 'number',
+      say: 'أدخل العدد فقط.',
+      sentences: [{ id: 'n', text: 'أدخل العدد فقط.' }],
+      ops: [],
+    });
+    const accepted = checkedQuestions(program, rows, scope);
+    expect(accepted.questionWarning).toBeUndefined();
+    expect(accepted.checks.get('number')?.type).toBe('activity');
+    full.sentences[0]!.text = full.say = 'الجواب ١١٠٫٠.';
+    for (const ordered of [rows, [...rows].reverse()]) {
+      const leaked = checkedQuestions(program, ordered, scope);
+      expect(leaked.questionWarning?.boardTargets).toMatchObject([{ stepId: 'full' }]);
+      expect(leaked.initialPause).toMatchObject({ type: 'pause', purpose: 'thinking' });
+      expect([...leaked.checks.keys()]).toEqual(['ask']);
+      expect(leaked.checks.get('ask')).toMatchObject({ type: 'activity', key: { value: '19' } });
+    }
+    const independent = checkedQuestions(program, [check, rows[2]!], scope);
+    expect(independent.checks.get('number')?.type).toBe('activity');
+  });
   it('retains the exact timed guide prompt after a separate attempt at the justification', async () => {
     const { episodeActions } =
       await import('@/lib/server/teaching-package/whiteboard-episode/questions');
