@@ -19,6 +19,7 @@
  */
 import { BoardMeasurementError, requireBoardRenderer } from './whiteboard-episode/measured-layout';
 import { WHITEBOARD_CHECKER_CODES } from './whiteboard-episode/checker-codes';
+import { pausedBoardFailure } from './whiteboard-episode/pending-reason';
 import { openRecovery, cleanRecovery } from './whiteboard-episode/recovery';
 import { createHash } from 'node:crypto';
 import { createLogger } from '@/lib/logger';
@@ -699,6 +700,7 @@ function createResumeRecovery(
       const unresolved = new Set([...pending, outline.id]);
       pending = resume.outlines.filter((o) => unresolved.has(o.id)).map((o) => o.id);
     } else if (!fault) return false;
+    const failedBoard = pausedBoardFailure(error, resume.outlines);
     const { reservedStageId } = resume;
     const savePause = () =>
       pauseAttemptForCorrection(
@@ -717,9 +719,13 @@ function createResumeRecovery(
             pending,
             'WHITEBOARD_PARTIAL',
             (id) => {
-              if (!broken)
-                return 'تعذّر الاستكمال مؤقتًا. أعد المحاولة من المشاهد المحفوظة (' + fault + ')';
-              if (id === broken.outlineId) return broken.reason;
+              if (!broken && (!failedBoard || failedBoard.outlineId === id))
+                return (
+                  'تعذّر الاستكمال مؤقتًا. أعد المحاولة من المشاهد المحفوظة (' +
+                  (failedBoard?.code ?? fault) +
+                  ')'
+                );
+              if (id === broken?.outlineId) return broken.reason;
               return (
                 resume.diagnostics.find((d) => d.outlineId === id)?.message ??
                 'المشهد يحتاج استكمالًا'

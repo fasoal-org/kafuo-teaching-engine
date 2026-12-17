@@ -1053,6 +1053,7 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
       'measurement',
       'source',
       'provider',
+      'board rate limit',
       'retained reference',
       'retained TeX',
       'retained dimensions',
@@ -1405,7 +1406,20 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
               findings: [{ code: 'WHITEBOARD_REFERENCE_NOT_LIVE', path: '/program/steps/0/ops/0' }],
             }),
           );
-        else if (failure === 'source')
+        else if (failure === 'board rate limit') {
+          const { recordPausedBoard } =
+            await import('@/lib/server/teaching-package/whiteboard-episode/pending-reason');
+          const error = new TeachingModelUnavailableError('private', {
+            retryable: true,
+            attemptIds: ['one', 'two'],
+            outcomes: [
+              { role: 'primary', outcome: 'timeout' },
+              { role: 'fallback', outcome: 'rate_limited' },
+            ],
+          });
+          recordPausedBoard(error, before.pendingOutlineIds![0]!);
+          mocks.generateClassroom.mockRejectedValueOnce(error);
+        } else if (failure === 'source')
           mocks.acquireContentResource.mockRejectedValueOnce(
             new ContentResourceAcquisitionError(
               'CONTENT_DOWNLOAD_FAILED',
@@ -1508,6 +1522,15 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
           expect(retried.sourceRefs.unconfirmedStageSave).toBeUndefined();
           expect(retried.pendingOutlineIds).toEqual(aborted ? before.pendingOutlineIds : []);
           return;
+        }
+        if (failure === 'board rate limit') {
+          const { pendingBoardMessage } =
+            await import('@/lib/server/teaching-package/whiteboard-episode/pending-reason');
+          const diagnostic = after.diagnostics.find(
+            (d) => d.outlineId === before.pendingOutlineIds![0],
+          );
+          expect(pendingBoardMessage(diagnostic!.message)).toContain('حدّ الطلبات');
+          expect(JSON.stringify(after.diagnostics)).not.toContain('private');
         }
         const pending = broken ? ['episode-wb-1', 'episode-wb-2'] : before.pendingOutlineIds;
         expect(after).toMatchObject({

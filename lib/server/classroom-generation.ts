@@ -1,3 +1,4 @@
+import { recordPausedBoard } from './teaching-package/whiteboard-episode/pending-reason';
 import { boardLayoutIssue, topicReview } from '@/lib/whiteboard/review-details';
 import { normalizeBoardLatex } from './teaching-package/whiteboard-episode/equation-normalization';
 import { describeErrorSafely } from './teaching-package/safe-error';
@@ -2620,6 +2621,7 @@ export async function generateClassroom(
     scope: { refusals: TeachingModelUnavailableError[] } | null;
     sceneId: string | null;
     actionsAttempt?: ActionsAttempt;
+    boardOutlineId?: string;
     sectionUsage?: { calls: number; costUsd: number | null; refs: string[]; attemptIds: string[] };
   }>();
   // S5.5 / S8-O1 (model per slide): each outline's Scene id is minted before its first
@@ -2742,6 +2744,8 @@ export async function generateClassroom(
     } catch (error) {
       if (error instanceof TeachingModelUnavailableError) {
         const holder = contentRefusalScopes.getStore();
+        if (whiteboardWriter && stage === 'scene-actions' && holder?.boardOutlineId)
+          recordPausedBoard(error, holder.boardOutlineId);
         if (holder?.sectionUsage) {
           holder.sectionUsage.calls++;
           holder.sectionUsage.costUsd = null;
@@ -5123,7 +5127,12 @@ export async function generateClassroom(
             );
           }
         : await getSceneActionsAiCall();
-      const holder = { sceneId, scope: null, actionsAttempt: { id: null as string | null } };
+      const holder = {
+        sceneId,
+        boardOutlineId: safeOutline.id,
+        scope: null,
+        actionsAttempt: { id: null as string | null },
+      };
       const recoveryScene = recovery && sceneRecovery(recovery, index, stageId);
       const hint = (outlines[index] as SceneOutline & { recoveryInstruction?: string })
         .recoveryInstruction;

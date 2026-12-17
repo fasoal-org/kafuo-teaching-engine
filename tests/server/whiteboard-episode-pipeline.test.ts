@@ -1772,6 +1772,52 @@ describe('governed Whiteboard-Only episode pipeline', () => {
     expect(persist).toHaveBeenCalledOnce();
   });
 
+  it('attributes the final writer failure to the original board in a parallel wave', async () => {
+    const { pausedBoardFailure } =
+      await import('@/lib/server/teaching-package/whiteboard-episode/pending-reason');
+    vi.stubEnv('TE_SCENE_CONTENT_CONCURRENCY', '4');
+    const outlines = independentPlan();
+    const regular = callLLM.getMockImplementation()!;
+    const rightStarted = Promise.withResolvers<void>();
+    let overlap = false;
+    let leftActive = false;
+    callLLM.mockImplementation(
+      async (params: { messages: { content: string }[] }, stage: string) => {
+        const base = await regular(params, stage);
+        const id = independentEpisodeIds.find((id) =>
+          params.messages[1]?.content.includes('Episode ID: ' + id),
+        );
+        if (stage !== 'scene-actions' || !id) return base;
+        if (id === 'grid-right') {
+          overlap ||= leftActive;
+          rightStarted.resolve();
+          throw Object.assign(new Error('private'), { statusCode: 429 });
+        }
+        leftActive = true;
+        await rightStarted.promise;
+        leftActive = false;
+        return { ...base, text: JSON.stringify(writerContent(id)) };
+      },
+    );
+    const error = await run(
+      {},
+      {
+        resumeOutlines: {
+          outlines,
+          courseTitle: 'Coordinate axes',
+          languageDirective: 'Use English.',
+        },
+      },
+    ).catch((error: unknown) => error);
+    expect(overlap).toBe(true);
+    expect(error).toMatchObject({ code: 'TEACHING_MODEL_UNAVAILABLE' });
+    expect(pausedBoardFailure(error, outlines)).toEqual({
+      outlineId: 'grid-right',
+      code: 'WB_WRITER_RATE_LIMIT',
+    });
+    expect(persist).not.toHaveBeenCalled();
+  });
+
   it('records a failed Writer provider attempt with no slide fallback', async () => {
     const regularReply = callLLM.getMockImplementation()!;
     callLLM.mockImplementation(

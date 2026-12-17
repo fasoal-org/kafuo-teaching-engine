@@ -1,8 +1,46 @@
 import { pendingBoardNote, type PendingReason } from '@/lib/i18n/whiteboard-partial-ar';
 
+import type { TeachingModelUnavailableError } from '@/lib/server/teaching-model/execute';
+
+// The same failure may surface at a sibling's availability check. Keep the
+// originating board private, and never infer it from completion order.
+const pausedBoards = new WeakMap<Error, { outlineId: string; code: string }>();
+export function recordPausedBoard(error: TeachingModelUnavailableError, outlineId: string) {
+  if (!error.retryable || !outlineId || pausedBoards.has(error)) return;
+  const outcome = error.outcomes.at(-1)?.outcome;
+  // Only the final dispatched call can explain this pause. In particular,
+  // a primary idle timeout says nothing about the fallback's failure.
+  const code =
+    outcome === 'timeout'
+      ? 'WB_WRITER_TIMEOUT'
+      : outcome === 'rate_limited'
+        ? 'WB_WRITER_RATE_LIMIT'
+        : outcome === 'empty_output'
+          ? 'WB_WRITER_EMPTY'
+          : outcome === 'provider_credit_exhausted'
+            ? 'WB_WRITER_CREDIT'
+            : undefined;
+  if (code) pausedBoards.set(error, { outlineId, code });
+}
+
+export function pausedBoardFailure(error: unknown, outlines: readonly { id: string }[]) {
+  const failure = error instanceof Error ? pausedBoards.get(error) : undefined;
+  return failure && outlines.filter((o) => o.id === failure.outlineId).length === 1
+    ? failure
+    : undefined;
+}
+
 // Only match verified codes. Never interpolate exception text or provider payloads.
 export function pendingBoardReason(code: string): PendingReason {
   switch (code) {
+    case 'WB_WRITER_TIMEOUT':
+      return 'deadline';
+    case 'WB_WRITER_RATE_LIMIT':
+      return 'rateLimit';
+    case 'WB_WRITER_EMPTY':
+      return 'empty';
+    case 'WB_WRITER_CREDIT':
+      return 'credit';
     case 'WHITEBOARD_GEOMETRY_INVALID':
     case 'WHITEBOARD_PATH_INVALID':
       return 'geometry';
@@ -49,7 +87,15 @@ export function pendingBoardMessage(message: string, previous?: string) {
     return pendingBoardNote('measurement');
   if (message.startsWith('تعذّر الاستكمال مؤقتًا.')) {
     const parts = previous && /^الأجزاء المطلوب استكمالها ([0-9، ]+) \(/.exec(previous);
-    return pendingBoardNote('paused', parts ? parts[1]!.split('، ').map(Number) : []);
+    const code =
+      /^تعذّر الاستكمال مؤقتًا\. أعد المحاولة من المشاهد المحفوظة \((WB_WRITER_[A-Z_]+)\)$/.exec(
+        message,
+      )?.[1];
+    const reason = code ? pendingBoardReason(code) : 'unknown';
+    return pendingBoardNote(
+      reason === 'unknown' ? 'paused' : reason,
+      parts ? parts[1]!.split('، ').map(Number) : [],
+    );
   }
   const match =
     /^(?:المشهد يحتاج إصلاحًا|المشهد المحفوظ يحتاج إصلاحًا|تعذّر قياس المشهد المحفوظ|الأجزاء المطلوب استكمالها ([0-9، ]+)) \(([A-Z_0-9، ]+)\)$/.exec(

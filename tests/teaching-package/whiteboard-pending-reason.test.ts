@@ -1,6 +1,11 @@
 import { it, expect } from 'vitest';
 import { pendingBoardNote } from '@/lib/i18n/whiteboard-partial-ar';
-import { pendingBoardMessage } from '@/lib/server/teaching-package/whiteboard-episode/pending-reason';
+import type { TeachingModelUnavailableError } from '@/lib/server/teaching-model/execute';
+import {
+  pausedBoardFailure,
+  recordPausedBoard,
+  pendingBoardMessage,
+} from '@/lib/server/teaching-package/whiteboard-episode/pending-reason';
 import { buildCorrectionView } from '@/lib/server/teaching-package/outline-correction';
 
 it.each([
@@ -49,6 +54,34 @@ it.each([
   expect(note).toContain(part);
   expect(note).not.toMatch(/[A-Za-z_]/);
 });
+it.each([
+  ['rate_limited', 'حدّ الطلبات'],
+  ['empty_output', 'لم يصل محتوى'],
+  ['provider_credit_exhausted', 'رصيد'],
+  ['timeout', 'انتهت المهلة'],
+] as const)('links the last %s only to its original scene', (outcome, arabic) => {
+  const failure = Object.assign(new Error('private'), {
+    retryable: true,
+    outcomes: [
+      { role: 'primary', outcome: 'timeout' },
+      { role: 'fallback', outcome },
+    ],
+  }) as TeachingModelUnavailableError;
+  recordPausedBoard(failure, 'second');
+  recordPausedBoard(failure, 'first');
+  expect(pausedBoardFailure(failure, [{ id: 'second' }, { id: 'second' }])).toBeUndefined();
+  const board = pausedBoardFailure(failure, [{ id: 'first' }, { id: 'second' }]);
+  expect(board?.outlineId).toBe('second');
+  const message = pendingBoardMessage(
+    'تعذّر الاستكمال مؤقتًا. أعد المحاولة من المشاهد المحفوظة (' + board!.code + ')',
+    'الأجزاء المطلوب استكمالها 2، 4 (WHITEBOARD_WRITER_INVALID_JSON)',
+  );
+  expect(message).toContain(arabic);
+  expect(message).toContain('الأجزاء الناقصة 2، 4');
+  expect(message).not.toMatch(/[A-Za-z_]/);
+  expect(JSON.stringify(failure)).not.toContain('second');
+});
+
 it('keeps private codes and saved speech intact while exposing the same action in both staff views', () => {
   const attempt = {
     id: 'attempt',
