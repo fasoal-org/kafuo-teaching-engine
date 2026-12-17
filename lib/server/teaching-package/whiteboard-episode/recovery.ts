@@ -73,6 +73,7 @@ export async function openRecovery(
   inputs: unknown,
   previous?: string,
   resumeCurrent = false,
+  runClaimId: string | null = null,
 ) {
   const scope = recoveryHash([
     'whiteboard-recovery-v1',
@@ -84,13 +85,24 @@ export async function openRecovery(
     inputs,
   ]);
   const id = attempt.id;
+  // A successor may resume the same attempt. Lock its owner row for each
+  // mutation, keeping the claim out of the reusable content fingerprint.
+  const owner = `SELECT id FROM teaching_package_generation_attempts
+    WHERE id=$1 AND status='running' AND run_claim_id IS NOT DISTINCT FROM $2::uuid`;
+  function requireOwner(result: { rows: unknown[] }) {
+    if (!result.rows.length)
+      throw new TeachingPackageError('STALE_STATE', 'Whiteboard generation ownership changed');
+  }
   const recovery: WhiteboardRecovery = {
     async read(part) {
-      if (!previous && !resumeCurrent) return null;
       const { rows } = await db.query<Row>(
-        'SELECT payload,checksum,scope_hash FROM teaching_whiteboard_recovery WHERE attempt_id=$1 AND part=$2 AND scope_hash=$3 AND expires_at>$4',
-        [id, part, scope, Date.now()],
+        `WITH active AS (${owner} FOR SHARE)
+         SELECT r.payload,r.checksum,r.scope_hash FROM active LEFT JOIN teaching_whiteboard_recovery r
+           ON r.attempt_id=active.id AND r.part=$3 AND r.scope_hash=$4 AND r.expires_at>$5 AND $6::boolean`,
+        [id, runClaimId, part, scope, Date.now(), !!previous || resumeCurrent],
       );
+      requireOwner({ rows });
+      if (rows[0]?.payload == null) return null;
       const payload = verified(rows[0], part);
       if (rows.length && payload === null) {
         log.warn('WB_CHECKPOINT_CHECKSUM_FAILED', { attemptId: id, kind: part.split(':')[0] });
@@ -98,19 +110,33 @@ export async function openRecovery(
       return payload;
     },
     async save(part, payload) {
-      await db.query(
-        `INSERT INTO teaching_whiteboard_recovery(attempt_id,scope_hash,part,payload,checksum,expires_at)
- SELECT id,$2,$3,$4,$5,$6 FROM teaching_package_generation_attempts WHERE id=$1 AND status='running'
- ON CONFLICT (attempt_id,part) DO UPDATE SET payload=EXCLUDED.payload,checksum=EXCLUDED.checksum,
- scope_hash=EXCLUDED.scope_hash,expires_at=EXCLUDED.expires_at`,
-        [id, scope, part, payload, recoveryHash([scope, part, payload]), Date.now() + ttl],
+      const result = await db.query(
+        `WITH active AS (${owner} FOR UPDATE)
+         INSERT INTO teaching_whiteboard_recovery(attempt_id,scope_hash,part,payload,checksum,expires_at)
+         SELECT id,$3,$4,$5,$6,$7 FROM active
+         ON CONFLICT (attempt_id,part) DO UPDATE SET payload=EXCLUDED.payload,checksum=EXCLUDED.checksum,
+           scope_hash=EXCLUDED.scope_hash,expires_at=EXCLUDED.expires_at RETURNING attempt_id`,
+        [
+          id,
+          runClaimId,
+          scope,
+          part,
+          payload,
+          recoveryHash([scope, part, payload]),
+          Date.now() + ttl,
+        ],
       );
+      requireOwner(result);
     },
     async discard(part) {
-      await db.query('DELETE FROM teaching_whiteboard_recovery WHERE attempt_id=$1 AND part=$2', [
-        id,
-        part,
-      ]);
+      const result = await db.query(
+        `WITH active AS (${owner} FOR UPDATE), discarded AS (
+           DELETE FROM teaching_whiteboard_recovery r USING active
+           WHERE r.attempt_id=active.id AND r.part=$3 AND r.scope_hash=$4
+         ) SELECT id FROM active`,
+        [id, runClaimId, part, scope],
+      );
+      requireOwner(result);
     },
   };
   let plan: RecoveryPlan | undefined;

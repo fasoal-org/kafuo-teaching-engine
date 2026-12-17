@@ -35,6 +35,7 @@ import { readSpeechConfig } from '@/lib/server/speech/config';
 import {
   assessNarrationAudio,
   loggableErrorMessage,
+  handleAudioCheckpointWriteFailure,
   planEpisodeSentenceSegments,
   recordReuse,
   synthesizeEpisodeNarrationRun,
@@ -849,7 +850,7 @@ export async function generateTTSForClassroom(
           }
         }
         const part = 'audio:action:' + plan.fingerprint;
-        const saved = await options.recovery?.read(part).catch(() => null);
+        const saved = await options.recovery?.read(part);
         if (saved && speechConfig.mode !== 'off') {
           const { bytes, format, durationSeconds, provenance } = JSON.parse(saved);
           const audio = { bytes: Buffer.from(bytes, 'base64'), format };
@@ -902,6 +903,22 @@ export async function generateTTSForClassroom(
           );
           return;
         }
+        const provenance = options.recordMeasuredDuration
+          ? withMeasuredDuration(outcome.provenance, outcome.audio?.durationSeconds)
+          : outcome.provenance;
+        if (options.recovery && outcome.audio && provenance && speechConfig.mode !== 'off') {
+          await options.recovery
+            .save(
+              part,
+              JSON.stringify({
+                bytes: Buffer.from(outcome.audio.bytes).toString('base64'),
+                format: outcome.audio.format,
+                durationSeconds: outcome.audio.durationSeconds,
+                provenance,
+              }),
+            )
+            .catch(handleAudioCheckpointWriteFailure);
+        }
         summary.generated += 1;
         if (
           typeof outcome.audio?.durationSeconds === 'number' &&
@@ -915,31 +932,12 @@ export async function generateTTSForClassroom(
         const subPath = outcome.audioRef.split(`/api/classroom-media/${classroomId}/`)[1]!;
         speechAction.audioId = audioId;
         speechAction.audioUrl = mediaServingUrl(baseUrl, classroomId, subPath);
-        speechAction.audioProvenance = options.recordMeasuredDuration
-          ? withMeasuredDuration(outcome.provenance, outcome.audio?.durationSeconds)
-          : outcome.provenance;
-        if (
-          options.recovery &&
-          outcome.audio &&
-          speechAction.audioProvenance &&
-          speechConfig.mode !== 'off'
-        ) {
-          await options.recovery
-            .save(
-              part,
-              JSON.stringify({
-                bytes: Buffer.from(outcome.audio.bytes).toString('base64'),
-                format: outcome.audio.format,
-                durationSeconds: outcome.audio.durationSeconds,
-                provenance: speechAction.audioProvenance,
-              }),
-            )
-            .catch(() => log.warn('Could not checkpoint action audio'));
-        }
+        speechAction.audioProvenance = provenance;
         log.info(`Generated TTS: ${subPath} (${outcome.audio?.bytes.length ?? 0} bytes)`);
       } catch (err) {
         summary.failed += 1;
-        log.warn(`TTS generation failed for action ${speechAction.id}:`, err);
+        if (options.recovery) log.warn('WB_AUDIO_ACTION_FAILED');
+        else log.warn(`TTS generation failed for action ${speechAction.id}:`, err);
       }
     },
   );

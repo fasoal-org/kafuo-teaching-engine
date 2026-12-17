@@ -1225,6 +1225,7 @@ async function runKafuoAttempt(
           ],
           previous,
           resume?.phase === 'scenes',
+          runClaimId,
         )
       : undefined;
   const sourceRefsFor = (run: number): GenerationCheckpointSourceRefs => ({

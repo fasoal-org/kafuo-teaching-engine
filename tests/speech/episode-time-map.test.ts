@@ -197,6 +197,18 @@ describe('measured episode sentence timing', () => {
           }),
         ).rejects.toThrow('speech identity');
         expect(synthesizeSentence).not.toHaveBeenCalled();
+        await expect(
+          synthesizeEpisodeNarrationRun({
+            ...input,
+            recovery: {
+              ...input.recovery,
+              read: async () => {
+                throw new Error('lost ownership');
+              },
+            },
+          }),
+        ).rejects.toThrow('lost ownership');
+        expect(synthesizeSentence).not.toHaveBeenCalled();
         const { timeMapRun, provenance } = await synthesizeEpisodeNarrationRun(input);
         expect(provenance.episodeRoute).toBe('default');
         expect(synthesizeSentence).toHaveBeenCalledExactlyOnceWith(
@@ -238,6 +250,34 @@ describe('measured episode sentence timing', () => {
         expect(replayed.reused).toBe(true);
         expect(synthesizeSentence).toHaveBeenCalledTimes(2);
         parts.clear();
+        const outage = {
+          ...input,
+          stageId: 'outage',
+          recovery: {
+            ...input.recovery,
+            save: async () => {
+              throw new Error('storage temporarily unavailable');
+            },
+          },
+        };
+        await expect(synthesizeEpisodeNarrationRun(outage)).resolves.toMatchObject({ timeMapRun });
+        await expect(synthesizeEpisodeNarrationRun(outage)).resolves.toMatchObject({
+          reused: true,
+          timeMapRun,
+        });
+        expect(synthesizeSentence).toHaveBeenCalledTimes(3);
+        await expect(
+          synthesizeEpisodeNarrationRun({
+            ...input,
+            stageId: 'reclaimed',
+            recovery: {
+              ...input.recovery,
+              save: async () => {
+                throw Object.assign(new Error('lost ownership'), { code: 'STALE_STATE' });
+              },
+            },
+          }),
+        ).rejects.toMatchObject({ code: 'STALE_STATE' });
         expect(provenance.episodeSegmentMap).toEqual({
           ...afterHold,
           segments: [{ ...afterHold.segments[0], words }],

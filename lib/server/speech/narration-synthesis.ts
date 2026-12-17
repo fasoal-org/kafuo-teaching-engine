@@ -70,6 +70,13 @@ import type { SpeechProfile } from './speech-profile';
 
 const log = createLogger('SpeechNarration');
 
+// A temporary checkpoint outage must not discard already synthesized audio.
+// A superseded worker, however, cannot attach that audio to the lesson.
+export function handleAudioCheckpointWriteFailure(error: unknown) {
+  if (error instanceof Error && 'code' in error && error.code === 'STALE_STATE') throw error;
+  log.warn('WB_AUDIO_CHECKPOINT_WRITE_FAILED');
+}
+
 export type NarrationEntry = 'route' | 'batch' | 'agent' | 'dynamic' | 'preview';
 export type SynthesisReason =
   | 'initial'
@@ -876,12 +883,8 @@ export async function synthesizeEpisodeNarrationRun(input: {
     let cached = await readEpisodeSentenceAudio(input.stageId, plan.fingerprint);
     const fromCache = !!cached;
     if (!cached && input.recovery) {
-      const stored = await input.recovery.read(part).catch(() => {
-        log.warn('WB_AUDIO_CHECKPOINT_READ_FAILED', {
-          attemptId: input.usageScope?.generationAttemptId,
-        });
-        return null;
-      });
+      // An unavailable checkpoint is not proof that another paid synthesis is needed.
+      const stored = await input.recovery.read(part);
       if (stored) {
         const audio = decodeEpisodeSentenceAudio(stored);
         if (!audio || audio.segmentDurationsSeconds.length !== plan.segments.length) {
@@ -967,11 +970,7 @@ export async function synthesizeEpisodeNarrationRun(input: {
     timingGaps.push(hadWords && !entry.words?.length ? 'performance_rejected' : gap);
     await input.recovery
       ?.save(part, JSON.stringify({ ...entry, bytes: Buffer.from(entry.bytes).toString('base64') }))
-      .catch(() =>
-        log.warn('WB_AUDIO_CHECKPOINT_WRITE_FAILED', {
-          attemptId: input.usageScope?.generationAttemptId,
-        }),
-      );
+      .catch(handleAudioCheckpointWriteFailure);
     await writeEpisodeSentenceAudio(input.stageId, plan.fingerprint, entry);
     sentenceAudio.push(entry);
   }
