@@ -789,6 +789,113 @@ describe('Saudi whiteboard explanations', () => {
   const good =
     'يعني العدد بي وش يمثّل؟ هو قيمة واي عند تقاطع المستقيم مع محور واي، وشوفوا كيف قيمة واي ثابتة على المستقيم حتى لو تغيّرت إكس.';
   const repaired = JSON.stringify({ edits: [{ index: 2, text: good }] });
+  it.each([
+    ['script', [{ index: 2, text: good + ' 提交' }], ['CJK_SCRIPT']],
+    ['mixed', [{ index: 2, text: passage[2] + ' 提交' }], ['CJK_SCRIPT', 'FORMAL_NARRATION']],
+    ['still formal', [{ index: 2, text: 'لذلك ' + passage[2] }], ['FORMAL_NARRATION']],
+    [
+      'greeting',
+      [
+        { index: 0, text: 'السلام عليكم، ' + passage[0] },
+        { index: 2, text: good },
+      ],
+      ['REPEATED_GREETING'],
+    ],
+  ] as const)(
+    'keeps the original board after a parsed optional edit fails the %s check',
+    async (_, edits, codes) => {
+      const input = JSON.parse(multi());
+      const step = input.program.steps[0];
+      step.ops[0].text = 'x = 4';
+      step.ops[0].cue = { sentenceId: 'voice0', text: 'شوفوا' };
+      step.sentences.push({ id: 'symbol', text: 'فيصبح سين يساوي أربعة.' });
+      step.say += ' فيصبح سين يساوي أربعة.';
+      const call = vi
+        .fn()
+        .mockResolvedValueOnce(JSON.stringify(input))
+        .mockResolvedValueOnce(JSON.stringify({ edits }))
+        .mockRejectedValue(new Error('Unexpected full rewrite'));
+      const onAttemptIssues = vi.fn();
+      const onDialectReview = vi.fn();
+      const onLearnerFirstUnresolved = vi.fn();
+      const record = vi.fn();
+      const kept = await generateClassroomWhiteboardEpisode(outline, call, {
+        ...opts,
+        registerPolicy: saudi,
+        signposting: {
+          outline,
+          ctx: { pageIndex: 2, totalPages: 3, allTitles: ['الدرس', outline.title, 'الملخص'] },
+        },
+        learnerFirst: true,
+        onAttemptIssues,
+        onDialectReview,
+        onLearnerFirstUnresolved,
+        recoveryScene: {
+          reuse: async () => null,
+          record,
+          commit: vi.fn(),
+          replayQuizCall: vi.fn(),
+        },
+      });
+      expect(call.mock.calls.map((args) => args[3])).toEqual(['episode', 'speech']);
+      expect(onAttemptIssues.mock.lastCall?.[0]).toEqual(
+        expect.arrayContaining([...codes, 'WHITEBOARD_SPEECH_EDIT_REJECTED']),
+      );
+      if (codes.some((code) => code === 'FORMAL_NARRATION'))
+        expect(onAttemptIssues.mock.lastCall?.[1]).toMatchObject({
+          next: 'review',
+          speechOnly: true,
+        });
+      expect(onDialectReview).toHaveBeenCalledWith(
+        expect.objectContaining({ code: 'WHITEBOARD_DIALECT_NOTE' }),
+      );
+      expect(onLearnerFirstUnresolved).toHaveBeenCalledWith(
+        expect.arrayContaining([expect.objectContaining({ code: 'SYMBOL_READING_ARABIC_NAME' })]),
+      );
+      expect(kept.content.program.steps[0]).toMatchObject({
+        say: step.say,
+        ops: [{ text: 'x = ٤', cue: step.ops[0].cue }],
+      });
+      expect(JSON.parse(record.mock.calls[0]![1]).program.steps[0].sentences).toEqual(
+        step.sentences,
+      );
+    },
+  );
+  it('never downgrades an initial script failure to an optional dialect review', async () => {
+    const onDialectReview = vi.fn();
+    const call = vi.fn().mockResolvedValue(reply('الحين شوفوا الرسم 提交'));
+    await expect(
+      generateClassroomWhiteboardEpisode(outline, call, {
+        ...opts,
+        registerPolicy: saudi,
+        onDialectReview,
+      }),
+    ).rejects.toMatchObject({ code: 'SPEECH_REGISTER_NONCOMPLIANT' });
+    expect(onDialectReview).not.toHaveBeenCalled();
+  });
+  it('keeps a corrected edit with only a topic advisory after an initial script failure', async () => {
+    const call = vi
+      .fn()
+      .mockResolvedValueOnce(reply('الحين شوفوا الرسم 提交'))
+      .mockResolvedValueOnce(multi())
+      .mockResolvedValueOnce(repaired);
+    const onDialectReview = vi.fn();
+    const onTopicReview = vi.fn();
+    const kept = await generateClassroomWhiteboardEpisode(outline, call, {
+      ...opts,
+      registerPolicy: saudi,
+      signposting: {
+        outline,
+        ctx: { pageIndex: 2, totalPages: 3, allTitles: ['الدرس', outline.title, 'الملخص'] },
+      },
+      onDialectReview,
+      onTopicReview,
+    });
+    expect(call.mock.calls.map((args) => args[3])).toEqual(['episode', 'episode', 'speech']);
+    expect(kept.content.program.steps[0]?.say).toBe([...passage.slice(0, 2), good].join(' '));
+    expect(onDialectReview).not.toHaveBeenCalled();
+    expect(onTopicReview).toHaveBeenCalledOnce();
+  });
   it('stops after a checked Saudi edit when only symbol pronunciation needs review', async () => {
     const raw = JSON.parse(multi());
     const step = raw.program.steps[0];
@@ -910,7 +1017,7 @@ describe('Saudi whiteboard explanations', () => {
     expect(captureRejected.mock.calls.map(([, response]) => response)).toEqual([multi(), bad]);
     expect(result.content.program.steps[0]?.sentences[2]?.text).toBe(good);
   });
-  it('retains all three failed replies only as private diagnostics, including repeated formal edits', async () => {
+  it('retains all four failed replies only as private diagnostics, including repeated formal edits', async () => {
     const { sceneRecovery } =
       await import('@/lib/server/teaching-package/whiteboard-episode/recovery');
     const parts = new Map<string, string>();
@@ -939,11 +1046,11 @@ describe('Saudi whiteboard explanations', () => {
       }),
     ).rejects.toMatchObject({ code: 'SPEECH_REGISTER_NONCOMPLIANT' });
     await scene.commit();
-    expect(call).toHaveBeenCalledTimes(3);
+    expect(call).toHaveBeenCalledTimes(4);
     expect(Array.from(parts.keys()).every((k) => k.startsWith('rejected:17:3:'))).toBe(true);
     const records = Array.from(parts.values(), (s) => JSON.parse(s));
-    expect(records.map((r) => r.diagnostic.next)).toEqual(['patch', 'patch', 'stop']);
-    expect(records[2].candidate).toContain('المستقيم الأفقي');
+    expect(records.map((r) => r.diagnostic.next)).toEqual(['patch', 'patch', 'patch', 'stop']);
+    expect(records[3].candidate).toContain('المستقيم الأفقي');
     expect(await scene.reuse('any')).toBeNull();
   });
   it('handles MSA-only narration without a five-sentence window', async () => {

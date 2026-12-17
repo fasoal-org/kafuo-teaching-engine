@@ -585,6 +585,12 @@ export async function generateRegisterCompliantActions<T extends { type: string;
     const attemptCodes = Array.from(
       new Set([...issues, ...allStructure, ...firstIssues].map((issue) => issue.code)),
     );
+    // A parsed optional edit can still fail the register or opening checks.
+    // Keep the checked speech/ink pair and its own review findings in that case.
+    if (reviewable && (issues.length || structure.length)) {
+      await onAttemptIssues?.([...attemptCodes, 'WHITEBOARD_SPEECH_EDIT_REJECTED']);
+      return reviewable();
+    }
     if (attemptCodes.length > 0) {
       await onAttemptIssues?.(attemptCodes);
     }
@@ -603,7 +609,7 @@ export async function generateRegisterCompliantActions<T extends { type: string;
         if (other.length) learnerFirst?.onUnresolved?.(other);
         return actions;
       };
-      if (reviewable || attempt === limit || !scene.canRepairDialect?.()) return retain();
+      if (attempt === limit || !scene.canRepairDialect?.()) return retain();
       reviewable = retain;
     } else reviewable = undefined;
     // Experiment C5.10 (owner, 2 Dec 2026): when an attempt's ONLY re-roll issues are
@@ -1457,7 +1463,11 @@ export async function generateClassroomWhiteboardEpisode(
           reason: dialect,
           attempt,
           mode: wasPatch ? 'patch' : 'episode',
-          next: speechRetry ? 'patch' : 'stop',
+          next: speechRetry
+            ? 'patch'
+            : codes.includes('WHITEBOARD_SPEECH_EDIT_REJECTED')
+              ? 'review'
+              : 'stop',
           speechOnly: true,
         };
       }
