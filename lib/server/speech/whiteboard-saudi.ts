@@ -37,6 +37,7 @@ export function* formalPassages(texts: readonly string[]): Generator<
   {
     issue: SpeechRegisterIssue;
     indices: number[];
+    evidenceIndices: number[];
   },
   void
 > {
@@ -60,12 +61,14 @@ export function* formalPassages(texts: readonly string[]): Generator<
       (words >= 28 && bookish.length >= 2 && conversational <= 1) ||
       (window.length === 5 && words >= 40 && conversational === 0)
     ) {
+      const evidence = bookish.length ? bookish : window;
       yield {
         issue: {
           code: 'FORMAL_NARRATION',
-          evidence: (bookish.length ? bookish : window).slice(-2).map((s) => s.text.slice(0, 100)),
+          evidence: evidence.slice(-2).map((s) => s.text.slice(0, 100)),
         },
         indices: window.map((s) => s.index),
+        evidenceIndices: evidence.map((s) => s.index),
       };
     }
   }

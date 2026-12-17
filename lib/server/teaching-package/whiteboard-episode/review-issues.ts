@@ -1,4 +1,9 @@
-import { registerReview, topicReview } from '@/lib/whiteboard/review-details';
+import {
+  registerReview,
+  symbolReview,
+  symbolReviewMessage,
+  topicReview,
+} from '@/lib/whiteboard/review-details';
 import { boardTopicMatch } from '@/lib/server/speech/narration-signposting';
 import { WHITEBOARD_CHECKER_CODES } from './checker-codes';
 import { verifiedCheckShape } from './source-quality';
@@ -10,7 +15,7 @@ import {
 import type { SceneOutline } from '@openmaic/generation';
 
 export const DERIVED_KEY_REVIEW = 'QUIZ_DERIVED_KEY_REVIEW';
-export const SYMBOL_REVIEW = 'SYMBOL_READING_ARABIC_NAME';
+export const SYMBOL_REVIEW = symbolReview;
 export const QUIZ_MATH_REVIEW = 'QUIZ_MATH_REVIEW_REQUIRED';
 export const BOARD_OUT_OF_BOUNDS = WHITEBOARD_CHECKER_CODES.OUT_OF_BOUNDS;
 
@@ -24,7 +29,9 @@ export function refreshEditedSpeechIssues(
     previous.id !== edited.id ||
     previous.type !== 'whiteboard-episode' ||
     edited.type !== 'whiteboard-episode' ||
-    !edited.generationIssues?.some(({ code }) => code === topicReview || registerReview(code))
+    !edited.generationIssues?.some(
+      ({ code }) => code === topicReview || registerReview(code) || code === SYMBOL_REVIEW,
+    )
   )
     return;
   const original = previous.content.program.steps;
@@ -53,8 +60,8 @@ export function refreshEditedSpeechIssues(
   const issues = edited.generationIssues
     .filter(({ code }) => !(code === topicReview && correctedTopic))
     .map((issue) => {
-      if (!registerReview(issue.code)) return issue;
-      // The saved document lacks the cited readings excluded by the register detector.
+      if (!registerReview(issue.code) && issue.code !== SYMBOL_REVIEW) return issue;
+      // The saved document lacks the cited readings used to exclude labels and book text.
       // Keep the decision, without displaying excerpts from the previous narration.
       const { boardTargets, ...rest } = issue;
       const targets = Array.isArray(boardTargets)
@@ -79,7 +86,10 @@ export function refreshEditedSpeechIssues(
         return issue;
       return {
         ...rest,
-        message: 'راجع لهجة الشرح بعد التعديل. استمع إلى كلام المدرّس واترك نصوص الكتاب كما هي.',
+        message:
+          issue.code === SYMBOL_REVIEW
+            ? symbolReviewMessage
+            : 'راجع لهجة الشرح بعد التعديل. استمع إلى كلام المدرّس واترك نصوص الكتاب كما هي.',
         ...(targets.length && {
           boardTargets: targets.map((target) => {
             if (!changed.has(target.stepId)) return target;

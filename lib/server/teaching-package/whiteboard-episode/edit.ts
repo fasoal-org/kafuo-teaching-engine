@@ -16,6 +16,7 @@ import {
 import type { AppDocumentOutline, AppStage } from '@/lib/document-store/persistence-types';
 import { validateAppScene } from '@/lib/document-store/validators';
 import {
+  boardSpeechReviews,
   foldWhiteboardWriterBoard,
   generateClassroomWhiteboardEpisode,
   preservesWhiteboardPrefix,
@@ -346,7 +347,7 @@ export async function writeEditedWhiteboardEpisode(input: NativeSceneWriterInput
   ]
     .filter(Boolean)
     .join('\n\n');
-  const sceneIssues: NonNullable<AppScene['generationIssues']> = [];
+  const reviews = boardSpeechReviews(sourceUnits);
   const call = input.aiCallFor('scene-actions', true);
   let answer: Awaited<ReturnType<typeof generateClassroomWhiteboardEpisode>>;
   try {
@@ -391,15 +392,7 @@ export async function writeEditedWhiteboardEpisode(input: NativeSceneWriterInput
         })),
         digitStyle: detectLessonDigitStyle(sourceTexts, language),
         onAttemptIssues: input.onNarrationIssues,
-        onTopicReview: (issue) => sceneIssues.push(issue),
-        onDialectReview: (issue) => sceneIssues.push(issue),
-        onLearnerFirstUnresolved: (issues) =>
-          sceneIssues.push(
-            ...issues.map(({ code, evidence }) => ({
-              code,
-              message: 'learner-first narration check: ' + evidence,
-            })),
-          ),
+        ...reviews.callbacks,
       },
     );
     input.assertRouteAvailable?.();
@@ -477,7 +470,7 @@ export async function writeEditedWhiteboardEpisode(input: NativeSceneWriterInput
     ...(answer.timingReview
       ? [timingWarning(answer.timingReview, answer.content.program.steps)]
       : []),
-    ...sceneIssues,
+    ...reviews.forBoard(answer),
     ...(heldStyleSource
       ? (heldStyleSource.generationIssues ?? []).filter(
           (issue) =>

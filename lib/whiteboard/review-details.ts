@@ -8,6 +8,8 @@ import {
 export const registerReview = (code: string) =>
   code === 'WHITEBOARD_DIALECT_NOTE' || code === 'WHITEBOARD_REGISTER_REVIEW';
 export const topicReview = 'WHITEBOARD_TOPIC_REVIEW';
+export const symbolReview = 'SYMBOL_READING_ARABIC_NAME';
+export const symbolReviewMessage = 'راجع نطق الرموز في الشرح واستمع إلى الصوت قبل التأكيد.';
 
 export interface BoardReviewDetail {
   code: string;
@@ -31,7 +33,7 @@ export function boardReviewDetails(scene: Scene): BoardReviewDetail[] {
         WHITEBOARD_TIMING_REVIEW,
         WHITEBOARD_UNGRADED_CHECK,
         'WHITEBOARD_OUT_OF_BOUNDS',
-        'SYMBOL_READING_ARABIC_NAME',
+        symbolReview,
       ].includes(code)
     )
       continue;
@@ -50,14 +52,15 @@ export function boardReviewDetails(scene: Scene): BoardReviewDetail[] {
       }
       const located =
         index >= 0 && (op === undefined || (Number.isSafeInteger(op) && !!steps[index]!.ops[op]));
+      const note = located && typeof target?.message === 'string' ? target.message : message;
       const detail: BoardReviewDetail = {
         code,
         message:
           code === 'WHITEBOARD_OUT_OF_BOUNDS'
             ? 'جزء من الرسم خارج حدود السبورة. راجع موضع العنصر وعدّله على السبورة.'
-            : located && typeof target?.message === 'string'
-              ? target.message
-              : message,
+            : code === symbolReview && note.startsWith('learner-first narration check:')
+              ? symbolReviewMessage
+              : note,
         ...(located && { step: index + 1, opIndex: op }),
       };
       details.set(JSON.stringify(detail), detail);

@@ -2,13 +2,18 @@ import {
   exhaustedWriterReason,
   recordPausedBoard,
 } from './teaching-package/whiteboard-episode/pending-reason';
-import { boardLayoutIssue, topicReview } from '@/lib/whiteboard/review-details';
+import {
+  boardLayoutIssue,
+  symbolReviewMessage,
+  topicReview,
+} from '@/lib/whiteboard/review-details';
 import { normalizeBoardLatex } from './teaching-package/whiteboard-episode/equation-normalization';
 import { describeErrorSafely } from './teaching-package/safe-error';
 import { citedReadings, teacherSpeech, type ReadingSource } from './speech/book-readings';
 import { boardVoiceEnabled, BOARD_VOICE } from './speech/board-performance';
 import {
   SAUDI_BOARD_GUIDANCE,
+  formalPassages,
   whiteboardRegisterDrift,
 } from '@/lib/server/speech/whiteboard-saudi';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -241,6 +246,7 @@ import {
 import {
   formatLearnerFirstNarrationCorrection,
   repairLatinLetterNames,
+  symbolReadingMatches,
   validateLearnerFirstNarration,
   type LearnerFirstNarrationIssue,
   type NarrationCanvasElement,
@@ -264,6 +270,7 @@ import {
 import {
   classifyBoardOpener,
   DERIVED_KEY_REVIEW,
+  SYMBOL_REVIEW,
 } from './teaching-package/whiteboard-episode/review-issues';
 import {
   auditMathQuiz,
@@ -764,6 +771,85 @@ function projectWhiteboardNarration(result: ParsedWhiteboardEpisode): {
   return { actions, canvas };
 }
 
+function checkedBoardSpeech(text: string, teacher: string | undefined) {
+  // A verified item label is not a variable. Still check the rest of the question.
+  return teacher === ''
+    ? text.replace(/^(?:ألف|باء|جيم|دال|هاء|واو|زاي|حاء)\s*[:،]\s*/u, '')
+    : text;
+}
+
+/** Project existing decisions only, after section assembly has assigned the saved step IDs. */
+export function boardSpeechReviews(readingSources?: readonly ReadingSource[]) {
+  const issues: SceneGenerationIssue[] = [];
+  return {
+    callbacks: {
+      onTopicReview: (issue: SceneGenerationIssue) => issues.push(issue),
+      onDialectReview: (issue: SceneGenerationIssue) => {
+        if (!issues.some((i) => i.code === issue.code && i.message === issue.message))
+          issues.push(issue);
+      },
+      onLearnerFirstUnresolved: (unresolved: readonly LearnerFirstNarrationIssue[]) => {
+        for (const { code, evidence } of unresolved)
+          issues.push({
+            code,
+            message:
+              code === SYMBOL_REVIEW
+                ? symbolReviewMessage
+                : 'learner-first narration check: ' + evidence,
+          });
+      },
+    },
+    forBoard(result: ParsedWhiteboardEpisode) {
+      const symbol = issues.some((i) => i.code === SYMBOL_REVIEW);
+      const dialect = issues.some((i) => i.code === 'WHITEBOARD_DIALECT_NOTE');
+      if (!symbol && !dialect) return issues;
+      const rows = result.content.program.steps.flatMap((step) =>
+        step.sentences.map(({ text }, index) => ({ stepId: step.id, text, number: index + 1 })),
+      );
+      const teacher = teacherSpeech(
+        rows.map((r) => r.text),
+        readingSources,
+      );
+      const target = (index: number, action: string) => ({
+        stepId: rows[index]!.stepId,
+        message: 'الجملة ' + rows[index]!.number + ' — ' + action,
+      });
+      const symbols = symbol
+        ? Array.from(
+            symbolReadingMatches(
+              rows.map(({ text }, i) => checkedBoardSpeech(text, teacher[i]).trim()),
+              projectWhiteboardNarration(result).canvas,
+            ),
+            ({ index, evidence }) =>
+              target(index, 'استمع إلى نطق «' + evidence + '» وراجعه مع الرمز المكتوب.'),
+          )
+        : [];
+      const formal = new Set<number>();
+      if (dialect)
+        for (const passage of formalPassages(teacher))
+          for (const index of passage.evidenceIndices) formal.add(index);
+      const passages = Array.from(formal, (i) =>
+        target(i, 'راجع لهجة الشرح في «' + teacher[i]!.slice(0, 100) + '».'),
+      );
+      // A section and the assembled board can report the same check. Keep one
+      // mark with every saved occurrence rather than duplicating the target list.
+      const located = new Set<string>();
+      return issues.flatMap((issue): SceneGenerationIssue[] => {
+        const boardTargets =
+          issue.code === SYMBOL_REVIEW
+            ? symbols
+            : issue.code === 'WHITEBOARD_DIALECT_NOTE'
+              ? passages
+              : undefined;
+        if (!boardTargets?.length) return [issue];
+        if (located.has(issue.code)) return [];
+        located.add(issue.code);
+        return [{ ...issue, boardTargets }];
+      });
+    },
+  };
+}
+
 export interface ClassroomWhiteboardWriterOptions extends WhiteboardWriterOptions {
   readonly reserveWriter?: SaveDispatch;
   readonly checkWriter?: () => void;
@@ -1061,17 +1147,12 @@ export async function generateClassroomWhiteboardEpisode(
               issues.every(({ code }) => code === 'SYMBOL_READING_ARABIC_NAME')),
           check: (actions) => {
             correctionCanvas = accepted.get(actions)!.canvas;
-            // A verified item label is not a Latin variable. Keep the rest of
-            // the question in the learner checks, including its symbol readings.
             const speech = teacherSpeech(spokenTexts(actions), options.readingSources);
             let row = 0;
             return validateLearnerFirstNarration(
               actions.map((a) =>
-                a.type === 'speech' && speech[row++] === ''
-                  ? {
-                      ...a,
-                      text: a.text?.replace(/^(?:ألف|باء|جيم|دال|هاء|واو|زاي|حاء)\s*[:،]\s*/u, ''),
-                    }
+                a.type === 'speech'
+                  ? { ...a, text: checkedBoardSpeech(a.text ?? '', speech[row++]) }
                   : a,
               ),
               correctionCanvas,
@@ -5289,7 +5370,8 @@ export async function generateClassroom(
         (figure) =>
           selectedFigures.has(figure.id) && sourceServingMapping[figure.id] === figure.servingPath,
       );
-      const sceneIssues: SceneGenerationIssue[] = [];
+      const readingSources = citedReadings(safeOutline, input.sourceUnits);
+      const reviews = boardSpeechReviews(readingSources);
       const evidence = isMathLessonBudgetRun
         ? whiteboardFigureInputs(
             sourceImages ?? [],
@@ -5441,7 +5523,7 @@ export async function generateClassroom(
             learnerFirst: input.learnerFirst,
             signposting: { outline: safeOutline, ctx: sceneCtx },
             scientificIssueReporting,
-            readingSources: citedReadings(safeOutline, input.sourceUnits),
+            readingSources,
             sourceContext: buildSceneSourceContext(safeOutline, input.sourceUnits, {
               allowSummary: isLessonBudgetRun,
               includeCitations: scientificIssueReporting,
@@ -5469,22 +5551,11 @@ export async function generateClassroom(
                 contentRefusalScopes.getStore()?.actionsAttempt ?? holder.actionsAttempt,
                 detail,
               ),
-            onTopicReview: (issue) => sceneIssues.push(issue),
-            onDialectReview: (issue) => {
-              if (!sceneIssues.some((i) => i.code === issue.code && i.message === issue.message))
-                sceneIssues.push(issue);
-            },
-            onLearnerFirstUnresolved: (issues) => {
-              sceneIssues.push(
-                ...issues.map((issue) => ({
-                  code: issue.code,
-                  message: 'learner-first narration check: ' + issue.evidence,
-                })),
-              );
-            },
+            ...reviews.callbacks,
           },
         ),
       );
+      const sceneIssues = reviews.forBoard(result);
       if (result.questionWarning) sceneIssues.push(result.questionWarning);
       if (result.timingReview)
         sceneIssues.push(timingWarning(result.timingReview, result.content.program.steps));

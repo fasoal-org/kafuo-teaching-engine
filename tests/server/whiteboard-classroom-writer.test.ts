@@ -12,6 +12,7 @@ import {
 import { whiteboardRegisterDrift } from '@/lib/server/speech/whiteboard-saudi';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  boardSpeechReviews,
   generateClassroomWhiteboardEpisode,
   whiteboardPlannerImages,
   whiteboardFigureInputs,
@@ -861,6 +862,55 @@ describe('Saudi whiteboard explanations', () => {
       );
     },
   );
+  it('locates existing dialect and symbol warnings on saved sentences without changing the chosen board', async () => {
+    const raw = JSON.parse(multi());
+    const step = raw.program.steps[0];
+    step.ops[0].text = 'x = 4';
+    step.ops[0].cue = { sentenceId: 'voice0', text: 'شوفوا' };
+    const text = 'فيصبح سين يساوي أربعة.';
+    step.sentences.push({ id: 'symbol', text }, { id: 'again', text });
+    step.say += ' ' + text + ' ' + text;
+    raw.program.steps.push({
+      id: 'another',
+      title: 'مراجعة',
+      sentences: [{ id: 'last', text }],
+      say: text,
+      ops: [],
+    });
+    const call = vi
+      .fn()
+      .mockResolvedValueOnce(JSON.stringify(raw))
+      .mockResolvedValueOnce('{"edits":[]}');
+    const reviews = boardSpeechReviews();
+    const kept = await generateClassroomWhiteboardEpisode(outline, call, {
+      ...opts,
+      learnerFirst: true,
+      registerPolicy: saudi,
+      ...reviews.callbacks,
+    });
+    const first = kept.content.program.steps[0]!.id;
+    const before = JSON.stringify(kept);
+    const marks = reviews.forBoard(kept);
+    expect(marks.find((i) => i.code === 'WHITEBOARD_DIALECT_NOTE')?.boardTargets).toEqual([
+      { stepId: first, message: expect.stringContaining('الجملة 2') },
+      { stepId: first, message: expect.stringContaining('الجملة 3') },
+    ]);
+    expect(marks.find((i) => i.code === 'SYMBOL_READING_ARABIC_NAME')?.boardTargets).toEqual([
+      { stepId: first, message: expect.stringContaining('الجملة 4') },
+      { stepId: first, message: expect.stringContaining('الجملة 5') },
+      { stepId: 'another', message: expect.stringContaining('الجملة 1') },
+    ]);
+    expect(JSON.stringify(marks)).not.toContain('learner-first');
+    expect(boardSpeechReviews().forBoard(kept)).toEqual([]);
+    const quoted = boardSpeechReviews([
+      { id: 'definition', text: passage[1]!, subtype: 'DEFINITION' },
+    ]);
+    quoted.callbacks.onDialectReview({ code: 'WHITEBOARD_DIALECT_NOTE', message: 'راجع اللهجة' });
+    expect(quoted.forBoard(kept)[0]?.boardTargets).toBeUndefined();
+    expect(JSON.stringify(kept)).toBe(before);
+    expect(call).toHaveBeenCalledTimes(2);
+  });
+
   it('never downgrades an initial script failure to an optional dialect review', async () => {
     const onDialectReview = vi.fn();
     const call = vi.fn().mockResolvedValue(reply('الحين شوفوا الرسم 提交'));

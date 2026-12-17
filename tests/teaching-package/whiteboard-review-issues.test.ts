@@ -65,7 +65,10 @@ describe('board review decisions', () => {
     refreshEditedSpeechIssues(saved, edited, [plan]);
     expect(saved.generationIssues).toHaveLength(4);
     expect(saved.generationIssues[1]?.message).toBe('قديم');
-    expect(edited.generationIssues).toContain(symbol);
+    expect(edited.generationIssues).toContainEqual({
+      code: SYMBOL_REVIEW,
+      message: expect.stringContaining('نطق الرموز'),
+    });
     expect(JSON.stringify(edited.generationIssues)).not.toContain('قديم');
     expect(edited.generationIssues[1]?.boardTargets?.[1]?.message).toBe('مستمر');
     const warnings = await boardIssueWarnings({
@@ -82,6 +85,37 @@ describe('board review decisions', () => {
     const onlyTopic = episode('كيف يتكوّن الأوزون؟');
     refreshEditedSpeechIssues(saved, onlyTopic, [plan]);
     expect(onlyTopic.generationIssues).toBeUndefined();
+  });
+
+  it('hides legacy symbol debug notes and drops stale excerpts only from edited steps', async () => {
+    const { boardReviewDetails } = await import('@/lib/whiteboard/review-details');
+    const previous = episode('فيصبح سين يساوي أربعة.');
+    const updated = episode('فيصبح إكس يساوي أربعة.');
+    const message = 'learner-first narration check: سين';
+    previous.generationIssues = [{ code: SYMBOL_REVIEW, message }];
+    expect(boardReviewDetails(previous)).toEqual([
+      { code: SYMBOL_REVIEW, message: expect.stringContaining('نطق الرموز') },
+    ]);
+    updated.generationIssues = previous.generationIssues;
+    refreshEditedSpeechIssues(previous, updated);
+    expect(JSON.stringify(updated.generationIssues)).not.toMatch(/learner-first|سين/);
+    expect(updated.generationIssues).toMatchObject([{ code: SYMBOL_REVIEW }]);
+    expect(previous.generationIssues[0]!.message).toBe(message);
+
+    const current = { stepId: 'step-wb-2', message: 'راجع صاد' };
+    updated.generationIssues = [
+      {
+        code: SYMBOL_REVIEW,
+        message,
+        boardTargets: [{ stepId: 'step-wb-1', message: 'راجع سين' }, current],
+      },
+    ];
+    refreshEditedSpeechIssues(previous, updated);
+    expect(boardReviewDetails(updated)).toEqual([
+      { code: SYMBOL_REVIEW, step: 1, message: expect.stringContaining('نطق الرموز') },
+      { code: SYMBOL_REVIEW, step: 2, message: current.message },
+    ]);
+    expect(JSON.stringify(updated.generationIssues)).not.toMatch(/learner-first|سين/);
   });
 
   it('falls back to a scene note for malformed register targets and keeps unaffected evidence', async () => {
