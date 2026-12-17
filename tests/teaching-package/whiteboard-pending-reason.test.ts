@@ -26,6 +26,16 @@ it('isolates only verified scene outcomes and keeps service failures global', ()
     expect(exhaustedWriterReason(failure([cause, 'unusable_output']))).toBeUndefined();
   }
   expect(exhaustedWriterReason(failure([]))).toBeUndefined();
+  const cut = failure(['unusable_output', 'unusable_output']);
+  cut.outcomes[0]!.interrupted = true;
+  expect(exhaustedWriterReason(cut)).toBe('WHITEBOARD_WRITER_INVALID_JSON');
+  cut.outcomes[1]!.interrupted = true;
+  Object.assign(cut, { retryable: true });
+  recordPausedBoard(cut, 'cut');
+  expect(pausedBoardFailure(cut, [{ id: 'cut' }])?.code).toBe('WB_WRITER_INTERRUPTED');
+  expect(pendingBoardMessage('المشهد يحتاج إصلاحًا (' + exhaustedWriterReason(cut) + ')')).toBe(
+    pendingBoardNote('interrupted'),
+  );
   expect(pendingBoardMessage('المشهد يحتاج إصلاحًا (WB_WRITER_PAUSED)')).toBe(
     pendingBoardNote('transient'),
   );

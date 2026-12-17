@@ -25,9 +25,10 @@ export function exhaustedWriterReason(error: TeachingModelUnavailableError) {
     )
   )
     return;
-  switch (error.outcomes.at(-1)?.outcome) {
+  const last = error.outcomes.at(-1);
+  switch (last?.outcome) {
     case 'unusable_output':
-      return 'WHITEBOARD_WRITER_INVALID_JSON';
+      return last.interrupted ? 'WB_WRITER_INTERRUPTED' : 'WHITEBOARD_WRITER_INVALID_JSON';
     case 'timeout':
       return 'WB_WRITER_TIMEOUT';
     case 'empty_output':
@@ -45,6 +46,10 @@ const pausedBoards = new WeakMap<Error, { outlineId: string; code: string }>();
 export function recordPausedBoard(error: TeachingModelUnavailableError, outlineId: string) {
   if (!error.retryable || !outlineId || pausedBoards.has(error)) return;
   const outcome = error.outcomes.at(-1)?.outcome;
+  if (outcome === 'unusable_output' && exhaustedWriterReason(error) === 'WB_WRITER_INTERRUPTED') {
+    pausedBoards.set(error, { outlineId, code: 'WB_WRITER_INTERRUPTED' });
+    return;
+  }
   // Only the final dispatched call can explain this pause. In particular,
   // a primary idle timeout says nothing about the fallback's failure.
   const code =
@@ -88,6 +93,8 @@ export function pendingBoardReason(code: string): PendingReason {
       return 'transient';
     case 'WB_WRITER_TIMEOUT':
       return 'deadline';
+    case 'WB_WRITER_INTERRUPTED':
+      return 'interrupted';
     case 'WB_WRITER_RATE_LIMIT':
       return 'rateLimit';
     case 'WB_WRITER_EMPTY':

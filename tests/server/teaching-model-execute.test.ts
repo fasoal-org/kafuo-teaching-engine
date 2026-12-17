@@ -1572,6 +1572,36 @@ describe('executeTeachingCall / executeTeachingStream', () => {
       },
     );
 
+    it('preserves the interruption reason on the final truncated native stream', async () => {
+      const { writerAllowance } = await import('@/lib/server/teaching-model/whiteboard-dispatch');
+      for (let i = 0; i < 4; i++)
+        mocks.streamLLM.mockReturnValueOnce(
+          streamOf([
+            { type: 'text-delta', text: '{"private":true}' },
+            { type: 'finish', finishReason: 'length' },
+          ]),
+        );
+      const send = async () =>
+        (
+          await execute.executeTeachingCall(
+            policy,
+            ctx,
+            {
+              ...params,
+              output: { ...params.output, boardContract: boardContract('episode') },
+            },
+            opts(),
+          )
+        ).text;
+      await expect(writerAllowance(['scene'])(0, 'episode', 's', 'u', send)).rejects.toMatchObject({
+        outcomes: Array.from({ length: 4 }, () => ({
+          role: 'primary',
+          outcome: 'unusable_output',
+          interrupted: true,
+        })),
+      });
+      expect(mocks.streamLLM).toHaveBeenCalledTimes(4);
+    });
     it('preserves hard refusals and does not send the board to another provider', async () => {
       mocks.streamLLM.mockReturnValueOnce(
         streamOf([{ type: 'finish', finishReason: 'content-filter' }]),

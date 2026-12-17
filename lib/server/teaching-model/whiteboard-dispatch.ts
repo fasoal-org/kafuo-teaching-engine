@@ -11,6 +11,7 @@ export class WriterLimit extends Error {
       | 'WB_WRITER_EXHAUSTED'
       | 'WB_WRITER_TIMEOUT'
       | 'WB_WRITER_EMPTY'
+      | 'WB_WRITER_INTERRUPTED'
       | 'WB_WRITER_REFUSAL'
       | 'WB_WRITER_REQUEST_REJECTED'
       | 'WHITEBOARD_WRITER_INVALID_JSON'
@@ -152,9 +153,7 @@ export async function directWriter<T extends { text: string; finishReason?: stri
     if (reply.finishReason === 'content-filter') throw new WriterLimit('WB_WRITER_REFUSAL');
     if (reply.finishReason === 'stop' && reply.text.trim()) return reply;
     if (!(await reserveWriterRetry()))
-      throw new WriterLimit(
-        reply.text.trim() ? 'WHITEBOARD_WRITER_INVALID_JSON' : 'WB_WRITER_EMPTY',
-      );
+      throw new WriterLimit(reply.text.trim() ? 'WB_WRITER_INTERRUPTED' : 'WB_WRITER_EMPTY');
   }
 }
 

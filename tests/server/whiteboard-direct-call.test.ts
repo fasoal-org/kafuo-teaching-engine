@@ -61,6 +61,22 @@ it('limits empty structured replies and keeps malformed content private', async 
   ).rejects.toMatchObject({ message: 'WHITEBOARD_WRITER_INVALID_JSON' });
   expect(mocks.send).toHaveBeenCalledTimes(2);
 });
+it('distinguishes an interrupted direct answer from a malformed finished reply', async () => {
+  mocks.send.mockResolvedValue({ text: '{}', finishReason: 'length' });
+  const call = board();
+  await expect(
+    writerAllowance(['a'])(0, 'episode', 's', 'u', () => call('s', 'u', undefined, 'episode')),
+  ).rejects.toMatchObject({ code: 'WB_WRITER_INTERRUPTED' });
+  expect(mocks.send).toHaveBeenCalledTimes(4);
+});
+it('keeps blank direct replies eligible for the silence guard', async () => {
+  mocks.send.mockResolvedValue({ text: '  ' });
+  const call = board();
+  await expect(
+    writerAllowance(['a'])(0, 'episode', 's', 'u', () => call('s', 'u', undefined, 'episode')),
+  ).rejects.toMatchObject({ code: 'WB_WRITER_EMPTY' });
+  expect(mocks.send).toHaveBeenCalledTimes(4);
+});
 it('stops direct retries on regeneration cancellation', async () => {
   const controller = new AbortController();
   mocks.resolve.mockResolvedValue(primary);

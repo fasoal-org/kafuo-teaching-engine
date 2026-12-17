@@ -197,6 +197,7 @@ export interface TeachingCallTimings {
 
 export interface TeachingCallOutcome {
   retriedTransport?: boolean;
+  interrupted?: boolean;
   role: AttemptRole;
   outcome: AttemptOutcome;
   modelString: string;
@@ -233,28 +234,20 @@ const CONVERSATIONAL: ReadonlySet<TeachingCapability> = new Set(['free_chat', 'h
 // Errors
 // ---------------------------------------------------------------------------
 
+type FailedCallOutcome = Omit<TeachingCallOutcome, 'modelString'> & { modelString?: string };
+
 export class TeachingModelUnavailableError extends Error {
   readonly code = 'TEACHING_MODEL_UNAVAILABLE' as const;
   readonly status = 503;
   readonly retryable: boolean;
   readonly attemptIds: string[];
-  readonly outcomes: Array<{
-    role: AttemptRole;
-    outcome: AttemptOutcome;
-    modelString?: string;
-    retriedTransport?: boolean;
-  }>;
+  readonly outcomes: FailedCallOutcome[];
 
   constructor(
     message: string,
     options: {
       attemptIds: string[];
-      outcomes: Array<{
-        role: AttemptRole;
-        outcome: AttemptOutcome;
-        modelString?: string;
-        retriedTransport?: boolean;
-      }>;
+      outcomes: FailedCallOutcome[];
       retryable: boolean;
     },
   ) {
@@ -1388,6 +1381,7 @@ async function execute(
     outcomes.push({
       role: target.role,
       outcome: record.classification.outcome,
+      ...(writer && record.classification.errorCode === 'truncated' ? { interrupted: true } : {}),
       modelString: target.modelString,
     });
 
