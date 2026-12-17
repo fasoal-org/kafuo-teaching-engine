@@ -476,6 +476,8 @@ export async function generateRegisterCompliantActions<T extends { type: string;
     whiteboard?: boolean;
     dialectReview?: (issue: SpeechRegisterIssue) => void;
     canRepairDialect?: () => boolean;
+    /** A local provisional board gets the final checks, never a paid retry. */
+    finalBoardCheck?: boolean;
   },
   signposting?: NarrationSceneContext,
   /**
@@ -543,7 +545,7 @@ export async function generateRegisterCompliantActions<T extends { type: string;
   };
   let rejectedBoard: WhiteboardWriterError | undefined;
   const limit = scene.whiteboard ? BOARD_ATTEMPTS : SPEECH_REGISTER_MAX_ATTEMPTS;
-  for (let attempt = 1; attempt <= limit; attempt += 1) {
+  for (let attempt = scene.finalBoardCheck ? limit : 1; attempt <= limit; attempt += 1) {
     let actions: T[];
     try {
       actions = await generate(correctiveContext);
@@ -1106,6 +1108,66 @@ export async function generateClassroomWhiteboardEpisode(
   call: BoardWriterCall,
   options: ClassroomWhiteboardWriterOptions,
 ): Promise<InteractiveEpisode> {
+  let retained: string | undefined;
+  try {
+    return await runBoardWriter(outline, call, options, (base) => {
+      retained = base;
+    });
+  } catch (error) {
+    if (!retained) throw error;
+    // Do not swallow a run-wide stop, an ownership change or a service outage.
+    const cause = failedRewriteCause(error);
+    if (!cause) throw error;
+    await options.onAttemptIssues?.([cause]);
+    const local = provisionalTiming(retained);
+    if (!local) throw error;
+    // Enter the normal parser, question, source, narration and recovery paths.
+    // This candidate has no access to a model or another validation retry.
+    return runBoardWriter(
+      outline,
+      async () => {
+        throw error;
+      },
+      options,
+      undefined,
+      local,
+    );
+  }
+}
+
+function failedRewriteCause(error: unknown) {
+  if (error instanceof TeachingModelUnavailableError) return exhaustedWriterReason(error);
+  if (error instanceof WriterLimit) {
+    switch (error.code) {
+      case 'WB_WRITER_TIMEOUT':
+      case 'WB_WRITER_EMPTY':
+      case 'WB_WRITER_INTERRUPTED':
+      case 'WB_WRITER_REFUSAL':
+      case 'WB_WRITER_REQUEST_REJECTED':
+      case 'WB_WRITER_TOO_LARGE':
+      case 'WHITEBOARD_WRITER_INVALID_JSON':
+        return error.code;
+    }
+  }
+  if (
+    error instanceof WhiteboardWriterError &&
+    error.code !== 'WHITEBOARD_WRITER_PROMPT_UNAVAILABLE'
+  )
+    return error.code;
+  if (
+    error instanceof TeachingPackageError &&
+    (error.code === 'SCENE_RUNTIME_UNAVAILABLE' || error.code === 'SPEECH_REGISTER_NONCOMPLIANT')
+  )
+    return error.code;
+}
+
+async function runBoardWriter(
+  outline: SceneOutline,
+  call: BoardWriterCall,
+  options: ClassroomWhiteboardWriterOptions,
+  retain?: (raw: string) => void,
+  local?: ReturnType<typeof provisionalTiming>,
+): Promise<InteractiveEpisode> {
   const accepted = new WeakMap<
     WhiteboardNarrationAction[],
     { result: InteractiveEpisode; canvas: NarrationCanvasElement[] }
@@ -1173,7 +1235,8 @@ export async function generateClassroomWhiteboardEpisode(
         }
       : undefined;
 
-  let attempt = 0;
+  let attempt = local ? BOARD_ATTEMPTS - 1 : 0;
+  let beforeTimingRepair: string | undefined;
   const rejected = new Set<string>();
   let pending: ReturnType<typeof preparePatch>;
   let firstPrompt: string[] | undefined;
@@ -1205,6 +1268,8 @@ export async function generateClassroomWhiteboardEpisode(
       attempt += 1;
       diagnostic = undefined;
       const patch = pending;
+      if (attempt === BOARD_ATTEMPTS - 1 && patch?.format === 'timing')
+        beforeTimingRepair = patch.original;
       wasPatch = !!patch || !!speechRetry;
       pending = undefined;
       raw = '';
@@ -1277,6 +1342,13 @@ export async function generateClassroomWhiteboardEpisode(
       };
       const writerCall: WhiteboardWriterModelCall = async (stage, system, user) => {
         firstPrompt ??= recoveryInput([system, user]);
+        if (local) {
+          timingReview = local.review;
+          raw = local.raw;
+          return raw;
+        }
+        if (attempt === BOARD_ATTEMPTS && !patch && beforeTimingRepair)
+          retain?.(beforeTimingRepair);
         let replay =
           attempt === 1 ? await options.recoveryScene?.reuse(firstPrompt, restoreReview) : null;
         // Old checkpoints are reusable only against their own complete, exact inputs.
@@ -1415,6 +1487,7 @@ export async function generateClassroomWhiteboardEpisode(
       let result: InteractiveEpisode;
       try {
         result = await writeCandidate();
+        beforeTimingRepair = undefined;
       } catch (error) {
         // Rebuild from the unmodified step. Never turn service failures or
         // unrelated validation errors into review notes.
@@ -1422,6 +1495,7 @@ export async function generateClassroomWhiteboardEpisode(
         const issue = empty ? error.original : error;
         if (
           !lastAttempt ||
+          local ||
           assembled ||
           speechRetry ||
           !(issue instanceof WhiteboardWriterError) ||
@@ -1509,6 +1583,7 @@ export async function generateClassroomWhiteboardEpisode(
       title: outline.title,
       outlineId: outline.id,
       whiteboard: true,
+      finalBoardCheck: !!local,
       dialectReview:
         options.onDialectReview &&
         ((issue) =>

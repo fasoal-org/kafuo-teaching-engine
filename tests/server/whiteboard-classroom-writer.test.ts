@@ -2104,6 +2104,114 @@ describe('step-wide correction of backwards pen cues', () => {
     });
   });
 
+  it.each(['field', 'timeout', 'refused', 'empty', 'timing', 'success'] as const)(
+    'preserves the best validated explanation on fourth rewrite %s',
+    async (kind) => {
+      const { TeachingModelUnavailableError } = await import('@/lib/server/teaching-model/execute');
+      const { WriterLimit } = await import('@/lib/server/teaching-model/whiteboard-dispatch');
+      const call = vi
+        .fn()
+        .mockResolvedValueOnce('{}')
+        .mockResolvedValueOnce(backwards())
+        .mockResolvedValueOnce('{"edits":[]}');
+      if (kind === 'timeout' || kind === 'refused')
+        call.mockRejectedValueOnce(
+          new TeachingModelUnavailableError('private', {
+            attemptIds: ['rewrite'],
+            retryable: kind === 'timeout',
+            outcomes: [
+              { role: 'primary', outcome: kind === 'timeout' ? 'timeout' : 'safety_refused' },
+            ],
+          }),
+        );
+      else if (kind === 'empty') call.mockRejectedValueOnce(new WriterLimit('WB_WRITER_EMPTY'));
+      else if (kind === 'success') call.mockResolvedValueOnce(reply('الشرح الجديد.'));
+      else if (kind === 'timing')
+        call.mockResolvedValueOnce(backwards().replaceAll('نرسم', 'هنرسم'));
+      else {
+        const broken = JSON.parse(reply('نص مرفوض.'));
+        broken.program.steps[0].ops[0].x = 'bad';
+        call.mockResolvedValueOnce(JSON.stringify(broken));
+      }
+      const onAttemptIssues = vi.fn();
+      const record = vi.fn();
+      const scene = await generateClassroomWhiteboardEpisode(outline, call, {
+        ...opts,
+        onAttemptIssues,
+        recoveryScene: {
+          reuse: async () => null,
+          record,
+          commit: vi.fn(),
+          replayQuizCall: vi.fn(),
+        },
+      });
+      expect(call).toHaveBeenCalledTimes(4);
+      expect(call.mock.calls[2][1]).toContain('Kafuo Whiteboard Timing Correction');
+      expect(call.mock.calls[3][1]).not.toContain('Kafuo Whiteboard Timing Correction');
+      const say =
+        kind === 'success'
+          ? 'الشرح الجديد.'
+          : kind === 'timing'
+            ? 'هنرسم الرأس ثم الضلع ثم الزاوية.'
+            : 'نرسم الرأس ثم الضلع ثم الزاوية.';
+      expect(scene.content.program.steps[0]!.say).toBe(say);
+      expect(scene.timingReview).toEqual(
+        kind === 'success' ? undefined : [{ step: 1, operations: [2, 3, 4] }],
+      );
+      expect(record).toHaveBeenCalledOnce();
+      expect(record.mock.calls[0][1]).toContain(say);
+      expect(record.mock.calls[0][2]).toEqual(scene.timingReview);
+      const cause = {
+        timeout: 'WB_WRITER_TIMEOUT',
+        refused: 'WB_WRITER_REFUSAL',
+        empty: 'WB_WRITER_EMPTY',
+        field: 'WHITEBOARD_WRITER_INVALID_PROGRAM',
+        timing: 'WHITEBOARD_NARRATION_ORDER',
+        success: undefined,
+      }[kind];
+      if (cause)
+        expect(onAttemptIssues.mock.calls.slice(3).flatMap(([codes]) => codes)).toContain(cause);
+    },
+  );
+
+  it('rejects a retained explanation that fails a non-timing check after the fourth rewrite', async () => {
+    const data = JSON.parse(backwards());
+    data.program.steps[0].ops[2].text = 'التكلفة بالجنيه المصري';
+    const call = vi
+      .fn()
+      .mockResolvedValueOnce('{}')
+      .mockResolvedValueOnce(JSON.stringify(data))
+      .mockResolvedValueOnce('{"edits":[]}')
+      .mockResolvedValueOnce('{}');
+    await expect(
+      generateClassroomWhiteboardEpisode(
+        { ...outline, keyPoints: ['التكلفة بالريال'] },
+        call,
+        opts,
+      ),
+    ).rejects.toMatchObject({
+      code: 'SCENE_RUNTIME_UNAVAILABLE',
+      message: 'The whiteboard currency contradicts the cited lesson text',
+    });
+    expect(call).toHaveBeenCalledTimes(4);
+  });
+
+  it.each(['WB_WRITER_TIME', 'WB_WRITER_UNAVAILABLE', 'WB_WRITER_COST'] as const)(
+    'does not recover over a fourth rewrite stop %s',
+    async (code) => {
+      const { WriterLimit } = await import('@/lib/server/teaching-model/whiteboard-dispatch');
+      const stop = new WriterLimit(code);
+      const call = vi
+        .fn()
+        .mockResolvedValueOnce('{}')
+        .mockResolvedValueOnce(backwards())
+        .mockResolvedValueOnce('{"edits":[]}')
+        .mockRejectedValueOnce(stop);
+      await expect(generateClassroomWhiteboardEpisode(outline, call, opts)).rejects.toBe(stop);
+      expect(call).toHaveBeenCalledTimes(4);
+    },
+  );
+
   it('treats empty standard timing edits as a rewrite request and keeps a clean rewrite', async () => {
     const call = vi
       .fn()
