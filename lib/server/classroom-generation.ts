@@ -1095,6 +1095,10 @@ class ExhaustedBoardOutput extends WhiteboardWriterError {
   }
 }
 
+// A failed timing patch at this boundary keeps the narration and uses
+// provisional cues. The remaining dispatch slot is not a promised rewrite.
+const finalTimingAttempt = BOARD_ATTEMPTS - 1;
+
 /** The WR04 pipeline uses this entry point with its existing scene-actions route. */
 export async function generateClassroomWhiteboardEpisode(
   outline: SceneOutline,
@@ -1358,7 +1362,7 @@ export async function generateClassroomWhiteboardEpisode(
           writerOptions,
         );
       // Keep the existing local timing fallback after two unsuccessful repairs.
-      const lastAttempt = attempt >= BOARD_ATTEMPTS - 1;
+      const lastAttempt = attempt >= finalTimingAttempt;
       let timingBase = patch?.format === 'timing' ? patch.original : undefined;
       const writeCandidate = async () => {
         const edit = speechRetry;
@@ -1673,7 +1677,7 @@ export async function generateClassroomWhiteboardEpisode(
         attempt === 1 ||
         (attempt < BOARD_ATTEMPTS && orderFailure && !wasPatch && !orderPatchUsed)
       ) {
-        pending = preparePatch(raw, error, options.episodeId, attempt + 1 < BOARD_ATTEMPTS);
+        pending = preparePatch(raw, error, options.episodeId, attempt + 1 < finalTimingAttempt);
         if (orderFailure && pending) orderPatchUsed = true;
       }
       diagnostic = {
