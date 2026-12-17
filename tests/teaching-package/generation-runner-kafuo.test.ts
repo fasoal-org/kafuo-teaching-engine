@@ -859,6 +859,10 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
           await import('@/lib/server/teaching-package/whiteboard-episode/job-budget');
         const { readAttemptById } = await import('@/lib/persistence/teaching-package');
         const { TeachingPackageError } = await import('@/lib/server/teaching-package/errors');
+        const compliance = await import('@/lib/server/teaching-package/source-visual-compliance');
+        const screen = vi
+          .spyOn(compliance, 'screenSourceImages')
+          .mockImplementation(async (images) => ({ approved: images, withheld: [] }));
         const item = randomUUID();
         const first = await admit(item, randomUUID(), 'whiteboard', 'g5.v16');
         let parent = first.attempt.id;
@@ -893,6 +897,8 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
             );
             await failGenerationAttempt(txPool(), parent, 'interrupted during acquisition');
           }
+          expect(screen).toHaveBeenCalledTimes(1);
+          screen.mockClear();
           const next = await reopen();
           const { id, tenantId, learningItem, requestDigest } = next.attempt;
           mocks.generateClassroom.mockClear();
@@ -906,6 +912,7 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
           });
           expect(view.blockingIssues).toHaveLength(1);
           expect(view.blockingIssues[0]?.message).toContain('٤٥ دقيقة');
+          expect(screen).not.toHaveBeenCalled();
           expect(mocks.generateClassroom).not.toHaveBeenCalled();
           const command = {
             tenantId,
@@ -926,9 +933,11 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
             resume: true,
             expectedRevision: view.revision,
           });
+          expect(screen).toHaveBeenCalledTimes(1);
           expect(dispatched).toBe(1);
           expect((await getGenerationCorrection(qp(), id, { tenantId })).phase).toBe('scenes');
         } finally {
+          screen.mockRestore();
           now.mockRestore();
         }
       },

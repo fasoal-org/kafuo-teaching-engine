@@ -75,6 +75,37 @@ export async function transferRecovery(db: Queryable, previous: string, id: stri
     );
 }
 
+// Only for displaying the transferred plan to its own staff before screening.
+// The worker still has to match the full recovery scope after confirmation.
+// No scene, asset or approval can be read through this access path.
+export async function transferredPlanForPause(
+  db: Queryable,
+  attempt: GenerationAttempt,
+  claim: string,
+): Promise<RecoveryPlan> {
+  const { rows } = await db.query<Row>(
+    `SELECT r.payload,r.checksum,r.scope_hash FROM teaching_package_generation_attempts a
+     JOIN teaching_whiteboard_recovery r ON r.attempt_id=a.id AND r.part='plan' AND r.expires_at>$4
+     WHERE a.id=$1 AND a.tenant_id=$2 AND a.run_claim_id=$3 AND a.status='running'
+     AND a.input_snapshot->>'resumeFailedAttemptId' IS NOT NULL`,
+    [attempt.id, attempt.tenantId, claim, Date.now()],
+  );
+  return parsePlan(verified(rows[0], 'plan'), attempt.id);
+}
+
+function parsePlan(saved: string | null, id: string): RecoveryPlan {
+  try {
+    const candidate = saved && JSON.parse(saved);
+    if (!candidate || !Array.isArray(candidate.outlines) || !candidate.outlines.length)
+      throw new Error();
+    const { outlines, courseTitle, languageDirective } = candidate;
+    return { outlines, courseTitle, languageDirective };
+  } catch {
+    log.warn('WB_RECOVERY_PLAN_INVALID', { attemptId: id });
+    throw new TeachingPackageError('INVALID_REQUEST', 'Recovery plan failed integrity checks');
+  }
+}
+
 export async function openRecovery(
   db: Queryable,
   attempt: GenerationAttempt,
@@ -194,16 +225,7 @@ export async function openRecovery(
   };
   let plan: RecoveryPlan | undefined;
   if (previous && !resumeCurrent) {
-    const saved = await recovery.read('plan');
-    try {
-      const candidate = saved && JSON.parse(saved);
-      if (!candidate || !Array.isArray(candidate.outlines) || !candidate.outlines.length)
-        throw new Error();
-      plan = candidate;
-    } catch {
-      log.warn('WB_RECOVERY_PLAN_INVALID', { attemptId: id });
-      throw new TeachingPackageError('INVALID_REQUEST', 'Recovery plan failed integrity checks');
-    }
+    plan = parsePlan(await recovery.read('plan'), id);
   }
   return { recovery, plan };
 }

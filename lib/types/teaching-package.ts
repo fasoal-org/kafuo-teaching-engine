@@ -776,6 +776,7 @@ export interface GenerationCheckpointSourceRefs {
     subtype?: string | null;
   }>;
   /** Screening verdicts reused on resume instead of screening again. */
+  deferredBoardScreening?: boolean;
   visualVerdicts: {
     approved: Array<{ id: string; sha256: string }>;
     withheld: Array<{ id: string; sha256: string; verdict: string }>;

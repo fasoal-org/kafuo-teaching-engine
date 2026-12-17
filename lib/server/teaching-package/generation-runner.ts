@@ -22,7 +22,11 @@ import { WHITEBOARD_CHECKER_CODES } from './whiteboard-episode/checker-codes';
 import { pausedBoardFailure } from './whiteboard-episode/pending-reason';
 import { failedBoardWindow, withBoardJob } from './whiteboard-episode/job-budget';
 import { WriterLimit } from '../teaching-model/whiteboard-dispatch';
-import { openRecovery, cleanRecovery } from './whiteboard-episode/recovery';
+import {
+  openRecovery,
+  cleanRecovery,
+  transferredPlanForPause,
+} from './whiteboard-episode/recovery';
 import { createHash } from 'node:crypto';
 import { createLogger } from '@/lib/logger';
 import { describeErrorSafely } from '@/lib/server/teaching-package/safe-error';
@@ -984,8 +988,15 @@ async function runKafuoAttempt(
   // everything else is withheld (fail closed) and the planner is told so. A
   // resumed attempt reuses the verdicts its checkpoint recorded (same bytes,
   // proven by sha256) instead of screening again.
+  const stop =
+    !resume && previous && teachingMode === 'whiteboard' && attemptRow?.requestDigest
+      ? await failedBoardWindow()
+      : undefined;
   let screenedVisuals: ScreenedSourceImages;
-  if (resume) {
+  if (stop) {
+    // Do not convert a refused screening call into a different recovery hash.
+    screenedVisuals = { approved: [], withheld: [] };
+  } else if (resume && !resume.sourceRefs.deferredBoardScreening) {
     const reused = reuseScreeningVerdicts(
       source.normalizedImages,
       resume.sourceRefs.visualVerdicts,
@@ -1130,7 +1141,7 @@ async function runKafuoAttempt(
   // Fail-soft: a drawing that fails any step is as if never sent; the run goes on. Only a
   // normalized source places guide answers (the guard needs its units), so only it fetches.
   let guideFigures: NormalizedSourceImage[] = [];
-  if (guideModel && normalizedSource) {
+  if (!stop && guideModel && normalizedSource) {
     const fetched = await acquireGuideAnswerFigures(guideModel.guide, {
       unitIds: new Set(
         guideModel.book.units
@@ -1220,7 +1231,7 @@ async function runKafuoAttempt(
       ...[policy.primary, policy.fallback].map((t) => [t.modelString, t.thinking]),
     ];
   const incremental =
-    teachingMode === 'whiteboard' && attemptRow?.requestDigest
+    !stop && teachingMode === 'whiteboard' && attemptRow?.requestDigest
       ? await openRecovery(
           pool,
           attemptRow,
@@ -1236,7 +1247,8 @@ async function runKafuoAttempt(
           previous,
           resume?.phase === 'scenes',
           runClaimId,
-          resume?.phase === 'scenes' && resume.sourceRefs.partialWhiteboard
+          (resume?.phase === 'scenes' && resume.sourceRefs.partialWhiteboard) ||
+            resume?.sourceRefs.deferredBoardScreening
             ? (resume.resumedRevision ?? undefined)
             : undefined,
         )
@@ -1290,31 +1302,28 @@ async function runKafuoAttempt(
 
   // No Stage is required to retain a verified recovery plan. A paid resume
   // from this pause follows the normal revision check and explicit renewal.
-  if (!resume && previous && incremental?.plan) {
-    const stop = await failedBoardWindow();
-    if (stop) {
-      const plan = incremental.plan;
-      const first = plan.outlines.find((o) => o.type === 'whiteboard-episode') ?? plan.outlines[0]!;
-      await pauseAttemptForCorrection(
-        pool,
-        attemptId,
-        {
-          ...plan,
-          phase: 'outline',
-          repairs: [],
-          diagnostics: sceneRegenerationDiagnostics(
-            plan.outlines,
-            [first.id],
-            'WHITEBOARD_PARTIAL',
-            () => `المشهد يحتاج إصلاحًا (${stop})`,
-          ),
-        },
-        sourceRefsFor(1),
-        [],
-        { runClaimId },
-      );
-      return;
-    }
+  if (stop && attemptRow) {
+    const plan = await transferredPlanForPause(pool, attemptRow, runClaimId);
+    const first = plan.outlines.find((o) => o.type === 'whiteboard-episode') ?? plan.outlines[0]!;
+    await pauseAttemptForCorrection(
+      pool,
+      attemptId,
+      {
+        ...plan,
+        phase: 'outline',
+        repairs: [],
+        diagnostics: sceneRegenerationDiagnostics(
+          plan.outlines,
+          [first.id],
+          'WHITEBOARD_PARTIAL',
+          () => `المشهد يحتاج إصلاحًا (${stop})`,
+        ),
+      },
+      { ...sourceRefsFor(1), deferredBoardScreening: true },
+      [],
+      { runClaimId },
+    );
+    return;
   }
 
   // A `scenes` checkpoint resumes on its retained, unbound Stage: every valid
