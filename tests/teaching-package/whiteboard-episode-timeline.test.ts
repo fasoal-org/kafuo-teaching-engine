@@ -325,6 +325,37 @@ it('serializes vertex labels on a shared first word without stretching them thro
   expect(entries.at(-1)!.endMs).toBeLessThan(1000);
 });
 
+// W5 control. Same sentence duration and cue offsets as the late lone write,
+// entirely synthetic words. No inference about the missing provider map.
+it('reproduces the late lone write and compares the shared estimate with verified alignment', () => {
+  const text =
+    'نراجع الخطوة الأولى ونقارن بين القيمتين، وبعد ما نتأكد من الحساب هنكتب النتيجة على اللوحة';
+  const cue = { sentenceId: 'spoken', text: 'النتيجة' };
+  expect([text.indexOf(cue.text), text.length]).toEqual([71, 89]);
+  const run = (ops: WhiteboardOp[], aligned: boolean) => {
+    const content = episode(step('s', [{ id: 'spoken', text }], ops));
+    const map = episodeSentenceTimeMap(content, [
+      {
+        durationMs: 9000,
+        segments: [{ startMs: 0, endMs: 9000, speechEndMs: 6936, sentenceIds: ['spoken'] }],
+      },
+    ])!;
+    if (aligned)
+      map.runs[0]!.sentences[0]!.words = [
+        { start: 71, end: 78, startMs: 5700, endMs: 6100, source: 'alignment' },
+      ];
+    const { timeline } = buildWhiteboardEpisodeTimeline(content, map);
+    expect(timeline.entries.every((e) => e.endMs <= 6936)).toBe(true);
+    return timeline.entries.map((e) => e.startMs);
+  };
+  const lone = write('mark', cue);
+  expect(run([lone], false)).toEqual([0]);
+  expect(run([lone], true)).toEqual([5700]);
+  // Exercise the existing positional estimate without changing the lone-cue fallback.
+  const shared = run([lone, { op: 'spotlight', target: 'mark', cue }], false);
+  expect(shared[0]).toBeCloseTo((6936 * 71) / 89);
+  expect(shared[1]).toBe(shared[0]);
+});
 it('keeps a repeated writing and spotlight cue together even on sentence-only audio', () => {
   const cue = { sentenceId: 'spoken', text: 'نكتب' };
   const content = episode(
