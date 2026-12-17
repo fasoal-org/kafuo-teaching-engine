@@ -2099,11 +2099,34 @@ describe('step-wide correction of backwards pen cues', () => {
     '{"edits":[{"operation":1,"words":[55,56]}]}',
     '{"edits":[{"operation":2,"words":[4,4]}]}',
   ])(
+    'rewrites on the fourth request when the third timing patch cannot resolve the sequence %s',
+    async (response) => {
+      const call = vi
+        .fn()
+        .mockResolvedValueOnce('{}')
+        .mockResolvedValueOnce(backwards())
+        .mockResolvedValueOnce(response)
+        .mockResolvedValueOnce(reply('شرح صحيح.'));
+      const result = await generateClassroomWhiteboardEpisode(outline, call, opts);
+      expect(call).toHaveBeenCalledTimes(4);
+      expect(call.mock.calls[2][2]).toContain('Standard repair');
+      expect(call.mock.calls[3][1]).not.toContain('Kafuo Whiteboard Timing Correction');
+      expect(result.timingReview).toBeUndefined();
+      expect(result.content.program.steps[0]!.say).toBe('شرح صحيح.');
+    },
+  );
+
+  it.each([
+    '{"edits":[]}',
+    '{"edits":[{"operation":1,"words":[55,56]}]}',
+    '{"edits":[{"operation":2,"words":[4,4]}]}',
+  ])(
     'uses provisional timing when the last scheduled patch cannot resolve the sequence %s',
     async (response) => {
       const call = vi
         .fn()
         .mockResolvedValueOnce('{}')
+        .mockResolvedValueOnce('{"type":"whiteboard-episode","formatVersion":0}')
         .mockResolvedValueOnce(backwards())
         .mockResolvedValueOnce(response);
       const onAttemptIssues = vi.fn();
@@ -2111,9 +2134,9 @@ describe('step-wide correction of backwards pen cues', () => {
         ...opts,
         onAttemptIssues,
       });
-      expect(call).toHaveBeenCalledTimes(3);
-      expect(call.mock.calls[2][2]).toContain('Final repair');
-      expect(call.mock.calls[2][2]).not.toContain('Standard repair');
+      expect(call).toHaveBeenCalledTimes(4);
+      expect(call.mock.calls[3][2]).toContain('Final repair');
+      expect(call.mock.calls[3][2]).not.toContain('Standard repair');
       expect(result.timingReview).toEqual([{ step: 1, operations: [2, 3, 4] }]);
       const step = result.content.program.steps[0]!;
       expect(step.say).toBe('نرسم الرأس ثم الضلع ثم الزاوية.');
