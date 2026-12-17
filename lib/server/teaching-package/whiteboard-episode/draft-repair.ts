@@ -21,7 +21,7 @@ import { teachingPackageStageGuardFence } from '../stage-guard';
 import type { ResolvedRegenerationGrant } from '../regeneration-grant';
 import { listRunningSceneRegenerations } from '../scene-regeneration-store';
 import { isDevelopmentTeachingModel } from '../book-coverage';
-import { classifyBoardOpener } from './review-issues';
+import { classifyBoardOpener, refreshEditedSpeechIssues } from './review-issues';
 import {
   settleSavedEpisode,
   refreshBoardLayoutIssues,
@@ -258,6 +258,8 @@ export async function repairDraft({ pool, grant }: ResolvedRegenerationGrant, re
   let changed = 0;
   for (const [index, scene] of scenes.entries()) {
     if (scene.type !== 'whiteboard-episode' && !request.order) continue;
+    if (request.edits.some((edit) => edit.kind === 'sentence' && edit.sceneId === scene.id))
+      refreshEditedSpeechIssues(doc.scenes[index]!, scene, outlines);
     if (JSON.stringify(scene) !== JSON.stringify(doc.scenes[index])) changed++;
     if (changed) {
       delete scene.visualValidation;
