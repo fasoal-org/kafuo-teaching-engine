@@ -1729,7 +1729,7 @@ export async function generateClassroomWhiteboardEpisode(
       options.onTopicReview({
         code: topicReview,
         message:
-          'راجع بداية الشرح. اسم الموضوع مش واضح في أول الكلام. لو محتاج توضيح، عدّل الجملة الافتتاحية من غير كشف الحل.',
+          'راجع بداية الشرح. لم يتّضح موضوع المشهد في المقدمة. عدّل الجملة الافتتاحية عند الحاجة دون كشف الحل.',
         boardTargets: [{ stepId: first.id }],
       });
   }

@@ -97,9 +97,9 @@ export async function boardIssueWarnings({
                       ? 'teachingPackage.warnings.boardQuizMathReview'
                       : 'teachingPackage.warnings.boardDerivedKey',
         message: register
-          ? `راجع لهجة الشرح في المشهد ${position} «${title}». عدّل كلام المدرّس لو محتاج، وسيب نصوص الكتاب زي ما هي.`
+          ? `راجع لهجة الشرح في المشهد ${position} «${title}». عدّل كلام المعلّم عند الحاجة، وأبقِ نصوص الكتاب كما هي.`
           : topic
-            ? `راجع بداية المشهد ${position} «${title}». وضّح الموضوع لو مش واضح من الكلام.`
+            ? `راجع بداية المشهد ${position} «${title}». وضّح الموضوع إن لم يتّضح من المقدمة.`
             : timing
               ? `راجع توقيت الرسم المؤقت في المشهد ${position} «${title}» وعدّله في الخط الزمني قبل التأكيد.`
               : ungraded
