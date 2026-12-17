@@ -1,4 +1,5 @@
 import {
+  boardAction,
   exhaustedWriterReason,
   recordPausedBoard,
 } from './teaching-package/whiteboard-episode/pending-reason';
@@ -6598,7 +6599,7 @@ export async function generateClassroom(
         failedWriter &&
         (!allowPartial ||
           (!store.getState().scenes.length &&
-            !pendingWhiteboard.some((p) => p.completedSections?.length)))
+            !pendingWhiteboard.some((p) => p.completedSections?.length || boardAction(p.reason))))
       )
         throw failedWriter;
     } finally {

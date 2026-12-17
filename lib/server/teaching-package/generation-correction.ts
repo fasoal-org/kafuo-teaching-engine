@@ -19,6 +19,7 @@
  *
  * A paused candidate is never bound: binding still requires `running`.
  */
+import { boardResumeRequirements } from './whiteboard-episode/pending-reason';
 import { createHash } from 'node:crypto';
 import { renewBoardWindow } from './whiteboard-episode/job-budget';
 import { isLesson214EvaluationLane } from '@/lib/server/teaching-package/evaluation-admission';
@@ -851,6 +852,7 @@ async function finishPlanReviewUnchanged(
 // ---------------------------------------------------------------------------
 
 export interface ResumeCorrectionCommand {
+  isSuperadmin?: boolean;
   tenantId: string;
   actorRef: string;
   expectedRevision: number;
@@ -932,6 +934,18 @@ export async function resumeGenerationAttempt(
       throw new TeachingPackageError(
         'CORRECTION_REQUEST_MISMATCH',
         'the re-sent generation request is not the request this attempt was started with',
+      );
+    }
+    const requirements = boardResumeRequirements(checkpoint);
+    if (
+      requirements.resumeNeedsInstruction ||
+      (requirements.resumeRequiresSuperadmin && command.isSuperadmin !== true)
+    ) {
+      throw new TeachingPackageError(
+        'CORRECTION_INCOMPLETE',
+        requirements.resumeRequiresSuperadmin
+          ? 'يلزم تدخل المشرف العام قبل الاستكمال'
+          : 'عدّل تعليمات المشهد واحفظها قبل الاستكمال',
       );
     }
     // Revalidate at the boundary — never trust stored diagnostics alone.

@@ -97,7 +97,11 @@ it.each([
     expect(note).toContain('استكمل الدرس (مدفوع عند التوليد)');
   }
   if (['refusal', 'image', 'tooLarge', 'invalidRequest'].includes(cause))
-    expect(note).toContain('لا يوجد إصلاح مباشر');
+    expect(note).toContain('احفظها');
+  if (['cost', 'unavailable'].includes(cause)) {
+    expect(note).toContain('المشرف العام');
+    expect(note).not.toContain('استكمل الدرس');
+  }
 });
 it.each([
   ['الأجزاء المطلوب استكمالها 2، 4 (WHITEBOARD_WRITER_INVALID_JSON)', 'الأجزاء الناقصة 2، 4'],

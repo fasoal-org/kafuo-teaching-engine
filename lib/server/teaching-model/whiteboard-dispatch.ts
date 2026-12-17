@@ -14,6 +14,7 @@ export class WriterLimit extends Error {
       | 'WB_WRITER_INTERRUPTED'
       | 'WB_WRITER_REFUSAL'
       | 'WB_WRITER_REQUEST_REJECTED'
+      | 'WB_WRITER_TOO_LARGE'
       | 'WHITEBOARD_WRITER_INVALID_JSON'
       | 'WB_WRITER_IMAGE'
       | 'WB_WRITER_UNAVAILABLE'
@@ -153,7 +154,10 @@ export async function directWriter<T extends { text: string; finishReason?: stri
       if (repeatableWriterFailure(cause) && (await reserveWriterRetry())) continue;
       if (cause.outcome === 'timeout') throw new WriterLimit('WB_WRITER_TIMEOUT');
       if (cause.outcome === 'empty_output') throw new WriterLimit('WB_WRITER_EMPTY');
-      if (cause.outcome === 'request_rejected') throw new WriterLimit('WB_WRITER_REQUEST_REJECTED');
+      if (cause.outcome === 'request_rejected')
+        throw new WriterLimit(
+          cause.errorStatus === 413 ? 'WB_WRITER_TOO_LARGE' : 'WB_WRITER_REQUEST_REJECTED',
+        );
       throw error;
     }
     if (reply.finishReason === 'content-filter') throw new WriterLimit('WB_WRITER_REFUSAL');

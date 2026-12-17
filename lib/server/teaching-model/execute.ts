@@ -198,6 +198,7 @@ export interface TeachingCallTimings {
 export interface TeachingCallOutcome {
   retriedTransport?: boolean;
   interrupted?: boolean;
+  requestTooLarge?: boolean;
   role: AttemptRole;
   outcome: AttemptOutcome;
   modelString: string;
@@ -1506,6 +1507,7 @@ async function execute(
     outcomes.push({
       role: target.role,
       outcome: record.classification.outcome,
+      ...(writer && record.classification.errorStatus === 413 ? { requestTooLarge: true } : {}),
       ...(writer && record.classification.errorCode === 'truncated' ? { interrupted: true } : {}),
       modelString: target.modelString,
     });

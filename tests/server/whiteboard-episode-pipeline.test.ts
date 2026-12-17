@@ -1565,6 +1565,7 @@ describe('governed Whiteboard-Only episode pipeline', () => {
     ['malformed', 'WHITEBOARD_WRITER_INVALID_JSON'],
     ['timeout', 'WB_WRITER_TIMEOUT'],
     ['request', 'WB_WRITER_REQUEST_REJECTED'],
+    ['oversize', 'WB_WRITER_TOO_LARGE'],
     ['empty', 'WB_WRITER_EMPTY'],
   ] as const)(
     'isolates an exhausted %s route and continues with independent boards',
@@ -1593,6 +1594,8 @@ describe('governed Whiteboard-Only episode pipeline', () => {
           calls.push(id);
           if (id === 'grid-left') {
             if (failure === 'timeout') throw new DOMException('private', 'TimeoutError');
+            if (failure === 'oversize')
+              throw Object.assign(new Error('private'), { statusCode: 413 });
             if (failure === 'request')
               throw Object.assign(new Error('private'), { statusCode: 400 });
             if (failure === 'empty')
@@ -1750,21 +1753,23 @@ describe('governed Whiteboard-Only episode pipeline', () => {
         expect(result.pendingWhiteboard?.[2]?.reason).toContain('WB_WRITER_PAUSED');
         expect(result.pendingWhiteboard?.[2]?.reason).toContain('WB_WRITER_PAUSED_SILENCE');
         expect(calls).toEqual([...Array(4).fill('grid-left'), ...Array(4).fill('grid-right')]);
+      } else if (scenario === 'terminal rejection') {
+        const result = await job;
+        expect(result.scenes).toHaveLength(0);
+        expect(result.pendingWhiteboard?.map((row) => row.outlineId)).toEqual(
+          independentEpisodeIds,
+        );
+        expect(result.pendingWhiteboard?.[1]?.reason).toContain('WB_WRITER_REQUEST_REJECTED');
+        expect(persist).toHaveBeenCalled();
+        expect(calls).toEqual([...Array(4).fill('grid-left'), 'grid-right']);
       } else {
         await expect(job).rejects.toMatchObject({
           code: 'TEACHING_MODEL_UNAVAILABLE',
-          retryable: scenario === 'mixed route',
-          outcomes:
-            scenario === 'mixed route'
-              ? [{ outcome: 'rate_limited' }]
-              : [{ outcome: 'request_rejected' }],
+          retryable: true,
+          outcomes: [{ outcome: 'rate_limited' }],
         });
         expect(persist).not.toHaveBeenCalled();
-        expect(calls).toEqual(
-          scenario === 'mixed route'
-            ? ['grid-left']
-            : [...Array(4).fill('grid-left'), 'grid-right'],
-        );
+        expect(calls).toEqual(['grid-left']);
       }
     },
   );

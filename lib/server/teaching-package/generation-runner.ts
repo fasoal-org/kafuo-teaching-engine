@@ -19,7 +19,7 @@
  */
 import { BoardMeasurementError, requireBoardRenderer } from './whiteboard-episode/measured-layout';
 import { WHITEBOARD_CHECKER_CODES } from './whiteboard-episode/checker-codes';
-import { pausedBoardFailure } from './whiteboard-episode/pending-reason';
+import { boardAction, pausedBoardFailure } from './whiteboard-episode/pending-reason';
 import { failedBoardWindow, withBoardJob } from './whiteboard-episode/job-budget';
 import { WriterLimit } from '../teaching-model/whiteboard-dispatch';
 import {
@@ -2867,13 +2867,27 @@ async function runKafuoAttempt(
           const scene = result.scenes.find((s) => s.outlineId === o.id);
           const gap = missing.get(o.id);
           if (!scene && !gap) return [];
+          const prior = resume?.sourceRefs.partialWhiteboard?.find(
+            (row) => row.pending && row.outlineId === o.id,
+          );
+          const repeated =
+            gap &&
+            boardAction(gap.reason) === 'instruction' &&
+            prior &&
+            boardAction(prior.notes[0] ?? '') === 'instruction' &&
+            resumeScenes?.regenerateOutlineIds.includes(o.id) &&
+            resume?.outlines.some(
+              (r) => r.id === o.id && 'recoveryInstruction' in r && !!r.recoveryInstruction,
+            );
           return [
             {
               outlineId: o.id,
               title: o.title,
               pending: !!gap,
               completedSections: gap?.completedSections ?? [],
-              notes: gap ? [gap.reason] : (scene?.generationIssues ?? []).map((i) => i.message),
+              notes: gap
+                ? [gap.reason, ...(repeated ? ['WB_INSTRUCTION_RETRIED'] : [])]
+                : (scene?.generationIssues ?? []).map((i) => i.message),
               speech:
                 gap?.sectionSpeech ??
                 (scene?.content.type === 'whiteboard-episode'

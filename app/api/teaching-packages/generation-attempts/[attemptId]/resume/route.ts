@@ -53,6 +53,8 @@ export async function POST(
     const { attempt, resumed, recoverQueued } = await resumeGenerationAttempt(pool, attemptId, {
       tenantId,
       actorRef,
+      // Only the authenticated backend's staff envelope carries this assertion.
+      ...(body?.isSuperadmin === true ? { isSuperadmin: true } : {}),
       expectedRevision,
       // buildKafuoStartRequest always computes the digest for a Kafuo request.
       requestDigest: start.requestDigest!,

@@ -32,7 +32,7 @@ import {
 } from '@openmaic/generation';
 
 import { teachingFigureIdsOf, teachingRoleOf } from '@/lib/server/teaching-package/teaching-scene';
-import { pendingBoardMessage } from './whiteboard-episode/pending-reason';
+import { pendingBoardMessage, boardResumeRequirements } from './whiteboard-episode/pending-reason';
 import { resolveBoardFigureReferences } from './whiteboard-episode/figure-references';
 import {
   buildEpisodeDependencyGraph,
@@ -1392,6 +1392,8 @@ export interface CorrectionView {
   state: GenerationCheckpoint['state'];
   revision: number;
   canResume: boolean;
+  resumeRequiresSuperadmin?: boolean;
+  resumeNeedsInstruction?: boolean;
   pausedAt: number;
   updatedAt: number;
   pendingOutlineIds: string[] | null;
@@ -1531,11 +1533,17 @@ export function buildCorrectionView(
   // Translate only at the staff boundary. Preserve private checkpoint reasons,
   // diagnostic identities and the server's resume decision.
   const rows = checkpoint.sourceRefs.partialWhiteboard;
+  const requirements = boardResumeRequirements(checkpoint);
   const boardMessages = new Map(
     diagnostics.flatMap((d) => {
       if (d.code !== 'WHITEBOARD_PARTIAL' || !d.outlineId) return [];
-      const previous = rows?.find((r) => r.pending && r.outlineId === d.outlineId)?.notes[0];
-      return [[d.outlineId, pendingBoardMessage(d.message, previous)] as const];
+      const previous = rows?.find((r) => r.pending && r.outlineId === d.outlineId)?.notes;
+      return [
+        [
+          d.outlineId,
+          pendingBoardMessage(d.message, previous?.[0], previous?.[1] === 'WB_INSTRUCTION_RETRIED'),
+        ] as const,
+      ];
     }),
   );
   return {
@@ -1549,7 +1557,9 @@ export function buildCorrectionView(
     // finding is resolved by the resume regenerating that Scene, and a missing
     // visual teaching note by the resume re-planning that slide's visual. Never
     // while the plan review is still working on the plan (P3).
+    ...requirements,
     canResume:
+      !requirements.resumeNeedsInstruction &&
       checkpoint.state === 'awaiting' &&
       attempt.status === 'awaiting_admin_correction' &&
       reviewStatus !== 'reviewing' &&
@@ -1561,7 +1571,13 @@ export function buildCorrectionView(
       ? {
           partialWhiteboard: checkpoint.sourceRefs.partialWhiteboard.map((row) => {
             if (!row.pending || !row.notes.length) return row;
-            const current = boardMessages.get(row.outlineId) ?? pendingBoardMessage(row.notes[0]!);
+            const current =
+              boardMessages.get(row.outlineId) ??
+              pendingBoardMessage(
+                row.notes[0]!,
+                undefined,
+                row.notes[1] === 'WB_INSTRUCTION_RETRIED',
+              );
             return { ...row, notes: [current] };
           }),
         }

@@ -36,7 +36,7 @@ export function exhaustedWriterReason(error: TeachingModelUnavailableError) {
     case 'safety_refused':
       return 'WB_WRITER_REFUSAL';
     case 'request_rejected':
-      return 'WB_WRITER_REQUEST_REJECTED';
+      return last.requestTooLarge ? 'WB_WRITER_TOO_LARGE' : 'WB_WRITER_REQUEST_REJECTED';
   }
 }
 
@@ -89,6 +89,8 @@ export function pendingBoardReason(code: string): PendingReason {
       return 'cost';
     case 'WB_WRITER_REFUSAL':
       return 'refusal';
+    case 'WB_WRITER_TOO_LARGE':
+      return 'tooLarge';
     case 'WB_WRITER_REQUEST_REJECTED':
       return 'invalidRequest';
     case 'WB_WRITER_PAUSED_SILENCE':
@@ -145,7 +147,7 @@ export function pendingBoardReason(code: string): PendingReason {
 }
 // Existing checkpoints contain these closed server templates. Treat any
 // unrecognised wording as unknown rather than rendering a provider message.
-export function pendingBoardMessage(message: string, previous?: string) {
+export function pendingBoardMessage(message: string, previous?: string, repeated = false) {
   if (message === 'ينتظر اكتمال مشهد سابق يعتمد عليه.') return pendingBoardNote('predecessor');
   if (message.startsWith('تعذّر قياس السبورة. أعد القياس من المحتوى المحفوظ ('))
     return pendingBoardNote('measurement');
@@ -161,17 +163,59 @@ export function pendingBoardMessage(message: string, previous?: string) {
       parts ? parts[1]!.split('، ').map(Number) : [],
     );
   }
-  const match =
-    /^(?:المشهد يحتاج إصلاحًا|المشهد المحفوظ يحتاج إصلاحًا|تعذّر قياس المشهد المحفوظ|الأجزاء المطلوب استكمالها ([0-9، ]+)) \(([A-Z_0-9، ]+)\)$/.exec(
-      message,
-    );
+  const match = pendingParts(message);
   if (!match) return pendingBoardNote('unknown');
   const cause = match[2]!
     .split('، ')
     .map(pendingBoardReason)
     .find((c) => c !== 'unknown');
   return pendingBoardNote(
-    cause ?? (message.startsWith('المشهد المحفوظ') ? 'technical' : 'unknown'),
+    repeated && boardAction(message) === 'instruction'
+      ? 'repeated'
+      : (cause ?? (message.startsWith('المشهد المحفوظ') ? 'technical' : 'unknown')),
     match[1]?.split('، ').map(Number),
   );
+}
+
+function pendingParts(message: string) {
+  const match =
+    /^(?:المشهد يحتاج إصلاحًا|المشهد المحفوظ يحتاج إصلاحًا|تعذّر قياس المشهد المحفوظ|الأجزاء المطلوب استكمالها ([0-9، ]+)) \(([A-Z_0-9، ]+)\)$/.exec(
+      message,
+    );
+  return match;
+}
+
+// Read the closed checkpoint templates, never a substring of provider text.
+// A saved edit can replace the diagnostics, but the original row survives.
+export function boardAction(message: string) {
+  const reasons = pendingParts(message)?.[2]?.split('، ').map(pendingBoardReason) ?? [];
+  if (reasons.some((reason) => reason === 'unavailable' || reason === 'cost')) return 'superadmin';
+  if (reasons.some((reason) => ['image', 'refusal', 'tooLarge', 'invalidRequest'].includes(reason)))
+    return 'instruction';
+}
+
+export function boardResumeRequirements(
+  checkpoint: import('@/lib/types/teaching-package').GenerationCheckpoint,
+) {
+  let resumeRequiresSuperadmin = false;
+  let resumeNeedsInstruction = false;
+  for (const row of checkpoint.sourceRefs.partialWhiteboard ?? []) {
+    if (!row.pending) continue;
+    const action = boardAction(row.notes[0] ?? '');
+    if (action === 'superadmin') resumeRequiresSuperadmin = true;
+    if (action === 'instruction') {
+      const outline = checkpoint.outlines.find((o) => o.id === row.outlineId);
+      if (outline?.type !== 'whiteboard-episode') resumeRequiresSuperadmin = true;
+      else if (
+        !('recoveryInstruction' in outline) ||
+        typeof outline.recoveryInstruction !== 'string' ||
+        !outline.recoveryInstruction.trim()
+      )
+        resumeNeedsInstruction = true;
+    }
+  }
+  return {
+    ...(resumeRequiresSuperadmin ? { resumeRequiresSuperadmin: true } : {}),
+    ...(resumeNeedsInstruction ? { resumeNeedsInstruction: true } : {}),
+  };
 }

@@ -102,3 +102,11 @@ it('stops direct retries on regeneration cancellation', async () => {
   ).rejects.toMatchObject({ name: 'AbortError' });
   expect(mocks.send).toHaveBeenCalledOnce();
 });
+
+it('distinguishes an oversized direct writer request without retrying it', async () => {
+  mocks.send.mockRejectedValueOnce(Object.assign(new Error('private'), { statusCode: 413 }));
+  await expect(board()('s', 'u', undefined, 'episode')).rejects.toMatchObject({
+    code: 'WB_WRITER_TOO_LARGE',
+  });
+  expect(mocks.send).toHaveBeenCalledOnce();
+});

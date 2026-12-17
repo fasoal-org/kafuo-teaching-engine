@@ -955,7 +955,10 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
       },
     );
 
-    function mockPartialWhiteboard(onSaved?: (stageId: string) => Promise<void>) {
+    function mockPartialWhiteboard(
+      onSaved?: (stageId: string) => Promise<void>,
+      reason = 'Pending',
+    ) {
       mocks.generateClassroom.mockImplementationOnce(async (_, options) => {
         const reserved = await options.persistence.reserve((id: string) => ({
           id,
@@ -977,12 +980,93 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
           ...reserved,
           scenes: [saved],
           outlines,
-          pendingWhiteboard: [
-            { outlineId: outlines[1]!.id, completedSections: [1], reason: 'Pending' },
-          ],
+          pendingWhiteboard: [{ outlineId: outlines[1]!.id, completedSections: [1], reason }],
         };
       });
     }
+
+    it.each(['REFUSAL', 'REQUEST_REJECTED', 'TOO_LARGE', 'IMAGE', 'COST', 'UNAVAILABLE'])(
+      'enforces the pending board action on GET, save and resume for %s',
+      async (code) => {
+        const runner = await freshModules();
+        const layout =
+          await import('@/lib/server/teaching-package/whiteboard-episode/measured-layout');
+        vi.spyOn(layout, 'requireBoardRenderer').mockResolvedValue(undefined);
+        const { getGenerationCorrection, editGenerationCorrection, resumeGenerationAttempt } =
+          await import('@/lib/server/teaching-package/generation-correction');
+        const started = await admit(randomUUID(), randomUUID(), 'whiteboard', 'g5.v16');
+        const { id, tenantId, learningItem, requestDigest } = started.attempt;
+        const reason = 'المشهد يحتاج إصلاحًا (WB_WRITER_' + code + ')';
+        mockPartialWhiteboard(undefined, reason);
+        await runner.runGenerationAttempt(id, started.execution, started.kafuo);
+        const view = await getGenerationCorrection(qp(), id, { tenantId });
+        const restricted = code === 'UNAVAILABLE' || code === 'COST';
+        const request = {
+          tenantId,
+          learningItem,
+          actorRef: 'teacher',
+          requestDigest: requestDigest!,
+          expectedRevision: view.revision,
+        };
+        expect(view.canResume).toBe(restricted);
+        expect(view.partialWhiteboard?.[1]?.notes[0]).toContain(
+          restricted ? 'المشرف العام' : 'احفظها',
+        );
+        await expect(resumeGenerationAttempt(txPool(), id, request)).rejects.toMatchObject({
+          code: 'CORRECTION_INCOMPLETE',
+        });
+        const outlineId = 'episode-wb-2';
+        const edited = await editGenerationCorrection(txPool(), id, {
+          tenantId,
+          actorRef: 'teacher',
+          expectedRevision: view.revision,
+          operations: [
+            { op: 'set', outlineId, field: 'recoveryInstruction', value: 'Clarify the relation' },
+          ],
+        });
+        request.expectedRevision = edited.revision;
+        if (restricted) {
+          expect(edited.resumeRequiresSuperadmin).toBe(true);
+          await expect(resumeGenerationAttempt(txPool(), id, request)).rejects.toMatchObject({
+            code: 'CORRECTION_INCOMPLETE',
+          });
+          expect(
+            (
+              await resumeGenerationAttempt(txPool(), id, {
+                ...request,
+                actorRef: 'superadmin',
+                isSuperadmin: true,
+              })
+            ).resumed,
+          ).toBe(true);
+          return;
+        }
+        expect(view.resumeNeedsInstruction).toBe(true);
+        expect(edited.canResume).toBe(true);
+        expect(edited.resumeNeedsInstruction).toBeUndefined();
+        expect((await resumeGenerationAttempt(txPool(), id, request)).resumed).toBe(true);
+        mocks.generateClassroom.mockImplementationOnce(async (_, options) => {
+          const { resumeScenes, resumeOutlines } = options.correction;
+          expect(resumeOutlines.outlines[1].recoveryInstruction).toBe('Clarify the relation');
+          expect(resumeScenes.regenerateOutlineIds).toEqual([outlineId]);
+          return {
+            id: resumeScenes.stageId,
+            stage: resumeScenes.stage,
+            scenes: resumeScenes.scenes,
+            outlines: resumeOutlines.outlines,
+            pendingWhiteboard: [{ outlineId, completedSections: [1], reason }],
+          };
+        });
+        await runner.runGenerationAttempt(id, started.execution, started.kafuo, {
+          resume: true,
+          expectedRevision: edited.revision,
+        });
+        const after = await getGenerationCorrection(qp(), id, { tenantId });
+        expect(after.partialWhiteboard?.[1]?.notes[0]).toContain('المشرف العام');
+        expect(after.blockingIssues[0]?.message).toContain('المشرف العام');
+        expect(JSON.stringify(after)).not.toContain('WB_INSTRUCTION_RETRIED');
+      },
+    );
 
     it('keeps a private teacher revision when a repaired board pauses again', async () => {
       const runner = await freshModules();
