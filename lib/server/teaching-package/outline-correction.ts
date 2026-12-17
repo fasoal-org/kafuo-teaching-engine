@@ -161,6 +161,7 @@ export interface OutlineDiagnosisContext {
   contentUnitIds: readonly string[] | null;
   /** The approved source visuals offered to the planner (metadata suffices). */
   sourceImages: readonly PdfImage[];
+  deferredBoardScreening?: boolean;
   /** Governed by Teaching Skills: Skill selections are checked. */
   governed: boolean;
   /** Test seam for the canonical Skill registry directory. */
@@ -399,7 +400,9 @@ export function diagnoseCandidateOutlines(
   const analysis = analyzeOutlines(planned, {
     ...(whiteboard ? { teachingMode: 'whiteboard' as const } : {}),
     teachingFlow: context.flow,
-    sourceImages: context.sourceImages,
+    // A spent failed run has no verdicts yet. The worker screens the bytes
+    // and verifies the full recovery scope before it can use any figure.
+    sourceImages: whiteboard && context.deferredBoardScreening ? undefined : context.sourceImages,
     // Correction exists only for Kafuo attempts: Kafuo Release 1 defers games,
     // so an edit that plans one is reported and blocks the resume.
     prohibitedWidgetTypes: KAFUO_DEFERRED_WIDGET_TYPES,
@@ -592,6 +595,7 @@ export function diagnosisContextFromCheckpoint(
     ...(checkpoint.phase ? { phase: checkpoint.phase } : {}),
     flow,
     contentUnitIds: checkpoint.sourceRefs.contentUnitIds,
+    deferredBoardScreening: checkpoint.sourceRefs.deferredBoardScreening,
     sourceImages: checkpoint.sourceRefs.sourceImages.map((image) => ({
       id: image.id,
       src: '',

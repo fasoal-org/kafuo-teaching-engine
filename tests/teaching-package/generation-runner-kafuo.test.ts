@@ -844,7 +844,7 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
       }));
     }
 
-    it.each(['ledger', 'legacy chain'])(
+    it.each(['ledger', 'legacy chain', 'changed screening'])(
       'pauses a spent failed board (%s) before dispatch and resumes once on confirmation',
       async (kind) => {
         const runner = await freshModules();
@@ -870,7 +870,9 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
           await options.recovery.save(
             'plan',
             JSON.stringify({
-              outlines: boardOutlines(),
+              outlines: boardOutlines().map((o, i) =>
+                i ? o : { ...o, sourceFigureIds: ['src-1'] },
+              ),
               courseTitle: 'Fixture',
               languageDirective: '',
             }),
@@ -923,6 +925,16 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
           };
           expect((await resumeGenerationAttempt(txPool(), id, command)).resumed).toBe(true);
           expect((await resumeGenerationAttempt(txPool(), id, command)).resumed).toBe(false);
+          if (kind === 'changed screening') {
+            screen.mockResolvedValueOnce({ approved: [], withheld: [] });
+            await runner.runGenerationAttempt(id, next.execution, first.kafuo, {
+              resume: true,
+              expectedRevision: view.revision,
+            });
+            expect((await readAttemptById(qp(), id))?.status).toBe('failed');
+            expect(mocks.generateClassroom).not.toHaveBeenCalled();
+            return;
+          }
           let dispatched = 0;
           mockPartialWhiteboard(async () => {
             const ticket = await reserveBoardWork({ kind: 'model', timeoutMs: 120000 });
