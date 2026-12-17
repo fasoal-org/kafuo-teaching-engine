@@ -186,6 +186,13 @@ it.runIf(process.env.WHITEBOARD_RTL_BROWSER === '1')(
   async () => {
     // Cloning discards hand-assigned metrics so every dimension comes from Chromium.
     const original = structuredClone(fixture());
+    const linked = structuredClone(fixture());
+    linked.program.steps[0]!.ops.push({
+      ...arrow,
+      from: 'note',
+      to: 'line',
+      cue: { sentenceId: 'spoken', text: 'نطرح' },
+    });
     const equation = structuredClone(fixture());
     const table = structuredClone(fixture());
     const long = equation.program.steps[0]!.ops[0]!;
@@ -193,7 +200,14 @@ it.runIf(process.env.WHITEBOARD_RTL_BROWSER === '1')(
     if (long.op !== 'equation' || wide.op !== 'table') throw new Error('unexpected fixture');
     long.latex = 'x+'.repeat(70) + '1';
     wide.rows[0]![0] = 'العنوان '.repeat(35);
-    await ensureBoardMeasurements([original, equation, table]);
+    await ensureBoardMeasurements([original, equation, table, linked]);
+    const pointers = new Map(relations).set('next', { kind: 'connect', from: 'note', to: 'line' });
+    const linkedResult = placeMeasuredBlock(linked, pointers, prefix, new Set());
+    if (!linkedResult.placed) throw Error(linkedResult.failure);
+    expect(whiteboardEpisodeIssues(linkedResult.placed)).toEqual([]);
+    expect(linkedResult.placed.program.steps[0]!.ops.at(-1)).toEqual(
+      linked.program.steps[0]!.ops.at(-1),
+    );
     const { placed } = placeMeasuredBlock(original, relations, prefix, new Set());
     if (!placed) throw new Error('expected measured block');
     expect(whiteboardEpisodeIssues(placed)).toEqual([]);
@@ -222,7 +236,87 @@ it.runIf(process.env.WHITEBOARD_RTL_BROWSER === '1')(
   },
   30000,
 );
-it('leaves movement, erasure, widgets and connected transformations out of automatic placement', () => {
+const arrow = {
+  op: 'connector',
+  id: 'next',
+  from: 'line',
+  to: 'second',
+  arrow: true,
+  cue: { sentenceId: 'answer', text: 'النتيجة' },
+} as const;
+const connected = new Map(relations).set('next', { kind: 'connect', from: 'line', to: 'second' });
+
+it('keeps the arrow direction, spoken result and order between two equation steps', () => {
+  const original = fixture();
+  original.program.steps[1]!.ops.push(arrow);
+  const result = placeMeasuredBlock(original, connected, prefix, new Set());
+  if (!result.placed) throw Error(result.failure);
+  expect(whiteboardEpisodeIssues(result.placed)).toEqual([]);
+  expect(result.placed.program.steps[1]!.ops.at(-1)).toEqual(arrow);
+  const [start, end] = result.placed.program.steps.map((step) =>
+    layoutBox(step.ops[0]! as Parameters<typeof layoutBox>[0]),
+  );
+  expect(start).toMatchObject({ x: 1224, y: 5122 });
+  expect(end).toMatchObject({ x: 1224, y: 5244 });
+  for (const id of ['s1', 'spoken', 'unknown']) {
+    expect(placeMeasuredBlock(original, connected, prefix, new Set([id])).failure).toBe('hold');
+  }
+  for (const id of ['s2', 'answer']) {
+    expect(placeMeasuredBlock(original, connected, prefix, new Set([id])).placed).toEqual(
+      result.placed,
+    );
+  }
+  const finalStep = original.program.steps[1]!;
+  finalStep.sentences.unshift({ id: 'before-result', text: 'نفكر' });
+  expect(placeMeasuredBlock(original, connected, prefix, new Set(['before-result'])).failure).toBe(
+    'hold',
+  );
+  finalStep.sentences.shift();
+  const reversed = new Map(relations).set('next', { kind: 'connect', from: 'second', to: 'line' });
+  expect(placeMeasuredBlock(original, reversed, prefix, new Set()).failure).toBe('target');
+  original.program.steps[1]!.ops.pop();
+  original.program.steps[0]!.ops.push(arrow);
+  expect(placeMeasuredBlock(original, connected, prefix, new Set()).failure).toBe('target');
+});
+
+it('keeps a later note out of the space reserved between linked steps', () => {
+  const original = fixture();
+  const second = original.program.steps[1]!.ops[0]!;
+  if (second.op !== 'equation') throw Error('fixture');
+  registerBoardMeasurement(second, { width: 180, height: 70 });
+  original.program.steps[1]!.ops.splice(1, 0, arrow);
+  const before = structuredClone(original);
+  expect(placeMeasuredBlock(original, connected, prefix, new Set())).toMatchObject({
+    failure: 'connector_overlap',
+    id: 'next',
+  });
+  expect(original).toEqual(before);
+});
+
+it.each(['repair after erasure', 'moving connector'] as const)(
+  'preserves the full %s for the existing renderer',
+  (scenario) => {
+    const original = fixture();
+    if (scenario === 'repair after erasure') {
+      original.program.steps[1]!.ops.unshift({ op: 'erase', ids: ['line'] });
+    } else {
+      original.program.steps[1]!.ops.push(arrow, {
+        op: 'transform',
+        target: 'line',
+        kind: 'geometric',
+        dx: 120,
+      });
+    }
+    const before = structuredClone(original);
+    expect(placeMeasuredBlock(original, connected, prefix, new Set())).toMatchObject({
+      failure: 'unsupported',
+      kind: scenario === 'repair after erasure' ? 'erase' : 'transform',
+    });
+    expect(original).toEqual(before);
+  },
+);
+
+it('leaves movement, erasure, widgets and unannotated connectors out of automatic placement', () => {
   const special: WhiteboardOp[] = [
     { op: 'transform', target: 'line', kind: 'geometric', dx: 120 },
     { op: 'erase', ids: ['line'] },
