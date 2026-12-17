@@ -389,6 +389,18 @@ describe('governed Whiteboard-Only episode pipeline', () => {
     return rows[0]!.spend;
   }
 
+  it('skips both generated media adapters for a board even outside a timed worker', async () => {
+    const media = await import('@/lib/server/classroom-media-generation');
+    const generate = vi.spyOn(media, 'generateMediaForClassroom').mockResolvedValue({});
+    try {
+      const result = await run({ enableImageGeneration: true, enableVideoGeneration: true });
+      expect(result.scenes.length).toBeGreaterThan(0);
+      expect(generate).not.toHaveBeenCalled();
+    } finally {
+      generate.mockRestore();
+    }
+  });
+
   it('routes a one-episode Math answer only to its solution Writer, outside the saved plan', async () => {
     const book = {
       units: [

@@ -6661,7 +6661,9 @@ export async function generateClassroom(
     }
 
     // Phase: Media generation (after all scenes generated)
-    if (input.enableImageGeneration || input.enableVideoGeneration) {
+    // Whiteboard jobs keep approved source visuals above, including in an
+    // isolated evaluation without an active production job clock.
+    if (!whiteboardOnly && (input.enableImageGeneration || input.enableVideoGeneration)) {
       await options.onProgress?.({
         step: 'generating_media',
         progress: 90,
