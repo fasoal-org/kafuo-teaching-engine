@@ -2080,6 +2080,30 @@ describe('step-wide correction of backwards pen cues', () => {
     step.ops.push({ op: 'laser', target: 'part2', cue: 'same' });
     return JSON.stringify(data);
   }
+  it('keeps the third reply with provisional timing after a repair and a second order failure', async () => {
+    const rewrite = backwards().replaceAll('نرسم', 'هنرسم');
+    const call = vi
+      .fn()
+      .mockResolvedValueOnce(backwards())
+      .mockResolvedValueOnce('{"edits":[]}')
+      .mockResolvedValueOnce(rewrite);
+    const onAttemptIssues = vi.fn();
+    const scene = await generateClassroomWhiteboardEpisode(outline, call, {
+      ...opts,
+      onAttemptIssues,
+    });
+    expect(call).toHaveBeenCalledTimes(3);
+    expect(call.mock.calls[1]![1]).toContain('Kafuo Whiteboard Timing Correction');
+    expect(call.mock.calls[2]![1]).not.toContain('Kafuo Whiteboard Timing Correction');
+    expect(scene.content.program.steps[0]!.say).toBe('هنرسم الرأس ثم الضلع ثم الزاوية.');
+    expect(scene.timingReview).toEqual([{ step: 1, operations: [2, 3, 4] }]);
+    expect(onAttemptIssues.mock.calls.at(-1)?.[1]).toMatchObject({
+      attempt: 3,
+      code: 'WHITEBOARD_NARRATION_ORDER',
+      next: 'review',
+    });
+  });
+
   it('treats empty standard timing edits as a rewrite request and keeps a clean rewrite', async () => {
     const call = vi
       .fn()
