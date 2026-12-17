@@ -2,7 +2,8 @@ import {
   isWhiteboardEpisodeContent,
   whiteboardCueOrderViolations,
   whiteboardCueSpans,
-  whiteboardEpisodeIssues,
+  diagnoseWhiteboardEpisode,
+  type WhiteboardFieldFailure,
   type WhiteboardProgramStep,
   type WhiteboardEpisodeContent,
   type WhiteboardOp,
@@ -30,6 +31,18 @@ export class WhiteboardWriterError extends Error {
     readonly code: WhiteboardWriterFailureCode,
     readonly path: string,
     detail: string,
+    readonly failure?:
+      | WhiteboardFieldFailure
+      | {
+          subReason:
+            | 'PATCH_ANCHOR_COUNT_CHANGED'
+            | 'PATCH_PROTECTED_VALUE_CHANGED'
+            | 'PATCH_INDEX_NOT_EDITABLE'
+            | 'PATCH_DUPLICATE_INDEX'
+            | 'PATCH_SHAPE_INVALID';
+          field: 'text' | 'index' | 'edits';
+          row?: number;
+        },
   ) {
     super(detail);
     this.name = 'WhiteboardWriterError';
@@ -75,8 +88,8 @@ const OP_FIELDS = {
   laser: ['target', 'focus'],
 } as const satisfies Record<WhiteboardOpKind, readonly string[]>;
 
-function invalid(path: string, detail: string): never {
-  throw new WhiteboardWriterError('WHITEBOARD_WRITER_INVALID_PROGRAM', path, detail);
+function invalid(path: string, detail: string, failure?: WhiteboardFieldFailure): never {
+  throw new WhiteboardWriterError('WHITEBOARD_WRITER_INVALID_PROGRAM', path, detail, failure);
 }
 
 function checkKeys(row: Fields, keys: readonly string[], path: string): void {
@@ -322,13 +335,25 @@ function checkProgramFields(content: WhiteboardEpisodeContent): void {
       }
       for (const key of ['dash', 'underline']) {
         if (row[key] !== undefined && typeof row[key] !== 'boolean')
-          invalid(path, 'Expected a boolean drawing style');
+          invalid(path, 'Expected a boolean drawing style', {
+            subReason: 'STYLE_BOOLEAN_INVALID',
+            field: key,
+            operation: op.op,
+          });
       }
       if (op.op === 'ellipse' && op.rotate !== undefined && !Number.isFinite(op.rotate))
-        invalid(path, 'Expected a finite angle');
+        invalid(path, 'Expected a finite angle', {
+          subReason: 'NUMBER_NOT_FINITE',
+          field: 'rotate',
+          operation: op.op,
+        });
       for (const key of ['color', 'fill']) {
         if (row[key] !== undefined && typeof row[key] !== 'string')
-          invalid(path, 'Expected a named colour');
+          invalid(path, 'Expected a named colour', {
+            subReason: key === 'color' ? 'COLOR_INVALID' : 'FILL_INVALID',
+            field: key,
+            operation: op.op,
+          });
       }
       if (
         op.op === 'widget' &&
@@ -474,8 +499,8 @@ export function parseWhiteboardEpisodeResponse(
   const { scientificIssueReports, ...content } = envelope;
   if (record(content.program)) hydrateProgram(content.program, options);
   if (!isWhiteboardEpisodeContent(content)) {
-    const issue = whiteboardEpisodeIssues(content)[0]!;
-    return invalid(issue.path, issue.message);
+    const issue = diagnoseWhiteboardEpisode(content)[0]!;
+    return invalid(issue.path, issue.message, issue.failure);
   }
   if (
     content.program.episodeId !== options.episodeId ||

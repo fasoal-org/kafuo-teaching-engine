@@ -572,26 +572,78 @@ function hasName(names: readonly string[], value: unknown): boolean {
   return names.includes(textOf(value));
 }
 
+/** Only validator-owned names and indexes. Values stay in the legacy message. */
+export interface WhiteboardFieldFailure {
+  subReason:
+    | 'NUMBER_NOT_FINITE'
+    | 'SIZE_NONPOSITIVE'
+    | 'COLOR_INVALID'
+    | 'FILL_INVALID'
+    | 'ARROW_INVALID'
+    | 'ANCHOR_INVALID'
+    | 'GROUP_ID_FORMAT'
+    | 'GROUP_ID_NOT_ALLOWED'
+    | 'TABLE_SHAPE_INVALID'
+    | 'TABLE_ROW_WIDTH_MISMATCH'
+    | 'STEP_SHAPE_INVALID'
+    | 'CROP_NULL_PLACEHOLDER'
+    | 'CROP_OUT_OF_RANGE'
+    | 'FOCUS_OUT_OF_RANGE'
+    | 'AREA_SHAPE_INVALID'
+    | 'TEXT_REQUIRED'
+    | 'EFFECT_FIELDS_INVALID'
+    | 'STYLE_BOOLEAN_INVALID'
+    | 'UNKNOWN_FIELD_FAILURE';
+  field?: string;
+  operation?: WhiteboardOpKind;
+  row?: number;
+  column?: number;
+}
+
+type OpError = string | { message: string; failure: WhiteboardFieldFailure };
+function problem(
+  message: string,
+  subReason: WhiteboardFieldFailure['subReason'],
+  field: string,
+  row?: number,
+  column?: number,
+): OpError {
+  return { message, failure: { subReason, field, row, column } };
+}
+
 /** Upstream: the checks of the optional style fields, in upstream order. */
-function styleError(op: Fields): string | null {
+function styleError(op: Fields): OpError | null {
   if (op.color !== undefined && !hasName(WHITEBOARD_COLORS, op.color)) {
-    return `color ${textOf(op.color)} is not one of ink/blue/red/green/gray`;
+    return problem(
+      `color ${textOf(op.color)} is not one of ink/blue/red/green/gray`,
+      'COLOR_INVALID',
+      'color',
+    );
   }
   if (op.fill !== undefined && !hasName(WHITEBOARD_COLORS, op.fill)) {
-    return `invalid fill ${jsonOf(op.fill)}`;
+    return problem(`invalid fill ${jsonOf(op.fill)}`, 'FILL_INVALID', 'fill');
   }
-  if (op.size !== undefined && !(isNum(op.size) && op.size > 0)) return 'size must be positive';
+  if (op.size !== undefined && !(isNum(op.size) && op.size > 0))
+    return problem(
+      'size must be positive',
+      isNum(op.size) ? 'SIZE_NONPOSITIVE' : 'NUMBER_NOT_FINITE',
+      'size',
+    );
   if (op.width !== undefined && !(isNum(op.width) && op.width > 0)) {
-    return 'width must be positive';
+    return problem(
+      'width must be positive',
+      isNum(op.width) ? 'SIZE_NONPOSITIVE' : 'NUMBER_NOT_FINITE',
+      'width',
+    );
   }
   if (
     op.anchor !== undefined &&
     !(WHITEBOARD_TEXT_ANCHORS as readonly unknown[]).includes(op.anchor)
   ) {
-    return 'anchor must be start or middle or end';
+    return problem('anchor must be start or middle or end', 'ANCHOR_INVALID', 'anchor');
   }
   if (op.arrow !== undefined && ![true, false, 'both'].includes(op.arrow as never)) {
-    return 'arrow must be true, false or "both"';
+    return problem('arrow must be true, false or "both"', 'ARROW_INVALID', 'arrow');
   }
   return null;
 }
@@ -615,7 +667,7 @@ const UPSTREAM_REQUIRED_NUMBERS: Readonly<Record<string, readonly string[]>> = {
 };
 
 /** Upstream `validateOp` (player/index.html:180–204), after its object check. */
-function upstreamOpError(op: Fields): string | null {
+function upstreamOpError(op: Fields): OpError | null {
   const kind = op.op;
   if (kind === 'widget') return widgetError(op);
   if (!['write', 'line', 'rect', 'ellipse', 'path', 'erase'].includes(kind as never)) {
@@ -637,9 +689,11 @@ function upstreamOpError(op: Fields): string | null {
   }
   if (typeof op.id !== 'string' || !op.id) return 'missing id';
   for (const field of UPSTREAM_REQUIRED_NUMBERS[kind as string] ?? []) {
-    if (!isNum(op[field])) return `field ${field} must be a number`;
+    if (!isNum(op[field]))
+      return problem(`field ${field} must be a number`, 'NUMBER_NOT_FINITE', field);
   }
-  if (kind === 'write' && (typeof op.text !== 'string' || !op.text)) return 'missing text';
+  if (kind === 'write' && (typeof op.text !== 'string' || !op.text))
+    return problem('missing text', 'TEXT_REQUIRED', 'text');
   if (kind === 'path' && (typeof op.d !== 'string' || !op.d)) return 'missing d';
   return styleError(op);
 }
@@ -651,7 +705,7 @@ function nonEmptyText(value: unknown): value is string {
   return typeof value === 'string' && value.trim() !== '';
 }
 
-function transformError(op: Fields): string | null {
+function transformError(op: Fields): OpError | null {
   if (typeof op.target !== 'string' || !op.target) return 'missing target';
   if (!(WHITEBOARD_TRANSFORM_KINDS as readonly unknown[]).includes(op.kind)) {
     return `transform kind must be one of ${WHITEBOARD_TRANSFORM_KINDS.join('/')}`;
@@ -662,7 +716,8 @@ function transformError(op: Fields): string | null {
     }
   }
   for (const field of ['dx', 'dy']) {
-    if (op[field] !== undefined && !isNum(op[field])) return `field ${field} must be a number`;
+    if (op[field] !== undefined && !isNum(op[field]))
+      return problem(`field ${field} must be a number`, 'NUMBER_NOT_FINITE', field);
   }
   const hasText = op.text !== undefined;
   const hasLatex = op.latex !== undefined;
@@ -688,18 +743,25 @@ function referError(op: Fields): string | null {
   return null;
 }
 
-function tableRowsError(rows: unknown): string | null {
+function tableRowsError(rows: unknown): OpError | null {
   const shape = 'rows must be a non-empty array of non-empty arrays of strings';
-  if (!Array.isArray(rows) || rows.length === 0) return shape;
+  if (!Array.isArray(rows) || rows.length === 0)
+    return problem(shape, 'TABLE_SHAPE_INVALID', 'rows');
   let width: number | undefined;
   for (let r = 0; r < rows.length; r += 1) {
     const row: unknown = rows[r];
-    if (!Array.isArray(row) || row.length === 0) return shape;
+    if (!Array.isArray(row) || row.length === 0)
+      return problem(shape, 'TABLE_SHAPE_INVALID', 'rows', r);
     for (let c = 0; c < row.length; c += 1) {
-      if (typeof row[c] !== 'string') return shape;
+      if (typeof row[c] !== 'string') return problem(shape, 'TABLE_SHAPE_INVALID', 'rows', r, c);
     }
     if (width !== undefined && row.length !== width) {
-      return 'table rows must all have the same number of cells';
+      return problem(
+        'table rows must all have the same number of cells',
+        'TABLE_ROW_WIDTH_MISMATCH',
+        'rows',
+        r,
+      );
     }
     width = row.length;
   }
@@ -707,11 +769,13 @@ function tableRowsError(rows: unknown): string | null {
 }
 
 /** The Kafuo extension ops. Messages follow the upstream wording. */
-function isUnitArea(value: unknown): value is { x: number; y: number; w: number; h: number } {
-  if (!isPlainObject(value) || Object.keys(value).length !== 4) return false;
+function areaError(value: unknown, field: 'crop' | 'focus'): OpError | null {
+  const message = 'invalid normalized ' + field;
+  if (field === 'crop' && value === null) return problem(message, 'CROP_NULL_PLACEHOLDER', field);
+  if (!isPlainObject(value) || Object.keys(value).length !== 4)
+    return problem(message, 'AREA_SHAPE_INVALID', field);
   const { x, y, w, h } = value;
-  return (
-    [x, y, w, h].every((v) => typeof v === 'number' && Number.isFinite(v)) &&
+  return [x, y, w, h].every((v) => typeof v === 'number' && Number.isFinite(v)) &&
     typeof x === 'number' &&
     typeof y === 'number' &&
     typeof w === 'number' &&
@@ -722,14 +786,31 @@ function isUnitArea(value: unknown): value is { x: number; y: number; w: number;
     h >= 0.001 &&
     x + w <= 1 &&
     y + h <= 1
-  );
+    ? null
+    : problem(
+        message,
+        [x, y, w, h].every(isNum)
+          ? field === 'focus'
+            ? 'FOCUS_OUT_OF_RANGE'
+            : 'CROP_OUT_OF_RANGE'
+          : 'AREA_SHAPE_INVALID',
+        field,
+      );
 }
 
-function extensionOpError(op: Fields, kind: WhiteboardExtensionOpKind): string | null {
+function extensionOpError(op: Fields, kind: WhiteboardExtensionOpKind): OpError | null {
   if (kind === 'spotlight' || kind === 'laser') {
-    if (Object.keys(op).some((key) => !['op', 'target', 'cue', 'focus'].includes(key)))
-      return 'an effect accepts only its target and narration cue';
-    if (op.focus !== undefined && !isUnitArea(op.focus)) return 'invalid normalized focus';
+    const extras = Object.keys(op).filter((key) => !['op', 'target', 'cue', 'focus'].includes(key));
+    if (extras.length) {
+      const message = 'an effect accepts only its target and narration cue';
+      return extras.length === 1 && extras[0] === 'groupId'
+        ? problem(message, 'GROUP_ID_NOT_ALLOWED', 'groupId')
+        : problem(message, 'EFFECT_FIELDS_INVALID', 'op');
+    }
+    if (op.focus !== undefined) {
+      const area = areaError(op.focus, 'focus');
+      if (area) return area;
+    }
     if (!nonEmptyText(op.target)) return 'an effect needs a live object target';
     if (op.cue === undefined) return 'an effect needs a narration cue';
     return null;
@@ -739,12 +820,14 @@ function extensionOpError(op: Fields, kind: WhiteboardExtensionOpKind): string |
   if (typeof op.id !== 'string' || !op.id) return 'missing id';
   if (kind === 'equation') {
     for (const field of ['x', 'y']) {
-      if (!isNum(op[field])) return `field ${field} must be a number`;
+      if (!isNum(op[field]))
+        return problem(`field ${field} must be a number`, 'NUMBER_NOT_FINITE', field);
     }
-    if (!nonEmptyText(op.latex)) return 'missing latex';
+    if (!nonEmptyText(op.latex)) return problem('missing latex', 'TEXT_REQUIRED', 'latex');
   } else if (kind === 'table') {
     for (const field of ['x', 'y']) {
-      if (!isNum(op[field])) return `field ${field} must be a number`;
+      if (!isNum(op[field]))
+        return problem(`field ${field} must be a number`, 'NUMBER_NOT_FINITE', field);
     }
     const rows = tableRowsError(op.rows);
     if (rows) return rows;
@@ -761,10 +844,19 @@ function extensionOpError(op: Fields, kind: WhiteboardExtensionOpKind): string |
     }
   } else {
     for (const field of ['x', 'y', 'w', 'h']) {
-      if (!isNum(op[field])) return `field ${field} must be a number`;
+      if (!isNum(op[field]))
+        return problem(`field ${field} must be a number`, 'NUMBER_NOT_FINITE', field);
     }
-    if ((op.w as number) <= 0 || (op.h as number) <= 0) return 'w and h must be positive';
-    if (op.crop !== undefined && !isUnitArea(op.crop)) return 'invalid normalized crop';
+    if ((op.w as number) <= 0 || (op.h as number) <= 0)
+      return problem(
+        'w and h must be positive',
+        'SIZE_NONPOSITIVE',
+        (op.w as number) <= 0 ? 'w' : 'h',
+      );
+    if (op.crop !== undefined) {
+      const area = areaError(op.crop, 'crop');
+      if (area) return area;
+    }
     if (typeof op.src !== 'string' || !op.src) return 'missing src';
     if (URL_LIKE.test(op.src)) return 'src must be a protected asset reference, not a URL';
     if (op.alt !== undefined && typeof op.alt !== 'string') return 'alt must be a string';
@@ -787,7 +879,7 @@ const OBJECT_OP_KINDS: ReadonlySet<unknown> = new Set<WhiteboardOpKind>([
 ]);
 
 /** The Kafuo fields any op may carry: `cue`, and `groupId` on an op that draws an object. */
-function kafuoFieldError(op: Fields): string | null {
+function kafuoFieldError(op: Fields): OpError | null {
   const cue = op.cue;
   if (cue !== undefined) {
     if (!isPlainObject(cue)) return 'cue must be an object';
@@ -801,9 +893,18 @@ function kafuoFieldError(op: Fields): string | null {
     }
   }
   if (op.groupId !== undefined) {
-    if (!OBJECT_OP_KINDS.has(op.op)) return `${textOf(op.op)} op must not carry groupId`;
+    if (!OBJECT_OP_KINDS.has(op.op))
+      return problem(
+        `${textOf(op.op)} op must not carry groupId`,
+        'GROUP_ID_NOT_ALLOWED',
+        'groupId',
+      );
     if (typeof op.groupId !== 'string' || !BOARD_GROUP_ID.test(op.groupId)) {
-      return `groupId must be a string matching ${BOARD_GROUP_ID.source}`;
+      return problem(
+        `groupId must be a string matching ${BOARD_GROUP_ID.source}`,
+        'GROUP_ID_FORMAT',
+        'groupId',
+      );
     }
   }
   return null;
@@ -823,6 +924,11 @@ function kafuoFieldError(op: Fields): string | null {
  * free on the board, need the board's timeline (the Checker's).
  */
 export function whiteboardOpError(op: unknown): string | null {
+  const error = validateOp(op);
+  return error && typeof error !== 'string' ? error.message : error;
+}
+
+function validateOp(op: unknown): OpError | null {
   if (!op || typeof op !== 'object') return 'not an object';
   const fields = op as Fields;
   const kind = fields.op;
@@ -841,6 +947,7 @@ export interface WhiteboardEpisodeIssue {
   /** JSON-pointer-ish path below the content (`''` is the content itself). */
   path: string;
   message: string;
+  failure?: WhiteboardFieldFailure;
 }
 
 /** Reports `key` unless it is a non-empty string; returns whether it is one. */
@@ -954,7 +1061,11 @@ function checkStep(
   issues: WhiteboardEpisodeIssue[],
 ): void {
   if (!isPlainObject(step)) {
-    issues.push({ path, message: 'step must be an object' });
+    issues.push({
+      path,
+      message: 'step must be an object',
+      failure: { subReason: 'STEP_SHAPE_INVALID', field: 'steps' },
+    });
     return;
   }
   if (requireText(step, 'id', path, issues)) {
@@ -1000,9 +1111,21 @@ function checkStep(
   }
   step.ops.forEach((op: unknown, index: number) => {
     const opPath = `${path}/ops/${index}`;
-    const error = whiteboardOpError(op);
+    const error = validateOp(op);
     if (error !== null) {
-      issues.push({ path: opPath, message: error });
+      const kind = (op as Fields | null)?.op;
+      const operation = [...WHITEBOARD_UPSTREAM_OP_KINDS, ...WHITEBOARD_EXTENSION_OP_KINDS].find(
+        (k) => k === kind,
+      );
+      issues.push(
+        typeof error === 'string'
+          ? {
+              path: opPath,
+              message: error,
+              failure: { subReason: 'UNKNOWN_FIELD_FAILURE', operation },
+            }
+          : { path: opPath, message: error.message, failure: { ...error.failure, operation } },
+      );
       return;
     }
     const cue = (op as Fields).cue as WhiteboardCue | undefined;
@@ -1029,6 +1152,11 @@ function checkStep(
  * every structural validator of this package and by upstream.
  */
 export function whiteboardEpisodeIssues(content: unknown): WhiteboardEpisodeIssue[] {
+  return diagnoseWhiteboardEpisode(content).map(({ path, message }) => ({ path, message }));
+}
+
+/** Same validation order, with safe field attribution for writer corrections. */
+export function diagnoseWhiteboardEpisode(content: unknown): WhiteboardEpisodeIssue[] {
   if (!isPlainObject(content)) {
     return [{ path: '', message: 'whiteboard episode content must be an object' }];
   }
@@ -1073,5 +1201,5 @@ export function whiteboardEpisodeIssues(content: unknown): WhiteboardEpisodeIssu
 
 /** Structural guard for {@link WhiteboardEpisodeContent}: the content has no problem. */
 export function isWhiteboardEpisodeContent(value: unknown): value is WhiteboardEpisodeContent {
-  return whiteboardEpisodeIssues(value).length === 0;
+  return diagnoseWhiteboardEpisode(value).length === 0;
 }

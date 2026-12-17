@@ -1,8 +1,11 @@
+import { recordNarrationRejectionCodes } from '@/lib/persistence/teaching-model-attempts';
+import { WhiteboardWriterError } from '@openmaic/generation';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { formalPassages } from '@/lib/server/speech/whiteboard-saudi';
 import {
   bindEpisodeAnchors,
+  describeRejection,
   saudiSpeechPatch,
 } from '@/lib/server/teaching-package/whiteboard-episode/writer-repair';
 import { whiteboardRegisterDrift } from '@/lib/server/speech/whiteboard-saudi';
@@ -315,6 +318,118 @@ describe('classroom whiteboard Writer', () => {
     });
   });
 
+  it('reports a field and form on rewrite without introducing a coordinate patch or logging the value', async () => {
+    const bad = JSON.parse(reply('شرح.'));
+    bad.program.steps[0].ops.push({
+      op: 'write',
+      x: 1,
+      y: 2,
+      text: 'label',
+      color: 'secret-value',
+    });
+    const call = vi
+      .fn()
+      .mockResolvedValueOnce(JSON.stringify(bad))
+      .mockResolvedValueOnce(reply('شرح.'));
+    const onAttemptIssues = vi.fn();
+    await generateClassroomWhiteboardEpisode(outline, call, { ...opts, onAttemptIssues });
+    expect(call).toHaveBeenCalledTimes(2);
+    const [codes, diagnostic] = onAttemptIssues.mock.calls[0]!;
+    expect(diagnostic).toMatchObject({
+      code: 'WHITEBOARD_WRITER_INVALID_PROGRAM',
+      subReason: 'COLOR_INVALID',
+      field: 'color',
+      stage: 'parser',
+      operation: 'write',
+      path: '/program/steps/0/ops/1',
+      next: 'rewrite',
+    });
+    const query = vi.fn();
+    await recordNarrationRejectionCodes({ query }, 'test', codes, diagnostic);
+    const payload = query.mock.calls[0]![1][2];
+    expect(JSON.parse(payload)).toMatchObject({ subReason: 'COLOR_INVALID', field: 'color' });
+    expect(payload).not.toContain('secret-value');
+    expect(call.mock.calls[1]![2]).toContain('write · color · Use one of ink');
+    expect(call.mock.calls[1]![2]).not.toContain('secret-value');
+  });
+
+  it.each([
+    [
+      { op: 'laser', target: 'label', groupId: 'opaque-secret' },
+      'GROUP_ID_NOT_ALLOWED',
+      'Omit groupId',
+    ],
+    [
+      { op: 'image', src: 'opaque-secret', x: 1, y: 2, w: 30, h: 10, crop: null },
+      'CROP_NULL_PLACEHOLDER',
+      'Use null for no crop',
+    ],
+    [
+      { op: 'write', x: 1, y: 2, text: 'label', groupId: 'opaque-secret' },
+      'GROUP_ID_FORMAT',
+      'wbg_ followed by digits',
+    ],
+  ] as const)(
+    'gives the expected form on a complete retry for %s',
+    async (bad, subReason, form) => {
+      const input = JSON.parse(reply('شرح.'));
+      input.program.steps[0].ops.push(bad);
+      const call = vi
+        .fn()
+        .mockResolvedValueOnce(JSON.stringify(input))
+        .mockResolvedValueOnce(reply('شرح.'));
+      const onAttemptIssues = vi.fn();
+      await generateClassroomWhiteboardEpisode(outline, call, { ...opts, onAttemptIssues });
+      expect(onAttemptIssues.mock.calls[0]![1]).toMatchObject({
+        subReason,
+        next: 'rewrite',
+        path: '/program/steps/0/ops/1',
+      });
+      expect(call.mock.calls[1]![2]).toContain(form);
+      expect(call.mock.calls[1]![2]).not.toContain('opaque-secret');
+    },
+  );
+
+  it('keeps distinct previously generic failures eligible and stops on the identical one', async () => {
+    const invalid = (color: string) => {
+      const input = JSON.parse(reply('شرح.'));
+      input.program.steps[0].ops[0].color = color;
+      return JSON.stringify(input);
+    };
+    for (const second of ['first', 'second']) {
+      const call = vi
+        .fn()
+        .mockResolvedValueOnce(invalid('first'))
+        .mockResolvedValueOnce(invalid(second))
+        .mockResolvedValue(reply('شرح.'));
+      const onAttemptIssues = vi.fn();
+      const result = generateClassroomWhiteboardEpisode(outline, call, {
+        ...opts,
+        onAttemptIssues,
+      });
+      if (second === 'first')
+        await expect(result).rejects.toMatchObject({ code: 'WHITEBOARD_WRITER_INVALID_PROGRAM' });
+      else await result;
+      expect(call).toHaveBeenCalledTimes(second === 'first' ? 2 : 3);
+      expect(onAttemptIssues.mock.calls[1]![1].next).toBe(second === 'first' ? 'stop' : 'rewrite');
+    }
+  });
+  it('uses a bounded unknown bucket for an unclassified error', () => {
+    const issue = describeRejection(
+      new WhiteboardWriterError(
+        'WHITEBOARD_WRITER_INVALID_PROGRAM',
+        '/program/steps/2/ops/1/private',
+        'private',
+      ),
+    );
+    expect(issue).toMatchObject({
+      path: '/program/steps/2/ops/1/?',
+      stage: 'unknown',
+      subReason: 'UNKNOWN_FIELD_FAILURE',
+    });
+    expect(JSON.stringify(issue)).not.toContain('private');
+  });
+
   it('keeps duplicate sentence values out of diagnostics and correction instructions', async () => {
     const bad = JSON.parse(reply('شرح.'));
     const step = bad.program.steps[0];
@@ -353,6 +468,8 @@ describe('classroom whiteboard Writer', () => {
     expect(call).toHaveBeenCalledTimes(2);
     expect(call.mock.calls.map((args) => args[3])).toEqual(['episode_reports', 'coordinate']);
     expect(call.mock.calls[1][2]).not.toContain('original');
+    expect(call.mock.calls[1][2]).not.toContain('"bad"');
+    expect(call.mock.calls[1][2]).toContain('Correct only x');
     expect(result.content.program.steps[0]).toMatchObject({
       say: 'نقرأ القيمة.',
       ops: [{ x: 21, y: 40 }],
@@ -377,7 +494,11 @@ describe('classroom whiteboard Writer', () => {
       onAttemptIssues,
     });
     expect(call).toHaveBeenCalledTimes(3);
-    expect(onAttemptIssues.mock.calls[1][1]).toMatchObject({ mode: 'patch', next: 'rewrite' });
+    expect(onAttemptIssues.mock.calls[1][1]).toMatchObject({
+      mode: 'patch',
+      next: 'rewrite',
+      stage: 'field_patch',
+    });
     expect(result.content.program.steps[0]).toMatchObject({
       say: 'نقرأ القيمة.',
       ops: [{ x: 20 }],
@@ -708,6 +829,65 @@ describe('Saudi whiteboard explanations', () => {
     expect(call.mock.calls[1]?.[1]).toContain('Whiteboard field correction');
     expect(result.content.program.steps[0]?.say).toBe(spoken);
   });
+  it.each([
+    [[2, 2], 'PATCH_DUPLICATE_INDEX', 2],
+    [[9999999], 'PATCH_INDEX_NOT_EDITABLE', undefined],
+  ] as const)(
+    'identifies speech index errors without retaining unbounded indexes %s',
+    (indexes, subReason, row) => {
+      const repair = saudiSpeechPatch(multi(), [], false, true)!;
+      const edits = indexes.map((index) => ({ index, text: good }));
+      expect(() => repair.apply(JSON.stringify({ edits }))).toThrowError(
+        expect.objectContaining({ failure: { subReason, field: 'index', row } }),
+      );
+    },
+  );
+
+  it('diagnoses the failed row inside five edits without exposing the rejected anchor', () => {
+    const input = JSON.parse(multi());
+    const step = input.program.steps[0];
+    step.sentences = Array.from({ length: 5 }, (_, index) => ({
+      id: 'row' + index,
+      text: passage[1],
+    }));
+    step.ops[0].cue = { sentenceId: 'row3', text: 'المستقيم' };
+    const repair = saudiSpeechPatch(JSON.stringify(input), [], false, true)!;
+    const edits = step.sentences.map(({ text }: { text: string }, index: number) => ({
+      index,
+      text: index === 3 ? text.replace('المستقيم', 'الخط') : text,
+    }));
+    expect(() => repair.apply(JSON.stringify({ edits }))).toThrowError(
+      expect.objectContaining({
+        failure: { subReason: 'PATCH_ANCHOR_COUNT_CHANGED', field: 'text', row: 3 },
+      }),
+    );
+  });
+
+  it('names a protected value failure on a speech-only retry', async () => {
+    const call = vi
+      .fn()
+      .mockResolvedValueOnce(multi())
+      .mockResolvedValueOnce(JSON.stringify({ edits: [{ index: 2, text: good + ' 7654321' }] }))
+      .mockResolvedValueOnce(repaired);
+    const onAttemptIssues = vi.fn();
+    await generateClassroomWhiteboardEpisode(outline, call, {
+      ...opts,
+      registerPolicy: saudi,
+      onAttemptIssues,
+    });
+    const issue = onAttemptIssues.mock.calls[1]![1];
+    expect(issue).toMatchObject({
+      code: 'WHITEBOARD_SPEECH_EDIT_REJECTED',
+      subReason: 'PATCH_PROTECTED_VALUE_CHANGED',
+      stage: 'speech_patch',
+      field: 'text',
+      row: 2,
+      next: 'patch',
+    });
+    expect(call.mock.calls[2]![2]).toContain('text · row 2 · Preserve all protected values');
+    expect(JSON.stringify([issue, call.mock.calls[2]![2]])).not.toContain('7654321');
+  });
+
   it('does not edit formula readings or quotations, or duplicate a timing anchor', () => {
     const input = JSON.parse(multi());
     const step = input.program.steps[0];

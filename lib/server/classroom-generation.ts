@@ -308,6 +308,8 @@ import { legacyEpisodeInputs } from './teaching-package/whiteboard-episode/spoke
 import {
   bindEpisodeAnchors,
   describeRejection,
+  rejectionPolicy,
+  correctionDetail,
   boardOutput,
   preparePatch,
   TimingRepairUnavailable,
@@ -1384,12 +1386,13 @@ export async function generateClassroomWhiteboardEpisode(
       ) {
         return undefined;
       }
-      const issue = describeRejection(error);
+      const issue = rejectionPolicy(error);
+      const detail = describeRejection(error);
       if (speechRetry) {
         const stop = attempt >= SPEECH_REGISTER_MAX_ATTEMPTS;
         const code = 'WHITEBOARD_SPEECH_EDIT_REJECTED';
         diagnostic = {
-          ...issue,
+          ...detail,
           code,
           attempt,
           mode: wasPatch ? 'patch' : 'episode',
@@ -1401,10 +1404,10 @@ export async function generateClassroomWhiteboardEpisode(
           user:
             speechRetry.user +
             '\nCorrect only the spoken rows. Validation: ' +
-            issue.reason +
+            correctionDetail(detail) +
             '. Preserve all protected values and cue occurrences.',
         };
-        return { code, correction: issue.reason, stop };
+        return { code, correction: correctionDetail(detail), stop };
       }
       // A different model phrasing is not a new repair strategy. Treat the
       // checks gate as the same failure after a rewrite.
@@ -1428,7 +1431,7 @@ export async function generateClassroomWhiteboardEpisode(
       );
       if (rejected.has(signature)) {
         diagnostic = {
-          ...describeRejection(error),
+          ...detail,
           attempt,
           mode: wasPatch ? 'patch' : 'episode',
           next: 'stop',
@@ -1452,7 +1455,7 @@ export async function generateClassroomWhiteboardEpisode(
         if (orderFailure && pending) orderPatchUsed = true;
       }
       diagnostic = {
-        ...describeRejection(error),
+        ...detail,
         attempt,
         mode: wasPatch ? 'patch' : 'episode',
         next: pending ? 'patch' : attempt === SPEECH_REGISTER_MAX_ATTEMPTS ? 'stop' : 'rewrite',
@@ -1467,8 +1470,7 @@ export async function generateClassroomWhiteboardEpisode(
           error.code +
           ' at ' +
           diagnostic.path +
-          (diagnostic.reason === error.code ? '' : '. ' + diagnostic.reason) +
-          (diagnostic.field ? ' for ' + diagnostic.field : '') +
+          (detail.reason === error.code ? '' : '. ' + correctionDetail(detail)) +
           (error.code === 'WHITEBOARD_WRITER_INVALID_PROGRAM'
             ? whiteboardRetryHint(error.path)
             : ''),

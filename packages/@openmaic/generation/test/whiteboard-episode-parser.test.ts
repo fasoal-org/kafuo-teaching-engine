@@ -62,6 +62,50 @@ const outline: SceneOutline = {
 };
 
 describe('native episode response', () => {
+  const image = { op: 'image', id: 'image', x: 0, y: 0, w: 40, h: 20, src: 'figure' };
+  const overflow = { x: 0.9, y: 0.8, w: 0.2, h: 0.3 };
+  it.each([
+    [{ ...write, groupId: 'private' }, 'GROUP_ID_FORMAT', 'groupId'],
+    [{ op: 'refer', ids: ['id'], groupId: 'wbg_3' }, 'GROUP_ID_NOT_ALLOWED', 'groupId'],
+    [{ ...write, color: 'private' }, 'COLOR_INVALID', 'color'],
+    [{ ...shape, fill: 'private' }, 'FILL_INVALID', 'fill'],
+    [{ op: 'line', x1: 0, x2: 1, y1: 0, y2: 1, arrow: 'private' }, 'ARROW_INVALID', 'arrow'],
+    [{ ...write, x: 'private', color: 'private' }, 'NUMBER_NOT_FINITE', 'x'],
+    [{ ...write, size: 0 }, 'SIZE_NONPOSITIVE', 'size'],
+    [{ ...image, crop: null }, 'CROP_NULL_PLACEHOLDER', 'crop'],
+    [{ ...image, crop: overflow }, 'CROP_OUT_OF_RANGE', 'crop'],
+    [{ op: 'laser', target: 'label', focus: overflow }, 'FOCUS_OUT_OF_RANGE', 'focus'],
+    [{ op: 'table', x: 0, y: 0, rows: [['a'], [42]] }, 'TABLE_SHAPE_INVALID', 'rows'],
+    [{ op: 'table', x: 0, y: 0, rows: [['a'], ['b', 'c']] }, 'TABLE_ROW_WIDTH_MISMATCH', 'rows'],
+  ] as const)(
+    'attributes the first rule without changing the public rejection %s',
+    (bad, subReason, field) => {
+      expect(() =>
+        parseWhiteboardEpisodeResponse(JSON.stringify(response([write, bad])), options),
+      ).toThrowError(
+        expect.objectContaining({
+          code: 'WHITEBOARD_WRITER_INVALID_PROGRAM',
+          path: '/program/steps/0/ops/1',
+          failure: expect.objectContaining({ subReason, field, operation: bad.op }),
+        }),
+      );
+    },
+  );
+  it('keeps a malformed step distinct from an operation', () => {
+    const input = response();
+    expect(() =>
+      parseWhiteboardEpisodeResponse(
+        JSON.stringify({ ...input, program: { ...input.program, steps: ['private'] } }),
+        options,
+      ),
+    ).toThrowError(
+      expect.objectContaining({
+        path: '/program/steps/0',
+        failure: { subReason: 'STEP_SHAPE_INVALID', field: 'steps' },
+      }),
+    );
+  });
+
   function parsePart(ops: unknown[], text = 'الطرفين.') {
     const input = response();
     const steps = [{ title: 'الميزان', sentences: [{ id: 'teacher', parts: [{ text, ops }] }] }];
