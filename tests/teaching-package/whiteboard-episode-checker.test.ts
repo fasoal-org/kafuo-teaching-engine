@@ -307,6 +307,21 @@ describe('whiteboard episode technical checker', () => {
 
 describe('independent episode placement', () => {
   const first = episode('a', [rect('original', 20, 30)]);
+  it('uses live predecessor positions after an exact erase and geometric move on fresh and resumed placement', () => {
+    const initial = episode('initial', [rect('old', 20, 3000), rect('box', 20, 40)]);
+    const revised = episode('revised', [
+      { op: 'erase', ids: ['old'] },
+      { op: 'transform', kind: 'geometric', target: 'box', dy: 900 },
+    ]);
+    const prior = [initial, revised];
+    const next = episode('next', [equation('after', 'x+1=2', 20, 940)]);
+    const fresh = flowWhiteboardEpisode(next, prior, false, true);
+    const resumed = placeIndependentEpisode(next, prior);
+    expect(fresh.program.steps[0]!.ops[0]).toMatchObject({ y: 1080 });
+    expect(resumed).toEqual(fresh);
+    expect(placeIndependentEpisode(resumed, prior)).toBe(resumed);
+    expect(next.program.steps[0]!.ops[0]).toMatchObject({ y: 940 });
+  });
   it('keeps a closed triangle valid and addressable after vertical flow', () => {
     const triangle = episode('b', [
       { op: 'path', id: 'triangle', d: 'M20 30L40 50L60 30Z' },

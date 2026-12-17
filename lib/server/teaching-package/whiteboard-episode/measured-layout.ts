@@ -414,7 +414,75 @@ export async function requireBoardRenderer(language: string) {
   ]);
 }
 
+// Only a complete grid of exact authored anchors proves the same columns
+// recur under one another. Never infer a grid from nearby labels or shapes.
+function fitMeasuredColumns(drawings: Drawing[], retryCentered = false): boolean {
+  const rows = new Map<number, { height: number; anchors: Set<number> }>();
+  const columns = new Map<number, { left: number; right: number; alignRight: boolean }>();
+  const centered = new Set<TextOp>();
+  for (const op of drawings) {
+    if (!textOp(op) || op.groupId || !boardMeasurement(op)) return false;
+    const box = layoutBox(op);
+    if (!box || box.y < 0) return false;
+    const row = rows.get(op.y) ?? { height: 0, anchors: new Set<number>() };
+    if (row.anchors.has(op.x)) return false;
+    row.anchors.add(op.x);
+    row.height = Math.max(row.height, Math.ceil(box.height));
+    rows.set(op.y, row);
+    // Keep the same anchor even when RTL and LTR ink extend on opposite sides.
+    const column = columns.get(op.x) ?? { left: 0, right: 0, alignRight: false };
+    const middle =
+      retryCentered && op.op === 'write' ? boardMeasurement(op)?.spans?.middle : undefined;
+    if (middle && middle.right > middle.left && middle.right - middle.left < box.width) {
+      centered.add(op);
+      column.alignRight = true;
+      column.left = Math.max(column.left, Math.ceil(-middle.left));
+      column.right = Math.max(column.right, Math.ceil(middle.right));
+    } else {
+      column.left = Math.max(column.left, Math.ceil(op.x - box.x));
+      column.right = Math.max(column.right, Math.ceil(box.x + box.width - op.x));
+    }
+    columns.set(op.x, column);
+  }
+  if (columns.size < 2 || [...rows.values()].some((row) => row.anchors.size !== columns.size))
+    return false;
+
+  const gap = 32;
+  let remaining = (columns.size - 1) * gap;
+  for (const column of columns.values()) remaining += column.left + column.right;
+  // A mixed RTL/LTR write can occupy less space when centered. Retry once
+  // before committing any positions. If still too wide, keep the original
+  // comparison for review instead of stacking its columns.
+  if (remaining > width - 2 * margin) return retryCentered || fitMeasuredColumns(drawings, true);
+  const xs = new Map<number, number>();
+  let left = margin;
+  for (const [x, column] of [...columns].sort(([a], [b]) => a - b)) {
+    const rightmost = width - margin - remaining;
+    const origin = column.alignRight
+      ? rightmost
+      : Math.max(left, Math.min(x - column.left, rightmost));
+    xs.set(x, origin + column.left);
+    left = origin + column.left + column.right + gap;
+    remaining -= column.left + column.right + gap;
+  }
+  const ys = new Map<number, number>();
+  let top = margin;
+  for (const [y, row] of [...rows].sort(([a], [b]) => a - b)) {
+    const placed = Math.max(y, top);
+    ys.set(y, placed);
+    top = placed + row.height + gap;
+  }
+  for (const op of drawings) {
+    if (!textOp(op)) continue;
+    if (op.op === 'write' && centered.has(op)) op.anchor = 'middle';
+    op.x = xs.get(op.x)!;
+    op.y = ys.get(op.y)!;
+  }
+  return true;
+}
+
 export function alignArabicRows(drawings: Drawing[]) {
+  if (fitMeasuredColumns(drawings)) return;
   const boxes = drawings.flatMap((op) => {
     const box = layoutBox(op);
     return box ? [{ op, ...box }] : [];
@@ -585,26 +653,30 @@ export function alignArabicRows(drawings: Drawing[]) {
   // original column while a following row is still being positioned.
   for (const row of shifted) {
     const op = row.op;
-    if (op.op !== 'write') continue;
+    if (!textOp(op)) continue;
     // A figure can block the first alignment. Mixed RTL/LTR lines may still
     // have a wide start-anchor union even though the centered ink fits.
     const middle = boardMeasurement(op)?.spans?.middle;
     const placedWidth = middle ? middle.right - middle.left : row.width;
     if (placedWidth <= width - 2 * margin) {
-      const target = width - margin - placedWidth;
+      const rightmost = width - margin - placedWidth;
+      const target = op.op === 'write' ? rightmost : Math.max(margin, Math.min(row.x, rightmost));
       const occupied = boxes.some(
         (b) =>
           b !== row &&
           b.y < row.y + row.height &&
           b.y + b.height > row.y &&
-          b.x < width - margin &&
+          b.x < target + placedWidth &&
           b.x + b.width > target,
       );
       if (!occupied) {
         row.x = target;
         row.width = placedWidth;
-        op.anchor = 'middle';
-        op.x = target - (middle?.left ?? -placedWidth / 2);
+        if (op.op === 'table') op.x = target;
+        else {
+          op.anchor = 'middle';
+          op.x = target - (middle?.left ?? -placedWidth / 2);
+        }
       }
     }
   }

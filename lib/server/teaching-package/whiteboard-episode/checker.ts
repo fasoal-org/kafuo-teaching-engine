@@ -682,6 +682,38 @@ function disjointPaint(a: BoardBox, b: BoardBox): boolean {
   return a.x + a.width < b.x || b.x + b.width < a.x || a.y + a.height < b.y || b.y + b.height < a.y;
 }
 
+// Reuse the checker's ordered replay when exact edits changed the occupied
+// prefix. Regional erasure, replacement text and runtime-only geometry still
+// use the original conservative reservation until their bounds are proven.
+function placementPrefix(episodes: readonly WhiteboardEpisodeContent[], replay: boolean) {
+  const ops = episodes.flatMap(({ program }) => program.steps.flatMap((step) => step.ops));
+  if (
+    replay &&
+    ops.some((op) => op.op === 'erase' || op.op === 'transform') &&
+    !ops.some(
+      (op) =>
+        op.op === 'widget' ||
+        op.op === 'connector' ||
+        (op.op === 'erase' && 'region' in op) ||
+        (op.op === 'transform' && op.kind !== 'geometric'),
+    )
+  ) {
+    const live = new Map<string, LiveObject>();
+    const widgets = new Map<string, WhiteboardWidgetOp>();
+    let valid = true;
+    for (const op of ops) {
+      applyOp(op, live, widgets, (_code, _message, _ids, severity) => {
+        if (severity !== 'warning') valid = false;
+      });
+      if (!valid) break;
+    }
+    if (valid) return [...live.values()];
+  }
+  return ops.flatMap((op) =>
+    'id' in op ? [{ op, footprint: declaredFootprint(op, () => {}) }] : [],
+  );
+}
+
 /**
  * Sibling Writers cannot see one another's ink. Move a self-contained drawing
  * as a unit only when it hits an earlier sibling in this same batch. Leave
@@ -695,15 +727,9 @@ export function placeIndependentEpisode(
   if (!siblings.length) return content;
   const occupied: BoardBox[] = [];
   const known = new Set<string>();
-  for (const sibling of siblings) {
-    for (const { ops } of sibling.program.steps) {
-      for (const op of ops) {
-        if (!('id' in op)) continue;
-        known.add(op.id);
-        const footprint = declaredFootprint(op, () => {});
-        if (footprint) occupied.push(footprint.box);
-      }
-    }
+  for (const { op, footprint } of placementPrefix(siblings, true)) {
+    known.add(op.id);
+    if (footprint) occupied.push(footprint.box);
   }
   const local = new Set<string>();
   let top = Infinity;
@@ -783,14 +809,8 @@ export function flowWhiteboardEpisode(
     return content;
   const box = (op: Drawing) => declaredFootprint(op, () => {})?.box;
   let bottom = -100;
-  for (const previous of predecessors) {
-    for (const { ops } of previous.program.steps) {
-      for (const op of ops) {
-        if (!('id' in op)) continue;
-        const b = box(op);
-        if (b) bottom = Math.max(bottom, b.y + b.height);
-      }
-    }
+  for (const { footprint } of placementPrefix(predecessors, measuredLayout)) {
+    if (footprint) bottom = Math.max(bottom, footprint.box.y + footprint.box.height);
   }
   if (!compact && !measuredLayout) {
     // The writer specifies left-edge coordinates. SVG start on Arabic text

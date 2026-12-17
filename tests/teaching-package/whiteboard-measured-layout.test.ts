@@ -42,7 +42,107 @@ const mixedCaption = () => ({
 });
 const figure = { op: 'image' as const, id: 'fig', src: '/a.jpg', x: 0, y: 50, w: 1600, h: 380 };
 
-it('fits opposite-direction lines after moving below a figure on the first pass', () => {
+it('reserves measured columns together, including the tallest cell and repeated equation anchors', () => {
+  const line = { op: 'equation' as const, id: 'line', latex: 'x+1=3', x: 1380, y: 100 };
+  const note = { op: 'write' as const, id: 'note', text: 'نطرح من الطرفين', x: 1140, y: 100 };
+  const result = { ...line, id: 'result', latex: 'x=2', y: 155 };
+  const table = { op: 'table' as const, id: 'comparison', rows: [['قيمة', '٢']], x: 1140, y: 155 };
+  registerBoardMeasurement(line, { width: 380, height: 100 });
+  registerBoardMeasurement(note, { width: 320, height: 65 });
+  registerBoardMeasurement(result, { width: 120, height: 70 });
+  registerBoardMeasurement(table, { width: 410, height: 90 });
+  const ops = [line, note, result, table];
+  alignArabicRows(ops);
+  expect(line.x).toBe(result.x);
+  expect(note.x).toBe(table.x);
+  expect(line.y).toBe(note.y);
+  expect(table.y).toBe(result.y);
+  expect(table.y).toBeGreaterThanOrEqual(line.y + 100 + 32);
+  expect(line.x + 380).toBeLessThanOrEqual(1544);
+  expect(table.x + 410 + 32).toBeLessThanOrEqual(result.x);
+  const placed = structuredClone(ops);
+  alignArabicRows(ops);
+  expect(ops).toEqual(placed);
+});
+
+it('does not silently turn an unfit measured comparison into separate rows', () => {
+  const first = { op: 'equation' as const, id: 'left', latex: 'x+1=2', x: 60, y: 90 };
+  const second = { op: 'table' as const, id: 'right', rows: [['قياس', '١']], x: 760, y: 90 };
+  registerBoardMeasurement(first, { width: 900, height: 80 });
+  registerBoardMeasurement(second, { width: 810, height: 120 });
+  const episode = board('x');
+  const ops = [first, second];
+  episode.program.steps[0]!.ops = ops;
+  const before = structuredClone(ops);
+  alignArabicRows(ops);
+  expect(ops).toEqual(before);
+  expect(checkWhiteboardEpisode(episode).findings).toContainEqual(
+    expect.objectContaining({ code: 'WHITEBOARD_LAYOUT_OVERLAP', severity: 'warning' }),
+  );
+});
+
+it.each([
+  { op: 'equation' as const, id: 'math', latex: 'x+1=2', x: 1450, y: 110 },
+  { op: 'table' as const, id: 'table', rows: [['معطيات', '١']], x: 1450, y: 110 },
+])('fits a measured $op below an image on first placement', (op) => {
+  registerBoardMeasurement(op, { width: 500, height: 70 });
+  alignArabicRows([figure, op]);
+  expect(layoutBox(op)).toMatchObject({ x: 1044, y: 454, width: 500 });
+  const before = structuredClone(op);
+  alignArabicRows([figure, op]);
+  expect(op).toEqual(before);
+});
+
+it.runIf(process.env.WHITEBOARD_RTL_BROWSER === '1')(
+  'keeps live measured Arabic captions, equations and tables in authored pairs after prior ink',
+  async () => {
+    const episode = board('x');
+    const cue = { sentenceId: 'voice', text: 'شرح' };
+    episode.program.steps[0]!.ops = [
+      { op: 'equation', id: 'line', x: 1500, y: 100, latex: 'x+12=35', cue },
+      { op: 'write', id: 'note', x: 1320, y: 100, text: 'نطرح من الطرفين', anchor: 'middle', cue },
+      { op: 'equation', id: 'result', x: 1500, y: 144, latex: 'x=23', cue },
+      {
+        op: 'table',
+        id: 'table',
+        x: 1320,
+        y: 144,
+        rows: [
+          ['المتغير', 'القيمة'],
+          ['س', '٢٣'],
+        ],
+        cue,
+      },
+      { op: 'refer', ids: ['line', 'result'] },
+    ];
+    const prev = board('x');
+    prev.program.episodeId = 'previous';
+    prev.program.steps[0]!.ops = [{ ...figure, y: 5000 }];
+    const before = structuredClone(episode);
+    const placed = await layoutEpisode(episode, [prev]);
+    expect(episode).toEqual(before);
+    const ignorePosition = (value: WhiteboardEpisodeContent) =>
+      JSON.stringify(value, (key, v) => (key === 'x' || key === 'y' ? 0 : v));
+    expect(ignorePosition(placed)).toEqual(ignorePosition(before));
+    const ops = placed.program.steps[0]!.ops;
+    const boxes = ops.flatMap((op) => ('id' in op ? [layoutBox(op)!] : []));
+    expect(boxes[0]!.y).toBeGreaterThan(5380);
+    for (const i of [0, 2]) {
+      const right = boxes[i]!,
+        left = boxes[i + 1]!;
+      expect(right.y).toBe(left.y);
+      expect(left.x).toBeGreaterThanOrEqual(56);
+      expect(left.x + left.width + 32).toBeLessThanOrEqual(right.x);
+      expect(right.x + right.width).toBeLessThanOrEqual(1544);
+    }
+    expect(boxes[2]!.x).toBe(boxes[0]!.x);
+    expect((await checkMeasuredEpisode(structuredClone(placed), [prev])).findings).toEqual([]);
+    expect(await layoutEpisode(placed, [prev])).toEqual(placed);
+  },
+  30000,
+);
+
+function measuredMixedCaption() {
   const caption = mixedCaption();
   registerBoardMeasurement(caption, {
     width: 980,
@@ -54,6 +154,31 @@ it('fits opposite-direction lines after moving below a figure on the first pass'
     },
   });
   expect(layoutBox(caption)!.width).toBe(1830);
+  return caption;
+}
+
+it('retries a measured mixed comparison with a narrower anchor before reporting overflow', () => {
+  const caption = measuredMixedCaption();
+  const equation = { op: 'equation' as const, id: 'left', x: 100, y: 90, latex: 'x+1=2' };
+  registerBoardMeasurement(equation, { width: 200, height: 65 });
+  const ops = [equation, caption];
+  alignArabicRows(ops);
+  expect(layoutBox(equation)).toEqual({ x: 100, y: 90, width: 200, height: 65 });
+  expect(layoutBox(caption)).toEqual({ x: 564, y: 90, width: 980, height: 104 });
+  const placed = structuredClone(ops);
+  alignArabicRows(ops);
+  expect(ops).toEqual(placed);
+
+  const wide = { ...equation };
+  registerBoardMeasurement(wide, { width: 600, height: 65 });
+  const unfit = [wide, measuredMixedCaption()];
+  const before = structuredClone(unfit);
+  alignArabicRows(unfit);
+  expect(unfit).toEqual(before);
+});
+
+it('fits opposite-direction lines after moving below a figure on the first pass', () => {
+  const caption = measuredMixedCaption();
   alignArabicRows([figure, caption]);
   expect(layoutBox(caption)).toEqual({ x: 564, y: 454, width: 980, height: 104 });
   const placed = structuredClone(caption);
