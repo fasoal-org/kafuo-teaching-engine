@@ -869,6 +869,65 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
       });
     }
 
+    it('keeps a private teacher revision when a repaired board pauses again', async () => {
+      const runner = await freshModules();
+      const layout =
+        await import('@/lib/server/teaching-package/whiteboard-episode/measured-layout');
+      vi.spyOn(layout, 'requireBoardRenderer').mockResolvedValue(undefined);
+      const { readCheckpoint } = await import('@/lib/persistence/generation-checkpoint');
+      const { editGenerationCorrection, resumeGenerationAttempt, getGenerationCorrection } =
+        await import('@/lib/server/teaching-package/generation-correction');
+      const started = await admit(randomUUID(), randomUUID(), 'whiteboard', 'g5.v16');
+      const { id, tenantId, learningItem, requestDigest } = started.attempt;
+      mockPartialWhiteboard();
+      await runner.runGenerationAttempt(id, started.execution, started.kafuo);
+      const outlineId = 'episode-wb-2';
+      for (const [index, value] of ['Explain why', 'Show both sides'].entries()) {
+        const view = await getGenerationCorrection(qp(), id, { tenantId });
+        const edited = await editGenerationCorrection(txPool(), id, {
+          tenantId,
+          actorRef: 'teacher',
+          expectedRevision: view.revision,
+          operations: [{ op: 'set', outlineId, field: 'recoveryInstruction', value }],
+        });
+        await resumeGenerationAttempt(txPool(), id, {
+          tenantId,
+          learningItem,
+          actorRef: 'teacher',
+          requestDigest: requestDigest!,
+          expectedRevision: edited.revision,
+        });
+        mocks.generateClassroom.mockImplementationOnce(async (_, options) => {
+          const { resumeOutlines, resumeScenes } = options.correction;
+          expect(resumeOutlines.outlines[1].recoveryInstruction).toBe(value);
+          if (index)
+            expect(resumeScenes.sectionRevisions).toEqual([
+              { outlineId, section: 2, instruction: 'Explain why' },
+            ]);
+          const outlines = structuredClone(resumeOutlines.outlines);
+          delete outlines[1].recoveryInstruction;
+          return {
+            id: resumeScenes.stageId,
+            stage: resumeScenes.stage,
+            scenes: resumeScenes.scenes,
+            outlines,
+            pendingWhiteboard: [{ outlineId, completedSections: [1, 2], reason: 'Pending' }],
+          };
+        });
+        await runner.runGenerationAttempt(id, started.execution, started.kafuo, {
+          resume: true,
+          expectedRevision: edited.revision,
+        });
+        const after = await getGenerationCorrection(qp(), id, { tenantId });
+        expect(after.outlines[1]?.recoveryInstruction).toBe(value);
+        expect(after.outlines[0]?.recoveryInstruction).toBeUndefined();
+        expect((await readCheckpoint(qp(), id, { tenantId }))?.sourceRefs.sectionRevisions).toEqual(
+          [{ outlineId, section: 2, instruction: 'Explain why' }],
+        );
+        expect(JSON.stringify(after.partialWhiteboard)).not.toContain('Explain why');
+      }
+    });
+
     it.each([
       { fault: 'before commit', rollbacks: 1, loseReply: false },
       { fault: 'after commit', rollbacks: 0, loseReply: true },

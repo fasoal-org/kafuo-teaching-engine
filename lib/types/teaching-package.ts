@@ -707,6 +707,8 @@ export interface CheckpointSourceImage {
 export interface GenerationCheckpointSourceRefs {
   /** Only when both the save reply and its verification were unavailable. */
   unconfirmedStageSave?: { before: string; expected: string };
+  /** Private exact-input history for completed sections of a still-pending exercise. */
+  sectionRevisions?: { outlineId: string; section: number; instruction: string }[];
   /** Private to the unbound teacher correction. No model replies, keys or media URLs. */
   partialWhiteboard?: Array<{
     outlineId: string;

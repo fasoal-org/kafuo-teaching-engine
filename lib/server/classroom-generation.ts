@@ -739,6 +739,7 @@ export interface ClassroomWhiteboardWriterOptions extends WhiteboardWriterOption
     refs: string[],
     run: () => Promise<SectionResult>,
   ) => Promise<SectionResult>;
+  readonly revisionInstruction?: string;
   readonly sectionInstruction?: (index: number) => string | undefined;
   readonly sectionReports?: (reports: unknown[], check?: Record<string, unknown>) => void;
   readonly registerPolicy: SpeechRegisterPolicy | null;
@@ -852,6 +853,7 @@ async function writeExerciseSections(
           approvedSourceAssets: options.sectionAssets
             ? options.approvedSourceAssets?.filter((a) => refs.includes(a.ref))
             : options.approvedSourceAssets,
+          revisionInstruction: undefined,
           sectionReports: (value, check) => {
             reports = value;
             disputedCheck = check;
@@ -946,6 +948,11 @@ export async function generateClassroomWhiteboardEpisode(
       (options.sacredText.mode === 'short' && options.sacredText.quotes.length === 0))
       ? exerciseSections(outline)
       : [];
+  // Parent recovery precedes section lookups. Match its complete ordered set of
+  // staff revisions too, without including other sections in a writer prompt.
+  const revisions = parts.map((_, i) => options.sectionInstruction?.(i));
+  const recoveryInput = (prompt: string[]) =>
+    revisions.some(Boolean) ? [...prompt, JSON.stringify(revisions)] : prompt;
   let assembled = false;
   let replayedActions: WhiteboardNarrationAction[] | undefined;
   let editedSpeech: WhiteboardNarrationAction[] | undefined;
@@ -1049,6 +1056,12 @@ export async function generateClassroomWhiteboardEpisode(
           ? 'Use a right-to-left layout for Arabic prose, headings, lists and column order. Start the first column on the RIGHT. Leave 56 px margins. Keep equations LTR and preserve the geometry of textbook diagrams. Use separate rows below existing ink.'
           : '',
       ];
+      const episodeContext = [
+        !parts.length && options.revisionInstruction,
+        options.correctiveContext,
+      ]
+        .filter(Boolean)
+        .join('\n\n');
       const writerOptions: WhiteboardWriterOptions = {
         ...options,
         subjectCode,
@@ -1066,9 +1079,7 @@ export async function generateClassroomWhiteboardEpisode(
         approvedSourceAssets: options.approvedSourceAssets?.map(({ ref, alt }) =>
           currencyConflict(reference, alt ?? '') ? { ref } : { ref, alt },
         ),
-        episodeInstructions: [options.correctiveContext, ...instructions]
-          .filter(Boolean)
-          .join('\n\n'),
+        episodeInstructions: [episodeContext, ...instructions].filter(Boolean).join('\n\n'),
         correctiveContext,
         normalizeText: (text) => normalizeDigits(text, options.digitStyle),
         normalizeLatex: (latex) =>
@@ -1076,7 +1087,7 @@ export async function generateClassroomWhiteboardEpisode(
         hasDeliveryLeak: (text) => findDeliveryCueLeaks(text).length > 0,
       };
       const writerCall: WhiteboardWriterModelCall = async (stage, system, user) => {
-        firstPrompt ??= [system, user];
+        firstPrompt ??= recoveryInput([system, user]);
         let replay =
           attempt === 1 ? await options.recoveryScene?.reuse(firstPrompt, restoreReview) : null;
         // Old checkpoints are reusable only against their own complete, exact inputs.
@@ -1087,15 +1098,16 @@ export async function generateClassroomWhiteboardEpisode(
               ...writerOptions,
               languageDirective: options.languageDirective,
               spokenLanguagePolicy: saudi ? saudiPolicy : options.spokenLanguagePolicy,
-              correctiveContext: options.correctiveContext,
+              correctiveContext: episodeContext,
             },
             instructions,
             options.questions,
           );
           for (const nativePrompt of previousInputs) {
-            replay = await options.recoveryScene.reuse(nativePrompt, restoreReview);
+            const previousInput = recoveryInput(nativePrompt);
+            replay = await options.recoveryScene.reuse(previousInput, restoreReview);
             if (replay != null) {
-              firstPrompt = nativePrompt;
+              firstPrompt = previousInput;
               break;
             }
           }
@@ -2442,6 +2454,7 @@ export interface GenerationCorrectionOptions {
     scenes: Scene[];
     regenerateOutlineIds: readonly string[];
     completedSections?: Map<string, number[]>;
+    sectionRevisions?: readonly { outlineId: string; section: number; instruction: string }[];
     retainedReports?: Record<string, ScientificIssueReportInput[]>;
     sourceServingMapping: Record<string, string>;
     sourceManifest: SourceVisualManifestEntry[];
@@ -3153,6 +3166,7 @@ export async function generateClassroom(
   const correction = options.correction;
   const resumeOutlines = correction?.resumeOutlines;
   const resumeScenes = correction?.resumeScenes;
+  const revisionInstructions = new Map<string, string>();
   // g5.v12 only (Wave 2, W2.5): a governed book-part run's opening slide lists no
   // learning objectives and states no big idea, on the canvas and in its narration.
   const bookPartOpener =
@@ -3273,7 +3287,22 @@ export async function generateClassroom(
   if (resumeOutlines) {
     // Resumed from an administrator-corrected checkpoint: NO outline call. The
     // saved candidate is revalidated with the same analysis the run uses.
-    const analysis = analyzeOutlines(resumeOutlines.outlines, {
+    // Keep staff requests out of the planner, reusable public plan and sibling prompts.
+    const candidate = !resumeScenes
+      ? resumeOutlines.outlines
+      : resumeOutlines.outlines.map((o) => {
+          const { recoveryInstruction, ...clean } = o as SceneOutline & {
+            recoveryInstruction?: string;
+          };
+          if (
+            recoveryInstruction &&
+            o.type === 'whiteboard-episode' &&
+            resumeScenes.regenerateOutlineIds.includes(o.id)
+          )
+            revisionInstructions.set(o.id, recoveryInstruction);
+          return clean;
+        });
+    const analysis = analyzeOutlines(candidate, {
       ...(whiteboardOnly ? { teachingMode: 'whiteboard' } : {}),
       ...(input.teachingFlow !== undefined && input.teachingFlow.length > 0
         ? { teachingFlow: input.teachingFlow }
@@ -5134,12 +5163,11 @@ export async function generateClassroom(
         actionsAttempt: { id: null as string | null },
       };
       const recoveryScene = recovery && sceneRecovery(recovery, index, stageId);
-      const hint = (outlines[index] as SceneOutline & { recoveryInstruction?: string })
-        .recoveryInstruction;
-      const instruction =
-        resumeScenes && hint
+      const hint = revisionInstructions.get(safeOutline.id);
+      const revision = (value?: string) =>
+        value
           ? 'Teacher revision request (content only; preserve all checks and source constraints): ' +
-            JSON.stringify(hint)
+            JSON.stringify(value)
           : undefined;
       const savedSections = resumeScenes?.completedSections?.get(safeOutline.id) ?? [];
       const notes = (input.sourceUnits ?? [])
@@ -5158,7 +5186,15 @@ export async function generateClassroom(
             ),
           {
             recoveryScene,
-            sectionInstruction: (i) => (savedSections.includes(i + 1) ? undefined : instruction),
+            revisionInstruction: revision(hint),
+            sectionInstruction: (i) =>
+              revision(
+                savedSections.includes(i + 1)
+                  ? resumeScenes?.sectionRevisions?.find(
+                      (r) => r.outlineId === safeOutline.id && r.section === i + 1,
+                    )?.instruction
+                  : hint,
+              ),
             sectionAssets: new Map(allowedFigures.map((f) => [f.id, f.servingPath])),
             sectionScope: async (index, refs, run) => {
               const completed = sectionProgress.get(safeOutline.id) ?? new Map<number, string[]>();
@@ -5229,7 +5265,6 @@ export async function generateClassroom(
             }),
             predecessorBoard: prefix.board,
             correctiveContext: [
-              !savedSections.length && instruction,
               attemptReviewContext(safeOutline, stageId, store.getState().scenes),
               independent &&
                 'All required predecessors are complete. Other episodes may be written concurrently. Prefix new drawing IDs with this episode ID. Read only the supplied prior ink and your own drawings. Leave prior ink intact. Erase and transform only objects created within this episode.',

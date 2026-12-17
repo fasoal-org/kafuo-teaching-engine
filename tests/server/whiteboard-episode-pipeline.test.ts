@@ -1327,6 +1327,8 @@ describe('governed Whiteboard-Only episode pipeline', () => {
       },
     };
     const requested: number[] = [];
+    let revision: string | undefined;
+    let cleared = false;
     callLLM.mockImplementation(
       async (params: { messages: { content: string }[] }, stage: string) => {
         const user = params.messages[1]!.content;
@@ -1334,6 +1336,11 @@ describe('governed Whiteboard-Only episode pipeline', () => {
         if (stage !== 'scene-actions' || !topics[index])
           throw Error('Unexpected whole exercise or planner call');
         requested.push(index);
+        if (cleared) expect(user).not.toContain('Teacher revision request');
+        if (revision) {
+          expect(user.split('Teacher revision request')).toHaveLength(2);
+          expect(user).toContain(revision);
+        }
         const usage = { inputTokens: 10, outputTokens: 10 };
         const steps = ['question', 'solution'].map((id, j) => {
           const text = j ? 'The answer is ' + topics[index] + '.' : 'Which value belongs here?';
@@ -1387,6 +1394,57 @@ describe('governed Whiteboard-Only episode pipeline', () => {
     requested.length = 0;
     await replay();
     expect(requested).toEqual([1]);
+    const retry = async (completed: number[], previous?: string) => {
+      const resumed = await run(
+        { sacredText: { mode: 'short', quotes: [] } },
+        {
+          resumeOutlines: {
+            outlines: outlines.map((o) =>
+              o.id === task.id ? { ...o, recoveryInstruction: revision } : o,
+            ),
+            courseTitle: 'Numbers',
+            languageDirective: 'English',
+          },
+          finalizeOutlines: (planned) => planned.filter((p) => p.id === task.id),
+          resumeScenes: {
+            stageId: result.id,
+            stage: result.stage,
+            scenes: [],
+            regenerateOutlineIds: [task.id],
+            sourceServingMapping: {},
+            sourceManifest: [],
+            completedSections: new Map([[task.id, completed]]),
+            sectionRevisions: previous
+              ? completed.map((section) => ({ outlineId: task.id, section, instruction: previous }))
+              : [],
+          },
+        },
+        recovery,
+        true,
+      );
+      expect(resumed.pendingWhiteboard).toBeUndefined();
+      expect(JSON.stringify(resumed.outlines)).not.toContain('recoveryInstruction');
+      if (revision) {
+        expect(JSON.stringify(persist.mock.lastCall![0])).not.toContain(revision);
+        expect(saved.get('plan')).not.toContain(revision);
+      }
+    };
+    requested.length = 0;
+    saved.clear();
+    revision = 'Explain the reasoning carefully';
+    await retry([]);
+    expect(requested).toEqual([0, 1, 2]);
+    const original = revision;
+    revision = 'Explain only the missing comparison';
+    expect(saved.has('scene:0')).toBe(true);
+    requested.length = 0;
+    await retry([1, 2], original);
+    expect(requested).toEqual([2]);
+    revision = undefined;
+    cleared = true;
+    requested.length = 0;
+    await retry([1, 2], original);
+    expect(requested).toEqual([2]);
   });
 
   it('reuses a validated prefetched quiz even when the first episode failed before the quiz turn', async () => {

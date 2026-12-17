@@ -2183,6 +2183,20 @@ describe('speech and ink authored together', () => {
     ]);
     expect(compiled.ops[3].cue.sentenceId).toBe('again');
   });
+  it('requires the private teacher instruction on every native and legacy replay lookup', async () => {
+    const reuse = vi.fn().mockResolvedValue(null);
+    const call = vi.fn().mockResolvedValue(reply('نوضّح السبب.'));
+    const revisionInstruction = 'Explain the reason, keeping the example.';
+    await generateClassroomWhiteboardEpisode(outline, call, {
+      ...opts,
+      revisionInstruction,
+      recoveryScene: { reuse, record: vi.fn(), commit: vi.fn(), replayQuizCall: vi.fn() },
+    });
+    expect(reuse.mock.calls.length).toBeGreaterThan(1);
+    for (const [input] of reuse.mock.calls)
+      expect(input.join('').split(revisionInstruction)).toHaveLength(2);
+    expect(call).toHaveBeenCalledTimes(1);
+  });
   it('does not replace an accepted native checkpoint or send its data to the writer', async () => {
     const record = vi.fn();
     const reuse = vi

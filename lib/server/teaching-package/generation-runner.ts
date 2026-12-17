@@ -1336,6 +1336,7 @@ async function runKafuoAttempt(
       regenerateOutlineIds: (resume.pendingOutlineIds ?? []).filter(
         (id) => !persistedOnResume.has(id),
       ),
+      sectionRevisions: resume.sourceRefs.sectionRevisions,
       completedSections: new Map(
         resume.sourceRefs.partialWhiteboard?.map((r) => [r.outlineId, r.completedSections]),
       ),
@@ -2791,6 +2792,32 @@ async function runKafuoAttempt(
         const missing = new Map(result.pendingWhiteboard.map((p) => [p.outlineId, p]));
         phase = 'checkpoint';
         const pending = [...missing.keys()];
+        // The persisted stage deliberately omits private staff requests. Keep the
+        // still-pending request and the exact inputs of each saved section here.
+        const sectionRevisions: NonNullable<GenerationCheckpointSourceRefs['sectionRevisions']> =
+          [];
+        const checkpointOutlines = result.outlines.map((o) => {
+          const gap = missing.get(o.id);
+          if (
+            !gap ||
+            o.type !== 'whiteboard-episode' ||
+            !resumeScenes?.regenerateOutlineIds.includes(o.id)
+          )
+            return o;
+          const prior = resume?.outlines.find((row) => row.id === o.id) as
+            | (SceneOutline & { recoveryInstruction?: string })
+            | undefined;
+          const recoveryInstruction = prior?.recoveryInstruction;
+          for (const section of gap.completedSections ?? []) {
+            const instruction = resumeScenes.completedSections?.get(o.id)?.includes(section)
+              ? resumeScenes.sectionRevisions?.find(
+                  (r) => r.outlineId === o.id && r.section === section,
+                )?.instruction
+              : recoveryInstruction;
+            if (instruction) sectionRevisions.push({ outlineId: o.id, section, instruction });
+          }
+          return recoveryInstruction ? { ...o, recoveryInstruction } : o;
+        });
         const partialWhiteboard = result.outlines.flatMap((o) => {
           const scene = result.scenes.find((s) => s.outlineId === o.id);
           const gap = missing.get(o.id);
@@ -2818,7 +2845,7 @@ async function runKafuoAttempt(
             attemptId,
             {
               phase: 'scenes',
-              outlines: result.outlines,
+              outlines: checkpointOutlines,
               courseTitle: result.stage.name ?? null,
               languageDirective: result.stage.languageDirective ?? '',
               diagnostics: sceneRegenerationDiagnostics(
@@ -2834,6 +2861,7 @@ async function runKafuoAttempt(
             {
               ...sourceRefsFor(run),
               partialWhiteboard,
+              ...(sectionRevisions.length && { sectionRevisions }),
               retainedReports: result.scientificIssueReports,
             },
             planFixes.slice(-MAX_PLAN_FIXES),
