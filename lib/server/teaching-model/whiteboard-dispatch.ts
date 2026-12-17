@@ -28,11 +28,15 @@ type Charge = { section: number; kind: Kind; request: string };
 export type DispatchLog = { plan: string; sections: number; calls: Charge[] };
 export type SaveDispatch = (update: (prior: unknown) => DispatchLog) => Promise<void>;
 const digest = (input: unknown) => createHash('sha256').update(JSON.stringify(input)).digest('hex');
-const active = new AsyncLocalStorage<{
+type WriterScope = {
   claim: (retry: boolean) => Promise<void>;
   check: () => void;
   started: boolean;
-}>();
+};
+const globalScopes = globalThis as typeof globalThis & {
+  __openmaicBoardDispatch?: AsyncLocalStorage<WriterScope>;
+};
+const active = (globalScopes.__openmaicBoardDispatch ??= new AsyncLocalStorage<WriterScope>());
 export function checkWriterDispatch() {
   active.getStore()?.check();
 }

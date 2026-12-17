@@ -20,6 +20,7 @@
 import { BoardMeasurementError, requireBoardRenderer } from './whiteboard-episode/measured-layout';
 import { WHITEBOARD_CHECKER_CODES } from './whiteboard-episode/checker-codes';
 import { pausedBoardFailure } from './whiteboard-episode/pending-reason';
+import { withBoardJob } from './whiteboard-episode/job-budget';
 import { openRecovery, cleanRecovery } from './whiteboard-episode/recovery';
 import { createHash } from 'node:crypto';
 import { createLogger } from '@/lib/logger';
@@ -3599,6 +3600,19 @@ export function runGenerationAttempt(
         const run = () =>
           runKafuoAttempt(attemptId, runClaimId, kafuo, pool, reportProgress, checkpoint, recovery);
         if (!isolated) {
+          if (resolvedTeachingModeOf(kafuo.teachingMode) === 'whiteboard') {
+            await withBoardJob(
+              {
+                db: pool,
+                tenant: claimed.tenantId,
+                id: attemptId,
+                claim: runClaimId,
+                clock: Date.now,
+              },
+              run,
+            );
+            return;
+          }
           await run();
           return;
         }

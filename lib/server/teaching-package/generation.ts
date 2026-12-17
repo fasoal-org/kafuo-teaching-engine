@@ -13,6 +13,7 @@
  * marks the attempt succeeded — or fails the attempt and tombstones the orphan
  * Stage when the version side cannot complete.
  */
+import { seedBoardBudget } from './whiteboard-episode/job-budget';
 import { recoverySummary, transferRecovery } from './whiteboard-episode/recovery';
 import { createHash, randomBytes } from 'node:crypto';
 
@@ -465,6 +466,18 @@ export async function startGenerationAttempt(
         });
         if (request.resumeFailedAttemptId) {
           await transferRecovery(tx, request.resumeFailedAttemptId, inserted.id);
+        }
+        if (
+          !evaluation &&
+          (request.teachingMode === 'whiteboard' || request.resolvedTeachingMode === 'whiteboard')
+        ) {
+          await seedBoardBudget(
+            tx,
+            inserted.id,
+            inserted.tenantId,
+            inserted.createdAt,
+            request.resumeFailedAttemptId,
+          );
         }
         await tx.query('RELEASE SAVEPOINT tpa_admission_insert');
         committingId = inserted.id;

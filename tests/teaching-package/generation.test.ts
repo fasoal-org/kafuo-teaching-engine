@@ -332,6 +332,76 @@ describe('teaching package generation', () => {
       );
     });
 
+    it('reserves the whole whiteboard job across handoffs, concurrent speech, and a failed attempt resume', async () => {
+      const { generation } = await freshModules();
+      const { withBoardJob, reserveBoardWork } =
+        await import('@/lib/server/teaching-package/whiteboard-episode/job-budget');
+      const { openRecovery } =
+        await import('@/lib/server/teaching-package/whiteboard-episode/recovery');
+      const req = {
+        ...baseRequest(),
+        requestDigest: 'f'.repeat(64),
+        teachingMode: 'whiteboard' as const,
+      };
+      const { attempt } = await generation.startGenerationAttempt(txPool(), req);
+      let now = attempt.createdAt;
+      const claim = async (id: string) => {
+        const token = randomUUID();
+        await pool.query(
+          "UPDATE teaching_package_generation_attempts SET status='running',run_claim_id=$2 WHERE id=$1",
+          [id, token],
+        );
+        return { db: qp(), tenant: TENANT, id, claim: token, clock: () => now };
+      };
+      const a = await claim(attempt.id);
+      const recovery = await openRecovery(qp(), attempt, 'source', undefined, false, a.claim);
+      await recovery.recovery.save('plan', JSON.stringify({ outlines: [{ id: 'one' }] }));
+      const reserve = (job: typeof a, bound: number | null, remainingMicros = 0) =>
+        withBoardJob(job, () =>
+          reserveBoardWork({ kind: 'model', bound, timeoutMs: 120000, remainingMicros }),
+        );
+      expect(
+        await reserveBoardWork({ kind: 'speech', bound: null, timeoutMs: 120000 }),
+      ).toBeUndefined();
+      const settle = await reserve(a, 4000000);
+      await expect(reserve(a, null)).rejects.toMatchObject({ code: 'WB_WRITER_COST' });
+      await expect(reserve(a, 1000001)).rejects.toMatchObject({ code: 'WB_WRITER_COST' });
+      await settle!(2000000);
+      await expect(settle!(0)).rejects.toMatchObject({ code: 'WB_WRITER_COST' });
+      const b = await claim(attempt.id);
+      await expect(reserve(a, 1)).rejects.toMatchObject({ code: 'STALE_STATE' });
+      await expect(reserve(b, 2000001, 1000000)).rejects.toMatchObject({ code: 'WB_WRITER_COST' });
+      const pair = await Promise.allSettled([
+        reserve(b, 1600000),
+        withBoardJob(b, () =>
+          reserveBoardWork({ kind: 'speech', bound: 1600000, timeoutMs: 30000 }),
+        ),
+      ]);
+      expect(pair.filter((p) => p.status === 'fulfilled')).toHaveLength(1);
+      expect(pair.find((p) => p.status === 'rejected')).toMatchObject({
+        reason: { code: 'WB_WRITER_COST' },
+      });
+      await pool.query(
+        'UPDATE teaching_package_generation_attempts SET run_claim_id=NULL WHERE id=$1',
+        [attempt.id],
+      );
+      await generation.failGenerationAttempt(txPool(), attempt.id, 'interrupted');
+      const next = await generation.startGenerationAttempt(txPool(), {
+        ...req,
+        resumeFailedAttemptId: attempt.id,
+      });
+      const c = await claim(next.attempt.id);
+      await expect(reserve(c, 1400001)).rejects.toMatchObject({ code: 'WB_WRITER_COST' });
+      now += 41 * 60_000;
+      const delay = await reserve(c, 1400000);
+      await expect(reserve(c, 1)).rejects.toMatchObject({ code: 'WB_WRITER_COST' });
+      now--;
+      await expect(reserve(c, 1)).rejects.toMatchObject({ code: 'WB_WRITER_TIME' });
+      now += 2;
+      expect(() => delay!.ready()).toThrow('WB_WRITER_TIME');
+      await expect(reserve(c, 1)).rejects.toMatchObject({ code: 'WB_WRITER_TIME' });
+    });
+
     it('fences the shared writer allowance across competing sections and a worker handoff', async () => {
       const { generation } = await freshModules();
       const { openRecovery } =
