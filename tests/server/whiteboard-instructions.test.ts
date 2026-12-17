@@ -132,18 +132,25 @@ it.each(Object.keys(subjects) as (keyof typeof subjects)[])(
       evidence.push([
         hash(user),
         hash(JSON.stringify(wire.schema)),
-        keys.map((k) => hash(JSON.stringify(k))),
+        keys.slice(-5).map((k) => hash(JSON.stringify(k))),
       ]);
       const schema = z.fromJSONSchema(wire.schema as z.core.JSONSchema.JSONSchema);
-      // The original example is parser shorthand. The previous compact checkpoint
-      // carries the same program with the strict null placeholders and empty ops.
-      const strict = keys[1]![0].match(/^Example program: (.+)$/m)![1]!;
-      const example = {
-        ...JSON.parse(system.match(/^Example episode: (.+)$/m)![1]!),
-        program: JSON.parse(strict),
-        ...(format.includes('checks') && { checks: [] }),
-        ...(format.endsWith('reports') && { scientificIssueReports: null }),
-      };
+      const example = JSON.parse(system.match(/^Example episode: (.+)$/m)![1]!);
+      expect(system).not.toMatch(
+        /\| op \| fields|contract is closed|scientific_inaccuracy|suspectedContent/,
+      );
+      const original = keys.at(-5)![0];
+      for (const [, op, note] of original.matchAll(/^\| (\w+) \| [^|]+ \| ([^|]+) \|$/gm)) {
+        if (op === 'op') continue;
+        const meaning = note!.replace('dx, dy or both', 'dx and dy (zero if unchanged)');
+        const rows = system.split('\n').filter((line) => line.startsWith('- ' + op + ': '));
+        expect(rows, op).toHaveLength(1);
+        expect(rows[0], op).toContain(meaning);
+      }
+      if (format.endsWith('reports')) {
+        expect(system).toContain('Unsupported IDs invalidate the response.');
+        expect(system).toContain('Give sourceEvidence only when directly supported.');
+      }
       expect(schema.parse(example)).toEqual(example);
     }
     expect(hash(JSON.stringify(evidence))).toBe(baseline[subject]);
@@ -154,7 +161,12 @@ it.each(Object.keys(subjects) as (keyof typeof subjects)[])(
   'retains %s rule occurrences across roles and unknown domains',
   async (subject) => {
     for (const teachingRole of roles) {
-      const { system } = await capture(subject, 'episode_checks_reports', { teachingRole });
+      const { system, keys } = await capture(subject, 'episode_checks_reports', { teachingRole });
+      const original = keys.at(-5)![0];
+      expect(system.split('## Board operations')[0]).toBe(original.split('## Board operations')[0]);
+      const teaching = (text: string) =>
+        text.split('### Transforms')[1]!.split('## Scientific issue reports')[0];
+      expect(teaching(system)).toBe(teaching(original));
       for (const rule of [
         'Preserve punctuation and never split a word',
         'Keep drawing dependencies in spoken order',

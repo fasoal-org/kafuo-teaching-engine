@@ -329,7 +329,10 @@ import {
   provisionalTiming,
 } from './teaching-package/whiteboard-episode/timing-repair';
 import { reserveBoardWork } from './teaching-package/whiteboard-episode/job-budget';
-import { legacyCompactEpisodeSystem } from './teaching-package/whiteboard-episode/strict-instructions';
+import {
+  legacyCompactEpisodeSystem,
+  strictEpisodeSystem,
+} from './teaching-package/whiteboard-episode/strict-instructions';
 import { legacyEpisodeInputs } from './teaching-package/whiteboard-episode/spoken-ink';
 import {
   bindEpisodeAnchors,
@@ -1340,7 +1343,8 @@ async function runBoardWriter(
           normalizeDigitsInLatex(normalizeBoardLatex(latex), options.digitStyle),
         hasDeliveryLeak: (text) => findDeliveryCueLeaks(text).length > 0,
       };
-      const writerCall: WhiteboardWriterModelCall = async (stage, system, user) => {
+      const writerCall: WhiteboardWriterModelCall = async (stage, original, user) => {
+        const system = strictEpisodeSystem(original, format);
         firstPrompt ??= recoveryInput([system, user]);
         if (local) {
           timingReview = local.review;
@@ -1364,8 +1368,9 @@ async function runBoardWriter(
             instructions,
             options.questions,
           );
-          const compact = legacyCompactEpisodeSystem(system, format);
-          if (compact !== system) previousInputs.unshift([compact, user]);
+          const compact = legacyCompactEpisodeSystem(original, format);
+          if (compact !== original) previousInputs.unshift([compact, user]);
+          if (system !== original) previousInputs.unshift([original, user]);
           for (const nativePrompt of previousInputs) {
             const previousInput = recoveryInput(nativePrompt);
             replay = await options.recoveryScene.reuse(previousInput, restoreReview);

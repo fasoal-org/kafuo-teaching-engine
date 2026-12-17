@@ -1,7 +1,7 @@
 import type { BoardFormat } from './writer-output';
 
 // Reconstruct the compact system used by earlier strict writer checkpoints.
-// Only for exact recovery lookups. New calls use the full generation template.
+// Freeze the intermediate bytes for exact recovery before any newer reductions.
 const hints: Record<string, string> = {
   write: 'size defaults to 40. ',
   line: 'width defaults to 5. Use arrow=true or "both" for arrowheads. ',
@@ -107,5 +107,79 @@ export function legacyCompactEpisodeSystem(system: string, format: BoardFormat) 
     : reports;
   return (
     system.slice(0, start) + compact + system.slice(end, tail - reports.length) + report + review
+  );
+}
+
+// The classroom and edit dispatchers require boardContract(format) on every
+// episode call. The standalone generation package has no such guarantee.
+// Keep the old compact projection byte-stable for checkpoint matching.
+export function strictEpisodeSystem(system: string, format: BoardFormat) {
+  const compact = legacyCompactEpisodeSystem(system, format);
+  if (compact === system) return system;
+
+  const start = compact.indexOf('\n## Board operations\n');
+  const end = compact.indexOf('\n### Transforms\n', start);
+  const tail = compact.lastIndexOf('\n## Before returning\n');
+  const sample = compact
+    .slice(start, end)
+    .match(/^Example program: (.+)\n(The example shows .+)\n\n/m);
+  if (!sample || tail < end) return system;
+  // The enabled side channels vary by format. Keep the shared prefix cacheable.
+  const example = JSON.stringify({
+    type: 'whiteboard-episode',
+    formatVersion: 1,
+    program: JSON.parse(sample[1]!),
+    ...(format.includes('checks') && { checks: [] }),
+    ...(format.endsWith('reports') && { scientificIssueReports: null }),
+  });
+  const board = compact
+    .slice(start, end)
+    .replace(
+      'Use arrow=true or "both" for arrowheads.',
+      'arrow defaults to false. Use true or "both" for arrowheads.',
+    )
+    .replace(' Dimensions, radii, font sizes and stroke widths must be positive.', '')
+    .replace(/Return one JSON object:\n\n\{"type":"whiteboard-episode".+\n\n/, '')
+    .replace(' Include checks and scientificIssueReports beside program only when enabled.', '')
+    .replace(
+      ' Do not output step.ops, step.say, sentence.text, a cue on any operation, or occurrence numbers.',
+      '',
+    )
+    .replace(/^Each sentence is \{.+$/m, 'Each sentence is an ordered sequence of spoken parts.')
+    .replace(sample[0], '');
+
+  // Only the fixed report suffix belongs to this projection. Source and
+  // skill text may quote the same field names and must survive verbatim.
+  const reports = format.endsWith('reports')
+    ? compact.lastIndexOf('\n## Scientific issue reports\n')
+    : -1;
+  const suffix = reports > end ? compact.slice(reports, tail) : '';
+  return (
+    compact.slice(0, start) +
+    board +
+    compact.slice(end, tail - suffix.length) +
+    suffix
+      .replace(
+        'add a top-level "scientificIssueReports" array beside program, with at most 10 reports.',
+        'report it in scientificIssueReports.',
+      )
+      .replace(
+        '- "suspectedContent", "proposedCorrection" and "explanation": non-empty strings.\n',
+        '',
+      )
+      .replace(
+        '- "sourceEvidence" (optional, a string): only when the supplied source directly supports it.',
+        'Give sourceEvidence only when directly supported.',
+      )
+      .replace(
+        '- "sourceUnitIds" (optional, an array of strings): ids copied exactly from the [[CONTENT_UNIT …]] markers of the supplied source.',
+        'Copy sourceUnitIds exactly from supplied [[CONTENT_UNIT …]] markers. Unsupported IDs invalidate the response.',
+      ) +
+    '\n## Example\n\nExample episode: ' +
+    example +
+    '\n' +
+    sample[2] +
+    '\n' +
+    compact.slice(tail)
   );
 }

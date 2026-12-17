@@ -125,15 +125,21 @@ describe('whiteboard episode system prompt', () => {
     return { system, user, format };
   }
 
-  it('sends the original Saudi control and checks compact instructions only for recovery', async () => {
+  it('retains exact Saudi control and compact instructions for recovery', async () => {
     const reuse = vi.fn().mockResolvedValue(null);
-    const { system, user, format } = await capture(math, {
+    const {
+      system: sent,
+      user,
+      format,
+    } = await capture(math, {
       ...config,
       recoveryScene: { reuse, record: vi.fn(), commit: vi.fn(), replayQuizCall: vi.fn() },
     });
-    const [compact, priorUser] = reuse.mock.calls[1]![0] as [string, string];
+    const [system] = reuse.mock.calls[1]![0] as [string, string];
+    const [compact, priorUser] = reuse.mock.calls[2]![0] as [string, string];
     expect(priorUser).toBe(user);
-    expect(reuse.mock.calls[0]![0]).toEqual([system, user]);
+    expect(reuse.mock.calls[0]![0]).toEqual([sent, user]);
+    expect(sent.length).toBeLessThan(compact.length);
     expect(createHash('sha256').update(system).digest('hex')).toBe(
       '47bdb4271ffec217dbc24fe79a58daf336f0ce4bcf831c4952e8017c49117f8d',
     );
@@ -189,7 +195,7 @@ describe('whiteboard episode system prompt', () => {
   });
 
   it.each(['episode', 'episode_checks', 'episode_reports', 'episode_checks_reports'] as const)(
-    'sends the full %s envelope and keeps its compact recovery example schema-valid',
+    'retains exact full %s envelope and keeps its compact recovery example schema-valid',
     async (format) => {
       const questions = format.includes('checks') ? config.questions : undefined;
       const reports = format.includes('reports');
@@ -201,10 +207,11 @@ describe('whiteboard episode system prompt', () => {
         recoveryScene: { reuse, record: vi.fn(), commit: vi.fn(), replayQuizCall: vi.fn() },
       });
       expect(prompt.format).toBe(format);
-      expect(prompt.system).toContain('dx, dy or both');
+      const [full] = reuse.mock.calls[1]![0] as [string, string];
+      expect(full).toContain('dx, dy or both');
       expect(prompt.system).toContain('Example episode:');
-      expect(prompt.system).toContain('A part has non-empty text and optional ops');
-      const [compact] = reuse.mock.calls[1]![0] as [string, string];
+      expect(full).toContain('A part has non-empty text and optional ops');
+      const [compact] = reuse.mock.calls[2]![0] as [string, string];
       expect(compact).toContain('dx and dy (zero if unchanged)');
       const example = {
         type: 'whiteboard-episode',
@@ -239,7 +246,7 @@ describe('whiteboard episode system prompt', () => {
         'spotlight',
         'laser',
       ]) {
-        expect(prompt.system).toContain('\n| ' + op + ' |');
+        expect(full).toContain('\n| ' + op + ' |');
         expect(compact).toContain('\n- ' + op + ': ');
       }
     },
@@ -258,7 +265,8 @@ describe('whiteboard episode system prompt', () => {
     );
     expect(system).toContain('Recognise a textbook unit by its printed heading');
     expect(system).toContain('keep the complete rendered bounds');
-    expect(system).toContain('dash and underline are booleans.');
+    expect(system).not.toContain('dash and underline are booleans.');
+    expect(system).toContain('arrow defaults to false');
   });
 
   it('keeps the Skill prefix stable and scopes textbook rules to the cited units', async () => {
@@ -2850,6 +2858,7 @@ describe('speech and ink authored together', () => {
     const reuse = vi
       .fn()
       .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(null)
       .mockResolvedValueOnce(reply('المشهد المحفوظ.'));
     const call = vi.fn();
     const result = await generateClassroomWhiteboardEpisode(outline, call, {
@@ -2858,10 +2867,10 @@ describe('speech and ink authored together', () => {
     });
     expect(result.content.program.steps[0]?.say).toBe('المشهد المحفوظ.');
     expect(call).not.toHaveBeenCalled();
-    expect(record.mock.calls[0]?.[0]).toEqual(reuse.mock.calls[1]?.[0]);
+    expect(record.mock.calls[0]?.[0]).toEqual(reuse.mock.calls[2]?.[0]);
     expect(reuse.mock.calls[0]![0][0]).not.toContain('<upstream_protocol');
-    expect(reuse.mock.calls[0]![0][0]).toContain('| op | fields | notes |');
-    expect(reuse.mock.calls[1]![0][0]).not.toContain('| op | fields | notes |');
+    expect(reuse.mock.calls[1]![0][0]).toContain('| op | fields | notes |');
+    expect(reuse.mock.calls[2]![0][0]).not.toContain('| op | fields | notes |');
   });
   it('normalizes text-only fallback parts without inventing or removing ink anchors', () => {
     const draft = spoken();
