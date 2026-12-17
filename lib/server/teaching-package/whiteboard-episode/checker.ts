@@ -763,6 +763,222 @@ export function layoutBox(op: Drawing) {
   return declaredFootprint(op, () => {})?.box;
 }
 
+type FigurePart = Extract<Drawing, { op: 'line' | 'ellipse' | 'rect' | 'write' | 'equation' }>;
+
+// Check each edge separately. A line crossing two sides of a rectangle may
+// still lose its clearance to a third side when the pen stays the same size.
+function safeFigureContact(a: FigurePart, b: FigurePart, scale: number): boolean {
+  if (a.op === 'write' || a.op === 'equation' || b.op === 'write' || b.op === 'equation')
+    return false;
+  type Segment = [number, number, number, number];
+  // Compare raw centerlines, reserving the final pen widths in those units.
+  const gap =
+    (strokeReach(a.width ?? 5, a.op === 'line' && a.arrow) +
+      strokeReach(b.width ?? 5, b.op === 'line' && b.arrow)) /
+    scale;
+  const bounds = ([x, y, u, v]: Segment): BoardBox => ({
+    x: Math.min(x, u),
+    y: Math.min(y, v),
+    width: Math.abs(u - x),
+    height: Math.abs(v - y),
+  });
+  const edges = (op: FigurePart): Segment[] => {
+    if (op.op === 'line') return [[op.x1, op.y1, op.x2, op.y2]];
+    if (op.op !== 'rect') return [];
+    const { x, y, w, h } = op;
+    return [
+      [x, y, x + w, y],
+      [x + w, y, x + w, y + h],
+      [x + w, y + h, x, y + h],
+      [x, y + h, x, y],
+    ];
+  };
+  const circle = a.op === 'ellipse' ? a : b.op === 'ellipse' ? b : undefined;
+  if (circle) {
+    const { cx, cy, rx, ry } = circle;
+    const segments = edges(circle === a ? b : a);
+    if (rx !== ry || !segments.length) return false;
+    const reserved = widenPaint({ x: cx - rx, y: cy - ry, width: 2 * rx, height: 2 * ry }, gap);
+    return segments.every((segment) => {
+      if (disjointPaint(bounds(segment), reserved)) return true;
+      const [x, y, u, v] = segment;
+      const dx = u - x,
+        dy = v - y;
+      const t = Math.max(0, Math.min(1, ((cx - x) * dx + (cy - y) * dy) / (dx * dx + dy * dy)));
+      // Preserve tangency, but don't fill the thin cap between two crossings.
+      const depth = rx - Math.hypot(x + t * dx - cx, y + t * dy - cy);
+      if (t > 0 && t < 1 && depth > 0 && depth <= gap) return false;
+      return depth >= 0 && Math.max(Math.hypot(x - cx, y - cy), Math.hypot(u - cx, v - cy)) >= rx;
+    });
+  }
+  return edges(a).every((first) =>
+    edges(b).every((second) => {
+      const left = bounds(first),
+        right = bounds(second);
+      if (disjointPaint(widenPaint(left, gap), right)) return true;
+      const [x, y, u, v] = first,
+        [p, q, r, s] = second;
+      const dx = u - x,
+        dy = v - y,
+        ex = r - p,
+        ey = s - q;
+      const determinant = dx * ey - dy * ex;
+      if (!Number.isFinite(determinant)) return false;
+      if (!determinant) return (p - x) * dy === (q - y) * dx && !disjointPaint(left, right);
+      const t = ((p - x) * ey - (q - y) * ex) / determinant;
+      const k = ((p - x) * dy - (q - y) * dx) / determinant;
+      return t >= 0 && t <= 1 && k >= 0 && k <= 1;
+    }),
+  );
+}
+
+function figureInk(op: FigurePart) {
+  const box = layoutBox(op);
+  if (!box) return;
+  if (op.op === 'write' || op.op === 'equation') {
+    if (!boardMeasurement(op)) return;
+    return widenPaint(box, 4, (op.size ?? 40) / 2);
+  }
+  return widenPaint(box, strokeReach(op.width ?? 5, op.op === 'line' && op.arrow));
+}
+
+/** Fit one self-contained, explicitly grouped figure. Only display coordinates
+ * change. Labels, strokes, arrowheads and normalized effect targets keep their size. */
+export function fitMeasuredFigure(
+  content: WhiteboardEpisodeContent,
+  prior: readonly WhiteboardEpisodeContent[],
+  margin: number,
+) {
+  const ops = content.program.steps.flatMap((step) => step.ops);
+  const first = ops[0];
+  if (!first || !('id' in first) || !first.groupId) return content;
+  const local = new Map<string, FigurePart>();
+  let left = Infinity,
+    right = -Infinity,
+    top = Infinity,
+    bottom = -Infinity;
+  let padding = 0;
+  let hasShape = false;
+  for (const op of ops) {
+    if (op.op === 'refer') {
+      if (op.ids.some((id) => !local.has(id))) return content;
+      continue;
+    }
+    if (op.op === 'spotlight' || op.op === 'laser') {
+      if (!local.has(op.target)) return content;
+      continue;
+    }
+    if (
+      (op.op !== 'line' &&
+        op.op !== 'ellipse' &&
+        op.op !== 'rect' &&
+        op.op !== 'write' &&
+        op.op !== 'equation') ||
+      op.groupId !== first.groupId ||
+      local.has(op.id)
+    )
+      return content;
+    const box = figureInk(op);
+    if (!box) return content;
+    local.set(op.id, op);
+    left = Math.min(left, box.x);
+    right = Math.max(right, box.x + box.width);
+    top = Math.min(top, box.y);
+    bottom = Math.max(bottom, box.y + box.height);
+    if (op.op === 'write' || op.op === 'equation') {
+      padding = Math.max(padding, op.x - box.x, box.x + box.width - op.x);
+    } else {
+      hasShape = true;
+      padding = Math.max(padding, strokeReach(op.width ?? 5, op.op === 'line' && op.arrow));
+    }
+  }
+  if (!hasShape || (left >= margin && right <= BOARD_WIDTH - margin && top >= margin))
+    return content;
+  let floor = margin;
+  for (const earlier of prior) {
+    for (const step of earlier.program.steps) {
+      for (const op of step.ops) {
+        if (op.op === 'transform' || op.op === 'erase') return content;
+        if (!('id' in op)) continue;
+        if (op.groupId === first.groupId || local.has(op.id)) return content;
+        if (op.op === 'path' || op.op === 'widget' || op.op === 'connector') return content;
+        if (op.op === 'table' && !boardMeasurement(op)) return content;
+        const box = op.op === 'image' || op.op === 'table' ? layoutBox(op) : figureInk(op);
+        if (!box) return content;
+        floor = Math.max(floor, box.y + box.height + 100);
+      }
+    }
+  }
+  // A common normalization length keeps angles and circles intact even when
+  // one axis has zero extent. Reserve fixed-size ink before scaling down.
+  const span = Math.max(right - left, bottom - top);
+  const available = BOARD_WIDTH - 2 * margin;
+  const scale = right - left <= available ? 1 : (available - 2 * padding - 2) / (right - left);
+  if (!(scale > 0 && span > 0 && Number.isFinite(span))) return content;
+  const x0 =
+    scale === 1
+      ? Math.max(margin, Math.min(left, BOARD_WIDTH - margin - (right - left)))
+      : margin + padding + 1;
+  const y0 = Math.max(top, floor + (scale < 1 ? padding + 1 : 0));
+  const project = (value: number, from: number, to: number) =>
+    scale === 1 ? value + (to - from) : to + ((value - from) / span) * (span * scale);
+  const x = (value: number) => project(value, left, x0);
+  const y = (value: number) => project(value, top, y0);
+  const placed = translateEpisode(content, 0);
+  const projected: { box: BoardBox; original: FigurePart }[] = [];
+  for (const step of placed.program.steps) {
+    for (const op of step.ops) {
+      if (op.op === 'line') {
+        op.x1 = x(op.x1);
+        op.x2 = x(op.x2);
+        op.y1 = y(op.y1);
+        op.y2 = y(op.y2);
+        if (Math.hypot(op.x2 - op.x1, op.y2 - op.y1) <= 2 * strokeReach(op.width ?? 5, op.arrow))
+          return content;
+      } else if (op.op === 'ellipse') {
+        op.cx = x(op.cx);
+        op.cy = y(op.cy);
+        op.rx *= scale;
+        op.ry *= scale;
+        if (Math.min(op.rx, op.ry) <= (op.width ?? 5) / 2) return content;
+      } else if (op.op === 'rect' || op.op === 'write' || op.op === 'equation') {
+        op.x = x(op.x);
+        op.y = y(op.y);
+        if (op.op === 'rect') {
+          op.w *= scale;
+          op.h *= scale;
+          if (Math.min(op.w, op.h) <= (op.width ?? 5)) return content;
+        }
+      } else continue;
+      const box = figureInk(op);
+      if (
+        !box ||
+        !(
+          box.x >= margin &&
+          box.x + box.width <= BOARD_WIDTH - margin &&
+          box.y >= floor &&
+          Number.isFinite(box.y + box.height)
+        )
+      )
+        return content;
+      // Fixed pen widths can merge nearby ticks. Keep intentional crossings,
+      // but reject any newly touching boxes or scaled label overlap.
+      if (scale < 1) {
+        const original = local.get(op.id)!;
+        if (
+          projected.some(
+            (peer) =>
+              !disjointPaint(box, peer.box) && !safeFigureContact(original, peer.original, scale),
+          )
+        )
+          return content;
+        projected.push({ box, original });
+      }
+    }
+  }
+  return placed;
+}
+
 export function translateEpisode(content: WhiteboardEpisodeContent, dy: number) {
   const placed = structuredClone(content);
   for (const [stepIndex, { ops }] of placed.program.steps.entries()) {

@@ -13,7 +13,7 @@ import { insertAttemptQuizzes } from '@/lib/server/teaching-package/attempt-quiz
 import { readFile, realpath, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import type { SceneOutline } from '@openmaic/generation';
 import {
@@ -856,6 +856,9 @@ describe('governed Whiteboard-Only episode pipeline', () => {
 
   it('keeps a retained short hold between speech actions and a separate quiz before the next Writer commit', async () => {
     const first = await run();
+    const layout = await import('@/lib/server/teaching-package/whiteboard-episode/measured-layout');
+    const placement = vi.spyOn(layout, 'layoutEpisode');
+    onTestFinished(() => placement.mockRestore());
     const axis = first.scenes[0]!;
     axis.actions = [
       { id: 'first', type: 'speech', text: 'Find the origin.' },
@@ -888,6 +891,7 @@ describe('governed Whiteboard-Only episode pipeline', () => {
       'positive-side',
     ]);
     expect(scenes[0]?.actions).toEqual(axis.actions);
+    expect(placement.mock.calls.map((args) => args[3])).toEqual(['saved']);
     expect(scenes[2]?.actions).toMatchObject([{ type: 'speech', text: secondSpeech }]);
     expect(providerStages).toEqual(['scene-actions']);
     expect((await ledger()).filter(({ generation_run }) => generation_run === 2)).toMatchObject([
@@ -2061,6 +2065,9 @@ describe('governed Whiteboard-Only episode pipeline', () => {
   );
 
   it('replays a saved plan and only the validated Writer after a later provider failure', async () => {
+    const layout = await import('@/lib/server/teaching-package/whiteboard-episode/measured-layout');
+    const placement = vi.spyOn(layout, 'layoutEpisode');
+    onTestFinished(() => placement.mockRestore());
     const parts = new Map<string, string>();
     const recovery = {
       read: async (k: string) => parts.get(k) ?? null,
@@ -2099,6 +2106,9 @@ describe('governed Whiteboard-Only episode pipeline', () => {
     expect(JSON.stringify(plan)).not.toContain('FINALIZED');
     const result = await run({}, { resumeOutlines: plan, finalizeOutlines }, recovery);
     expect(result.scenes).toHaveLength(3);
+    // The plan checkpoint stores raw Writer output, not a retained stage.
+    const axes = placement.mock.calls.filter(([content]) => content.program.episodeId === 'axis');
+    expect(axes.map((args) => args[3])).toEqual(['initial', 'initial']);
     expect(callLLM.mock.calls.some(([, stage]) => stage === 'scene-content:quiz')).toBe(false);
     const prompts = callLLM.mock.calls.map(([params]) => params.messages[1]?.content);
     expect(prompts.some((p) => p.includes('Episode ID: axis'))).toBe(false);

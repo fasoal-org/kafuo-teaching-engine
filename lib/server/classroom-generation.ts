@@ -5689,7 +5689,13 @@ export async function generateClassroom(
             phase = 'layout';
             const result = {
               ...raw,
-              content: await layoutEpisode(raw.content, whiteboardPriorContents),
+              // A retained suffix may erase by absolute region or move earlier ink.
+              content: await layoutEpisode(
+                raw.content,
+                whiteboardPriorContents,
+                false,
+                resumeScenes ? 'saved' : 'initial',
+              ),
             };
             phase = 'technical';
             const technical = await checkMeasuredEpisode(result.content, whiteboardPriorContents);

@@ -42,6 +42,206 @@ const mixedCaption = () => ({
 });
 const figure = { op: 'image' as const, id: 'fig', src: '/a.jpg', x: 0, y: 50, w: 1600, h: 380 };
 
+const graphGroup = 'wbg_7' as const;
+const axis = {
+  op: 'line' as const,
+  id: 'axis',
+  groupId: graphGroup,
+  x1: -600,
+  y1: 600,
+  x2: 1800,
+  y2: 600,
+  arrow: 'both' as const,
+  width: 10,
+  cue: { sentenceId: 'voice', text: 'شرح' },
+};
+
+it('does not merge concentric rings, shallow secants, parallel diagonals or strokes near frame edges', async () => {
+  const ring = {
+    op: 'ellipse' as const,
+    id: 'outer',
+    groupId: graphGroup,
+    cx: 800,
+    cy: 1300,
+    rx: 1200,
+    ry: 1200,
+    width: 5,
+  };
+  const diagonal = { ...axis, arrow: false, width: 5, y1: 100, y2: 2500 };
+  const frame = {
+    op: 'rect' as const,
+    id: 'frame',
+    groupId: graphGroup,
+    x: -200,
+    y: 300,
+    w: 2400,
+    h: 400,
+    width: 5,
+  };
+  for (const ops of [
+    [ring, { ...ring, id: 'inner', rx: 1194, ry: 1194 }],
+    [ring, { ...diagonal, x1: -400, x2: 2000, y1: 106, y2: 106 }],
+    [diagonal, { ...diagonal, id: 'parallel', y1: 109, y2: 2509 }],
+    // Crossing both sides does not justify merging into the top edge.
+    [frame, { ...diagonal, x1: -400, x2: 2400, y1: 306, y2: 306 }],
+    [{ ...ring, cx: -200, cy: 406, rx: 100, ry: 100 }, frame],
+    [frame, { ...frame, id: 'other', x: -400, y: 306, w: 400, h: 200 }],
+  ]) {
+    const episode = board('x');
+    episode.program.steps[0]!.ops = ops;
+    expect(await layoutEpisode(episode, [], false, 'initial')).toEqual(episode);
+  }
+});
+
+it('leaves saved geometry inside the absolute erase region of the following episode', async () => {
+  const saved = board('x');
+  const line = { ...axis, x1: 10, x2: 130, y1: 200, y2: 200, width: 4, arrow: false };
+  saved.program.steps[0]!.ops = [line];
+  const next = board('x');
+  next.program.episodeId = 'after';
+  next.program.steps[0]!.ops = [
+    { op: 'erase', region: { x: 60, y: 190, w: 20, h: 20 } },
+    { ...line, x1: 360, x2: 480 },
+  ];
+  const preserved = await layoutEpisode(saved, []);
+  expect(checkWhiteboardEpisode(next, { predecessors: [preserved] }).findings).toEqual([]);
+  expect(preserved).toEqual(saved);
+  expect(await layoutEpisode(saved, [], false, 'saved')).toEqual(saved);
+  expect(await layoutEpisode(saved, [], false, 'initial')).not.toEqual(saved);
+});
+
+it('fits grouped axes, ticks and circles with one scale, preserving local geometry and references', async () => {
+  const episode = board('x');
+  const step = episode.program.steps[0]!;
+  step.ops = [
+    axis,
+    { ...axis, id: 'vertical', x1: 600, x2: 600, y1: -600, y2: 1800 },
+    { ...axis, id: 'tick', x1: 900, x2: 900, y1: 580, y2: 620, width: 3, arrow: false },
+    { op: 'ellipse', id: 'circle', groupId: graphGroup, cx: 900, cy: 300, rx: 300, ry: 300 },
+    { op: 'rect', id: 'box', groupId: graphGroup, x: 600, y: 0, w: 600, h: 600 },
+    { op: 'refer', ids: ['vertical', 'circle'] },
+  ];
+  const prior = board('x');
+  prior.program.episodeId = 'previous';
+  prior.program.steps[0]!.ops = [{ ...figure, y: 2000 }];
+  const before = structuredClone(episode);
+  const placed = await layoutEpisode(episode, [prior], false, 'initial');
+  expect(episode).toEqual(before);
+  // Plan-only recovery replays the raw Writer response against the same prefix.
+  expect(await layoutEpisode(structuredClone(before), [prior], false, 'initial')).toEqual(placed);
+  expect(checkWhiteboardEpisode(placed, { predecessors: [prior] }).findings).toEqual([]);
+  const [x, y, tick, circle, square, refer] = placed.program.steps[0]!.ops;
+  if (
+    x?.op !== 'line' ||
+    y?.op !== 'line' ||
+    tick?.op !== 'line' ||
+    circle?.op !== 'ellipse' ||
+    square?.op !== 'rect'
+  )
+    throw new Error('lost the graph');
+  expect(x).toMatchObject({
+    id: axis.id,
+    groupId: graphGroup,
+    arrow: axis.arrow,
+    width: 10,
+    cue: axis.cue,
+  });
+  expect(refer).toEqual(step.ops.at(-1));
+  expect(x.x1 - 43).toBeGreaterThanOrEqual(56);
+  expect(x.x2 + 43).toBeLessThanOrEqual(1544);
+  expect(y.y1 - 43).toBeGreaterThan(2380);
+  expect(y.x1).toBe(y.x2);
+  expect(x.y1).toBe(x.y2);
+  expect(y.y2 - y.y1).toBeCloseTo(x.x2 - x.x1);
+  expect(y.x1).toBeCloseTo((x.x1 + x.x2) / 2);
+  expect(circle.rx).toBe(circle.ry);
+  expect(circle.cx).toBeCloseTo(y.x1 + circle.rx);
+  expect(circle.cy).toBeCloseTo(x.y1 - circle.ry);
+  expect(square.w).toBeCloseTo(2 * circle.rx);
+  expect(square.h).toBe(square.w);
+  expect(tick.x1).toBeCloseTo(circle.cx);
+  expect(tick.x2).toBe(tick.x1);
+  expect((tick.y1 + tick.y2) / 2).toBeCloseTo(x.y1);
+  expect(await layoutEpisode(placed, [prior], false, 'initial')).toEqual(placed);
+
+  // A second tick has a one-unit gap at the original width. Its stroke
+  // would merge with the first one under the requested fit.
+  const firstTick = step.ops[2]!;
+  if (firstTick.op !== 'line') throw new Error('lost tick');
+  step.ops.push({ ...firstTick, id: 'close', x1: 904, x2: 904 });
+  expect(await layoutEpisode(episode, [], false, 'initial')).toEqual(episode);
+  expect(checkWhiteboardEpisode(episode).verdict).toBe('fail');
+});
+
+it('translates a vertical axis without stretching it and skips mixed or dynamic groups', async () => {
+  const episode = board('x');
+  const vertical = { ...axis, x1: -10, x2: -10, y1: 100, y2: 1100 };
+  episode.program.steps[0]!.ops = [vertical];
+  const placed = await layoutEpisode(episode, [], false, 'initial');
+  const line = placed.program.steps[0]!.ops[0]!;
+  if (line.op !== 'line') throw new Error('lost axis');
+  expect(line.x1 - 43).toBeGreaterThanOrEqual(56);
+  expect(line.x2).toBe(line.x1);
+  expect(line.y2 - line.y1).toBe(1000);
+  const earlier = board('x');
+  earlier.program.episodeId = 'prior';
+  earlier.program.steps[0]!.ops = [{ ...axis, id: 'earlier', x1: 200, x2: 400, y1: 10, y2: 10 }];
+  expect(
+    (await layoutEpisode(episode, [earlier], false, 'initial')).program.steps[0]!.ops[0],
+  ).toMatchObject({
+    x1: -10,
+  });
+  const unsupported: WhiteboardOp[] = [
+    { ...axis, id: 'other', groupId: 'wbg_8' },
+    { op: 'path', id: 'curve', groupId: graphGroup, d: 'M100 140L180 300' },
+    { op: 'transform', kind: 'geometric', target: axis.id, dx: 10 },
+    { op: 'erase', ids: [axis.id] },
+    { op: 'refer', ids: ['earlier'] },
+    { ...figure, groupId: graphGroup },
+  ];
+  for (const op of unsupported) {
+    episode.program.steps[0]!.ops = [vertical, op];
+    expect((await layoutEpisode(episode, [], false, 'initial')).program.steps[0]!.ops[0]).toEqual(
+      vertical,
+    );
+  }
+});
+
+it.runIf(process.env.WHITEBOARD_RTL_BROWSER === '1')(
+  'preserves measured negative graph labels and skips fits that would paint through a label',
+  async () => {
+    const episode = board('x');
+    const label = {
+      op: 'write' as const,
+      id: 'value',
+      groupId: graphGroup,
+      x: -300,
+      y: 740,
+      text: '−٣',
+      anchor: 'middle' as const,
+      size: 36,
+    };
+    episode.program.steps[0]!.ops = [axis, label];
+    const placed = await layoutEpisode(episode, [], false, 'initial');
+    const [line, value] = placed.program.steps[0]!.ops;
+    if (line?.op !== 'line' || value?.op !== 'write') throw new Error('lost axis label');
+    expect(value).toMatchObject({
+      text: label.text,
+      size: 36,
+      groupId: graphGroup,
+      anchor: label.anchor,
+    });
+    expect(line.x1).toBeGreaterThan(56);
+    expect((value.x - line.x1) / (line.x2 - line.x1)).toBeCloseTo(300 / 2400);
+    expect(layoutBox(value)!.x).toBeGreaterThanOrEqual(56);
+    expect((await checkMeasuredEpisode(structuredClone(placed), [])).findings).toEqual([]);
+    const unsafe = board('x');
+    unsafe.program.steps[0]!.ops = [axis, { ...label, y: 490 }];
+    expect(await layoutEpisode(unsafe, [], false, 'initial')).toEqual(unsafe);
+  },
+  30000,
+);
+
 it('reserves measured columns together, including the tallest cell and repeated equation anchors', () => {
   const line = { op: 'equation' as const, id: 'line', latex: 'x+1=3', x: 1380, y: 100 };
   const note = { op: 'write' as const, id: 'note', text: 'نطرح من الطرفين', x: 1140, y: 100 };
@@ -119,7 +319,7 @@ it.runIf(process.env.WHITEBOARD_RTL_BROWSER === '1')(
     prev.program.episodeId = 'previous';
     prev.program.steps[0]!.ops = [{ ...figure, y: 5000 }];
     const before = structuredClone(episode);
-    const placed = await layoutEpisode(episode, [prev]);
+    const placed = await layoutEpisode(episode, [prev], false, 'initial');
     expect(episode).toEqual(before);
     const ignorePosition = (value: WhiteboardEpisodeContent) =>
       JSON.stringify(value, (key, v) => (key === 'x' || key === 'y' ? 0 : v));
@@ -137,6 +337,7 @@ it.runIf(process.env.WHITEBOARD_RTL_BROWSER === '1')(
     }
     expect(boxes[2]!.x).toBe(boxes[0]!.x);
     expect((await checkMeasuredEpisode(structuredClone(placed), [prev])).findings).toEqual([]);
+    expect(await layoutEpisode(placed, [prev], false, 'initial')).toEqual(placed);
     expect(await layoutEpisode(placed, [prev])).toEqual(placed);
   },
   30000,

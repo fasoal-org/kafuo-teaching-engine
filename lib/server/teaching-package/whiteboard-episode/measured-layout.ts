@@ -10,6 +10,7 @@ import { TeachingPackageError } from '../errors';
 import {
   boardMeasurement,
   checkWhiteboardEpisode,
+  fitMeasuredFigure,
   flowWhiteboardEpisode,
   layoutBox,
   placeIndependentEpisode,
@@ -416,7 +417,7 @@ export async function requireBoardRenderer(language: string) {
 
 // Only a complete grid of exact authored anchors proves the same columns
 // recur under one another. Never infer a grid from nearby labels or shapes.
-function fitMeasuredColumns(drawings: Drawing[], retryCentered = false): boolean {
+function fitMeasuredColumns(drawings: Drawing[], initial: boolean, retryCentered = false): boolean {
   const rows = new Map<number, { height: number; anchors: Set<number> }>();
   const columns = new Map<number, { left: number; right: number; alignRight: boolean }>();
   const centered = new Set<TextOp>();
@@ -446,6 +447,8 @@ function fitMeasuredColumns(drawings: Drawing[], retryCentered = false): boolean
   }
   if (columns.size < 2 || [...rows.values()].some((row) => row.anchors.size !== columns.size))
     return false;
+  // Preserve a saved comparison exactly. A later edit may use absolute positions.
+  if (!initial) return true;
 
   const gap = 32;
   let remaining = (columns.size - 1) * gap;
@@ -453,7 +456,8 @@ function fitMeasuredColumns(drawings: Drawing[], retryCentered = false): boolean
   // A mixed RTL/LTR write can occupy less space when centered. Retry once
   // before committing any positions. If still too wide, keep the original
   // comparison for review instead of stacking its columns.
-  if (remaining > width - 2 * margin) return retryCentered || fitMeasuredColumns(drawings, true);
+  if (remaining > width - 2 * margin)
+    return retryCentered || fitMeasuredColumns(drawings, initial, true);
   const xs = new Map<number, number>();
   let left = margin;
   for (const [x, column] of [...columns].sort(([a], [b]) => a - b)) {
@@ -481,8 +485,8 @@ function fitMeasuredColumns(drawings: Drawing[], retryCentered = false): boolean
   return true;
 }
 
-export function alignArabicRows(drawings: Drawing[]) {
-  if (fitMeasuredColumns(drawings)) return;
+export function alignArabicRows(drawings: Drawing[], initial = true) {
+  if (fitMeasuredColumns(drawings, initial)) return;
   const boxes = drawings.flatMap((op) => {
     const box = layoutBox(op);
     return box ? [{ op, ...box }] : [];
@@ -653,7 +657,7 @@ export function alignArabicRows(drawings: Drawing[]) {
   // original column while a following row is still being positioned.
   for (const row of shifted) {
     const op = row.op;
-    if (!textOp(op)) continue;
+    if (!textOp(op) || (!initial && op.op !== 'write')) continue;
     // A figure can block the first alignment. Mixed RTL/LTR lines may still
     // have a wide start-anchor union even though the centered ink fits.
     const middle = boardMeasurement(op)?.spans?.middle;
@@ -734,6 +738,7 @@ export async function layoutEpisode(
   content: WhiteboardEpisodeContent,
   prior: readonly WhiteboardEpisodeContent[],
   compact = false,
+  source: 'initial' | 'saved' = 'saved',
 ) {
   await ensureBoardMeasurements(prior);
   if (!arabicProgram(content)) return flowWhiteboardEpisode(content, prior, compact);
@@ -750,7 +755,11 @@ export async function layoutEpisode(
   const placed = flowWhiteboardEpisode(draft, prior, compact, true);
   const placedInk = ink(placed);
   await measureInk(placedInk.filter(textOp), placedInk);
-  alignArabicRows(placedInk);
+  if (source === 'initial') {
+    const figure = fitMeasuredFigure(placed, prior, margin);
+    if (figure !== placed) return figure;
+  }
+  alignArabicRows(placedInk, source === 'initial');
   for (const step of placed.program.steps) {
     step.ops = fitWhiteboardFrames(step.ops, (op) => ('id' in op ? (layoutBox(op) ?? null) : null));
   }
