@@ -332,6 +332,48 @@ describe('teaching package generation', () => {
       );
     });
 
+    it.each([true, false])(
+      'stops offering a late recovery plan after its clock history expires (legacy %s)',
+      async (legacy) => {
+        const { generation } = await freshModules();
+        const { openRecovery, recoverySummary } =
+          await import('@/lib/server/teaching-package/whiteboard-episode/recovery');
+        const req = {
+          ...baseRequest(),
+          requestDigest: 'f'.repeat(64),
+          teachingMode: 'whiteboard' as const,
+        };
+        const { attempt } = await generation.startGenerationAttempt(txPool(), req);
+        await pool.query(
+          "UPDATE teaching_package_generation_attempts SET status='running' WHERE id=$1",
+          [attempt.id],
+        );
+        if (legacy)
+          await pool.query(
+            "DELETE FROM teaching_whiteboard_recovery WHERE attempt_id=$1 AND part='generation-budget:v1'",
+            [attempt.id],
+          );
+        const { recovery } = await openRecovery(qp(), attempt, 'source');
+        const deadline = attempt.createdAt + 7 * 86400_000;
+        const now = vi.spyOn(Date, 'now').mockReturnValue(attempt.createdAt + 60000);
+        try {
+          await recovery.save('plan', JSON.stringify({ outlines: [{ id: 'one' }] }));
+          await generation.failGenerationAttempt(txPool(), attempt.id, 'interrupted');
+          expect((await recoverySummary(qp(), attempt.id))?.expiresAt).toBe(deadline);
+          now.mockReturnValue(deadline);
+          expect(await recoverySummary(qp(), attempt.id)).toBeUndefined();
+          await expect(
+            generation.startGenerationAttempt(txPool(), {
+              ...req,
+              resumeFailedAttemptId: attempt.id,
+            }),
+          ).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+        } finally {
+          now.mockRestore();
+        }
+      },
+    );
+
     it('reserves the whole whiteboard job across handoffs, concurrent speech, and a failed attempt resume', async () => {
       const { generation } = await freshModules();
       const { withBoardJob, reserveBoardWork } =

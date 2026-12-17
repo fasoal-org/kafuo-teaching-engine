@@ -20,7 +20,7 @@
 import { BoardMeasurementError, requireBoardRenderer } from './whiteboard-episode/measured-layout';
 import { WHITEBOARD_CHECKER_CODES } from './whiteboard-episode/checker-codes';
 import { pausedBoardFailure } from './whiteboard-episode/pending-reason';
-import { withBoardJob } from './whiteboard-episode/job-budget';
+import { failedBoardWindow, withBoardJob } from './whiteboard-episode/job-budget';
 import { WriterLimit } from '../teaching-model/whiteboard-dispatch';
 import { openRecovery, cleanRecovery } from './whiteboard-episode/recovery';
 import { createHash } from 'node:crypto';
@@ -1287,6 +1287,35 @@ async function runKafuoAttempt(
       ...(image.height !== undefined ? { height: image.height } : {}),
     })),
   });
+
+  // No Stage is required to retain a verified recovery plan. A paid resume
+  // from this pause follows the normal revision check and explicit renewal.
+  if (!resume && previous && incremental?.plan) {
+    const stop = await failedBoardWindow();
+    if (stop) {
+      const plan = incremental.plan;
+      const first = plan.outlines.find((o) => o.type === 'whiteboard-episode') ?? plan.outlines[0]!;
+      await pauseAttemptForCorrection(
+        pool,
+        attemptId,
+        {
+          ...plan,
+          phase: 'outline',
+          repairs: [],
+          diagnostics: sceneRegenerationDiagnostics(
+            plan.outlines,
+            [first.id],
+            'WHITEBOARD_PARTIAL',
+            () => `المشهد يحتاج إصلاحًا (${stop})`,
+          ),
+        },
+        sourceRefsFor(1),
+        [],
+        { runClaimId },
+      );
+      return;
+    }
+  }
 
   // A `scenes` checkpoint resumes on its retained, unbound Stage: every valid
   // Scene is kept and only the pending outlines are generated again.

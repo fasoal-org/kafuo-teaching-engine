@@ -829,6 +829,111 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
       }
     });
 
+    function boardOutlines() {
+      return FLOW.map((_, i) => ({
+        ...flowOutline(i + 1, i),
+        id: 'episode-wb-' + (i + 1),
+        type: 'whiteboard-episode',
+        description: 'Equation',
+        keyPoints: ['equation'],
+        teachingRole: 'explanation',
+        narrationBeats: ['Explain'],
+        boardNeeds: ['Draw'],
+        cameraNeeds: [],
+        predecessorEpisodeIds: [],
+      }));
+    }
+
+    it.each(['ledger', 'legacy chain'])(
+      'pauses a spent failed board (%s) before dispatch and resumes once on confirmation',
+      async (kind) => {
+        const runner = await freshModules();
+        const layout =
+          await import('@/lib/server/teaching-package/whiteboard-episode/measured-layout');
+        vi.spyOn(layout, 'requireBoardRenderer').mockResolvedValue(undefined);
+        const { startGenerationAttempt, failGenerationAttempt } =
+          await import('@/lib/server/teaching-package/generation');
+        const { getGenerationCorrection, resumeGenerationAttempt } =
+          await import('@/lib/server/teaching-package/generation-correction');
+        const { reserveBoardWork } =
+          await import('@/lib/server/teaching-package/whiteboard-episode/job-budget');
+        const { readAttemptById } = await import('@/lib/persistence/teaching-package');
+        const { TeachingPackageError } = await import('@/lib/server/teaching-package/errors');
+        const item = randomUUID();
+        const first = await admit(item, randomUUID(), 'whiteboard', 'g5.v16');
+        let parent = first.attempt.id;
+        mocks.generateClassroom.mockImplementationOnce(async (_, options) => {
+          await options.recovery.save(
+            'plan',
+            JSON.stringify({
+              outlines: boardOutlines(),
+              courseTitle: 'Fixture',
+              languageDirective: '',
+            }),
+          );
+          throw new TeachingPackageError('INVALID_REQUEST', 'interrupted after planning');
+        });
+        await runner.runGenerationAttempt(parent, first.execution, first.kafuo);
+        expect((await readAttemptById(qp(), parent))?.status).toBe('failed');
+        const now = vi.spyOn(Date, 'now').mockReturnValue(first.attempt.createdAt + 46 * 60_000);
+        try {
+          const reopen = async () => {
+            const { start } = await modeRequest(item, randomUUID(), 'whiteboard', 'g5.v16');
+            return startGenerationAttempt(txPool(), { ...start, resumeFailedAttemptId: parent });
+          };
+          if (kind === 'legacy chain') {
+            await qp().query(
+              "DELETE FROM teaching_whiteboard_recovery WHERE attempt_id=$1 AND part='generation-budget:v1'",
+              [parent],
+            );
+            parent = (await reopen()).attempt.id;
+            await qp().query(
+              "UPDATE teaching_package_generation_attempts SET status='running' WHERE id=$1",
+              [parent],
+            );
+            await failGenerationAttempt(txPool(), parent, 'interrupted during acquisition');
+          }
+          const next = await reopen();
+          const { id, tenantId, learningItem, requestDigest } = next.attempt;
+          mocks.generateClassroom.mockClear();
+          await runner.runGenerationAttempt(id, next.execution, first.kafuo);
+          const view = await getGenerationCorrection(qp(), id, { tenantId });
+          expect(view).toMatchObject({
+            attemptStatus: 'awaiting_admin_correction',
+            phase: 'outline',
+            canResume: true,
+            planReview: { status: 'reviewed' },
+          });
+          expect(view.blockingIssues).toHaveLength(1);
+          expect(view.blockingIssues[0]?.message).toContain('٤٥ دقيقة');
+          expect(mocks.generateClassroom).not.toHaveBeenCalled();
+          const command = {
+            tenantId,
+            learningItem,
+            actorRef: 'teacher',
+            requestDigest: requestDigest!,
+            expectedRevision: view.revision,
+          };
+          expect((await resumeGenerationAttempt(txPool(), id, command)).resumed).toBe(true);
+          expect((await resumeGenerationAttempt(txPool(), id, command)).resumed).toBe(false);
+          let dispatched = 0;
+          mockPartialWhiteboard(async () => {
+            const ticket = await reserveBoardWork({ kind: 'model', timeoutMs: 120000 });
+            await ticket!.confirm();
+            dispatched++;
+          });
+          await runner.runGenerationAttempt(id, next.execution, first.kafuo, {
+            resume: true,
+            expectedRevision: view.revision,
+          });
+          expect(dispatched).toBe(1);
+          expect((await getGenerationCorrection(qp(), id, { tenantId })).phase).toBe('scenes');
+        } finally {
+          now.mockRestore();
+        }
+      },
+    );
+
     function mockPartialWhiteboard(onSaved?: (stageId: string) => Promise<void>) {
       mocks.generateClassroom.mockImplementationOnce(async (_, options) => {
         const reserved = await options.persistence.reserve((id: string) => ({
@@ -838,18 +943,7 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
           createdAt: 1,
           updatedAt: 1,
         }));
-        const outlines = FLOW.map((_, i) => ({
-          ...flowOutline(i + 1, i),
-          id: 'episode-wb-' + (i + 1),
-          type: 'whiteboard-episode',
-          description: 'Equation',
-          keyPoints: ['equation'],
-          teachingRole: 'explanation',
-          narrationBeats: ['Explain'],
-          boardNeeds: ['Draw'],
-          cameraNeeds: [],
-          predecessorEpisodeIds: [],
-        }));
+        const outlines = boardOutlines();
         const saved = whiteboardEpisodeScene('kept', reserved.id, 1);
         saved.outlineId = outlines[0]!.id;
         await options.persistence.persist({ ...reserved, scenes: [saved], outlines }, '');

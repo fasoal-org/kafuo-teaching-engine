@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import type { Queryable } from '@openmaic/storage/document/pg';
 import { z } from 'zod';
+import { WHITEBOARD_TIMEOUTS } from '../../teaching-model/whiteboard-timeouts';
 import { WriterLimit } from '../../teaching-model/whiteboard-dispatch';
 import { TeachingPackageError } from '../errors';
 
@@ -193,19 +194,55 @@ export async function renewBoardWindow(
     throw new TeachingPackageError('STALE_STATE', 'Whiteboard resume history unavailable');
 }
 
+// A plan can be saved later than its clock. Never advertise recovery beyond
+// the point at which a confirmed manual resume could renew that clock.
+export async function boardHistoryExpiry(db: Queryable, id: string) {
+  const { rows } = await db.query<{ tenant_id: string; expires_at: string | null }>(
+    `SELECT a.tenant_id,r.expires_at FROM teaching_package_generation_attempts a
+     LEFT JOIN teaching_whiteboard_recovery r ON r.attempt_id=a.id AND r.part=$2
+     WHERE a.id=$1`,
+    [id, part],
+  );
+  const row = rows[0];
+  if (!row) return 0;
+  return row.expires_at === null
+    ? (await jobOrigin({ db, id, tenant: row.tenant_id })) + retention
+    : Number(row.expires_at);
+}
+
+async function ownedBalanceRow(job: Job) {
+  const result = await job.db.query<{ payload: string; checksum: string }>(
+    `SELECT r.payload,r.checksum FROM teaching_package_generation_attempts a
+       LEFT JOIN teaching_whiteboard_recovery r ON a.id=r.attempt_id AND r.part=$2 AND r.scope_hash=$2
+       WHERE a.id=$1 AND a.tenant_id=$3 AND a.run_claim_id=$4 AND a.status='running'`,
+    [job.id, part, job.tenant, job.claim],
+  );
+  const row = result.rows[0];
+  if (!row)
+    throw new TeachingPackageError('STALE_STATE', 'Whiteboard generation ownership changed');
+  return row;
+}
+
+// Read only. A failed package transfers its original window even when no
+// complete scene survived. Only staff confirmation can renew that window.
+export async function failedBoardWindow() {
+  const job = current.getStore();
+  if (!job) return;
+  const row = await ownedBalanceRow(job);
+  const start = row.payload === null ? await jobOrigin(job) : undefined;
+  const book =
+    start === undefined ? readBalance(job, row) : { start, lastChange: start, calls: [] };
+  const now = job.clock();
+  if (!validClock(book, now)) return 'WB_WRITER_CLOCK';
+  if (now > book.start + lifetime - finalization - WHITEBOARD_TIMEOUTS.timeoutMs)
+    return 'WB_WRITER_TIME';
+}
+
 async function change(job: Job, update: (book: Balance, now: number) => void) {
   // A single conditional write works even on a shared connection. A losing
   // reservation must re-read the winner's clock before it may dispatch.
   for (let retry = 0; retry < 64; retry++) {
-    const result = await job.db.query<{ payload: string; checksum: string }>(
-      `SELECT r.payload,r.checksum FROM teaching_package_generation_attempts a
-       LEFT JOIN teaching_whiteboard_recovery r ON a.id=r.attempt_id AND r.part=$2 AND r.scope_hash=$2
-       WHERE a.id=$1 AND a.tenant_id=$3 AND a.run_claim_id=$4 AND a.status='running'`,
-      [job.id, part, job.tenant, job.claim],
-    );
-    const row = result.rows[0];
-    if (!row)
-      throw new TeachingPackageError('STALE_STATE', 'Whiteboard generation ownership changed');
+    const row = await ownedBalanceRow(job);
     if (row.payload === null && retry === 0) {
       await seedLegacyClock(job);
       continue;

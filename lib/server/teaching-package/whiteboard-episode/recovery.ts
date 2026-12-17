@@ -6,6 +6,7 @@ import type { Queryable } from '@openmaic/storage/document/pg';
 import type { GenerationAttempt } from '@/lib/types/teaching-package';
 import type { SceneOutline } from '@/lib/types/generation';
 import { TeachingPackageError } from '../errors';
+import { boardHistoryExpiry } from './job-budget';
 import { createLogger } from '@/lib/logger';
 
 const log = createLogger('WhiteboardRecovery');
@@ -40,8 +41,10 @@ export async function recoverySummary(db: Queryable, id: string) {
     [id, Date.now()],
   );
   const r = rows[0];
-  return r?.expires
-    ? { scenes: Number(r.scenes), audio: Number(r.audio), expiresAt: Number(r.expires) }
+  if (!r?.expires) return;
+  const expiresAt = Math.min(Number(r.expires), await boardHistoryExpiry(db, id));
+  return expiresAt > Date.now()
+    ? { scenes: Number(r.scenes), audio: Number(r.audio), expiresAt }
     : undefined;
 }
 // Called in the admission transaction, after inserting the new queued row.
@@ -62,7 +65,10 @@ export async function transferRecovery(db: Queryable, previous: string, id: stri
  AND r.expires_at>$3 RETURNING r.part`,
     [id, previous, Date.now()],
   );
-  if (!result.rows.some((r) => r.part === 'plan'))
+  if (
+    !result.rows.some((r) => r.part === 'plan') ||
+    (await boardHistoryExpiry(db, id)) <= Date.now()
+  )
     throw new TeachingPackageError(
       'INVALID_REQUEST',
       'Recovery unavailable or inputs changed. Start a fresh build.',
