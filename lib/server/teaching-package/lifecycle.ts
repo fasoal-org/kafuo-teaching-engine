@@ -53,7 +53,7 @@ import { refuseUnacceptedGateWarnings } from '@/lib/server/teaching-package/gate
 import type { WarningAcceptanceRef } from '@/lib/server/teaching-package/gate-warnings';
 import { isDevelopmentTeachingModel } from './book-coverage';
 import { isBoardReviewIssue } from './whiteboard-episode/review-issues';
-import { refuseMissingWhiteboardRenderedEvidence } from '@/lib/server/teaching-package/whiteboard-episode/warning-source';
+import { refuseBrokenWhiteboardRenderedEvidence } from '@/lib/server/teaching-package/whiteboard-episode/warning-source';
 import { describeErrorSafely } from '@/lib/server/teaching-package/safe-error';
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
 import { getOwnerScopedDocumentStore } from '@/lib/server/agent-runtime/owner-scoped-documents';
@@ -1123,7 +1123,7 @@ export async function submitBlockers(
   await collect(stageMetaLive);
   await collect(reviewFresh);
   if (version.teachingMode === 'whiteboard' && document) {
-    await collect(() => refuseMissingWhiteboardRenderedEvidence(version, document.scenes));
+    await collect(() => refuseBrokenWhiteboardRenderedEvidence(version, document.scenes));
     await collect(gateWarnings);
   }
   return blockers;
@@ -1301,7 +1301,7 @@ export async function submitForReview(
           scenes,
         });
         if (locked.teachingMode === 'whiteboard') {
-          await refuseMissingWhiteboardRenderedEvidence(locked, scenes);
+          await refuseBrokenWhiteboardRenderedEvidence(locked, scenes);
           await refuseUnacceptedGateWarnings(tx, 'submit', locked, command.acceptedWarnings);
         }
         const updated = await updateVersionStatus(tx, locked.id, {
@@ -1510,7 +1510,7 @@ export async function approve(
       stageId: locked.currentStageId,
       scenes,
     });
-    await refuseMissingWhiteboardRenderedEvidence(locked, scenes);
+    await refuseBrokenWhiteboardRenderedEvidence(locked, scenes);
     // Owner, 28 Nov 2026: the warnings a person may accept, after every hard refusal, so
     // the approval never turns on them before the Stage is the submitted one and reviewed.
     await refuseUnacceptedGateWarnings(tx, 'approve', locked, command.acceptedWarnings);

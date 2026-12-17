@@ -25,6 +25,10 @@ import {
 } from '@/lib/persistence/teaching-package';
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
 import {
+  PACKAGE_REVIEW_FINDINGS_OPEN,
+  openReviewFindingsWarnings,
+} from '@/lib/server/teaching-package/review-findings-warning';
+import {
   intentFindingGate,
   readStageScenesOn,
   refuseStaleReview,
@@ -642,7 +646,15 @@ describe('A-34b: a verdict is stale only when what the reviewer reads changed', 
     await expect(refuseUnacceptedGateWarnings(qp(), 'submit', v16)).rejects.toMatchObject({
       code: 'WARNING_ACCEPTANCE_REQUIRED',
     });
-    const warnings = await teachingIntentWarnings(intentContext());
+    // 17 Dec 2026: Submit also raises the one warning for the review's open HIGH findings.
+    const warnings = [
+      ...(await teachingIntentWarnings(intentContext())),
+      ...(await openReviewFindingsWarnings(intentContext())),
+    ];
+    expect(warnings.map((warning) => warning.code)).toEqual([
+      TEACHING_INTENT_FINDING_OPEN,
+      PACKAGE_REVIEW_FINDINGS_OPEN,
+    ]);
     const acceptances = warnings.map((warning, index) => ({
       acceptanceId: `acc-${index}`,
       code: warning.code,
@@ -653,6 +665,57 @@ describe('A-34b: a verdict is stale only when what the reviewer reads changed', 
       refuseUnacceptedGateWarnings(qp(), 'submit', v16, acceptances),
     ).resolves.toBeUndefined();
     await expect(refuse()).resolves.toBeUndefined();
+  });
+
+  it('decision 5: an open HIGH finding is one Approve warning for the reviewer; low and medium never raise it', async () => {
+    const context = (gate: 'submit' | 'approve') => intentContext('g5.v16', gate);
+    // No finished review: nothing to decide here (the backend refuses a missing review).
+    expect(await openReviewFindingsWarnings(context('approve'))).toEqual([]);
+
+    // The helper stamps every review at the same time, so the newest is the highest id.
+    await finished('needs_teacher', 'now', 'tpr-1-low', [
+      { ...intentFinding('f1', 'S4', 'REGENERATION_REFUSED'), severity: 'low' },
+      { ...intentFinding('f2', 'S6', 'REGENERATION_REFUSED'), severity: 'medium' },
+    ]);
+    expect(await openReviewFindingsWarnings(context('approve'))).toEqual([]);
+
+    await finished('needs_teacher', 'now', 'tpr-2-high', [
+      intentFinding('f1', 'S3', 'REGENERATION_REFUSED'),
+      { ...intentFinding('f2', 'S4', 'REGENERATION_REFUSED'), severity: 'low' },
+      { ...intentFinding('f3', 'S1', null), status: 'fixed' },
+    ]);
+    const [warning, ...rest] = await openReviewFindingsWarnings(context('approve'));
+    expect(rest).toEqual([]);
+    expect(warning).toMatchObject({
+      code: PACKAGE_REVIEW_FINDINGS_OPEN,
+      gate: 'approve',
+      scope: { kind: 'review', sceneIds: [], unitIds: [], key: 'tpr-2-high' },
+      messageKey: 'teachingPackage.warnings.reviewFindingsOpen',
+      params: { open: 2, high: 1 },
+      accepterRole: 'reviewer',
+      reasonRequired: false,
+    });
+    expect(warning!.scope.digest).toHaveLength(22);
+    // Owner, 17 Dec 2026: the teacher's approval approves the package, so Submit raises the
+    // same warning, with the same scope, for the teacher.
+    const [atSubmit, ...others] = await openReviewFindingsWarnings(context('submit'));
+    expect(others).toEqual([]);
+    expect(atSubmit).toMatchObject({
+      code: PACKAGE_REVIEW_FINDINGS_OPEN,
+      gate: 'submit',
+      accepterRole: 'teacher',
+      scope: warning!.scope,
+    });
+    expect(WARNING_SOURCES.approve).toContain(openReviewFindingsWarnings);
+    expect(WARNING_SOURCES.submit).toContain(openReviewFindingsWarnings);
+
+    // A new review of the same Stage is a new decision.
+    await finished('needs_teacher', 'now', 'tpr-3-next', [
+      intentFinding('f1', 'S3', 'REGENERATION_REFUSED'),
+    ]);
+    const [next] = await openReviewFindingsWarnings(context('approve'));
+    expect(next!.scope.key).toBe('tpr-3-next');
+    expect(next!.scope.digest).not.toBe(warning!.scope.digest);
   });
 
   it('GTP V1.1 D2 follow-up: after its one regeneration an AP1/AP4 is an acceptable warning, not a refusal', async () => {

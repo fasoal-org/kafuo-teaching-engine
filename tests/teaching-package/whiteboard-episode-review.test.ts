@@ -1022,18 +1022,30 @@ describe('native review lifecycle', () => {
     );
   });
 
-  it('requires native capture while allowing scoped acceptance of a measured render defect', async () => {
+  it('lets a person accept a missing native capture with a reason instead of refusing Submit', async () => {
+    await withSavedPackage(async ({ pool, command, warnings }) => {
+      const pending = (await warnings()).filter(({ gate }) => gate === 'submit');
+      expect(
+        pending.filter(({ code }) => code === WHITEBOARD_RENDER_EVIDENCE_MISSING),
+      ).toHaveLength(2);
+      await expect(submitForReview(pool, command)).rejects.toMatchObject({
+        code: 'WARNING_ACCEPTANCE_REQUIRED',
+      });
+      await expect(
+        submitForReview(pool, { ...command, acceptedWarnings: pending.map(acceptance) }),
+      ).resolves.toMatchObject({ status: 'in_review' });
+    });
+  });
+
+  it('asks for a decision on a missing native capture and allows scoped acceptance of a measured render defect', async () => {
     await withSavedPackage(
       async ({ pool, store, command, beginReview, finish, capture, warnings }) => {
         const missing = (await warnings()).filter(
           ({ gate, code }) => gate === 'submit' && code === WHITEBOARD_RENDER_EVIDENCE_MISSING,
         );
         expect(missing).toHaveLength(2);
-        await expect(
-          submitForReview(pool, { ...command, acceptedWarnings: missing.map(acceptance) }),
-        ).rejects.toMatchObject({
-          code: 'SCENE_RUNTIME_UNAVAILABLE',
-          details: { reason: WHITEBOARD_RENDER_EVIDENCE_MISSING, sceneIds: ['lead', 'target'] },
+        await expect(submitForReview(pool, command)).rejects.toMatchObject({
+          code: 'WARNING_ACCEPTANCE_REQUIRED',
         });
         await capture();
         await store.putScene(
@@ -1042,9 +1054,14 @@ describe('native review lifecycle', () => {
             if (op.op === 'line') op.x2 += 8;
           }),
         );
+        // The edit made both captures stale: a warning again, never a refusal.
+        expect(
+          (await warnings()).filter(
+            ({ gate, code }) => gate === 'submit' && code === WHITEBOARD_RENDER_EVIDENCE_MISSING,
+          ),
+        ).toHaveLength(2);
         await expect(submitForReview(pool, command)).rejects.toMatchObject({
-          code: 'SCENE_RUNTIME_UNAVAILABLE',
-          details: { reason: WHITEBOARD_RENDER_EVIDENCE_MISSING, sceneIds: ['lead', 'target'] },
+          code: 'WARNING_ACCEPTANCE_REQUIRED',
         });
         await capture(true);
         await finish(await beginReview());

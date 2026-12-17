@@ -2,8 +2,10 @@ import { describe, it, expect } from 'vitest';
 import { whiteboardEpisodeScene } from '../fixtures/whiteboard-episode/episode-scene';
 import { boardIssueWarnings } from '@/lib/server/teaching-package/whiteboard-episode/warning-source';
 import {
+  BOARD_OUT_OF_BOUNDS,
   classifyBoardOpener,
   DERIVED_KEY_REVIEW,
+  QUIZ_MATH_REVIEW,
   SYMBOL_REVIEW,
   isBoardReviewIssue,
 } from '@/lib/server/teaching-package/whiteboard-episode/review-issues';
@@ -98,6 +100,58 @@ describe('board review decisions', () => {
     ]);
     expect(await warnings('approve')).toMatchObject([{ code, accepterRole: 'reviewer' }]);
     expect(isBoardReviewIssue({ ...scene, type: 'slide' } as AppScene, code)).toBe(false);
+  });
+  it('routes a drawing past the board edge and an audited math quiz to decisions instead of regeneration', async () => {
+    const { slidesNeedingRegeneration } = await import('@/lib/server/teaching-package/lifecycle');
+    const board = whiteboardEpisodeScene('b', 'st', 1);
+    board.generationIssues = [{ code: BOARD_OUT_OF_BOUNDS, message: 'past the edge' }];
+    const quiz = {
+      id: 'q',
+      order: 2,
+      type: 'quiz',
+      title: 'تقويم',
+      content: { type: 'quiz', questions: [] },
+      generationIssues: [{ code: QUIZ_MATH_REVIEW, message: 'Q2 terminology' }],
+    } as unknown as AppScene;
+    const version = {
+      teachingMode: 'whiteboard',
+      teachingModel: { key: 'g5', version: 'g5.v16' },
+    } as const;
+    expect(slidesNeedingRegeneration([board, quiz], [], version)).toEqual([]);
+    const warnings = (gate: string, mode: string = version.teachingMode) =>
+      boardIssueWarnings({
+        gate,
+        version: { ...version, teachingMode: mode },
+        scenes: async () => [board, quiz],
+      } as never);
+    expect(await warnings('submit')).toMatchObject([
+      {
+        code: BOARD_OUT_OF_BOUNDS,
+        messageKey: 'teachingPackage.warnings.boardOutOfBounds',
+        accepterRole: 'teacher',
+        reasonRequired: true,
+        scope: { sceneIds: ['b'] },
+      },
+      {
+        code: QUIZ_MATH_REVIEW,
+        messageKey: 'teachingPackage.warnings.boardQuizMathReview',
+        accepterRole: 'teacher',
+        reasonRequired: true,
+        scope: { sceneIds: ['q'] },
+      },
+    ]);
+    expect(await warnings('approve')).toMatchObject([
+      { code: BOARD_OUT_OF_BOUNDS, accepterRole: 'reviewer' },
+      { code: QUIZ_MATH_REVIEW, accepterRole: 'reviewer' },
+    ]);
+    // Slide packages keep both marks as regeneration blockers.
+    expect(await warnings('submit', 'slide')).toEqual([]);
+    expect(
+      slidesNeedingRegeneration([board, quiz], [], { ...version, teachingMode: 'slide' }),
+    ).toMatchObject([{ codes: [BOARD_OUT_OF_BOUNDS] }, { codes: [QUIZ_MATH_REVIEW] }]);
+    // Each mark belongs to its own scene type.
+    expect(isBoardReviewIssue(quiz, BOARD_OUT_OF_BOUNDS)).toBe(false);
+    expect(isBoardReviewIssue(board, QUIZ_MATH_REVIEW)).toBe(false);
   });
   it('never routes an invalid derived key or other question type to acceptance', () => {
     const q = {

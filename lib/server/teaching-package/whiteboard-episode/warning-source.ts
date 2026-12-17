@@ -27,7 +27,12 @@ import {
 import type { TeachingPackageVersion } from '@/lib/types/teaching-package';
 
 import { sceneMaterialFingerprint } from '../alignment';
-import { isBoardReviewIssue, SYMBOL_REVIEW } from './review-issues';
+import {
+  BOARD_OUT_OF_BOUNDS,
+  isBoardReviewIssue,
+  QUIZ_MATH_REVIEW,
+  SYMBOL_REVIEW,
+} from './review-issues';
 
 export async function boardIssueWarnings({
   gate,
@@ -48,6 +53,8 @@ export async function boardIssueWarnings({
       const pronunciation = code === SYMBOL_REVIEW;
       const timing = code === WHITEBOARD_TIMING_REVIEW;
       const ungraded = code === WHITEBOARD_UNGRADED_CHECK;
+      const outOfBounds = code === BOARD_OUT_OF_BOUNDS;
+      const quizMath = code === QUIZ_MATH_REVIEW;
       warnings.push({
         code,
         gate,
@@ -63,14 +70,22 @@ export async function boardIssueWarnings({
             ? 'teachingPackage.warnings.boardUngradedCheck'
             : pronunciation
               ? 'teachingPackage.warnings.boardSymbolReading'
-              : 'teachingPackage.warnings.boardDerivedKey',
+              : outOfBounds
+                ? 'teachingPackage.warnings.boardOutOfBounds'
+                : quizMath
+                  ? 'teachingPackage.warnings.boardQuizMathReview'
+                  : 'teachingPackage.warnings.boardDerivedKey',
         message: timing
           ? `راجع توقيت الرسم المؤقت في المشهد ${position} «${title}» وعدّله في الخط الزمني قبل التأكيد.`
           : ungraded
             ? `راجع السؤال وموضع الوقفة والحل في المشهد ${position} «${title}». صحّح ما يلزم قبل التأكيد. الوقفة للتفكير دون درجات.`
             : pronunciation
               ? `راجع نطق الرموز في المشهد ${position} «${title}» واستمع إلى الصوت قبل تأكيد صحته.`
-              : `تحقّق من السؤال ومفتاح التصحيح والتبرير في المشهد ${position} «${title}». اجتاز السؤال الحل المستقل من دون مفتاح من دليل المعلم.`,
+              : outOfBounds
+                ? `جزء من الرسم في المشهد ${position} «${title}» يتجاوز حدود السبورة. راجع المشهد وعدّل موضع الرسم إن لزم قبل التأكيد.`
+                : quizMath
+                  ? `طلب التدقيق الآلي مراجعة أسئلة الاختبار في المشهد ${position} «${title}». راجع نص كل سؤال ودليله وتبريره وصحّح ما يلزم قبل التأكيد.`
+                  : `تحقّق من السؤال ومفتاح التصحيح والتبرير في المشهد ${position} «${title}». اجتاز السؤال الحل المستقل من دون مفتاح من دليل المعلم.`,
         params: { position, title },
         scenes: [{ id: scene.id, position, title }],
         accepterRole: gate === 'submit' ? 'teacher' : 'reviewer',
@@ -143,7 +158,7 @@ export async function whiteboardRenderedEvidenceWarnings(
         : 'teachingPackage.warnings.whiteboardRenderEvidenceMissing',
       message: current
         ? `Whiteboard episode ${position} ("${title}") has a render finding (${codes.join(', ')}).`
-        : `Open the authoring preview of whiteboard episode ${position} ("${title}") to capture current rendered evidence.`,
+        : `لا توجد معاينة مسجّلة حالية للمشهد ${position} «${title}». افتح معاينته في محرر الحزمة لتسجيلها، أو أكّد أنك راجعت المشهد.`,
       params: { position, title, codes: codes.join(',') },
       scenes: [{ id: scene.id, position, title: scene.title ?? null }],
       accepterRole: context.gate === 'approve' ? 'reviewer' : 'teacher',
@@ -153,8 +168,14 @@ export async function whiteboardRenderedEvidenceWarnings(
   return warnings;
 }
 
-/** Missing or broken measured ink cannot be waived with a warning acceptance. */
-export async function refuseMissingWhiteboardRenderedEvidence(
+/**
+ * Broken measured ink cannot be waived with a warning acceptance.
+ *
+ * Owner, 17 Dec 2026: an episode with no current capture no longer refuses here. It is
+ * the `WHITEBOARD_RENDER_EVIDENCE_MISSING` warning above, which a person accepts with a
+ * reason at each gate.
+ */
+export async function refuseBrokenWhiteboardRenderedEvidence(
   version: Pick<TeachingPackageVersion, 'teachingMode' | 'currentStageId'>,
   scenes: readonly AppScene[],
 ): Promise<void> {
@@ -162,26 +183,20 @@ export async function refuseMissingWhiteboardRenderedEvidence(
   const native = scenes.filter(({ type }) => type === 'whiteboard-episode');
   if (native.length === 0) return;
   const runtime = await whiteboardEvidenceRuntimeHash(scenes).catch(() => null);
-  const missing: AppScene[] = [];
-  const broken: string[] = [];
-  for (const scene of native) {
-    const evidence =
-      runtime && currentWhiteboardRenderedEvidence(version.currentStageId, scene, scenes, runtime);
-    if (!evidence) missing.push(scene);
-    else if (evidence.lint.hard.length) broken.push(scene.id);
-  }
+  if (!runtime) return;
+  const broken = native
+    .filter(
+      (scene) =>
+        currentWhiteboardRenderedEvidence(version.currentStageId, scene, scenes, runtime)?.lint.hard
+          .length,
+    )
+    .map(({ id }) => id);
   if (broken.length)
     throw new TeachingPackageError(
       'SCENE_RUNTIME_UNAVAILABLE',
       'Correct the measured whiteboard layout defects and capture fresh preview evidence.',
       { reason: WHITEBOARD_RENDER_DEFECT, sceneIds: broken },
     );
-  if (missing.length === 0) return;
-  throw new TeachingPackageError(
-    'SCENE_RUNTIME_UNAVAILABLE',
-    'Open the authoring preview of every affected whiteboard episode to capture current rendered evidence.',
-    { reason: WHITEBOARD_RENDER_EVIDENCE_MISSING, sceneIds: missing.map(({ id }) => id) },
-  );
 }
 
 /** A finished review resolves a predecessor advisory only for the exact episode input it read. */

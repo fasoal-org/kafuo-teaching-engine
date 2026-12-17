@@ -46,7 +46,7 @@ import {
 } from '@/lib/server/teaching-package/whiteboard-episode/rendered-evidence';
 import {
   whiteboardRenderedEvidenceWarnings,
-  refuseMissingWhiteboardRenderedEvidence,
+  refuseBrokenWhiteboardRenderedEvidence,
   WHITEBOARD_RENDER_DEFECT,
   WHITEBOARD_RENDER_EVIDENCE_MISSING,
 } from '@/lib/server/teaching-package/whiteboard-episode/warning-source';
@@ -368,7 +368,7 @@ describe('native authoring rendered evidence and freshness', () => {
       await submit(proof);
       const version = (await readVersionById(pool, grant.versionId))!;
       await expect(
-        refuseMissingWhiteboardRenderedEvidence(version, await readStageScenesOn(pool, stageId)),
+        refuseBrokenWhiteboardRenderedEvidence(version, await readStageScenesOn(pool, stageId)),
       ).rejects.toMatchObject({
         code: 'SCENE_RUNTIME_UNAVAILABLE',
         details: { reason: WHITEBOARD_RENDER_DEFECT, sceneIds: [target.id] },
@@ -473,10 +473,8 @@ describe('native authoring rendered evidence and freshness', () => {
     stored.snapshots[0]!.objects = [];
     stored.boxes = [];
     const version = (await readVersionById(pool, grant.versionId))!;
-    await expect(refuseMissingWhiteboardRenderedEvidence(version, scenes)).rejects.toMatchObject({
-      code: 'SCENE_RUNTIME_UNAVAILABLE',
-      details: { sceneIds: expect.arrayContaining([target.id]) },
-    });
+    // A capture that no longer covers the ink is a warning for a person, never a refusal.
+    await expect(refuseBrokenWhiteboardRenderedEvidence(version, scenes)).resolves.toBeUndefined();
     expect(
       (
         await whiteboardRenderedEvidenceWarnings({
@@ -999,7 +997,7 @@ describe('native authoring rendered evidence and freshness', () => {
     }
     await saveWhiteboardRenderedEvidence(pool, grant, target.id, await capture(reply(true)));
     await expect(
-      refuseMissingWhiteboardRenderedEvidence(version, await readStageScenesOn(pool, stageId)),
+      refuseBrokenWhiteboardRenderedEvidence(version, await readStageScenesOn(pool, stageId)),
     ).rejects.toMatchObject({
       code: 'SCENE_RUNTIME_UNAVAILABLE',
       details: { reason: WHITEBOARD_RENDER_DEFECT, sceneIds: [target.id] },

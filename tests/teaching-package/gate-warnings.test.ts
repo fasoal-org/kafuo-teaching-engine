@@ -712,7 +712,8 @@ describe('the gates with fake warnings', () => {
         scenes: [{ id: 's2', position: 2, title: 'Scene 2' }],
         fixActions: [{ id: 'move_to_book_place', kind: 'move_slide' }],
         accepterRole: 'teacher',
-        reasonRequired: true,
+        // Owner, 17 Dec 2026: the source asked for a reason; Submit never does.
+        reasonRequired: false,
       });
       expect(warnings[0]!.scope).toMatchObject({ kind: 'slides', sceneIds: ['s2'] });
       expect(warnings[0]!.scope.digest).toHaveLength(22);
@@ -782,7 +783,7 @@ describe('the gates with fake warnings', () => {
       expect(warnings.find((warning) => warning.code === 'TEACHING_INTENT_DROPPED')).toMatchObject({
         scope: { kind: 'slides', sceneIds: ['s2'], key: 's2:intent-dropped:T1' },
         accepterRole: 'teacher',
-        reasonRequired: true,
+        reasonRequired: false,
       });
       const submitted = await submitForReview(
         txPool(),
@@ -924,7 +925,8 @@ describe('the gates with fake warnings', () => {
       expect(warnings[0]).toMatchObject({
         code: 'FAKE_REVIEW_FAILED_TWICE',
         accepterRole: 'reviewer',
-        reasonRequired: true,
+        // Owner, 17 Dec 2026: no gate asks for a reason; the reviewer approves anyway.
+        reasonRequired: false,
         fixActions: [],
       });
       expect(await statusOf(versionId)).toBe('in_review');

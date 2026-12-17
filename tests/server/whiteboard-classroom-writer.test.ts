@@ -578,12 +578,18 @@ describe('Saudi whiteboard explanations', () => {
   });
   it('retains valid ink for review when a dialect-only patch is corrupt', async () => {
     const note = vi.fn();
+    const onAttemptIssues = vi.fn();
     const call = vi.fn().mockResolvedValueOnce(multi()).mockResolvedValue('{"edits":[]}');
     const kept = await generateClassroomWhiteboardEpisode(outline, call, {
       ...opts,
       registerPolicy: saudi,
       onDialectReview: note,
+      onAttemptIssues,
     });
+    expect(onAttemptIssues).toHaveBeenLastCalledWith(
+      ['WHITEBOARD_SPEECH_EDIT_REJECTED'],
+      expect.objectContaining({ next: 'review', speechOnly: true }),
+    );
     expect(note).toHaveBeenCalledWith(expect.objectContaining({ code: 'WHITEBOARD_DIALECT_NOTE' }));
     expect(call).toHaveBeenCalledTimes(2);
     expect(kept.content.program.steps[0]!.sentences.map((t) => t.text)).toEqual(passage);

@@ -77,6 +77,23 @@ describe('Whiteboard strict output', () => {
       expect(contract.safeParse({ ...valid, program: { ...program, steps } }).success).toBe(false);
     }
   });
+  it.each([
+    write,
+    { op: 'image', id: 'figure', x: 0, y: 0, w: 80, h: 80, src: 'src-1', alt: null, crop: null },
+  ])('constrains $op group IDs before the board parser', async (drawing) => {
+    const schema = z.fromJSONSchema(await wire('episode'));
+    const response = (groupId: string | null) => ({
+      ...episode,
+      program: {
+        ...program,
+        steps: [{ id: 's1', title: 'title', sentences: [], ops: [{ ...drawing, groupId }] }],
+      },
+    });
+    for (const group of [null, 'wbg_1', 'wbg_120'])
+      expect(schema.safeParse(response(group)).success).toBe(true);
+    for (const group of ['labels', 'wbg_group', 'wbg_2_extra', 'wbg_'])
+      expect(schema.safeParse(response(group)).success).toBe(false);
+  });
   it('enables checks and reports independently and restores omitted drawing fields', async () => {
     for (const checks of [false, true])
       for (const reports of [false, true]) {

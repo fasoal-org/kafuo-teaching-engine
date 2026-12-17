@@ -39,7 +39,7 @@ import {
 import { createRegenerationRoute } from '@/lib/server/teaching-package/routed-regeneration-call';
 import { teachingPackageStageGuardFence } from '@/lib/server/teaching-package/stage-guard';
 import { createNativePackageReviewFixLoop } from '@/lib/server/teaching-package/whiteboard-episode/review-repair';
-import { refuseMissingWhiteboardRenderedEvidence } from '@/lib/server/teaching-package/whiteboard-episode/warning-source';
+import { refuseBrokenWhiteboardRenderedEvidence } from '@/lib/server/teaching-package/whiteboard-episode/warning-source';
 import { makeScene, type AppScene } from '@/lib/types/stage';
 import type { TeachingFlowEntry } from '@/lib/types/teaching-package';
 import { makeDocument, makeOutline } from '../agent-runtime/_stage-fixtures';
@@ -385,9 +385,10 @@ describe('native academic review repair against the saved draft', () => {
     await expect(refuseStaleReview(pool, version, after!.rev)).rejects.toMatchObject({
       code: 'PACKAGE_REVIEW_STALE',
     });
+    // The repaired board has no capture yet: a warning for a person, never a refusal.
     await expect(
-      refuseMissingWhiteboardRenderedEvidence(version, [(await saved())!]),
-    ).rejects.toMatchObject({ code: 'SCENE_RUNTIME_UNAVAILABLE' });
+      refuseBrokenWhiteboardRenderedEvidence(version, [(await saved())!]),
+    ).resolves.toBeUndefined();
   });
 
   it('retries one worse candidate and leaves both proposals out of the Stage if the retry is worse', async () => {

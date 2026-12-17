@@ -1,5 +1,5 @@
 import { PGlite } from '@electric-sql/pglite';
-import { APICallError } from 'ai';
+import { APICallError, NoObjectGeneratedError } from 'ai';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -1171,6 +1171,66 @@ describe('executeTeachingCall / executeTeachingStream', () => {
         }
       },
     );
+
+    it('does not let whitespace mask 30s of idle time and classifies malformed Qwen output separately', async () => {
+      const aborted: boolean[] = [];
+      mocks.streamLLM.mockImplementationOnce(({ abortSignal }) => ({
+        fullStream: (async function* () {
+          await vi.advanceTimersByTimeAsync(7770);
+          tick(7770);
+          yield { type: 'text-delta', text: '{"program":' };
+          for (const ms of [10000, 10000, 9999, 1]) {
+            await vi.advanceTimersByTimeAsync(ms);
+            tick(ms);
+            aborted.push(abortSignal.aborted);
+            if (!abortSignal.aborted) yield { type: 'text-delta', text: ' \t\n'.repeat(500) };
+          }
+          yield { type: 'abort' };
+        })(),
+      }));
+      mocks.callLLM.mockRejectedValueOnce(
+        new NoObjectGeneratedError({
+          message: 'No object generated: could not parse the response.',
+          text: '{"private":',
+          finishReason: 'stop',
+          response: { id: 'test-fallback', timestamp: new Date(), modelId: 'qwen3.7-flash' },
+          usage: {
+            ...USAGE,
+            totalTokens: 1050,
+            inputTokenDetails: { cacheReadTokens: 0, noCacheTokens: 1000, cacheWriteTokens: 0 },
+            outputTokenDetails: { textTokens: 50, reasoningTokens: 0 },
+          },
+        }),
+      );
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        await expect(
+          execute.executeTeachingCall(
+            policy,
+            ctx,
+            {
+              ...params,
+              output: { ...params.output, boardContract: boardContract('episode') },
+            },
+            opts(),
+          ),
+        ).rejects.toMatchObject({
+          outcomes: [{ outcome: 'timeout' }, { outcome: 'unusable_output' }],
+        });
+        expect(aborted).toEqual([false, false, false, true]);
+        expect(mocks.callLLM).toHaveBeenCalledOnce();
+        expect(await rows('tma-1', 'tma-2')).toMatchObject([
+          { outcome: 'timeout', fallback_triggered: true, total_ms: 37770 },
+          {
+            outcome: 'unusable_output',
+            usage_available: true,
+            error_message: 'Invalid whiteboard JSON',
+          },
+        ]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
 
     it('observes repeated and whitespace output without cancelling, switching or editing a valid response', async () => {
       const text = JSON.stringify({ text: 'عربي'.repeat(90) });

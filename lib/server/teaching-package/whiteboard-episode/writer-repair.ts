@@ -1,5 +1,5 @@
 import { teacherSpeech, type ReadingSource } from '../../speech/book-readings';
-import { whiteboardCueSpans } from '@openmaic/dsl';
+import { BOARD_GROUP_ID, whiteboardCueSpans } from '@openmaic/dsl';
 import { stripPause } from './questions';
 import { boardSpeechCue } from './participation-speech';
 import { bindWriterAnchors, schedulePointers, selectedCue, spokenWords } from './writer-anchors';
@@ -120,6 +120,8 @@ const knownReasons = new Set([
 
 function rejectionReason(error: WhiteboardWriterError, path: string) {
   const message = error.message;
+  if (message === 'groupId must be a string matching ' + BOARD_GROUP_ID.source)
+    return 'Use groupId wbg_ followed by digits, or null for an ungrouped object';
   if (knownReasons.has(message) || /^missing (?:id|text|target|d|src|latex)$/.test(message))
     return message;
   if (message.startsWith('unknown op ')) return 'unknown operation';
@@ -176,6 +178,7 @@ export type WriterDiagnostic = Omit<ReturnType<typeof describeRejection>, 'code'
     | ReturnType<typeof describeRejection>['code']
     | 'FORMAL_NARRATION'
     | 'MSA_ONLY_NARRATION'
+    | 'WHITEBOARD_SPEECH_EDIT_REJECTED'
     | 'WHITEBOARD_TIMING_REWRITE_REQUESTED'
     | 'WHITEBOARD_TIMING_REPAIR_UNRESOLVED';
   speechOnly?: true;

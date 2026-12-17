@@ -1,3 +1,4 @@
+import { BOARD_GROUP_ID } from '@openmaic/dsl';
 import { SCIENTIFIC_ISSUE_CATEGORIES, type AICallFn } from '@openmaic/generation';
 import { jsonSchema, Output, type JSONSchema7 } from 'ai';
 import { z } from 'zod';
@@ -22,7 +23,7 @@ const focus = optional(
     h: z.number().min(0.001).max(1),
   }),
 );
-const identity = { id: text, groupId: optional(text) };
+const identity = { id: text, groupId: optional(z.string().regex(BOARD_GROUP_ID)) };
 const font = { size: optional(positive), color };
 const anchor = optional(z.enum(['start', 'middle']));
 const stroke = { color, width: optional(positive) };

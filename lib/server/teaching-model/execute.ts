@@ -35,6 +35,7 @@ import { randomUUID } from 'node:crypto';
 
 import {
   jsonSchema,
+  NoObjectGeneratedError,
   Output,
   wrapLanguageModel,
   type JSONValue,
@@ -758,6 +759,34 @@ async function runCall(plan: CallPlan, deps: Deps): Promise<AttemptOutcomeRecord
       providerIds: providerIdsOf(result.response),
     };
   } catch (error) {
+    // A buffered structured response may fail inside the SDK before callLLM
+    // returns. Apply the same JSON checks as streaming, without logging its text.
+    const output = plan.params.output;
+    if (
+      !abortSignal.aborted &&
+      plan.stage === 'scene-actions' &&
+      output &&
+      output !== 'text' &&
+      selectedBoardContract(output, plan.target) &&
+      NoObjectGeneratedError.isInstance(error) &&
+      (error.finishReason === 'stop' || error.finishReason === 'length') &&
+      error.text?.trim()
+    ) {
+      const judged = judgeOutput(plan, error.text, error.finishReason);
+      if (judged.classification.outcome === 'unusable_output')
+        judged.classification.errorMessage = 'Invalid whiteboard JSON';
+      return {
+        ...judged,
+        text: error.text,
+        usage: usageFrom(error.usage, plan.target, deps.rateCard),
+        finishReason: error.finishReason,
+        ttftMs: null,
+        ttftUnavailableReason: 'non_streaming',
+        totalMs: deps.now() - startedAt,
+        deltasEmitted: false,
+        providerIds: providerIdsOf(error.response),
+      };
+    }
     return {
       classification: classifyError(error, context()),
       text: '',
@@ -882,7 +911,9 @@ async function runStream(
       if (part.type === 'text-delta') {
         const delta = part.text ?? '';
         if (delta.length === 0) continue;
-        idleTimer?.refresh();
+        // Keep whitespace in the raw response and diagnostics, but it is
+        // not progress toward a complete board.
+        if (idleTimer && /\S/.test(delta)) idleTimer.refresh();
         if (monitor) {
           lastTextMs = deps.now() - startedAt;
           try {

@@ -1421,6 +1421,60 @@ describe('governed Whiteboard-Only episode pipeline', () => {
     expect(callLLM.mock.calls.some(([, stage]) => stage === 'scene-content:quiz')).toBe(false);
   });
 
+  it('isolates an exhausted malformed JSON route and continues with independent boards', async () => {
+    const parts = new Map<string, string>();
+    const recovery = {
+      read: async (k: string) => parts.get(k) ?? null,
+      save: async (k: string, v: string) => {
+        parts.set(k, v);
+      },
+      discard: async (k: string) => {
+        parts.delete(k);
+      },
+    };
+    const outlines = independentPlan();
+    outlines[4]!.predecessorEpisodeIds = ['grid-left'];
+    const regular = callLLM.getMockImplementation()!;
+    const calls: string[] = [];
+    callLLM.mockImplementation(
+      async (params: { messages: { content: string }[] }, stage: string) => {
+        const base = await regular(params, stage);
+        const id = independentEpisodeIds.find((s) =>
+          params.messages[1]?.content.includes('Episode ID: ' + s),
+        );
+        if (stage !== 'scene-actions' || !id) return base;
+        calls.push(id);
+        if (id === 'grid-left') return { ...base, text: '{"program":' };
+        const result = writerContent(id);
+        result.program.steps[0]!.ops = [
+          { op: 'line', id: id + '-line', x1: 0, y1: 80, x2: 120, y2: 80 },
+        ];
+        return { ...base, text: JSON.stringify(result) };
+      },
+    );
+    const partial = await run(
+      {},
+      {
+        resumeOutlines: {
+          outlines,
+          courseTitle: 'Coordinate axes',
+          languageDirective: 'Use English.',
+        },
+      },
+      recovery,
+      true,
+    );
+    expect(calls.filter((id) => id === 'grid-left')).toHaveLength(2);
+    expect(partial.pendingWhiteboard?.map((p) => p.outlineId)).toEqual([
+      'grid-left',
+      'positive-side',
+    ]);
+    expect(partial.pendingWhiteboard?.[0]?.reason).toContain('WHITEBOARD_WRITER_INVALID_JSON');
+    expect(partial.scenes.map((s) => s.outlineId)).toEqual(['axis', 'origin-check', 'grid-right']);
+    expect(parts.has('scene:2')).toBe(false);
+    expect(parts.has('scene:3')).toBe(true);
+  });
+
   it('checkpoints independent siblings and prefetched quiz after a bad writer without publishing or running dependents', async () => {
     vi.stubEnv('TE_SCENE_CONTENT_CONCURRENCY', '1');
     const parts = new Map<string, string>();

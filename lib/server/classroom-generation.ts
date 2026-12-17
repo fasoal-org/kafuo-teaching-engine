@@ -911,6 +911,14 @@ async function writeExerciseSections(
   return { raw: mergeSections(completed, parts[0]!.title), timingReview };
 }
 
+// The route has already spent its eligible calls. Isolate malformed output
+// without scheduling another full Writer attempt or marking a service outage.
+class ExhaustedBoardOutput extends WhiteboardWriterError {
+  constructor() {
+    super('WHITEBOARD_WRITER_INVALID_JSON', '', 'Invalid JSON after the final provider attempt');
+  }
+}
+
 /** The WR04 pipeline uses this entry point with its existing scene-actions route. */
 export async function generateClassroomWhiteboardEpisode(
   outline: SceneOutline,
@@ -1346,6 +1354,8 @@ export async function generateClassroomWhiteboardEpisode(
     },
     undefined,
     (error) => {
+      if (error instanceof ExhaustedBoardOutput)
+        return { code: error.code, correction: '', stop: true };
       if (error instanceof TimingRepairUnavailable) {
         const code = 'WHITEBOARD_TIMING_REWRITE_REQUESTED';
         diagnostic = {
@@ -1377,11 +1387,13 @@ export async function generateClassroomWhiteboardEpisode(
       const issue = describeRejection(error);
       if (speechRetry) {
         const stop = attempt >= SPEECH_REGISTER_MAX_ATTEMPTS;
+        const code = 'WHITEBOARD_SPEECH_EDIT_REJECTED';
         diagnostic = {
           ...issue,
+          code,
           attempt,
           mode: wasPatch ? 'patch' : 'episode',
-          next: stop ? 'stop' : 'patch',
+          next: options.onDialectReview ? 'review' : stop ? 'stop' : 'patch',
           speechOnly: true,
         };
         speechRetry = {
@@ -1392,7 +1404,7 @@ export async function generateClassroomWhiteboardEpisode(
             issue.reason +
             '. Preserve all protected values and cue occurrences.',
         };
-        return { code: error.code, correction: issue.reason, stop };
+        return { code, correction: issue.reason, stop };
       }
       // A different model phrasing is not a new repair strategy. Treat the
       // checks gate as the same failure after a rewrite.
@@ -2688,6 +2700,17 @@ export async function generateClassroom(
           holder.sectionUsage.calls++;
           holder.sectionUsage.costUsd = null;
           holder.sectionUsage.attemptIds.push(...error.attemptIds);
+        }
+        if (
+          recovery &&
+          whiteboardWriter &&
+          stage === 'scene-actions' &&
+          holder?.actionsAttempt &&
+          error.outcomes.at(-1)?.outcome === 'unusable_output'
+        ) {
+          holder.actionsAttempt.id = error.attemptIds.at(-1) ?? null;
+          holder.actionsAttempt.captureBoardRejection = undefined;
+          throw new ExhaustedBoardOutput();
         }
         const refusalScope = holder ? holder.scope : sceneRefusalScope;
         if (!error.retryable && refusalScope) refusalScope.refusals.push(error);
