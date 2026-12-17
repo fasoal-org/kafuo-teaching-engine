@@ -97,6 +97,34 @@ afterAll(async () => {
 });
 
 describe('consumption read projection', () => {
+  it('excludes only unsent generation requests and retains uncertain provider and runtime rows', async () => {
+    const tenant_id = 'unsent-test';
+    await attempt('model-unsent', tenant_id, {
+      capability: 'package_generation',
+      generation_attempt_id: 'build',
+      turn_id: null,
+      ttft_unavailable_reason: 'not_called',
+      outcome: 'aborted',
+      cost_usd: null,
+    });
+    await attempt('runtime-limit', tenant_id, {
+      ttft_unavailable_reason: 'not_called',
+      outcome: 'budget_assertion_failed',
+      cost_usd: null,
+    });
+    await attempt('provider-failed', tenant_id, {
+      capability: 'package_generation',
+      generation_attempt_id: 'build',
+      turn_id: null,
+      outcome: 'provider_error',
+      cost_usd: null,
+    });
+    const result = await queryConsumptionReport(db, { ...filter, tenant_id, mode: 'records' });
+    expect((result.records as { id: string }[]).map((r) => r.id).sort()).toEqual([
+      'engine:attempt:provider-failed',
+      'engine:attempt:runtime-limit',
+    ]);
+  });
   it('counts each ledger attempt once including backend-origin fallback, excludes other tenant/unscoped events', async () => {
     await db.exec(
       "INSERT INTO generation_usage_events (id,tenant_id,created_at,category,feature,provider,request_id,status,accounting_status,characters) VALUES ('unsent-general','1',600,'production','lesson_narration','cartesia','tts-3','not_called','complete',999)",
@@ -368,6 +396,16 @@ it('measures one build across resumes, excluding unrelated attempts and unpriced
       scene_id: 'scene',
       cost_usd: 1,
     });
+  await attempt('pre-dispatch-abort', 'own', {
+    generation_attempt_id: 'prev',
+    turn_id: null,
+    stage: 'scene-actions',
+    scene_id: 'scene',
+    started_at: 400,
+    ttft_unavailable_reason: 'not_called',
+    outcome: 'aborted',
+    cost_usd: null,
+  });
   expect(await packageCostReport(db, 'other', 'done')).toBeNull();
   const withoutRate = await packageCostReport(db, 'own', 'done');
   expect(withoutRate?.estimated_total_usd).toBeNull();

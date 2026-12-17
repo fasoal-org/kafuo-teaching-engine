@@ -40,6 +40,7 @@ export async function packageCostReport(db: Queryable, tenant: string, id: strin
       SELECT generation_attempt_id,stage,scene_id,model_string,attempt_index,role,cost_usd,accounting_status,
         input_tokens_total,cache_read_tokens,output_tokens_total,row_number() OVER (PARTITION BY stage,scene_id ORDER BY started_at,id) AS seq
       FROM teaching_model_attempts WHERE tenant_id=$1 AND generation_attempt_id=ANY($2::text[])
+        AND ttft_unavailable_reason IS DISTINCT FROM 'not_called'
     )
     SELECT generation_attempt_id,stage,model_string,count(*)::int AS calls,
       count(*) FILTER(WHERE attempt_index>1)::int AS retries,

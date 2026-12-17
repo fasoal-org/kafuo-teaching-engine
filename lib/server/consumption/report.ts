@@ -66,6 +66,7 @@ LEFT JOIN teaching_package_generation_attempts g ON g.id=a.generation_attempt_id
 LEFT JOIN tutor_help_sessions h ON h.id=a.help_session_id AND h.tenant_id=a.tenant_id
 LEFT JOIN teaching_package_versions v ON v.id=COALESCE(a.version_id,g.version_id,h.version_id) AND v.tenant_id=a.tenant_id
 WHERE a.tenant_id = $1 AND a.started_at >= $2 AND a.started_at < $3
+  AND (a.generation_attempt_id IS NULL OR a.ttft_unavailable_reason IS DISTINCT FROM 'not_called')
 UNION ALL
 SELECT 'engine:usage:' || u.id,u.created_at,'teaching_engine',u.category,u.feature,u.provider,u.model,
  u.status,u.student_ref,NULL::text,u.learning_item_id,COALESCE(u.version_id,mg.version_id),u.request_id,NULL::text,NULL::text,NULL::text,
