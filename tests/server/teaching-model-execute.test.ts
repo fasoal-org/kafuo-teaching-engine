@@ -3,9 +3,11 @@ import { APICallError, NoObjectGeneratedError } from 'ai';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  BOARD_TEXT_IDLE_MS,
   WHITEBOARD_TIMEOUTS,
   singleBoardSignal,
 } from '@/lib/server/teaching-model/whiteboard-timeouts';
+import { replayAdmission, type ReplayCall } from '../../scripts/whiteboard-writer-replay';
 import { boardContract } from '@/lib/server/teaching-package/whiteboard-episode/writer-output';
 import { getModelInfo } from '@/lib/ai/providers';
 import {
@@ -1313,6 +1315,114 @@ describe('executeTeachingCall / executeTeachingStream', () => {
         vi.useRealTimers();
       }
     });
+
+    // Exercise the same executor with one eligible target. The offline replay
+    // owns the retry loop. Production routing and its idle guard stay unchanged.
+    it.each([1, 2, 3, 4, 'never'] as const)(
+      'replays a slow Arabic explanation with primary-only success at %s',
+      async (successAt) => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        const deadlines = vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+          const controller = new AbortController();
+          setTimeout(() => controller.abort(new DOMException('Deadline', 'TimeoutError')), ms);
+          return controller.signal;
+        });
+        const calls: ReplayCall[] = [];
+        const speech = 'بما إن الضلعين متساويين، الزاويتين اللي قدامهم متساويتين كمان.';
+        const validate = vi.fn(JSON.parse);
+        const observations: boolean[] = [];
+        try {
+          for (let i = 1; i <= 5; i++) {
+            const next = {
+              id: 'dispatch-' + i,
+              section: 0,
+              pin: policy.primary.modelString,
+              request: 'same-input',
+              kind: i === 1 ? ('initial' as const) : ('transport' as const),
+            };
+            const elapsedMs = now() - T0;
+            const decision = replayAdmission(
+              {
+                pin: next.pin,
+                sections: 1,
+                calls,
+                status: 'owned',
+                elapsedMs,
+                hostRemainingMs: 45 * 60000 - elapsedMs,
+                waitMs: 0,
+                remainingWorkMs: 0,
+                committedMicros: calls.length * 250000,
+                outstandingMicros: 0,
+                remainingWorkMicros: 1000000,
+                boundMicros: 250000,
+              },
+              next,
+            );
+            if (i === 5) {
+              expect(decision).toBe('exhausted');
+              break;
+            }
+            expect(decision).toBe('fits');
+            mocks.streamLLM.mockImplementationOnce(({ abortSignal }) => ({
+              fullStream: (async function* () {
+                const wait = async (ms: number) => {
+                  await vi.advanceTimersByTimeAsync(ms);
+                  tick(ms);
+                  observations.push(abortSignal.aborted);
+                };
+                await wait(20_000);
+                yield { type: 'text-delta', text: '{"speech":"' };
+                await wait(BOARD_TEXT_IDLE_MS);
+                if (i === successAt) {
+                  await wait(1000);
+                  yield { type: 'text-delta', text: speech + '"}' };
+                  yield { type: 'finish', finishReason: 'stop' };
+                } else {
+                  await wait(119999 - 20000 - BOARD_TEXT_IDLE_MS);
+                  await wait(1);
+                  yield { type: 'abort' };
+                }
+              })(),
+              totalUsage: Promise.resolve(USAGE),
+            }));
+            const result = execute.executeTeachingCall(
+              policy,
+              ctx,
+              { ...params, output: { ...params.output, validate } },
+              { ...opts(), ...WHITEBOARD_TIMEOUTS, primaryOnly: true },
+            );
+            if (i === successAt) {
+              await expect(result).resolves.toMatchObject({
+                parsed: { speech },
+                servedBy: 'primary',
+                timings: { totalMs: 51000 },
+              });
+              calls.push({ ...next, result: 'succeeded' });
+            } else {
+              await expect(result).rejects.toMatchObject({
+                outcomes: [{ role: 'primary', outcome: 'timeout' }],
+              });
+              calls.push({ ...next, result: 'timeout' });
+            }
+            expect(observations.splice(0)).toEqual(
+              i === successAt ? [false, false, false] : [false, false, false, true],
+            );
+            if (i === successAt) break;
+          }
+          expect(validate).toHaveBeenCalledTimes(successAt === 'never' ? 0 : 1);
+          expect(mocks.callLLM).not.toHaveBeenCalled();
+          expect(mocks.streamLLM).toHaveBeenCalledTimes(successAt === 'never' ? 4 : successAt);
+          const ledger = await rows(...calls.map((_, i) => 'tma-' + (i + 1)));
+          expect(ledger).toMatchObject(
+            calls.map((c) => ({ model_string: c.pin, outcome: c.result })),
+          );
+          for (const [request] of mocks.streamLLM.mock.calls) expect(request.maxRetries).toBe(0);
+        } finally {
+          deadlines.mockRestore();
+          vi.useRealTimers();
+        }
+      },
+    );
 
     it('finishes an active board before the primary deadline', async () => {
       mocks.streamLLM.mockImplementationOnce(() => ({
