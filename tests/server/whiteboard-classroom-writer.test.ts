@@ -17,6 +17,7 @@ import {
   type ClassroomWhiteboardWriterOptions,
 } from '@/lib/server/classroom-generation';
 import { resolveSpeechRegisterPolicy } from '@/lib/server/speech/register-policy';
+import { boardContract } from '@/lib/server/teaching-package/whiteboard-episode/writer-output';
 import type { SceneOutline } from '@/lib/types/generation';
 
 const outline: SceneOutline = {
@@ -360,9 +361,17 @@ describe('classroom whiteboard Writer', () => {
       'Omit groupId',
     ],
     [
-      { op: 'image', src: 'opaque-secret', x: 1, y: 2, w: 30, h: 10, crop: null },
-      'CROP_NULL_PLACEHOLDER',
-      'Use null for no crop',
+      {
+        op: 'image',
+        src: 'opaque-secret',
+        x: 1,
+        y: 2,
+        w: 30,
+        h: 10,
+        crop: { x: 0.7, y: 0, w: 0.4, h: 1 },
+      },
+      'CROP_OUT_OF_RANGE',
+      'x+w <= 1',
     ],
     [
       { op: 'write', x: 1, y: 2, text: 'label', groupId: 'opaque-secret' },
@@ -1929,6 +1938,198 @@ describe('speech and ink authored together', () => {
     ];
     return data;
   }
+  it('logs extra fields once without exposing values or changing ink, speech or replay data', async () => {
+    const draft = spoken();
+    const expected = bindEpisodeAnchors(JSON.stringify(draft));
+    const step = draft.program.steps[0];
+    const sentence = step.sentences[0];
+    const part = sentence.parts[1];
+    draft.trace = 'private-value';
+    draft.program['private key\nmessage'] = 'private-value';
+    step.details = 'private-value';
+    sentence.description = 'private-value';
+    sentence.ops = [];
+    sentence.parts[0].voice = 'private-value';
+    part.voice = 'private-value';
+    Object.assign(part.ops[0], { size: null, color: null, styleHint: 'private-value' });
+    sentence.parts[3].ops[0].duration = 500;
+    const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const onAttemptIssues = vi.fn();
+    const record = vi.fn();
+    const call = vi.fn().mockResolvedValue(JSON.stringify(draft));
+    const result = await generateClassroomWhiteboardEpisode(outline, call, {
+      ...opts,
+      logger,
+      onAttemptIssues,
+      recoveryScene: {
+        reuse: vi.fn().mockResolvedValue(null),
+        record,
+        commit: vi.fn(),
+        replayQuizCall: vi.fn(),
+      },
+    });
+    expect(call).toHaveBeenCalledOnce();
+    expect(onAttemptIssues).not.toHaveBeenCalled();
+    expect(record.mock.calls[0]![1]).toBe(expected);
+    expect(result.content.program.steps[0]!.ops.map((op) => op.cue?.occurrence)).toEqual([1, 2]);
+    expect(logger.warn).toHaveBeenCalledOnce();
+    const warning = logger.warn.mock.calls[0]![0];
+    expect(warning).not.toMatch(/private|styleHint|trace|duration/);
+    const fingerprint = (key: string) =>
+      createHash('sha256').update(key).digest('hex').slice(0, 16);
+    expect(JSON.parse(warning)).toMatchObject({
+      event: 'whiteboard.writer.ignored_fields',
+      scene: 1,
+      attempt: 1,
+      count: 9,
+      fields: expect.arrayContaining([
+        { path: '/', field: fingerprint('trace') },
+        { path: '/program', field: fingerprint('private key\nmessage') },
+        {
+          path: '/program/steps/0/sentences/0/parts/1/ops/0',
+          field: fingerprint('styleHint'),
+          op: 'write',
+        },
+        {
+          path: '/program/steps/0/sentences/0/parts/3/ops/0',
+          field: fingerprint('duration'),
+          op: 'laser',
+        },
+      ]),
+    });
+    expect(JSON.parse(warning).fields).toHaveLength(8);
+  });
+
+  it('isolates a malformed second coordinate even when the first drawing has transport nulls', async () => {
+    const draft = spoken();
+    const parts = draft.program.steps[0].sentences[0].parts;
+    const first = parts[1].ops[0];
+    Object.assign(first, {
+      groupId: null,
+      size: null,
+      color: null,
+      underline: null,
+      anchor: 'middle',
+    });
+    parts[3].ops = [{ ...first, id: 'second', x: '20', y: 140 }];
+    parts[0].ops = parts[2].ops = [];
+    const normalized = boardContract('episode').normalize(draft);
+    const call = vi
+      .fn()
+      .mockResolvedValueOnce(JSON.stringify(normalized))
+      .mockResolvedValueOnce('{"value":20}');
+    const onAttemptIssues = vi.fn();
+    const result = await generateClassroomWhiteboardEpisode(outline, call, {
+      ...opts,
+      onAttemptIssues,
+    });
+    expect(call.mock.calls.map((args) => args[3])).toEqual(['episode', 'coordinate']);
+    expect(onAttemptIssues.mock.calls[0]![1]).toMatchObject({
+      path: '/program/steps/0/ops/1',
+      field: 'x',
+      next: 'patch',
+    });
+    expect(result.content.program.steps[0]).toMatchObject({
+      say: 'نشوف المُثلّث، ثم نشوف المُثلّث مرّة ثانية.',
+      ops: [
+        { id: 'first', x: 20, y: 40, cue: { occurrence: 1 } },
+        { id: 'second', x: 20, y: 140, cue: { occurrence: 2 } },
+      ],
+    });
+  });
+
+  it('keeps legacy operations and private sidecars intact while ignoring new metadata', async () => {
+    const data = JSON.parse(reply('نرسم المثلث.', 'المثلث', 'original'));
+    const step = data.program.steps[0];
+    step.id = 's';
+    step.ops[0].color = null;
+    step.ops[0].styleHint = 'private-value';
+    data.checks = [{ afterStepId: 's', think: true }];
+    const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const call = vi.fn().mockResolvedValue(JSON.stringify(data));
+    const result = await generateClassroomWhiteboardEpisode(outline, call, {
+      ...opts,
+      logger,
+      scientificIssueReporting: true,
+      questions: { required: false, items: [], subject: 'MATH' },
+    });
+    expect(call).toHaveBeenCalledOnce();
+    expect(result.scientificIssueReports).toMatchObject([{ suspectedContent: 'original' }]);
+    expect(result.content.program.steps[0]!.ops[0]).not.toHaveProperty('color');
+    expect(result.checks?.size).toBe(1);
+    expect(result.questionWarning).toBeUndefined();
+    expect(JSON.stringify(result)).not.toContain('private-value');
+    expect(JSON.parse(logger.warn.mock.calls[0]![0]).count).toBe(1);
+  });
+
+  it('removes a null crop but still rejects an unapproved image', async () => {
+    const data = JSON.parse(reply('شرح.'));
+    data.program.steps[0].ops.push({
+      op: 'image',
+      src: 'unapproved',
+      x: 1,
+      y: 2,
+      w: 30,
+      h: 10,
+      crop: null,
+    });
+    const call = vi
+      .fn()
+      .mockResolvedValueOnce(JSON.stringify(data))
+      .mockResolvedValueOnce(reply('شرح.'));
+    const onAttemptIssues = vi.fn();
+    await generateClassroomWhiteboardEpisode(outline, call, { ...opts, onAttemptIssues });
+    expect(onAttemptIssues.mock.calls[0]![1]).toMatchObject({
+      code: 'WHITEBOARD_WRITER_UNAPPROVED_IMAGE',
+    });
+  });
+
+  it.each(['same', 'invalid'])('keeps the native cue %s on legacy operations', (cue) => {
+    const data = JSON.parse(reply('شرح.'));
+    data.program.steps[0].ops.push({ op: 'laser', target: 'first', cue, extra: true });
+    expect(JSON.parse(bindEpisodeAnchors(JSON.stringify(data))).program.steps[0].ops[1]).toEqual({
+      op: 'laser',
+      target: 'first',
+      cue,
+    });
+  });
+
+  it('keeps private checks, reports, conflicting operations and patches strict', () => {
+    const data = JSON.parse(reply('نرسم المثلث.', 'المثلث', 'original'));
+    data.checks = [{ afterStepId: 's', think: true, extra: 'invalid' }];
+    data.scientificIssueReports[0].extra = 'invalid';
+    const op = data.program.steps[0].ops[0];
+    Object.assign(op, { target: 'other', metadata: { answer: 'hidden' }, hint: 'extra' });
+    const raw = JSON.stringify(data);
+    const safe = JSON.parse(bindEpisodeAnchors(raw));
+    expect(safe.checks).toEqual(data.checks);
+    expect(safe.scientificIssueReports).toEqual(data.scientificIssueReports);
+    expect(safe.program.steps[0].ops[0]).toMatchObject({
+      target: 'other',
+      metadata: { answer: 'hidden' },
+    });
+    expect(safe.program.steps[0].ops[0]).not.toHaveProperty('hint');
+    expect(JSON.parse(bindEpisodeAnchors(raw, 'patch')).program.steps[0].ops[0].hint).toBe('extra');
+  });
+
+  it('still rejects a malformed group on the offending drawing after removing optional nulls', async () => {
+    const draft = spoken();
+    const parts = draft.program.steps[0].sentences[0].parts;
+    const first = parts[1].ops[0];
+    Object.assign(first, { groupId: null, size: null, color: null });
+    parts[3].ops = [{ ...first, id: 'second', groupId: 'bad' }];
+    const call = vi
+      .fn()
+      .mockResolvedValueOnce(JSON.stringify(draft))
+      .mockResolvedValueOnce(JSON.stringify(spoken()));
+    const onAttemptIssues = vi.fn();
+    await generateClassroomWhiteboardEpisode(outline, call, { ...opts, onAttemptIssues });
+    expect(onAttemptIssues.mock.calls[0]![1]).toMatchObject({
+      path: '/program/steps/0/ops/1',
+      reason: expect.stringContaining('groupId'),
+    });
+  });
+
   it('compiles Arabic words once and binds repeats without model ordinals or extra requests', async () => {
     const call = vi.fn().mockResolvedValue(JSON.stringify(spoken()));
     const result = await generateClassroomWhiteboardEpisode(outline, call, opts);

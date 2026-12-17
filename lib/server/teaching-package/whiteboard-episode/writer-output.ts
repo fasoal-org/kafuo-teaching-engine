@@ -2,11 +2,19 @@ import { BOARD_GROUP_ID } from '@openmaic/dsl';
 import { SCIENTIFIC_ISSUE_CATEGORIES, type AICallFn } from '@openmaic/generation';
 import { jsonSchema, Output, type JSONSchema7 } from 'ai';
 import { z } from 'zod';
+import { createLogger } from '@/lib/logger';
+
+const transportLog = createLogger('WhiteboardWriter');
 
 // This is the writer's wire format, before spoken parts are compiled into cues.
 // Strict output requires every key. Only declared optional fields translate null
 // to omission. In particular, a widget's ask:null is an intentional state change.
-const optional = (field: z.ZodType) => field.nullable().transform((v) => v ?? undefined);
+const optionalFields = new WeakSet<z.ZodType>();
+const optional = (field: z.ZodType) => {
+  const schema = field.nullable().transform((v) => v ?? undefined);
+  optionalFields.add(schema);
+  return schema;
+};
 const object = z.strictObject;
 const text = z.string().regex(/\S/);
 const number = z.number();
@@ -142,18 +150,11 @@ const drawing = [
   }),
 ] as const;
 
+const effect = object({ op: z.enum(['spotlight', 'laser']), target: text, focus });
+const operations = [...drawing, effect] as const;
 const part = object({
   text,
-  ops: z.array(
-    z.union([
-      ...drawing,
-      object({
-        op: z.enum(['spotlight', 'laser']),
-        target: text,
-        focus,
-      }),
-    ]),
-  ),
+  ops: z.array(z.union(operations)),
 });
 const sentence = object({ id: text, parts: z.array(part).min(1) });
 const narrated = object({ id: text, title: text, sentences: z.array(sentence).min(1) });
@@ -226,6 +227,130 @@ export function episodeFormat(checks: boolean, reports: boolean): BoardFormat {
   return reports ? 'episode_reports' : 'episode';
 }
 
+// Read the declared fields from the same schemas used on the wire. A transform
+// or widget has several variants, so keep the union of their field names.
+const fields = new Map<string, Set<string>>();
+const placeholders = new Map<string, Set<string>>();
+for (const { shape } of operations) {
+  const kinds = shape.op instanceof z.ZodEnum ? shape.op.options : shape.op.values;
+  for (const name of kinds) {
+    const keys = fields.get(name) ?? new Set<string>();
+    const nullable = placeholders.get(name) ?? new Set<string>();
+    for (const [key, field] of Object.entries(shape)) {
+      keys.add(key);
+      if (optionalFields.has(field)) nullable.add(key);
+    }
+    fields.set(name, keys);
+    placeholders.set(name, nullable);
+  }
+}
+export const operationFields: ReadonlyMap<string, ReadonlySet<string>> = fields;
+
+export type EpisodeRowKind =
+  | 'envelope'
+  | 'program'
+  | 'step'
+  | 'sentence'
+  | 'part'
+  | 'op'
+  | 'cue'
+  | 'area'
+  | 'check'
+  | 'report';
+
+type Row = Record<string, unknown>;
+const isRow = (v: unknown): v is Row => !!v && typeof v === 'object' && !Array.isArray(v);
+
+// A malformed sibling must not disable null removal for the entire response.
+// Traverse only writer-owned locations, before strict program validation. Keep
+// the original provider reply intact for diagnostics and preserve invalid data.
+export function normalizeEpisodePlaceholders(
+  value: unknown,
+  visit?: (row: Row, kind: EpisodeRowKind, path: string) => void,
+  reports = true,
+): unknown {
+  let removedNulls = 0;
+  function omitNull(row: Row, key: string) {
+    // JSON.parse can yield Infinity for 1e400. JSON.stringify would turn
+    // that into an optional null on the next pass. Keep it invalid instead.
+    if (typeof row[key] === 'number' && !Number.isFinite(row[key])) {
+      row[key] = key === 'params' || key === 'expect' ? false : { invalidNumber: true };
+    } else if (row[key] === null) {
+      delete row[key];
+      removedNulls++;
+    }
+  }
+  function clean(input: unknown, kind: EpisodeRowKind, path: string): unknown {
+    if (!isRow(input)) return input;
+    const row = { ...input };
+    const child = (key: string, type: EpisodeRowKind) => {
+      if (isRow(row[key])) row[key] = clean(row[key], type, path + '/' + key);
+    };
+    const children = (key: string, type: EpisodeRowKind) => {
+      if (Array.isArray(row[key]))
+        row[key] = row[key].map((v, i) => clean(v, type, path + '/' + key + '/' + i));
+    };
+    switch (kind) {
+      case 'envelope':
+        child('program', 'program');
+        children('checks', 'check');
+        if (reports) {
+          omitNull(row, 'scientificIssueReports');
+          children('scientificIssueReports', 'report');
+        }
+        break;
+      case 'program':
+        children('steps', 'step');
+        break;
+      case 'step':
+        children('sentences', 'sentence');
+        children('ops', 'op');
+        break;
+      case 'sentence':
+        children('parts', 'part');
+        break;
+      case 'part':
+        children('ops', 'op');
+        break;
+      case 'op':
+        if (typeof row.op !== 'string') break;
+        for (const key of placeholders.get(row.op) ?? []) omitNull(row, key);
+        if (row.op === 'widget' && isRow(row.params)) {
+          const params = { ...row.params };
+          // Only a genuine null is a reset. An overflowing number must still fail validation.
+          if (typeof params.ask === 'number' && !Number.isFinite(params.ask)) params.ask = false;
+          const keys =
+            row.kind === 'seasons'
+              ? ['show', 'interactive', 'position']
+              : row.kind === 'supply-demand'
+                ? ['show', 'interactive', 'demandShift', 'supplyShift']
+                : [];
+          for (const key of keys) omitNull(params, key);
+          row.params = params;
+        }
+        child('cue', 'cue');
+        if (row.op === 'image') child('crop', 'area');
+        if (row.op === 'laser' || row.op === 'spotlight') child('focus', 'area');
+        if (row.op === 'erase') child('region', 'area');
+        break;
+      case 'report':
+        omitNull(row, 'sourceEvidence');
+        omitNull(row, 'sourceUnitIds');
+        break;
+      case 'check':
+        // The item index is required for choices, optional for written answers.
+        if (typeof row.answer === 'string' && !('labels' in row)) omitNull(row, 'item');
+        break;
+    }
+    visit?.(row, kind, path);
+    return row;
+  }
+  const result = clean(value, 'envelope', '');
+  if (removedNulls)
+    transportLog.info({ event: 'whiteboard.writer.null_cleanup', count: removedNulls });
+  return result;
+}
+
 function createContract(format: BoardFormat) {
   const spec: z.ZodType = schemas[format];
   const schema = z.toJSONSchema(spec, { io: 'input', reused: 'ref' });
@@ -249,6 +374,8 @@ function createContract(format: BoardFormat) {
     // compatibility and targeted repair. Never turn a legacy reply or a board
     // error into a provider failure (which would spend a fallback request).
     normalize(value: unknown): unknown {
+      if (format.startsWith('episode'))
+        return normalizeEpisodePlaceholders(value, undefined, format.endsWith('_reports'));
       const result = spec.safeParse(value);
       return result.success ? result.data : value;
     },

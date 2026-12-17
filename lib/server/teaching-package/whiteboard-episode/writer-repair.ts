@@ -9,9 +9,15 @@ import { stripPause } from './questions';
 import { boardSpeechCue } from './participation-speech';
 import { bindWriterAnchors, schedulePointers, selectedCue, spokenWords } from './writer-anchors';
 import { explanationTokens, formalPassages } from '@/lib/server/speech/whiteboard-saudi';
-import { compileSpokenInk, WhiteboardWriterError } from '@openmaic/generation';
+import {
+  compileSpokenInk,
+  WhiteboardWriterError,
+  type GenerationLogger,
+} from '@openmaic/generation';
 import { isRenderableText } from '@/lib/server/teaching-model/renderability';
 import { boardContract, type BoardFormat } from './writer-output';
+import { cleanWriterFields } from './writer-fields';
+import { createLogger } from '@/lib/logger';
 
 import { timingInstructions, timingSystem } from './timing-repair';
 
@@ -40,13 +46,35 @@ const episodeOutput = {
   },
 };
 
-export function bindEpisodeAnchors(raw: string) {
-  if (!raw.includes('"cue"') && !raw.includes('"parts"')) return raw;
+const writerLog = createLogger('WhiteboardWriter');
+
+export function bindEpisodeAnchors(
+  raw: string,
+  context?:
+    | { scene: number; attempt: number; reports: boolean; logger?: Pick<GenerationLogger, 'warn'> }
+    | 'patch',
+) {
   let root: Record<string, unknown>;
   try {
     root = episodeOutput.validate(raw);
   } catch {
     return raw;
+  }
+  // An applied patch already passed the narrower correction contract. Never
+  // turn a malformed patch into a valid one by dropping its extra fields.
+  if (context !== 'patch') {
+    const cleaned = cleanWriterFields(root, context?.reports === true, (summary) => {
+      (context?.logger ?? writerLog).warn(
+        JSON.stringify({
+          event: 'whiteboard.writer.ignored_fields',
+          scene: context?.scene,
+          attempt: context?.attempt,
+          ...summary,
+        }),
+      );
+    });
+    if (!record(cleaned)) return raw;
+    root = cleaned;
   }
   if (!record(root.program) || !Array.isArray(root.program.steps)) return raw;
   const reserved = new Set<string>();

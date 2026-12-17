@@ -1124,7 +1124,18 @@ export async function generateClassroomWhiteboardEpisode(
           (patch
             ? patch.apply(await request(stage, patch.system, patch.user, patch.format))
             : await request(stage, system, user, format));
-        if (replay == null) raw = bindEpisodeAnchors(raw);
+        if (replay == null)
+          raw = bindEpisodeAnchors(
+            raw,
+            patch
+              ? 'patch'
+              : {
+                  scene: outline.order,
+                  attempt,
+                  reports: options.scientificIssueReporting === true,
+                  logger: options.logger,
+                },
+          );
         else replayedRaw = raw;
         return raw;
       };
@@ -1178,6 +1189,7 @@ export async function generateClassroomWhiteboardEpisode(
           return write(async (stage) => {
             raw = bindEpisodeAnchors(
               fix.apply(await request(stage, fix.system, fix.user, fix.format)),
+              'patch',
             );
             return raw;
           });

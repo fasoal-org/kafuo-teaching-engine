@@ -1,8 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import {
   boardContract,
   episodeFormat,
+  normalizeEpisodePlaceholders,
   type BoardFormat,
 } from '@/lib/server/teaching-package/whiteboard-episode/writer-output';
 
@@ -76,6 +77,115 @@ describe('Whiteboard strict output', () => {
     for (const steps of [[{ ...step, checks: [] }], [step, 'checks'], [], [{ ...step, ops: [] }]]) {
       expect(contract.safeParse({ ...valid, program: { ...program, steps } }).success).toBe(false);
     }
+  });
+  it.each([{ cue: { text: 'الميل' } }, { x: '20' }, { groupId: 'bad' }])(
+    'normalizes both drawings without masking the defect in the second op %j',
+    (defect) => {
+      const second = { ...write, id: 'second', ...defect };
+      const raw = {
+        ...episode,
+        program: {
+          ...program,
+          steps: [
+            { ...step, sentences: [{ id: 's', parts: [{ text: 'الميل', ops: [write, second] }] }] },
+          ],
+        },
+      };
+      const expected = {
+        op: 'write',
+        id: 'label',
+        x: 200,
+        y: 100,
+        text: 'الميل',
+        anchor: 'middle',
+        underline: false,
+      };
+      const clean = boardContract('episode').normalize(raw) as typeof raw;
+      expect(clean.program.steps[0].sentences[0].parts[0].ops).toStrictEqual([
+        expected,
+        { ...expected, id: 'second', ...defect },
+      ]);
+      expect(write).toHaveProperty('groupId', null);
+      expect(second).toHaveProperty('color', null);
+    },
+  );
+  it('does not turn overflowing numbers into removable optional nulls across transport passes', () => {
+    const raw = JSON.parse(JSON.stringify(episode).replace('"size":null', '"size":1e400'));
+    const first = JSON.stringify(boardContract('episode').normalize(raw));
+    const second = JSON.stringify(boardContract('episode').normalize(JSON.parse(first)));
+    expect(JSON.parse(second).program.steps[0].sentences[0].parts[0].ops[0].size).toEqual({
+      invalidNumber: true,
+    });
+  });
+  it('never turns numeric overflow into a widget reset', () => {
+    const ops = [Infinity, null].map((ask) => ({ op: 'widget', kind: 'seasons', params: { ask } }));
+    const normalized = boardContract('episode').normalize({ program: { steps: [{ ops }] } });
+    expect(
+      JSON.parse(JSON.stringify(normalized)).program.steps[0].ops.map(
+        (op: { params: { ask: unknown } }) => op.params.ask,
+      ),
+    ).toEqual([false, null]);
+  });
+  it('counts optional nulls once without logging the reply or accepting unauthorized reports', () => {
+    vi.stubEnv('LOG_LEVEL', 'info');
+    vi.stubEnv('LOG_FORMAT', 'text');
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      const raw = { ...episode, scientificIssueReports: null };
+      const normalized = boardContract('episode').normalize(raw);
+      expect(normalized).toHaveProperty('scientificIssueReports', null);
+      expect(boardContract('episode').normalize(normalized)).toStrictEqual(normalized);
+      expect(log).toHaveBeenCalledOnce();
+      expect(log.mock.calls[0]![0]).toContain('whiteboard.writer.null_cleanup');
+      expect(log.mock.calls[0]![0]).toContain('"count":3');
+      expect(log.mock.calls[0]![0]).not.toContain('الميل');
+    } finally {
+      log.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  });
+  it('preserves invalid required fields, reset semantics and unknown values on partial output', () => {
+    const raw = {
+      ...episode,
+      program: {
+        ...program,
+        steps: [
+          {
+            id: 'silent',
+            title: 'الفصول',
+            sentences: [],
+            ops: [
+              { ...write, x: null, extension: null },
+              {
+                op: 'widget',
+                id: 'w',
+                kind: 'seasons',
+                params: { ask: null, show: null },
+                expect: null,
+              },
+              { op: 'image', id: 'im', src: null, crop: null },
+              { op: 'unknown', color: null },
+            ],
+          },
+        ],
+      },
+      checks: [
+        { item: null, answer: 'yes' },
+        { item: null, labels: ['a', 'b'], answer: 0 },
+      ],
+      scientificIssueReports: [{ sourceEvidence: null, sourceUnitIds: null, explanation: null }],
+    };
+    const result = normalizeEpisodePlaceholders(raw) as typeof raw;
+    const ops = result.program.steps[0].ops;
+    expect(ops[0]).toMatchObject({ x: null, extension: null });
+    expect(ops[0]).not.toHaveProperty('color');
+    expect(ops[1]).toStrictEqual({ op: 'widget', id: 'w', kind: 'seasons', params: { ask: null } });
+    expect(ops[2]).toStrictEqual({ op: 'image', id: 'im', src: null });
+    expect(ops[3]).toStrictEqual(raw.program.steps[0].ops[3]);
+    expect(result.checks).toStrictEqual([{ answer: 'yes' }, raw.checks[1]]);
+    expect(result.scientificIssueReports).toStrictEqual([{ explanation: null }]);
+    expect(normalizeEpisodePlaceholders(result)).toStrictEqual(result);
+    expect(boardContract('timing').normalize(raw)).toBe(raw);
   });
   it.each([
     write,
