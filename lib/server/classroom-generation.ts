@@ -5628,7 +5628,7 @@ export async function generateClassroom(
       failedWriter = preferredDefect(failedWriter, error);
       pendingWhiteboard.push({
         outlineId: outlines[index]!.id,
-        reason: 'المشهد يحتاج إصلاحًا (' + error.code + ')',
+        reason: 'المشهد يحتاج إصلاحًا (' + error.reasonCode + ')',
       });
       return true;
     };
@@ -5912,9 +5912,9 @@ export async function generateClassroom(
                 ? exhaustedWriterReason(error)
                 : undefined) ??
               issue ??
+              (error instanceof WriterLimit ? error.reasonCode : undefined) ??
               (error instanceof TeachingPackageError ||
               error instanceof WhiteboardWriterError ||
-              error instanceof WriterLimit ||
               error instanceof WriterDispatchPaused
                 ? error.code
                 : 'WB_SCENE_UNEXPECTED');

@@ -636,7 +636,7 @@ function createResumeRecovery(
       return false;
     const fault =
       error instanceof WriterLimit && error.code === 'WB_WRITER_TIME'
-        ? error.code
+        ? error.reasonCode
         : error instanceof BoardMeasurementError
           ? error.fault
           : (error instanceof ContentResourceAcquisitionError ||

@@ -83,6 +83,8 @@ export function pendingBoardReason(code: string): PendingReason {
       return 'unavailable';
     case 'WB_WRITER_TIME':
       return 'jobTime';
+    case 'WB_WRITER_CLOCK':
+      return 'clock';
     case 'WB_WRITER_COST':
       return 'cost';
     case 'WB_WRITER_REFUSAL':

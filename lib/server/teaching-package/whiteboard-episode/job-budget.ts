@@ -212,7 +212,7 @@ async function change(job: Job, update: (book: Balance, now: number) => void) {
     }
     const now = job.clock();
     const book = readBalance(job, row);
-    if (!validClock(book, now)) throw new WriterLimit('WB_WRITER_TIME');
+    if (!validClock(book, now)) throw new WriterLimit('WB_WRITER_TIME', true);
     update(book, now);
     book.lastChange = now;
     const payload = JSON.stringify(book);
@@ -255,8 +255,9 @@ export async function reserveBoardWork(work: Work) {
   });
   const ready = () => {
     const now = job.clock();
-    if (!Number.isSafeInteger(now) || now < reservedAt || now > latest)
-      throw new WriterLimit('WB_WRITER_TIME');
+    if (!Number.isSafeInteger(now) || now < reservedAt)
+      throw new WriterLimit('WB_WRITER_TIME', true);
+    if (now > latest) throw new WriterLimit('WB_WRITER_TIME');
   };
   ready();
   const confirm = async () => {

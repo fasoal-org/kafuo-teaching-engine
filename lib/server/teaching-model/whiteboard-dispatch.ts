@@ -19,8 +19,14 @@ export class WriterLimit extends Error {
       | 'WB_WRITER_UNAVAILABLE'
       | 'WB_WRITER_TIME'
       | 'WB_WRITER_COST',
+    private readonly clockFault = false,
   ) {
     super(code);
+  }
+
+  // Keep the existing dispatch stop code. Staff need the precise cause.
+  get reasonCode() {
+    return this.clockFault && this.code === 'WB_WRITER_TIME' ? 'WB_WRITER_CLOCK' : this.code;
   }
 }
 

@@ -396,6 +396,10 @@ describe('teaching package generation', () => {
       const delay = await reserve(c);
       now--;
       await expect(reserve(c)).rejects.toMatchObject({ code: 'WB_WRITER_TIME' });
+      await expect(reserve(c)).rejects.toMatchObject({ reasonCode: 'WB_WRITER_CLOCK' });
+      expect(() => delay!.ready()).toThrow(
+        expect.objectContaining({ reasonCode: 'WB_WRITER_CLOCK' }),
+      );
       now += 2;
       expect(() => delay!.ready()).toThrow('WB_WRITER_TIME');
       await expect(reserve(c)).rejects.toMatchObject({ code: 'WB_WRITER_TIME' });

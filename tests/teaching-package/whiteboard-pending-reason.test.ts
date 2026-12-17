@@ -51,6 +51,16 @@ it('isolates only verified scene outcomes and keeps service failures global', ()
     );
   }
 });
+it('distinguishes a worker clock fault from a spent job window on both correction paths', () => {
+  for (const message of [
+    'المشهد يحتاج إصلاحًا (WB_WRITER_CLOCK)',
+    'تعذّر الاستكمال مؤقتًا. أعد المحاولة من المشاهد المحفوظة (WB_WRITER_CLOCK)',
+  ]) {
+    expect(pendingBoardMessage(message)).toContain('مزامنة الساعات');
+    expect(pendingBoardMessage(message)).not.toMatch(/٤٥|المتبقي|WB_WRITER/);
+  }
+  expect(pendingBoardMessage('المشهد يحتاج إصلاحًا (WB_WRITER_TIME)')).toContain('٤٥');
+});
 it.each([
   'deadline',
   'idle',
