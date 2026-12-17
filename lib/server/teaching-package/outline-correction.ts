@@ -32,6 +32,7 @@ import {
 } from '@openmaic/generation';
 
 import { teachingFigureIdsOf, teachingRoleOf } from '@/lib/server/teaching-package/teaching-scene';
+import { pendingBoardMessage } from './whiteboard-episode/pending-reason';
 import { resolveBoardFigureReferences } from './whiteboard-episode/figure-references';
 import {
   buildEpisodeDependencyGraph,
@@ -1523,6 +1524,16 @@ export function buildCorrectionView(
           ignoredIssueKeys(checkpoint.editLog),
         )
       : checkpoint.diagnostics;
+  // Translate only at the staff boundary. Preserve private checkpoint reasons,
+  // diagnostic identities and the server's resume decision.
+  const rows = checkpoint.sourceRefs.partialWhiteboard;
+  const boardMessages = new Map(
+    diagnostics.flatMap((d) => {
+      if (d.code !== 'WHITEBOARD_PARTIAL' || !d.outlineId) return [];
+      const previous = rows?.find((r) => r.pending && r.outlineId === d.outlineId)?.notes[0];
+      return [[d.outlineId, pendingBoardMessage(d.message, previous)] as const];
+    }),
+  );
   return {
     attemptId: attempt.id,
     attemptStatus: attempt.status,
@@ -1543,7 +1554,13 @@ export function buildCorrectionView(
     updatedAt: checkpoint.updatedAt,
     pendingOutlineIds: checkpoint.pendingOutlineIds,
     ...(checkpoint.state === 'awaiting' && checkpoint.sourceRefs.partialWhiteboard
-      ? { partialWhiteboard: checkpoint.sourceRefs.partialWhiteboard }
+      ? {
+          partialWhiteboard: checkpoint.sourceRefs.partialWhiteboard.map((row) => {
+            if (!row.pending || !row.notes.length) return row;
+            const current = boardMessages.get(row.outlineId) ?? pendingBoardMessage(row.notes[0]!);
+            return { ...row, notes: [current] };
+          }),
+        }
       : {}),
     editableFields: [
       ...(checkpoint.phase === 'scenes'
@@ -1579,7 +1596,18 @@ export function buildCorrectionView(
     })),
     blockingIssues: diagnostics.map((diagnostic) => ({
       ...diagnostic,
-      key: diagnosticKey(diagnostic),
+      ...(diagnostic.code === 'WHITEBOARD_PARTIAL'
+        ? {
+            message:
+              boardMessages.get(diagnostic.outlineId ?? '') ??
+              pendingBoardMessage(diagnostic.message),
+          }
+        : {}),
+      key: diagnosticKey(
+        diagnostic.code === 'WHITEBOARD_PARTIAL' && !diagnostic.outlineId
+          ? { ...diagnostic, message: pendingBoardMessage(diagnostic.message) }
+          : diagnostic,
+      ),
       // The ignore op's own rule (g5.v12: a gap Submit refuses again is not ignorable),
       // so the page never offers an ignore the server refuses.
       ignorable: isIgnorableIssueOnPlan(diagnostic, {

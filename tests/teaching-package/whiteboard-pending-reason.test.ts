@@ -1,0 +1,118 @@
+import { it, expect } from 'vitest';
+import { pendingBoardNote } from '@/lib/i18n/whiteboard-partial-ar';
+import { pendingBoardMessage } from '@/lib/server/teaching-package/whiteboard-episode/pending-reason';
+import { buildCorrectionView } from '@/lib/server/teaching-package/outline-correction';
+
+it.each([
+  'deadline',
+  'idle',
+  'interrupted',
+  'transient',
+  'empty',
+  'structure',
+  'field',
+  'tooLarge',
+  'invalidRequest',
+  'refusal',
+  'image',
+  'unavailable',
+  'jobTime',
+  'cost',
+  'cancelled',
+  'ownership',
+  'storage',
+  'outage',
+  'predecessor',
+  'expired',
+  'unknown',
+] as const)('offers only available actions for %s', (cause) => {
+  const note = pendingBoardNote(cause);
+  expect(note).toMatch(/[ء-ي]/);
+  expect(note).not.toMatch(/اكتب المشهد|قسّم|أعد محاولة المشهد|[A-Z_]/);
+  if (note.includes('استكمل الدرس')) expect(note).toContain('مدفوع عند التوليد');
+  if (['refusal', 'image', 'tooLarge', 'invalidRequest'].includes(cause))
+    expect(note).toContain('لا يوجد إصلاح مباشر');
+});
+it.each([
+  ['الأجزاء المطلوب استكمالها 2، 4 (WHITEBOARD_WRITER_INVALID_JSON)', 'الأجزاء الناقصة 2، 4'],
+  ['تعذّر قياس المشهد المحفوظ (WB_TEX_PARSE_FAILED)', 'معادلة'],
+  ['المشهد المحفوظ يحتاج إصلاحًا (WHITEBOARD_REFERENCE_NOT_LIVE)', 'عنصر غير ظاهر'],
+  ['المشهد يحتاج إصلاحًا (WHITEBOARD_WRITER_UNAPPROVED_IMAGE)', 'الصور المعتمدة'],
+  ['ينتظر اكتمال مشهد سابق يعتمد عليه.', 'مشهد سابق'],
+  ['تعذّر الاستكمال مؤقتًا. أعد المحاولة من المشاهد المحفوظة (SECRET)', 'توقّف الاستكمال'],
+  ['المشهد يحتاج إصلاحًا (SECRET)', 'لم يتضح السبب'],
+  ['المشهد يحتاج إصلاحًا (WHITEBOARD_GEOMETRY_INVALID)', 'بأبعاده'],
+  ['المشهد يحتاج إصلاحًا (WHITEBOARD_OBJECT_ID_INVALID)', 'تمييز'],
+  ['https://private', 'لم يتضح السبب'],
+])('projects only closed checkpoint information %s', (input, part) => {
+  const note = pendingBoardMessage(input);
+  expect(note).toContain(part);
+  expect(note).not.toMatch(/[A-Za-z_]/);
+});
+it('keeps private codes and saved speech intact while exposing the same action in both staff views', () => {
+  const attempt = {
+    id: 'attempt',
+    status: 'awaiting_admin_correction',
+    teachingModel: null,
+    inputSnapshot: {},
+  };
+  const message = 'المشهد يحتاج إصلاحًا (WHITEBOARD_WRITER_INVALID_PROGRAM)';
+  const checkpoint = {
+    phase: 'scenes',
+    state: 'awaiting',
+    revision: 1,
+    pendingOutlineIds: ['pending'],
+    outlines: [{ id: 'pending', type: 'whiteboard-episode', title: 'لوحة' }],
+    diagnostics: [
+      {
+        code: 'WHITEBOARD_PARTIAL',
+        outlineId: 'pending',
+        outlineIndex: 0,
+        disposition: 'admin_correctable',
+        field: 'scene',
+        message,
+      },
+    ],
+    repairs: [],
+    editLog: [],
+    sourceRefs: {
+      sourceImages: [],
+      contentUnits: [],
+      partialWhiteboard: [
+        { outlineId: 'pending', pending: true, notes: [message], speech: ['saved'] },
+        { outlineId: 'done', pending: false, notes: ['keep'] },
+      ],
+    },
+  };
+  const before = structuredClone(checkpoint);
+  const view = buildCorrectionView(
+    attempt as unknown as Parameters<typeof buildCorrectionView>[0],
+    checkpoint as unknown as Parameters<typeof buildCorrectionView>[1],
+    [],
+  );
+  expect(view.canResume).toBe(true);
+  expect(view.blockingIssues[0]?.message).toBe(pendingBoardNote('field'));
+  expect(view.partialWhiteboard?.[0]).toMatchObject({
+    notes: [pendingBoardNote('field')],
+    speech: ['saved'],
+  });
+  expect(view.partialWhiteboard?.[1]?.notes).toEqual(['keep']);
+  expect(checkpoint).toEqual(before);
+  const project = () =>
+    buildCorrectionView(
+      attempt as unknown as Parameters<typeof buildCorrectionView>[0],
+      checkpoint as unknown as Parameters<typeof buildCorrectionView>[1],
+      [],
+    );
+  checkpoint.diagnostics[0]!.message = 'تعذّر الاستكمال مؤقتًا. (SECRET)';
+  checkpoint.sourceRefs.partialWhiteboard[0]!.notes = [
+    'الأجزاء المطلوب استكمالها 2، 4 (WHITEBOARD_WRITER_INVALID_JSON)',
+  ];
+  expect(project().partialWhiteboard?.[0]?.notes).toEqual([pendingBoardNote('paused', [2, 4])]);
+  checkpoint.pendingOutlineIds = [];
+  checkpoint.state = 'resumed';
+  Reflect.deleteProperty(checkpoint.sourceRefs, 'partialWhiteboard');
+  expect(project().blockingIssues[0]!.message).toBe(pendingBoardNote('paused'));
+  Reflect.deleteProperty(checkpoint.diagnostics[0]!, 'outlineId');
+  expect(JSON.stringify(project().blockingIssues)).not.toContain('SECRET');
+});
