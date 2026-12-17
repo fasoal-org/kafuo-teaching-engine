@@ -2,12 +2,45 @@ import { it, expect } from 'vitest';
 import { pendingBoardNote } from '@/lib/i18n/whiteboard-partial-ar';
 import type { TeachingModelUnavailableError } from '@/lib/server/teaching-model/execute';
 import {
+  exhaustedWriterReason,
   pausedBoardFailure,
   recordPausedBoard,
   pendingBoardMessage,
 } from '@/lib/server/teaching-package/whiteboard-episode/pending-reason';
 import { buildCorrectionView } from '@/lib/server/teaching-package/outline-correction';
 
+it('isolates only verified scene outcomes and keeps service failures global', () => {
+  const failure = (outcomes: string[]) =>
+    Object.assign(new Error('private'), {
+      attemptIds: outcomes.map((_, i) => String(i)),
+      outcomes: outcomes.map((outcome) => ({ outcome, role: 'primary' })),
+    }) as TeachingModelUnavailableError;
+  for (const cause of [
+    'provider_error',
+    'rate_limited',
+    'provider_credit_exhausted',
+    'aborted',
+    'budget_assertion_failed',
+  ]) {
+    expect(exhaustedWriterReason(failure([cause, 'timeout']))).toBeUndefined();
+    expect(exhaustedWriterReason(failure([cause, 'unusable_output']))).toBeUndefined();
+  }
+  expect(exhaustedWriterReason(failure([]))).toBeUndefined();
+  expect(pendingBoardMessage('المشهد يحتاج إصلاحًا (WB_WRITER_PAUSED)')).toBe(
+    pendingBoardNote('transient'),
+  );
+  for (const [outcome, reason] of [
+    ['safety_refused', 'refusal'],
+    ['request_rejected', 'invalidRequest'],
+    ['empty_output', 'empty'],
+    ['timeout', 'deadline'],
+  ] as const) {
+    const code = exhaustedWriterReason(failure([outcome]));
+    expect(pendingBoardMessage('المشهد يحتاج إصلاحًا (' + code + ')')).toBe(
+      pendingBoardNote(reason),
+    );
+  }
+});
 it.each([
   'deadline',
   'idle',

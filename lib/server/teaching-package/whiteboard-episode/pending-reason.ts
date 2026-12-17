@@ -2,6 +2,34 @@ import { pendingBoardNote, type PendingReason } from '@/lib/i18n/whiteboard-part
 
 import type { TeachingModelUnavailableError } from '@/lib/server/teaching-model/execute';
 
+// Only exhausted writer calls with scene-local evidence can become draft gaps.
+// An outage, missing configuration, cancellation, credit problem or rate limit
+// on either route must still stop scheduling through the existing failure path.
+export function exhaustedWriterReason(error: TeachingModelUnavailableError) {
+  if (
+    !error.attemptIds.length ||
+    error.outcomes.length !== error.attemptIds.length ||
+    !error.outcomes.every(({ outcome }) =>
+      ['timeout', 'empty_output', 'unusable_output', 'safety_refused', 'request_rejected'].includes(
+        outcome,
+      ),
+    )
+  )
+    return;
+  switch (error.outcomes.at(-1)?.outcome) {
+    case 'unusable_output':
+      return 'WHITEBOARD_WRITER_INVALID_JSON';
+    case 'timeout':
+      return 'WB_WRITER_TIMEOUT';
+    case 'empty_output':
+      return 'WB_WRITER_EMPTY';
+    case 'safety_refused':
+      return 'WB_WRITER_REFUSAL';
+    case 'request_rejected':
+      return 'WB_WRITER_REQUEST_REJECTED';
+  }
+}
+
 // The same failure may surface at a sibling's availability check. Keep the
 // originating board private, and never infer it from completion order.
 const pausedBoards = new WeakMap<Error, { outlineId: string; code: string }>();
@@ -33,6 +61,12 @@ export function pausedBoardFailure(error: unknown, outlines: readonly { id: stri
 // Only match verified codes. Never interpolate exception text or provider payloads.
 export function pendingBoardReason(code: string): PendingReason {
   switch (code) {
+    case 'WB_WRITER_REFUSAL':
+      return 'refusal';
+    case 'WB_WRITER_REQUEST_REJECTED':
+      return 'invalidRequest';
+    case 'WB_WRITER_PAUSED':
+      return 'transient';
     case 'WB_WRITER_TIMEOUT':
       return 'deadline';
     case 'WB_WRITER_RATE_LIMIT':

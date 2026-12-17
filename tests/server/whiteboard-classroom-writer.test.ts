@@ -724,6 +724,26 @@ describe('Saudi whiteboard explanations', () => {
     );
     expect(call).toHaveBeenCalledTimes(2);
   });
+  it('keeps the checked Arabic explanation and its ink when an optional speech edit times out', async () => {
+    const { TeachingModelUnavailableError } = await import('@/lib/server/teaching-model/execute');
+    const error = new TeachingModelUnavailableError('private', {
+      attemptIds: ['first'],
+      outcomes: [{ role: 'primary', outcome: 'timeout' }],
+      retryable: true,
+    });
+    const note = vi.fn();
+    const call = vi.fn().mockResolvedValueOnce(multi()).mockRejectedValueOnce(error);
+    const kept = await generateClassroomWhiteboardEpisode(outline, call, {
+      ...opts,
+      registerPolicy: saudi,
+      onDialectReview: note,
+    });
+    expect(note).toHaveBeenCalledWith(expect.objectContaining({ code: 'WHITEBOARD_DIALECT_NOTE' }));
+    expect(call).toHaveBeenCalledTimes(2);
+    expect(kept.content.program.steps[0]!.sentences.map((t) => t.text)).toEqual(passage);
+    expect(kept.content.program.steps[0]!.ops[0]).toMatchObject({ text: 'المستقيم الأفقي' });
+    expect(JSON.stringify(kept)).not.toContain('private');
+  });
   it('retains valid ink for review when a dialect-only patch is corrupt', async () => {
     const note = vi.fn();
     const onAttemptIssues = vi.fn();

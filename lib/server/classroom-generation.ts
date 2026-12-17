@@ -1,4 +1,7 @@
-import { recordPausedBoard } from './teaching-package/whiteboard-episode/pending-reason';
+import {
+  exhaustedWriterReason,
+  recordPausedBoard,
+} from './teaching-package/whiteboard-episode/pending-reason';
 import { boardLayoutIssue, topicReview } from '@/lib/whiteboard/review-details';
 import { normalizeBoardLatex } from './teaching-package/whiteboard-episode/equation-normalization';
 import { describeErrorSafely } from './teaching-package/safe-error';
@@ -523,6 +526,19 @@ export async function generateRegisterCompliantActions<T extends { type: string;
     try {
       actions = await generate(correctiveContext);
     } catch (error) {
+      // A transport failure during an optional edit cannot invalidate the
+      // earlier checked speech/ink pair. Do not retry the exhausted request.
+      if (
+        scene.whiteboard &&
+        (error instanceof WriterDispatchPaused ||
+          (error instanceof TeachingModelUnavailableError && exhaustedWriterReason(error)))
+      ) {
+        if (reviewable) return reviewable();
+        if (registerClean && learnerFirst?.onUnresolved) {
+          learnerFirst.onUnresolved(registerClean.issues);
+          return registerClean.actions;
+        }
+      }
       const recovery = recoverAnswerFailure?.(error);
       if (!recovery) throw error;
       await onAttemptIssues?.([recovery.code]);
@@ -821,6 +837,41 @@ type BoardWriterCall = (
   ...args: [...Parameters<WhiteboardWriterModelCall>, format: BoardFormat]
 ) => Promise<string>;
 
+class WriterDispatchPaused extends Error {
+  readonly code = 'WB_WRITER_PAUSED';
+}
+type BoardDefect =
+  | WhiteboardWriterError
+  | TeachingPackageError
+  | TeachingModelUnavailableError
+  | WriterDispatchPaused;
+function isLocalBoardDefect(error: unknown, allowPartial: boolean): error is BoardDefect {
+  return (
+    error instanceof WriterDispatchPaused ||
+    (allowPartial &&
+      error instanceof TeachingModelUnavailableError &&
+      !!exhaustedWriterReason(error)) ||
+    error instanceof BoardMeasurementError ||
+    (error instanceof WhiteboardWriterError &&
+      error.code !== 'WHITEBOARD_WRITER_PROMPT_UNAVAILABLE') ||
+    (error instanceof TeachingPackageError &&
+      ((error.code === 'SCENE_RUNTIME_UNAVAILABLE' &&
+        error.details !== null &&
+        typeof error.details === 'object' &&
+        'outlineId' in error.details) ||
+        error.code === 'SPEECH_REGISTER_NONCOMPLIANT'))
+  );
+}
+
+// A run with no usable work must never retry a terminal refusal or bad request
+// because another independent writer happened to time out first.
+function preferredDefect(first: BoardDefect | undefined, next: BoardDefect): BoardDefect {
+  if (!first || first instanceof WriterDispatchPaused) return next;
+  if (next instanceof WriterDispatchPaused) return first;
+  if (first instanceof TeachingModelUnavailableError && first.retryable) return next;
+  return first;
+}
+
 async function writeExerciseSections(
   parts: SceneOutline[],
   call: BoardWriterCall,
@@ -898,13 +949,13 @@ async function writeExerciseSections(
   const independent = callback ? parts.slice(0, -1) : parts;
   const results = await Promise.allSettled(independent.map((part, i) => writePart(part, i)));
   // A content defect cannot mask a route or persistence failure in a sibling.
-  for (const r of results)
-    if (
-      r.status === 'rejected' &&
-      !(r.reason instanceof WhiteboardWriterError) &&
-      !(r.reason instanceof TeachingPackageError)
-    )
-      throw r.reason;
+  let failure: BoardDefect | undefined;
+  for (const r of results) {
+    if (r.status !== 'rejected') continue;
+    if (!isLocalBoardDefect(r.reason, true)) throw r.reason;
+    failure = preferredDefect(failure, r.reason);
+  }
+  if (failure) throw failure;
   const completed = results.map((result) => {
     if (result.status === 'rejected') throw result.reason;
     return result.value;
@@ -2511,6 +2562,7 @@ export async function generateClassroom(
   const { requirement, pdfContent } = input;
   const whiteboardOnly = input.teachingMode === 'whiteboard';
   const recovery = whiteboardOnly ? options.recovery : undefined;
+  const allowPartial = !!(recovery && options.retainPartialWhiteboard && options.correction);
   const quizRecovery = new Map<string, SceneRecovery>();
   if (whiteboardOnly && !isDevelopmentTeachingModel(input.governed?.teachingModel)) {
     throw new TeachingPackageError(
@@ -2611,6 +2663,11 @@ export async function generateClassroom(
   // errors into `null` / `success: false` / fallback Actions and would
   // otherwise re-roll the CALL — the plan re-rolls the RUN, in the runner.
   let routeFailure: TeachingModelUnavailableError | null = null;
+  // Two distinct boards exhausted with no response between them are enough
+  // to pause new writer requests for this run. Never cancel an in-flight answer
+  // or count separate sections of one board as independent evidence.
+  let silentBoard: string | undefined;
+  let writerPaused = false;
   // 3 Oct 2026: while ONE governed slide/quiz is being generated, a NON-retryable
   // refusal (safety_refused / request_rejected) is that scene's problem, not the
   // run's — it is collected here instead of poisoning `routeFailure`, the scene
@@ -2709,6 +2766,10 @@ export async function generateClassroom(
     policy: ResolvedSubjectPolicy = routed!.policy,
     whiteboardWriter?: BoardFormat,
   ): Promise<string> => {
+    if (whiteboardWriter && stage === 'scene-actions') {
+      assertRouteAvailable();
+      if (writerPaused) throw new WriterDispatchPaused();
+    }
     const withImages = images !== undefined && images.length > 0;
     const requestScene = contentRefusalScopes.getStore()?.sceneId ?? loopSceneId;
     const quiz = requestScene && !whiteboardWriter ? quizRecovery.get(requestScene) : undefined;
@@ -2735,6 +2796,7 @@ export async function generateClassroom(
       );
       quiz?.record(prompt, result.text);
       if (stage === 'scene-actions') {
+        if (whiteboardWriter) silentBoard = undefined;
         const attemptId = result.attemptIds.at(-1) ?? null;
         // C5.6: a pooled narration records its row's id in its own scope.
         const holder = contentRefusalScopes.getStore();
@@ -2769,11 +2831,34 @@ export async function generateClassroom(
           whiteboardWriter &&
           stage === 'scene-actions' &&
           holder?.actionsAttempt &&
-          error.outcomes.at(-1)?.outcome === 'unusable_output'
+          exhaustedWriterReason(error) === 'WHITEBOARD_WRITER_INVALID_JSON'
         ) {
           holder.actionsAttempt.id = error.attemptIds.at(-1) ?? null;
           holder.actionsAttempt.captureBoardRejection = undefined;
+          silentBoard = undefined;
           throw new ExhaustedBoardOutput();
+        }
+        if (
+          allowPartial &&
+          whiteboardWriter &&
+          stage === 'scene-actions' &&
+          holder?.boardOutlineId &&
+          holder.actionsAttempt &&
+          exhaustedWriterReason(error)
+        ) {
+          if (
+            error.outcomes.every(
+              ({ outcome }) => outcome === 'timeout' || outcome === 'empty_output',
+            )
+          ) {
+            if (silentBoard && silentBoard !== holder.boardOutlineId) writerPaused = true;
+            silentBoard = holder.boardOutlineId;
+          } else silentBoard = undefined;
+          // Keep the actual executor error for callers without reusable work.
+          // The stage loop owns this failure, so a sibling need not inherit it.
+          holder.actionsAttempt.id = error.attemptIds.at(-1) ?? null;
+          holder.actionsAttempt.captureBoardRejection = undefined;
+          throw error;
         }
         const refusalScope = holder ? holder.scope : sceneRefusalScope;
         if (!error.retryable && refusalScope) refusalScope.refusals.push(error);
@@ -5104,6 +5189,13 @@ export async function generateClassroom(
       };
     };
     const writerPool = createConcurrencyLimiter(sceneContentConcurrency());
+    // Candidates settle out of order. A later checkpoint may lose ownership
+    // before the current writer finishes. Keep that error for ordered consumers
+    // and queued calls instead of letting an earlier timeout trigger a rerun.
+    let stoppedWriter: { error: unknown } | undefined;
+    const assertWriterRunning = () => {
+      if (stoppedWriter) throw stoppedWriter.error;
+    };
     const produceWhiteboardCandidate = async (
       index: number,
       prefix: {
@@ -5182,7 +5274,10 @@ export async function generateClassroom(
           writerOutline,
           (_route, system, user, format) =>
             writerPool.run(
-              AsyncLocalStorage.bind(async () => actionsCall(system, user, undefined, format)),
+              AsyncLocalStorage.bind(async () => {
+                assertWriterRunning();
+                return actionsCall(system, user, undefined, format);
+              }),
             ),
           {
             recoveryScene,
@@ -5324,24 +5419,12 @@ export async function generateClassroom(
       return { result, sceneIssues, holder };
     };
     // Only independent episodes may advance after a local defect. Route and storage failures stay fatal.
-    let failedWriter: WhiteboardWriterError | TeachingPackageError | undefined;
+    let failedWriter: BoardDefect | undefined;
     const blockedEpisodes = new Set<string>();
     const pendingWhiteboard: NonNullable<GenerateClassroomResult['pendingWhiteboard']> = [];
-    const allowPartial = !!(recovery && options.retainPartialWhiteboard && correction);
     const sectionProgress = new Map<string, Map<number, string[]>>();
-    const isolatedDefect = (
-      error: unknown,
-    ): error is WhiteboardWriterError | TeachingPackageError =>
-      !!recovery &&
-      (error instanceof BoardMeasurementError ||
-        (error instanceof WhiteboardWriterError &&
-          error.code !== 'WHITEBOARD_WRITER_PROMPT_UNAVAILABLE') ||
-        (error instanceof TeachingPackageError &&
-          ((error.code === 'SCENE_RUNTIME_UNAVAILABLE' &&
-            error.details !== null &&
-            typeof error.details === 'object' &&
-            'outlineId' in error.details) ||
-            error.code === 'SPEECH_REGISTER_NONCOMPLIANT')));
+    const isolatedDefect = (error: unknown): error is BoardDefect =>
+      !!recovery && isLocalBoardDefect(error, allowPartial);
     const whiteboardCandidates = new Map<
       number,
       Promise<Awaited<ReturnType<typeof produceWhiteboardCandidate>> | undefined>
@@ -5408,7 +5491,10 @@ export async function generateClassroom(
       for (const [offset, pending] of writes.entries()) {
         whiteboardCandidates.set(indices[offset]!, pending);
         pending.catch((error) => {
-          if (!isolatedDefect(error)) contentStopped = true;
+          if (!isolatedDefect(error)) {
+            stoppedWriter ??= { error };
+            contentStopped = true;
+          }
         });
       }
     };
@@ -5500,6 +5586,7 @@ export async function generateClassroom(
 
         if (whiteboardOnly && safeOutline.type === 'whiteboard-episode') {
           await commitStartedNarrations(0);
+          assertWriterRunning();
           assertRouteAvailable();
           const sceneId = loopSceneId;
           const context = {
@@ -5516,6 +5603,7 @@ export async function generateClassroom(
               issue = undefined;
             }
             const candidate = await whiteboardCandidates.get(index);
+            assertWriterRunning();
             if (!candidate) {
               assertRouteAvailable();
               throw new TeachingPackageError(
@@ -5598,13 +5686,19 @@ export async function generateClassroom(
               totalScenes: outlines.length,
             });
           } catch (error) {
+            if (isolatedDefect(error)) assertWriterRunning();
             const measurement = error instanceof BoardMeasurementError ? error : undefined;
             const preserveWriter = measurement?.preserveWriter;
             const isolated = !contentStopped && !narrationStopped && isolatedDefect(error);
             const code =
               measurement?.fault ??
+              (error instanceof TeachingModelUnavailableError
+                ? exhaustedWriterReason(error)
+                : undefined) ??
               issue ??
-              (error instanceof TeachingPackageError || error instanceof WhiteboardWriterError
+              (error instanceof TeachingPackageError ||
+              error instanceof WhiteboardWriterError ||
+              error instanceof WriterDispatchPaused
                 ? error.code
                 : 'WB_SCENE_UNEXPECTED');
             log.warn('WB_SCENE_FAILED', {
@@ -5616,7 +5710,7 @@ export async function generateClassroom(
               ...(measurement ? { measurement: measurement.details } : {}),
             });
             if (!isolated) throw error;
-            failedWriter ??= error;
+            failedWriter = preferredDefect(failedWriter, error);
             const done = sectionProgress.get(outline.id);
             const missing = done
               ? exerciseSections(outline).flatMap((_, i) => (done.has(i) ? [] : [i + 1]))
