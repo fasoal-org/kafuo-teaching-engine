@@ -19,7 +19,11 @@
  */
 import { BoardMeasurementError, requireBoardRenderer } from './whiteboard-episode/measured-layout';
 import { WHITEBOARD_CHECKER_CODES } from './whiteboard-episode/checker-codes';
-import { boardAction, pausedBoardFailure } from './whiteboard-episode/pending-reason';
+import {
+  boardAction,
+  pausedBoardFailure,
+  triedInstruction,
+} from './whiteboard-episode/pending-reason';
 import { failedBoardWindow, withBoardJob } from './whiteboard-episode/job-budget';
 import { WriterLimit } from '../teaching-model/whiteboard-dispatch';
 import {
@@ -2867,18 +2871,15 @@ async function runKafuoAttempt(
           const scene = result.scenes.find((s) => s.outlineId === o.id);
           const gap = missing.get(o.id);
           if (!scene && !gap) return [];
-          const prior = resume?.sourceRefs.partialWhiteboard?.find(
-            (row) => row.pending && row.outlineId === o.id,
-          );
-          const repeated =
+          const prior = resume?.outlines.find((r) => r.id === o.id);
+          const tried =
             gap &&
             boardAction(gap.reason) === 'instruction' &&
-            prior &&
-            boardAction(prior.notes[0] ?? '') === 'instruction' &&
             resumeScenes?.regenerateOutlineIds.includes(o.id) &&
-            resume?.outlines.some(
-              (r) => r.id === o.id && 'recoveryInstruction' in r && !!r.recoveryInstruction,
-            );
+            prior &&
+            'recoveryInstruction' in prior &&
+            typeof prior.recoveryInstruction === 'string' &&
+            prior.recoveryInstruction.trim();
           return [
             {
               outlineId: o.id,
@@ -2886,7 +2887,10 @@ async function runKafuoAttempt(
               pending: !!gap,
               completedSections: gap?.completedSections ?? [],
               notes: gap
-                ? [gap.reason, ...(repeated ? ['WB_INSTRUCTION_RETRIED'] : [])]
+                ? [
+                    gap.reason,
+                    ...(tried ? ['WB_INSTRUCTION_RETRIED', triedInstruction(tried)] : []),
+                  ]
                 : (scene?.generationIssues ?? []).map((i) => i.message),
               speech:
                 gap?.sectionSpeech ??

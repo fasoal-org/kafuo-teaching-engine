@@ -3,6 +3,12 @@
 const resume = 'استكمل الدرس (مدفوع عند التوليد)';
 const revise = 'وضّح المطلوب في تعليمات المشهد واحفظها، ثم ' + resume;
 
+const requests = {
+  tooLarge: 'الطلب أكبر من الحد المتاح للخدمة',
+  invalidRequest: 'لم تقبل الخدمة بيانات الطلب',
+  refusal: 'رفضت الخدمة طلب المشهد',
+  image: 'النموذج لا يدعم الصورة المطلوبة',
+};
 const reasons = {
   rateLimit: 'بلغت خدمة التوليد حدّ الطلبات، انتظر قليلًا ثم ' + resume,
   credit: 'رصيد خدمة التوليد غير كافٍ، بعد توفير الرصيد ' + resume,
@@ -16,12 +22,11 @@ const reasons = {
   empty: 'لم يصل محتوى للمشهد، ' + resume,
   structure: 'تعذّر قراءة الرد كمشهد صالح، ' + revise,
   field: 'بعض بيانات المشهد ما زالت ناقصة أو غير صالحة، ' + revise,
-  tooLarge: 'الطلب أكبر من الحد المتاح للخدمة. اختصر تعليمات المشهد واحفظها، ثم ' + resume,
-  invalidRequest: 'لم تقبل الخدمة بيانات الطلب. عدّل تعليمات المشهد واحفظها، ثم ' + resume,
-  refusal: 'رفضت الخدمة طلب المشهد. عدّل تعليمات المشهد واحفظها، ثم ' + resume,
-  image: 'النموذج لا يدعم الصورة المطلوبة. عدّل تعليمات المشهد واحفظها، ثم ' + resume,
+  tooLarge: requests.tooLarge + '. اختصر تعليمات المشهد واحفظها، ثم ' + resume,
+  invalidRequest: requests.invalidRequest + '. عدّل تعليمات المشهد واحفظها، ثم ' + resume,
+  refusal: requests.refusal + '. عدّل تعليمات المشهد واحفظها، ثم ' + resume,
+  image: requests.image + '. عدّل تعليمات المشهد واحفظها، ثم ' + resume,
   unavailable: 'النموذج غير متاح بالإعدادات الحالية. تواصل مع المشرف العام لمراجعة إعدادات النموذج',
-  repeated: 'لم يكتمل المشهد بعد تعديل التعليمات. تواصل مع المشرف العام لمراجعة سبب التعذّر',
   clock:
     'توقّف التوليد لاختلاف الوقت بين الخوادم. اطلب من المسؤول التحقّق من مزامنة الساعات، ثم ' +
     resume,
@@ -55,9 +60,16 @@ const reasons = {
   paused: 'توقّف الاستكمال مؤقتًا، تحقّق من حالة المسودة ثم ' + resume,
 };
 export type PendingReason = keyof typeof reasons;
-export function pendingBoardNote(reason: PendingReason, missing: readonly number[] = []) {
+export function pendingBoardNote(
+  reason: PendingReason,
+  missing: readonly number[] = [],
+  repeated = false,
+) {
+  const message =
+    repeated && reason in requests
+      ? requests[reason as keyof typeof requests] +
+        '. لم يكتمل المشهد بعد تعديل التعليمات. تواصل مع المشرف العام قبل أي محاولة أخرى'
+      : reasons[reason];
   const parts = missing.filter((n) => Number.isSafeInteger(n) && n > 0);
-  return (
-    (parts.length ? 'الأجزاء الناقصة ' + parts.join('، ') + ' — ' : '') + reasons[reason] + '.'
-  );
+  return (parts.length ? 'الأجزاء الناقصة ' + parts.join('، ') + ' — ' : '') + message + '.';
 }

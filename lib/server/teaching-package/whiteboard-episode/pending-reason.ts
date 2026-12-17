@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { pendingBoardNote, type PendingReason } from '@/lib/i18n/whiteboard-partial-ar';
 
 import type { TeachingModelUnavailableError } from '@/lib/server/teaching-model/execute';
@@ -170,10 +171,9 @@ export function pendingBoardMessage(message: string, previous?: string, repeated
     .map(pendingBoardReason)
     .find((c) => c !== 'unknown');
   return pendingBoardNote(
-    repeated && boardAction(message) === 'instruction'
-      ? 'repeated'
-      : (cause ?? (message.startsWith('المشهد المحفوظ') ? 'technical' : 'unknown')),
+    cause ?? (message.startsWith('المشهد المحفوظ') ? 'technical' : 'unknown'),
     match[1]?.split('، ').map(Number),
+    repeated && boardAction(message) === 'instruction',
   );
 }
 
@@ -194,6 +194,9 @@ export function boardAction(message: string) {
     return 'instruction';
 }
 
+export function triedInstruction(value: string) {
+  return createHash('sha256').update(value.trim()).digest('hex');
+}
 export function boardResumeRequirements(
   checkpoint: import('@/lib/types/teaching-package').GenerationCheckpoint,
 ) {
@@ -209,7 +212,9 @@ export function boardResumeRequirements(
       else if (
         !('recoveryInstruction' in outline) ||
         typeof outline.recoveryInstruction !== 'string' ||
-        !outline.recoveryInstruction.trim()
+        !outline.recoveryInstruction.trim() ||
+        (row.notes[1] === 'WB_INSTRUCTION_RETRIED' &&
+          row.notes[2] === triedInstruction(outline.recoveryInstruction))
       )
         resumeNeedsInstruction = true;
     }

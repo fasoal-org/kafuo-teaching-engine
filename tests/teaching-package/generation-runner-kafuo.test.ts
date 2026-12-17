@@ -1065,6 +1065,24 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
         expect(after.partialWhiteboard?.[1]?.notes[0]).toContain('المشرف العام');
         expect(after.blockingIssues[0]?.message).toContain('المشرف العام');
         expect(JSON.stringify(after)).not.toContain('WB_INSTRUCTION_RETRIED');
+        expect(after.resumeNeedsInstruction).toBe(true);
+        await expect(
+          resumeGenerationAttempt(txPool(), id, { ...request, expectedRevision: after.revision }),
+        ).rejects.toMatchObject({ code: 'CORRECTION_INCOMPLETE' });
+        const revised = await editGenerationCorrection(txPool(), id, {
+          tenantId,
+          actorRef: 'superadmin',
+          expectedRevision: after.revision,
+          operations: [
+            {
+              op: 'set',
+              outlineId,
+              field: 'recoveryInstruction',
+              value: 'Use the approved diagram',
+            },
+          ],
+        });
+        expect(revised.canResume).toBe(true);
       },
     );
 
