@@ -9,10 +9,19 @@ export function exhaustedWriterReason(error: TeachingModelUnavailableError) {
   if (
     !error.attemptIds.length ||
     error.outcomes.length !== error.attemptIds.length ||
-    !error.outcomes.every(({ outcome }) =>
-      ['timeout', 'empty_output', 'unusable_output', 'safety_refused', 'request_rejected'].includes(
-        outcome,
-      ),
+    !error.outcomes.every(
+      ({ outcome, role, retriedTransport }, index) =>
+        (role === 'primary' &&
+          retriedTransport &&
+          outcome === 'provider_error' &&
+          index < error.outcomes.length - 1) ||
+        [
+          'timeout',
+          'empty_output',
+          'unusable_output',
+          'safety_refused',
+          'request_rejected',
+        ].includes(outcome),
     )
   )
     return;
@@ -61,6 +70,16 @@ export function pausedBoardFailure(error: unknown, outlines: readonly { id: stri
 // Only match verified codes. Never interpolate exception text or provider payloads.
 export function pendingBoardReason(code: string): PendingReason {
   switch (code) {
+    case 'WB_WRITER_EXHAUSTED':
+      return 'exhausted';
+    case 'WB_WRITER_IMAGE':
+      return 'image';
+    case 'WB_WRITER_UNAVAILABLE':
+      return 'unavailable';
+    case 'WB_WRITER_TIME':
+      return 'jobTime';
+    case 'WB_WRITER_COST':
+      return 'cost';
     case 'WB_WRITER_REFUSAL':
       return 'refusal';
     case 'WB_WRITER_REQUEST_REJECTED':

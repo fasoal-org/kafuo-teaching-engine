@@ -558,6 +558,24 @@ describe('classroom whiteboard Writer', () => {
     expect(output.content.program.steps[0]?.ops[1]?.cue?.occurrence).toBe(2);
   });
 
+  it('retains the final timing fallback when a transport retry used the last slot', async () => {
+    const { reserveWriterRetry } = await import('@/lib/server/teaching-model/whiteboard-dispatch');
+    const draft = JSON.parse(reply('نرسم المثلث.'));
+    draft.program.steps[0].ops[0].cue = { sentenceId: 'voice', text: 'الدائرة' };
+    const call = vi
+      .fn()
+      .mockImplementationOnce(async () => {
+        expect(await reserveWriterRetry()).toBe(true);
+        return '{"type":"whiteboard-episode","formatVersion":0}';
+      })
+      .mockResolvedValueOnce('{}')
+      .mockResolvedValueOnce(JSON.stringify(draft));
+    const provisional = await generateClassroomWhiteboardEpisode(outline, call, opts);
+    expect(provisional.timingReview).toEqual([{ step: 1, operations: [1] }]);
+    expect(provisional.content.program.steps[0]?.say).toBe('نرسم المثلث.');
+    expect(call).toHaveBeenCalledTimes(3);
+  });
+
   it('repairs a missing anchor on the final rewrite once and rechecks the complete episode', async () => {
     const draft = JSON.parse(reply('نرسم المثلث.'));
     draft.program.steps[0].ops[0].cue = { sentenceId: 'voice', text: 'الدائرة' };

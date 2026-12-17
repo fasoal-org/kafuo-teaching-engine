@@ -332,6 +332,81 @@ describe('teaching package generation', () => {
       );
     });
 
+    it('fences the shared writer allowance across competing sections and a worker handoff', async () => {
+      const { generation } = await freshModules();
+      const { openRecovery } =
+        await import('@/lib/server/teaching-package/whiteboard-episode/recovery');
+      const { writerAllowance, reserveWriterRetry, beginWriterDispatch } =
+        await import('@/lib/server/teaching-model/whiteboard-dispatch');
+      const { attempt } = await generation.startGenerationAttempt(txPool(), {
+        ...baseRequest(),
+        requestDigest: 'b'.repeat(64),
+      });
+      const claim = async (revision?: number) => {
+        const id = randomUUID();
+        await pool.query(
+          "UPDATE teaching_package_generation_attempts SET status='running',run_claim_id=$2 WHERE id=$1",
+          [attempt.id, id],
+        );
+        return (await openRecovery(qp(), attempt, 'source', undefined, true, id, revision))
+          .recovery;
+      };
+      const a = await claim();
+      const ids = ['a', 'b', 'c'];
+      const spend = writerAllowance(ids, a.reserveWriter!(0));
+      const delivered = vi.fn(async () => 'ok');
+      const send = async () => {
+        await beginWriterDispatch();
+        return delivered();
+      };
+      await spend(0, 'episode', 'private', 'instruction', async () => {
+        await beginWriterDispatch();
+        expect(await reserveWriterRetry()).toBe(true);
+        return send();
+      });
+      await spend(1, 'episode', 'private', 'instruction', send);
+      await spend(0, 'speech', 'private', 'edit', send);
+      const b = await claim();
+      await expect(spend(1, 'coordinate', 'private', 'correction', send)).rejects.toMatchObject({
+        code: 'STALE_STATE',
+      });
+      const again = writerAllowance(ids, b.reserveWriter!(0));
+      const results = await Promise.allSettled([
+        again(0, 'speech', 'private', 'edit2', send),
+        again(1, 'coordinate', 'private', 'correction', send),
+      ]);
+      expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+      expect(results.find((r) => r.status === 'rejected')).toMatchObject({
+        reason: { code: 'WB_WRITER_EXHAUSTED' },
+      });
+      await again(2, 'episode', 'private', 'instruction', send);
+      const raw = (await b.read('dispatch:0'))!;
+      expect(raw).not.toContain('private');
+      expect(JSON.parse(raw).calls).toHaveLength(6);
+      expect(delivered).toHaveBeenCalledTimes(5);
+      await expect(
+        writerAllowance(['changed'], b.reserveWriter!(0))(0, 'episode', 'private', 'other', send),
+      ).rejects.toThrow(/Incompatible/);
+      await pool.query(
+        "UPDATE teaching_whiteboard_recovery SET checksum='bad' WHERE attempt_id=$1 AND part='dispatch:0'",
+        [attempt.id],
+      );
+      await expect(again(2, 'speech', 'private', 'edit', send)).rejects.toMatchObject({
+        code: 'STALE_STATE',
+      });
+      const resumed = await claim(7);
+      await writerAllowance(ids, resumed.reserveWriter!(0))(
+        2,
+        'episode',
+        'private',
+        'corrected',
+        send,
+      );
+      const handoff = await claim(7);
+      expect(JSON.parse((await handoff.read('dispatch:0:resume:7'))!).calls).toHaveLength(1);
+      expect(delivered).toHaveBeenCalledTimes(6);
+    });
+
     it('fences checkpoint edits and reads after a worker handoff without changing reusable inputs', async () => {
       const { generation } = await freshModules();
       const { openRecovery, sceneRecovery } =

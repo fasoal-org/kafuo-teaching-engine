@@ -51,6 +51,13 @@ import {
   saveWriterRejection,
 } from '@/lib/persistence/whiteboard-stream-diagnostics';
 import type { BoardContract } from '../teaching-package/whiteboard-episode/writer-output';
+import {
+  beginWriterDispatch,
+  checkWriterDispatch,
+  reserveWriterRetry,
+  repeatableWriterFailure,
+  WriterLimit,
+} from './whiteboard-dispatch';
 import { BOARD_TEXT_IDLE_MS } from './whiteboard-timeouts';
 import { WhiteboardStreamMonitor } from './whiteboard-stream-monitor';
 import { getServerPersistenceProvider } from '@/lib/persistence/server-provider';
@@ -164,7 +171,7 @@ export interface TeachingCallOptions {
    * never sets it, so its refusals stay final.
    */
   fallbackOnRefusal?: boolean;
-  /** AI reviewer calls only (plan D-3): run the primary alone, no fallback target. */
+  /** Pin a reviewer or native writer request to the primary alone. */
   primaryOnly?: boolean;
   // --- dependency seams (tests, or a caller that already holds a client) ---
   queryable?: Queryable;
@@ -185,6 +192,7 @@ export interface TeachingCallTimings {
 }
 
 export interface TeachingCallOutcome {
+  retriedTransport?: boolean;
   role: AttemptRole;
   outcome: AttemptOutcome;
   modelString: string;
@@ -226,13 +234,23 @@ export class TeachingModelUnavailableError extends Error {
   readonly status = 503;
   readonly retryable: boolean;
   readonly attemptIds: string[];
-  readonly outcomes: Array<{ role: AttemptRole; outcome: AttemptOutcome; modelString?: string }>;
+  readonly outcomes: Array<{
+    role: AttemptRole;
+    outcome: AttemptOutcome;
+    modelString?: string;
+    retriedTransport?: boolean;
+  }>;
 
   constructor(
     message: string,
     options: {
       attemptIds: string[];
-      outcomes: Array<{ role: AttemptRole; outcome: AttemptOutcome; modelString?: string }>;
+      outcomes: Array<{
+        role: AttemptRole;
+        outcome: AttemptOutcome;
+        modelString?: string;
+        retriedTransport?: boolean;
+      }>;
       retryable: boolean;
     },
   ) {
@@ -1033,13 +1051,27 @@ async function runStream(
 
   // A dropped connection can leave syntactically valid JSON in the buffer.
   // Only a normal stop may be committed. Preserve the existing refusal path.
-  if (board && !sawError && finishReason !== 'stop' && finishReason !== 'content-filter') {
+  const incomplete =
+    board && !sawError && finishReason !== 'stop' && finishReason !== 'content-filter';
+  if (incomplete) {
     sawError = true;
     streamError = new Error('Incomplete whiteboard response stream');
   }
   if (sawError) {
     return {
-      classification: classifyError(streamError, context()),
+      classification:
+        incomplete &&
+        plan.params.output &&
+        plan.params.output !== 'text' &&
+        plan.params.output.boardContract
+          ? {
+              outcome: 'unusable_output',
+              fallbackEligible: false,
+              errorCode: 'truncated',
+              errorStatus: null,
+              errorMessage: 'Incomplete whiteboard response stream',
+            }
+          : classifyError(streamError, context()),
       text,
       usage,
       finishReason: 'error',
@@ -1178,7 +1210,14 @@ async function execute(
   run: AttemptRunner,
   onRestart?: () => void,
 ): Promise<TeachingCallResult> {
-  const plan = planTargets(policy, needsVision(params, opts), opts.primaryOnly === true);
+  const writer =
+    ctx.association.kind === 'generation' &&
+    ctx.stage === 'scene-actions' &&
+    !!(params.output && params.output !== 'text' && params.output.boardContract);
+  if (writer && (policy.primary.providerId !== 'openai' || !/^gpt-/i.test(policy.primary.modelId)))
+    throw new WriterLimit('WB_WRITER_UNAVAILABLE');
+  const plan = planTargets(policy, needsVision(params, opts), writer || opts.primaryOnly === true);
+  if (writer && !plan.length) throw new WriterLimit('WB_WRITER_IMAGE');
   if (plan.length === 0) {
     throw new TeachingModelUnavailableError(
       `subject ${policy.subjectCode}: no route in the policy can see the call's source visuals`,
@@ -1201,6 +1240,10 @@ async function execute(
     // Budget assertion first (conversational only): a refused request still
     // proves the attempt happened, so it gets a started row and a completion.
     const budget = await assertBudget(deps, ctx, target, params);
+    if (writer) {
+      if (callerSignal?.aborted) throw new TeachingCallAbortedError(attemptIds);
+      await beginWriterDispatch();
+    }
     const attemptId = deps.newId();
     const scope =
       ctx.association.kind === 'generation'
@@ -1261,6 +1304,7 @@ async function execute(
       });
     }
 
+    if (writer) checkWriterDispatch();
     const record = await withReservedEvaluationModel(dispatch, () =>
       run({
         attemptId,
@@ -1354,6 +1398,15 @@ async function execute(
       }),
     );
 
+    // Repeat only a known transport failure or a visibly incomplete answer.
+    // Another primary attempt gets its own ledger row, never a fallback role.
+    if (writer && !callerSignal?.aborted) {
+      if (repeatableWriterFailure(record.classification) && (await reserveWriterRetry())) {
+        outcomes.at(-1)!.retriedTransport = true;
+        plan.push({ target, preCallFallbackReason: null });
+        continue;
+      }
+    }
     if (willFallBack) {
       primaryFailureMs = completedAtMs - startedAtMs;
       if (record.deltasEmitted) onRestart?.();

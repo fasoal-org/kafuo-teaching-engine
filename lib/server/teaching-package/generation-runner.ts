@@ -1232,6 +1232,9 @@ async function runKafuoAttempt(
           previous,
           resume?.phase === 'scenes',
           runClaimId,
+          resume?.phase === 'scenes' && resume.sourceRefs.partialWhiteboard
+            ? (resume.resumedRevision ?? undefined)
+            : undefined,
         )
       : undefined;
   const sourceRefsFor = (run: number): GenerationCheckpointSourceRefs => ({

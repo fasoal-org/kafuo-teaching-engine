@@ -1548,7 +1548,9 @@ describe('governed Whiteboard-Only episode pipeline', () => {
         recovery,
         true,
       );
-      expect(calls.filter((id) => id === 'grid-left')).toHaveLength(failure === 'request' ? 1 : 2);
+      expect(calls.filter((id) => id === 'grid-left')).toHaveLength(
+        failure === 'timeout' || failure === 'empty' ? 4 : 1,
+      );
       expect(partial.pendingWhiteboard?.map((p) => p.outlineId)).toEqual([
         'grid-left',
         'positive-side',
@@ -1567,6 +1569,7 @@ describe('governed Whiteboard-Only episode pipeline', () => {
 
   it('prioritizes lost ownership on another board over an earlier pending timeout', async () => {
     vi.stubEnv('TE_SCENE_CONTENT_CONCURRENCY', '2');
+    let firstBoardCalls = 0;
     const failedSave = Promise.withResolvers<void>();
     const regular = callLLM.getMockImplementation()!;
     callLLM.mockImplementation(
@@ -1577,6 +1580,7 @@ describe('governed Whiteboard-Only episode pipeline', () => {
         );
         if (stage !== 'scene-actions' || !id) return base;
         if (id === 'grid-left') {
+          firstBoardCalls++;
           await failedSave.promise;
           throw new DOMException('private', 'TimeoutError');
         }
@@ -1610,6 +1614,7 @@ describe('governed Whiteboard-Only episode pipeline', () => {
         true,
       ),
     ).rejects.toMatchObject({ code: 'STALE_STATE' });
+    expect(firstBoardCalls).toBe(1);
     expect(persist).not.toHaveBeenCalled();
   });
 
@@ -1673,21 +1678,21 @@ describe('governed Whiteboard-Only episode pipeline', () => {
           'positive-side',
         ]);
         expect(result.pendingWhiteboard?.[2]?.reason).toContain('WB_WRITER_PAUSED');
-        expect(calls).toEqual(['grid-left', 'grid-left', 'grid-right', 'grid-right']);
+        expect(calls).toEqual([...Array(4).fill('grid-left'), ...Array(4).fill('grid-right')]);
       } else {
         await expect(job).rejects.toMatchObject({
           code: 'TEACHING_MODEL_UNAVAILABLE',
           retryable: scenario === 'mixed route',
           outcomes:
             scenario === 'mixed route'
-              ? [{ outcome: 'rate_limited' }, { outcome: 'unusable_output' }]
+              ? [{ outcome: 'rate_limited' }]
               : [{ outcome: 'request_rejected' }],
         });
         expect(persist).not.toHaveBeenCalled();
         expect(calls).toEqual(
           scenario === 'mixed route'
-            ? ['grid-left', 'grid-left']
-            : ['grid-left', 'grid-left', 'grid-right'],
+            ? ['grid-left']
+            : [...Array(4).fill('grid-left'), 'grid-right'],
         );
       }
     },
@@ -1707,16 +1712,36 @@ describe('governed Whiteboard-Only episode pipeline', () => {
         boardNeeds: ['Draw a fresh line.'],
       })),
     ];
-    const parts = new Map<string, string>();
-    const recovery = {
-      read: async (k: string) => parts.get(k) ?? null,
-      save: async (k: string, v: string) => {
-        parts.set(k, v);
-      },
-      discard: async (k: string) => {
-        parts.delete(k);
-      },
-    };
+    const { openRecovery } =
+      await import('@/lib/server/teaching-package/whiteboard-episode/recovery');
+    await db.query(
+      `INSERT INTO teaching_package_generation_attempts
+         (id, tenant_id, learning_item_type, learning_item_id, kind, status,
+          requested_by_actor_ref, teaching_model_key, teaching_model_version, input_snapshot, created_at)
+       VALUES ($1, $2, 'lesson', 'lesson-fixture', 'initial', 'running',
+               'fixture-owner', 'g5', 'v16', '{}'::jsonb, 0)`,
+      [ledgerScope.attemptId, ledgerScope.tenantId],
+    );
+    const row = {
+      id: ledgerScope.attemptId,
+      tenantId: ledgerScope.tenantId,
+      learningItem: { type: 'lesson', id: 'lesson-fixture' },
+      versionId: null,
+      requestDigest: 'fixture',
+    } as Parameters<typeof openRecovery>[1];
+    const checkpoint = async (revision?: number) =>
+      (
+        await openRecovery(
+          { query: db.query.bind(db) },
+          row,
+          'source',
+          undefined,
+          true,
+          null,
+          revision,
+        )
+      ).recovery;
+    const recovery = await checkpoint();
     let fail = true;
     const calls: string[] = [];
     callLLM.mockImplementation(
@@ -1739,7 +1764,18 @@ describe('governed Whiteboard-Only episode pipeline', () => {
     expect(partial.scenes).toHaveLength(19);
     expect(partial.pendingWhiteboard?.map((row) => row.outlineId)).toEqual(['board-14']);
     expect(partial.pendingWhiteboard?.[0]?.reason).toContain('WB_WRITER_TIMEOUT');
-    expect(calls.filter((id) => id === 'board-14')).toHaveLength(2);
+    expect(calls.filter((id) => id === 'board-14')).toHaveLength(4);
+    const timeouts = await db.query(
+      "SELECT role,model_string,attempt_index,fallback_triggered FROM teaching_model_attempts WHERE outcome='timeout' ORDER BY attempt_index",
+    );
+    expect(timeouts.rows).toEqual(
+      [1, 2, 3, 4].map((attempt_index) => ({
+        role: 'primary',
+        model_string: 'openai:gpt-6-luna',
+        attempt_index,
+        fallback_triggered: false,
+      })),
+    );
     fail = false;
     calls.length = 0;
     callLLM.mockClear();
@@ -1760,10 +1796,12 @@ describe('governed Whiteboard-Only episode pipeline', () => {
           sourceManifest: [],
         },
       },
-      recovery,
+      await checkpoint(1),
       true,
     );
     expect(calls).toEqual(['board-14']);
+    expect(JSON.parse((await recovery.read('dispatch:6'))!).calls).toHaveLength(4);
+    expect(JSON.parse((await recovery.read('dispatch:6:resume:1'))!).calls).toHaveLength(1);
     expect(callLLM).toHaveBeenCalledOnce();
     expect(completed.pendingWhiteboard).toBeUndefined();
     expect(completed.scenes.map((s) => s.outlineId)).toEqual(outlines.map((o) => o.id));
@@ -2112,6 +2150,34 @@ describe('governed Whiteboard-Only episode pipeline', () => {
       code: 'WB_WRITER_RATE_LIMIT',
     });
     expect(persist).not.toHaveBeenCalled();
+  });
+
+  it('keeps transport and the correction on the same GPT and charges both before retrying', async () => {
+    const regular = callLLM.getMockImplementation()!;
+    const prompts: string[] = [];
+    callLLM.mockImplementation(
+      async (params: { messages: { content: string }[] }, stage: string) => {
+        const result = await regular(params, stage);
+        const prompt = params.messages[1]?.content ?? '';
+        if (stage !== 'scene-actions' || !prompt.includes('Episode ID: axis')) return result;
+        prompts.push(prompt);
+        if (prompts.length === 1)
+          return { ...result, text: '{"type":"whiteboard-episode","formatVersion":1}' };
+        if (prompts.length < 4) throw Object.assign(new Error('network'), { statusCode: 503 });
+        return result;
+      },
+    );
+    const { scenes } = await run();
+    expect(prompts).toHaveLength(4);
+    expect(prompts[1]).not.toBe(prompts[0]);
+    expect(new Set(prompts.slice(1)).size).toBe(1);
+    const attempts = await db.query(
+      'SELECT role,model_string FROM teaching_model_attempts WHERE scene_id=$1',
+      [scenes[0]!.id],
+    );
+    expect(attempts.rows).toEqual(
+      Array(4).fill({ role: 'primary', model_string: 'openai:gpt-6-luna' }),
+    );
   });
 
   it('records a failed Writer provider attempt with no slide fallback', async () => {

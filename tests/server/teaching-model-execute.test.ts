@@ -1,5 +1,5 @@
 import { PGlite } from '@electric-sql/pglite';
-import { APICallError, NoObjectGeneratedError } from 'ai';
+import { APICallError } from 'ai';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -1106,25 +1106,43 @@ describe('executeTeachingCall / executeTeachingStream', () => {
       });
     });
 
-    it('keeps the strict repair schema when OpenAI falls back to Qwen Flash', async () => {
+    it('never substitutes a fallback on a rejected board correction', async () => {
       mocks.streamLLM.mockReturnValueOnce(
         streamOf([{ type: 'error', error: apiError(429), at: 1 }]),
       );
-      mocks.callLLM.mockResolvedValueOnce(ok('{"value":12}'));
-      const result = await execute.executeTeachingCall(
-        policy,
-        ctx,
-        { ...params, output: { ...params.output, boardContract: boardContract('coordinate') } },
-        opts(),
+      const request = {
+        ...params,
+        output: { ...params.output, boardContract: boardContract('coordinate') },
+      };
+      await expect(execute.executeTeachingCall(policy, ctx, request, opts())).rejects.toMatchObject(
+        { outcomes: [{ role: 'primary', outcome: 'rate_limited' }] },
       );
-      expect(result.servedBy).toBe('fallback');
       expect(await mocks.streamLLM.mock.calls[0]![0].output.responseFormat).toMatchObject({
         name: 'kafuo_whiteboard_coordinate',
         schema: { required: ['value'], additionalProperties: false },
       });
-      expect(await mocks.callLLM.mock.calls[0]![0].output.responseFormat).toEqual(
-        await mocks.streamLLM.mock.calls[0]![0].output.responseFormat,
-      );
+      expect(mocks.callLLM).not.toHaveBeenCalled();
+      await expect(
+        execute.executeTeachingCall(
+          {
+            ...policy,
+            primary: {
+              ...policy.primary,
+              modelInfo: {
+                ...policy.primary.modelInfo,
+                capabilities: { ...policy.primary.modelInfo.capabilities, vision: false },
+              },
+            },
+          },
+          ctx,
+          request,
+          { ...opts(), images: [{}] },
+        ),
+      ).rejects.toMatchObject({ code: 'WB_WRITER_IMAGE' });
+      await expect(
+        execute.executeTeachingCall({ ...policy, primary: policy.fallback }, ctx, request, opts()),
+      ).rejects.toMatchObject({ code: 'WB_WRITER_UNAVAILABLE' });
+      expect(mocks.streamLLM).toHaveBeenCalledOnce();
     });
 
     it.each([false, true])(
@@ -1174,7 +1192,7 @@ describe('executeTeachingCall / executeTeachingStream', () => {
       },
     );
 
-    it('does not let whitespace mask 30s of idle time and classifies malformed Qwen output separately', async () => {
+    it('does not let whitespace mask 30s of idle time outside the native writer', async () => {
       const aborted: boolean[] = [];
       mocks.streamLLM.mockImplementationOnce(({ abortSignal }) => ({
         fullStream: (async function* () {
@@ -1190,44 +1208,15 @@ describe('executeTeachingCall / executeTeachingStream', () => {
           yield { type: 'abort' };
         })(),
       }));
-      mocks.callLLM.mockRejectedValueOnce(
-        new NoObjectGeneratedError({
-          message: 'No object generated: could not parse the response.',
-          text: '{"private":',
-          finishReason: 'stop',
-          response: { id: 'test-fallback', timestamp: new Date(), modelId: 'qwen3.7-flash' },
-          usage: {
-            ...USAGE,
-            totalTokens: 1050,
-            inputTokenDetails: { cacheReadTokens: 0, noCacheTokens: 1000, cacheWriteTokens: 0 },
-            outputTokenDetails: { textTokens: 50, reasoningTokens: 0 },
-          },
-        }),
-      );
+      mocks.callLLM.mockResolvedValueOnce(ok('{"complete":true}'));
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       try {
-        await expect(
-          execute.executeTeachingCall(
-            policy,
-            ctx,
-            {
-              ...params,
-              output: { ...params.output, boardContract: boardContract('episode') },
-            },
-            opts(),
-          ),
-        ).rejects.toMatchObject({
-          outcomes: [{ outcome: 'timeout' }, { outcome: 'unusable_output' }],
-        });
+        const result = await execute.executeTeachingCall(policy, ctx, params, opts());
+        expect(result.servedBy).toBe('fallback');
         expect(aborted).toEqual([false, false, false, true]);
-        expect(mocks.callLLM).toHaveBeenCalledOnce();
         expect(await rows('tma-1', 'tma-2')).toMatchObject([
           { outcome: 'timeout', fallback_triggered: true, total_ms: 37770 },
-          {
-            outcome: 'unusable_output',
-            usage_available: true,
-            error_message: 'Invalid whiteboard JSON',
-          },
+          { outcome: 'succeeded' },
         ]);
       } finally {
         vi.useRealTimers();
@@ -1507,6 +1496,79 @@ describe('executeTeachingCall / executeTeachingStream', () => {
         const result = await execute.executeTeachingCall(policy, ctx, params, opts());
         expect(result.parsed).toEqual({ complete: true });
         expect(result.servedBy).toBe('fallback');
+      },
+    );
+
+    it('charges every direct board retry to the same allowance and refuses a substitute', async () => {
+      const { writerAllowance, directWriter } =
+        await import('@/lib/server/teaching-model/whiteboard-dispatch');
+      const scope = writerAllowance(['a']);
+      const send = vi
+        .fn()
+        .mockRejectedValueOnce({ statusCode: 503 })
+        .mockResolvedValueOnce({ text: '{}', finishReason: 'length' })
+        .mockResolvedValueOnce({ text: '{}' })
+        .mockResolvedValueOnce({ text: 'ok', finishReason: 'stop' });
+      const run = async () => (await directWriter('openai', 'gpt-6.1-terra', send)).text;
+      await expect(directWriter('qwen', 'qwen4-max', send)).rejects.toMatchObject({
+        code: 'WB_WRITER_UNAVAILABLE',
+      });
+      await expect(scope(0, 'episode', 'system', 'user', run)).resolves.toBe('ok');
+      await expect(scope(0, 'speech', 's', 'u', run)).rejects.toMatchObject({
+        code: 'WB_WRITER_EXHAUSTED',
+      });
+      expect(send).toHaveBeenCalledTimes(4);
+      const refuse = vi.fn().mockResolvedValue({ text: '', finishReason: 'content-filter' });
+      await expect(
+        writerAllowance(['a'])(
+          0,
+          'episode',
+          's',
+          'u',
+          async () => (await directWriter('openai', 'gpt-6.1-terra', refuse)).text,
+        ),
+      ).rejects.toMatchObject({ code: 'WB_WRITER_REFUSAL' });
+      expect(refuse).toHaveBeenCalledOnce();
+    });
+    it.each([undefined, 'length', 'other', 'error'])(
+      'retries only the primary after an incomplete native stream (%s)',
+      async (reason) => {
+        const { writerAllowance } = await import('@/lib/server/teaching-model/whiteboard-dispatch');
+        const send = writerAllowance(['lesson']);
+        for (let i = 0; i < 3; i++) {
+          mocks.streamLLM.mockReturnValueOnce(
+            streamOf([
+              { type: 'text-delta', text: '{"partial":true}' },
+              ...(reason ? [{ type: 'finish', finishReason: reason }] : []),
+            ]),
+          );
+        }
+        mocks.streamLLM.mockReturnValueOnce(
+          streamOf([
+            { type: 'text-delta', text: '{"complete":true}' },
+            { type: 'finish', finishReason: 'stop' },
+          ]),
+        );
+        const validate = vi.fn(JSON.parse);
+        const call = async () =>
+          (
+            await execute.executeTeachingCall(
+              policy,
+              ctx,
+              {
+                ...params,
+                output: { ...params.output, validate, boardContract: boardContract('episode') },
+              },
+              opts(),
+            )
+          ).text;
+        expect(await send(0, 'episode', 'system', 'user', call)).toBe('{"complete":true}');
+        await expect(send(0, 'speech', 'system', 'correction', call)).rejects.toMatchObject({
+          code: 'WB_WRITER_EXHAUSTED',
+        });
+        expect(validate).toHaveBeenCalledOnce();
+        expect(mocks.streamLLM).toHaveBeenCalledTimes(4);
+        expect(mocks.callLLM).not.toHaveBeenCalled();
       },
     );
 

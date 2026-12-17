@@ -1,3 +1,4 @@
+import type { SaveDispatch } from '../../teaching-model/whiteboard-dispatch';
 import type { TimingReview } from './timing-repair';
 import type { WriterDiagnostic } from './writer-repair';
 import { createHash, randomUUID } from 'node:crypto';
@@ -15,6 +16,7 @@ export type RecoveryPlan = {
   languageDirective: string;
 };
 export interface WhiteboardRecovery {
+  reserveWriter?: (index: number) => SaveDispatch;
   read(part: string): Promise<string | null>;
   save(part: string, payload: string): Promise<void>;
   discard(part: string): Promise<void>;
@@ -74,6 +76,7 @@ export async function openRecovery(
   previous?: string,
   resumeCurrent = false,
   runClaimId: string | null = null,
+  paidResumeRevision?: number,
 ) {
   const scope = recoveryHash([
     'whiteboard-recovery-v1',
@@ -94,6 +97,50 @@ export async function openRecovery(
       throw new TeachingPackageError('STALE_STATE', 'Whiteboard generation ownership changed');
   }
   const recovery: WhiteboardRecovery = {
+    // Unlike a cached answer this history must also be read on the very
+    // first run. Compare the previous checksum under the active owner lock
+    // so concurrent sections cannot both spend the last retry.
+    reserveWriter: (index) => async (update) => {
+      // A confirmed staff resume is a new paid action. Reclaiming its worker
+      // or retrying the run keeps the same revision and the same allowance.
+      const part =
+        'dispatch:' +
+        index +
+        (paidResumeRevision === undefined ? '' : ':resume:' + paidResumeRevision);
+      for (;;) {
+        const { rows } = await db.query<Row & { expires_at: string }>(
+          'SELECT payload,checksum,scope_hash,expires_at FROM teaching_whiteboard_recovery WHERE attempt_id=$1 AND part=$2',
+          [id, part],
+        );
+        const row = rows[0];
+        const previous = verified(row, part);
+        if (row && (!previous || row.scope_hash !== scope || Number(row.expires_at) <= Date.now()))
+          throw new TeachingPackageError('STALE_STATE', 'Whiteboard dispatch history unavailable');
+        const payload = JSON.stringify(update(previous ? JSON.parse(previous) : undefined));
+        const result = await db.query(
+          `WITH active AS (${owner} FOR UPDATE), written AS (
+            INSERT INTO teaching_whiteboard_recovery(attempt_id,scope_hash,part,payload,checksum,expires_at)
+            SELECT id,$3,$4,$5,$6,$7 FROM active
+            ON CONFLICT (attempt_id,part) DO UPDATE SET payload=EXCLUDED.payload,
+              checksum=EXCLUDED.checksum, expires_at=EXCLUDED.expires_at
+            WHERE teaching_whiteboard_recovery.scope_hash=$3 AND teaching_whiteboard_recovery.checksum=$8
+            RETURNING attempt_id)
+           SELECT id, EXISTS(SELECT 1 FROM written) AS saved FROM active`,
+          [
+            id,
+            runClaimId,
+            scope,
+            part,
+            payload,
+            recoveryHash([scope, part, payload]),
+            Date.now() + ttl,
+            row?.checksum ?? null,
+          ],
+        );
+        requireOwner(result);
+        if (result.rows[0]?.saved) return;
+      }
+    },
     async read(part) {
       const { rows } = await db.query<Row>(
         `WITH active AS (${owner} FOR SHARE)
