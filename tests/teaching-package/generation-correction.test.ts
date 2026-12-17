@@ -1597,13 +1597,14 @@ describe('admin-correction pause / resume (real runner + real generateClassroom 
       boardNeeds: ['write'],
       narrationBeats: ['show'],
     }));
+    const message = 'المشهد يحتاج إصلاحًا (WHITEBOARD_WRITER_INVALID_PROGRAM)';
     const partialWhiteboard = outlines.map((o) => ({
       outlineId: o.id,
       title: o.id,
       pending: o.id === 'missing',
       completedSections: [1, 2],
       speech: ['accepted'],
-      notes: [],
+      notes: o.id === 'missing' ? [message] : [],
     }));
     const paused = await pauseAttemptForCorrection(
       txPool(),
@@ -1623,7 +1624,7 @@ describe('admin-correction pause / resume (real runner + real generateClassroom 
             code: 'WHITEBOARD_PARTIAL',
             disposition: 'admin_correctable',
             field: 'scene',
-            message: 'Pending',
+            message,
           },
         ],
       },
@@ -1647,7 +1648,14 @@ describe('admin-correction pause / resume (real runner + real generateClassroom 
       progress: { scenesGenerated: 1 },
     });
     const view = await getGenerationCorrection(qp(), id, { tenantId: TENANT });
-    expect(view.partialWhiteboard).toEqual(partialWhiteboard);
+    const explanation = view.blockingIssues[0]?.message;
+    expect(explanation).toContain('بيانات المشهد');
+    expect(explanation).toContain('مدفوع عند التوليد');
+    expect(explanation).not.toContain('WHITEBOARD');
+    expect(view.partialWhiteboard).toEqual([
+      partialWhiteboard[0],
+      { ...partialWhiteboard[1], notes: [explanation] },
+    ]);
     expect(view.blockingIssues[0]?.ignorable).toBe(false);
     const edit = (outlineId: string) =>
       editGenerationCorrection(txPool(), id, {
@@ -1659,6 +1667,7 @@ describe('admin-correction pause / resume (real runner + real generateClassroom 
     await expect(edit('ready')).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
     const updated = await edit('missing');
     expect(updated.outlines[1]?.recoveryInstruction).toBe('Check proof');
+    expect(updated.partialWhiteboard?.[1]?.notes).toEqual([explanation]);
     expect(updated.pendingOutlineIds).toEqual(['missing']);
     expect((await attempt(id)).producedStageId).toBeFalsy();
   });
