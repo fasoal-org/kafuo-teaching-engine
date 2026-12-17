@@ -1624,6 +1624,7 @@ describe('native timed interaction contract', () => {
     });
     expect(call).toHaveBeenCalledOnce();
     expect(call.mock.calls[0][2]).toContain('equationId');
+    expect(call.mock.calls[0][2]).toContain('ask for every value and reason on paper');
     expect(result.checks?.get('ask')).toMatchObject({
       prompt: 'احسب 180-90-78',
       key: { value: '12' },
@@ -1703,6 +1704,96 @@ describe('native timed interaction contract', () => {
     expect(result.content.program.steps[1]?.ops[0]).toMatchObject({ latex: '12+7=20' });
     expect(result.checks?.get('ask')?.type).toBe('pause');
   });
+  it('separates a full attempt from grading one number before the worked solution', async () => {
+    const { episodeActions } =
+      await import('@/lib/server/teaching-package/whiteboard-episode/questions');
+    const data = JSON.parse(
+      response(
+        [
+          { afterStepId: 'ask', think: true },
+          { afterStepId: 'number', seconds: 45, equationId: 'width' },
+        ],
+        'أوجدوا العرض والمحيط، وفسّروا إجابتكم.',
+      ),
+    );
+    data.program.steps[0].ops[0].text = 'الطول ٨، المساحة ٤٠';
+    data.program.steps.splice(1, 0, {
+      id: 'number',
+      title: 'العرض',
+      sentences: [{ id: 'partial', text: 'هنا نتحقق من العرض فقط.' }],
+      ops: [],
+    });
+    data.program.steps[2].sentences[0].text = 'العرض خمسة، ومجموع أطوال الأضلاع ستة وعشرون.';
+    data.program.steps[2].ops = [{ op: 'equation', id: 'width', latex: '40÷8=5', x: 80, y: 100 }];
+    const call = vi.fn().mockResolvedValue(JSON.stringify(data));
+    const episode = await generateClassroomWhiteboardEpisode(outline, call, {
+      ...opts,
+      questions: { ...questions, requireAnswer: true },
+      approvedSourceAssets: [{ ref: 'figure' }],
+    });
+    expect(call).toHaveBeenCalledOnce();
+    expect(call.mock.calls[0][2]).toContain('only when clearly visible');
+    expect(episode.questionWarning).toBeUndefined();
+    expect(episodeActions('scene', episode)).toMatchObject([
+      { type: 'speech', text: data.program.steps[0].say },
+      { type: 'pause', purpose: 'thinking' },
+      { type: 'speech', text: 'هنا نتحقق من العرض فقط.' },
+      { type: 'activity', key: { value: '5' }, authority: { source: 'calculation' } },
+      { type: 'speech', text: data.program.steps[2].sentences[0].text },
+    ]);
+  });
+  it('retains the exact timed guide prompt after a separate attempt at the justification', async () => {
+    const { episodeActions } =
+      await import('@/lib/server/teaching-package/whiteboard-episode/questions');
+    const task = 'ما قياس الزاوية المكملة لزاوية قياسها ٧٠ درجة؟ فسّر إجابتك.';
+    const item = {
+      number: 8,
+      letter: null,
+      display: '8',
+      contentUnitId: 'supplementary',
+      questionText: task,
+      answer: { type: 'number' as const, value: 110, unit: '°' },
+    };
+    const data = JSON.parse(
+      response(
+        [
+          { afterStepId: 'ask', think: true },
+          { afterStepId: 'number', seconds: 60, item: 0 },
+        ],
+        task,
+      ),
+    );
+    data.program.steps[0].ops[0].text = 'الزاوية المكملة';
+    data.program.steps.splice(1, 0, {
+      id: 'number',
+      title: 'القياس',
+      sentences: [{ id: 'partial', text: 'أدخل القياس فقط واحتفظ بتبريرك للمقارنة.' }],
+      ops: [],
+    });
+    data.program.steps[2].sentences[0].text =
+      'القياس مئة وعشر درجات لأن مجموع الزاويتين مئة وثمانون درجة.';
+    const call = vi.fn().mockResolvedValue(JSON.stringify(data));
+    const episode = await generateClassroomWhiteboardEpisode(outline, call, {
+      ...opts,
+      questions: { ...questions, requireAnswer: true, items: [item] },
+    });
+    expect(call).toHaveBeenCalledOnce();
+    expect(call.mock.calls[0][2]).toContain('one number without justification');
+    expect(episode.questionWarning).toBeUndefined();
+    expect(episodeActions('scene', episode)).toMatchObject([
+      { type: 'speech', text: task },
+      { type: 'pause', purpose: 'thinking' },
+      { type: 'speech', text: data.program.steps[1].sentences[0].text },
+      {
+        type: 'activity',
+        prompt: '8: ' + task,
+        key: { value: '110', unit: '°' },
+        timer: { durationMs: 60000 },
+        authority: { source: 'guide_item' },
+      },
+      { type: 'speech', text: data.program.steps[2].sentences[0].text },
+    ]);
+  });
   it('constructs the numeric prompt and unit from a verified guide reference only', async () => {
     const { checkedQuestions, questionInstructions } =
       await import('@/lib/server/teaching-package/whiteboard-episode/questions');
@@ -1726,6 +1817,8 @@ describe('native timed interaction contract', () => {
       authority: { source: 'guide_item' },
     });
     expect(questionInstructions(scope)).not.toContain('86');
+    expect(questionInstructions(scope)).toContain('requested justification');
+    expect(questionInstructions(scope)).toContain('which single number is graded');
     for (const invalid of [
       checkedQuestions(data.program, [ref], { ...scope, items: [] }),
       checkedQuestions(data.program, [{ ...ref, seconds: 0 }], scope),

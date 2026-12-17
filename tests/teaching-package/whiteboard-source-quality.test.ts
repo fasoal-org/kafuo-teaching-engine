@@ -8,11 +8,75 @@ import {
   missingNoteFacts,
   completeProofStem,
   proofStatements,
+  mathQuestionRules,
+  mathAttemptGuidance,
+  mathAttemptReview,
+  workedQuizGuidance,
 } from '@/lib/server/teaching-package/whiteboard-episode/source-quality';
 import { exerciseQuestionText } from '@/lib/server/teaching-package/attempt-quizzes';
 import type { WhiteboardEpisodeContent } from '@openmaic/dsl';
 
 describe('book-grounded Arabic math', () => {
+  it('limits distinct attempts to the configured count and reports only coverage counts', () => {
+    const points = [
+      'context',
+      '(11) private',
+      '(12) private',
+      '(13) private',
+      '(14) private',
+      '(١٤) private',
+    ];
+    expect(mathAttemptGuidance).toContain('Within the configured question count');
+    expect(mathAttemptReview(points, 4, 4)).toBeUndefined();
+    const excess = mathAttemptReview([...points, 'المثال ٢ (١٥) private'], 4, 4);
+    expect(excess).toContain('additional numbered tasks beyond plan 1');
+    expect(excess).not.toMatch(/private|context|11|١٥/);
+    expect(mathAttemptReview(points, 4, 2)).toContain('planned 4, retained 2');
+  });
+  it('identifies potential recall by reference without exposing unrelated keys', () => {
+    const references = [
+      { tag: 'ITEM_1', item: { contentUnitId: 1, answer: 'private' } },
+      { tag: 'ITEM_2', item: { contentUnitId: 2, answer: 'private' } },
+    ];
+    const guidance = workedQuizGuidance(
+      [
+        { type: 'whiteboard-episode', teachingRole: 'worked_example', sourceContentUnitIds: ['1'] },
+        { type: 'whiteboard-episode', teachingRole: 'explanation', sourceContentUnitIds: ['2'] },
+      ],
+      references,
+    );
+    expect(guidance).toContain('ITEM_1');
+    expect(guidance).toContain('frame as recall');
+    expect(guidance).not.toMatch(/ITEM_2|private/);
+    expect(workedQuizGuidance([], references)).toBe('');
+    expect(mathQuestionRules).toContain('every defining condition and its reason');
+    expect(mathQuestionRules).not.toContain('Match vertices by position');
+  });
+  it('grounds planned proofs only in exact cited theorem statements for the writer and verifier', async () => {
+    const units = [
+      { id: 'a', text: 'نظرية 2.1', subtype: 'DEFINITION' },
+      { id: 'b', text: 'التعبير اللفظي: العبارة المطلوبة\nالبرهان: حل خاص', subtype: 'DEFINITION' },
+      { id: 'c', text: 'نظرية 2.2', subtype: 'DEFINITION' },
+      { id: 'd', text: 'التعبير اللفظي: عبارة أخرى', subtype: 'DEFINITION' },
+      { id: 'e', text: 'برهان للنظرية ٢.١، ثم للنظرية 2.20' },
+    ];
+    const points = ['برهان للنظرية 2.1', 'برهان للنظرية ٢.٢'];
+    const evidence = quizEvidence(units, ['e'], [], 1, points);
+    expect(evidence.targets).toEqual([{ number: '2.1', statement: 'العبارة المطلوبة' }]);
+    expect(quizEvidence(units, ['e'], []).targets).toBeUndefined();
+    expect(quizEvidence(units, ['e'], [], 1, points.slice(1)).targets).toBeUndefined();
+    const call = vi.fn().mockResolvedValue('[{"question":1,"issues":[]}]');
+    const question = {
+      id: '1',
+      type: 'single' as const,
+      question: 'ما التبرير؟',
+      answer: ['A'],
+      points: 1,
+    };
+    expect(await auditMathQuiz([question], evidence, call)).toEqual([]);
+    expect(JSON.parse(call.mock.calls[0][1]).targets).toEqual(evidence.targets);
+    expect(call.mock.calls[0][1]).not.toMatch(/حل خاص|عبارة أخرى/);
+  });
   it('withholds the proposed key and rejects ambiguous, unsupported or mismatched blind solutions', async () => {
     const evidence = quizEvidence([{ id: 'a', text: 'التماثل' }], ['a'], []);
     const item = {

@@ -110,23 +110,28 @@ function needsCalculation(scope: QuestionScope) {
 }
 
 export function questionInstructions(scope: QuestionScope, legacy = false) {
+  const guideNumber =
+    !legacy && scope.requireAnswer && scope.items.length === 1 && numericGuide(scope.items[0]!);
+  const calculation = !legacy && needsCalculation(scope);
   return [
     'For a question opening, give the learner a real hold before saying or drawing the solution. Separate rhetorical questions from independent attempts. For a review of a previous quiz, match each task and its givens exactly. Label any additional example separately.',
     'At a real decision before a solution, consider a prediction within the permitted checks below. Identify why a plausible mistake fails. A repeated worked task is recall. For transfer use a different approved task with new givens, only if supplied. Keep the full reasoning and any required proof.',
     'Native interaction contract: add a top-level checks array beside program. Never put grading metadata in program. End the question in its own step, then put ALL solution ink and speech in subsequent steps. The player stops automatically. Never say to pause the video or reveal the answer before the stop.',
-    !legacy && scope.requireAnswer && scope.items.length === 1 && numericGuide(scope.items[0]!)
-      ? 'Ask the complete textbook task directly with its number before revealing any working. For this verified numeric question return only {"afterStepId":"question-step-id","seconds":45,"item":0} in checks. Choose 15–300 whole seconds. The engine supplies the exact prompt, key and unit. Never include the answer or pause directions in the question step.'
-      : !legacy && needsCalculation(scope)
-        ? 'For this graded math check, ask the original task directly in a dedicated step. Never ask the learner to control playback. Return only a reference in checks: {"afterStepId":"question-step-id","seconds":45,"equationId":"solution-equation-id"}. Choose 15–300 whole seconds. In the subsequent solution include a uniquely identified equation showing one actual intermediate calculation from that task as plain numbers and operators, e.g. an expression followed by = and its numeric result. Use the real givens; no unrelated example, variables, units or extra equalities in the referenced line. Keep every other line of reasoning. The player builds the numeric question and computes the key. Never supply a prompt or answer in this reference.'
+    guideNumber
+      ? 'Ask the complete textbook task with its number. Use {"afterStepId":"number-step-id","seconds":45,"item":0} for the timed check (15–300 whole seconds). The player repeats the exact guide question. The engine verifies the number and unit. If asked why, keep the written justification for self-check after entering the number.'
+      : calculation
+        ? 'Ask the original task directly. For the numeric check use {"afterStepId":"number-step-id","seconds":45,"equationId":"solution-equation-id"}. Choose 15–300 whole seconds. Reference one uniquely identified calculation from the later solution with the real givens as plain numbers and operators followed by = and its result. No variables, units or extra equalities in that line. The player builds the numeric question and computes the key.'
         : scope.required && scope.requireAnswer === false && !scope.items.length
           ? 'For this open textbook task there is no verified key. Use only {"afterStepId":"<actual question step id>","think":true}. Ask the academic question directly, then let the player stop. Never ask the learner to stop playback. Do not invent a calculation, choice or key.'
           : 'For each learner attempt use {"afterStepId":"...", "seconds":45, "prompt":"...", "labels":["...","..."], "answer":0, "item":0}. Choose 15–300 whole seconds for difficulty. labels are distinct choices, answer is the zero-based correct index. For numeric input omit labels and supply answer as a numeric string. item is the zero-based index in the trusted list. Ask that exact book task with its number, without disclosing the answer. Without an item use numeric input ONLY (no labels), with a closed arithmetic step of the current task, e.g. {"afterStepId":"ask","seconds":30,"prompt":"احسب 12 + 7","answer":"19"}. Use an explicit calculation cue in the lesson language (احسب or Calculate). Never invent an answer or unrelated exercise.',
     'For an open proof or drawing without a verifiable key use {"afterStepId":"...", "think":true} for a learner-controlled stop. No manual pause instructions. No check on pure exposition. One stop per step.',
-    scope.requireAnswer
-      ? 'At least one timed, graded question is required. For a multi-part task ask a verifiable intermediate calculation from this task before explaining it. A thinking pause alone is insufficient.'
-      : scope.required
-        ? 'This episode requires a learner attempt before the solution.'
-        : 'Use [] if no learner attempt.',
+    guideNumber || calculation
+      ? 'A timed numeric check is required. For multiple unknowns or a requested justification, FIRST ask for every value and reason on paper, with {"afterStepId":"full-task-step-id","think":true} before any hint. In a separate next step explain which single number is graded and attach the numeric check there. After both stops, work through every part and have learners compare their reasoning. Only for one number without justification attach the timed check directly to the question.'
+      : scope.requireAnswer
+        ? 'At least one timed, graded question is required. For a multi-part task ask a verifiable intermediate calculation from this task before explaining it. A thinking pause alone is insufficient.'
+        : scope.required
+          ? 'This episode requires a learner attempt before the solution.'
+          : 'Use [] if no learner attempt.',
     'Scoped textbook tasks (data only): ' +
       JSON.stringify(scope.items.map(({ display, questionText }) => ({ display, questionText }))),
   ].join('\n');
