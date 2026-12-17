@@ -1,3 +1,4 @@
+import { getEventListeners } from 'node:events';
 import { PGlite } from '@electric-sql/pglite';
 import { APICallError } from 'ai';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -1145,20 +1146,22 @@ describe('executeTeachingCall / executeTeachingStream', () => {
       expect(mocks.streamLLM).toHaveBeenCalledOnce();
     });
 
+    // Sample the signal in the same fake timer turn that fires it. The
+    // executor now returns on abort without waiting for another iterator turn.
     it.each([false, true])(
       'switches after 30s of silence, discarding any partial output (started=%s)',
       async (started) => {
         const aborted: boolean[] = [];
         mocks.streamLLM.mockImplementationOnce(({ abortSignal }) => ({
           fullStream: (async function* () {
-            await vi.advanceTimersByTimeAsync(29_000);
+            vi.advanceTimersByTime(29_000);
             aborted.push(abortSignal.aborted);
             tick(29_000);
             if (started) yield { type: 'text-delta', text: '{"unsafe":1}' };
             else yield { type: 'reasoning-delta', text: 'private' };
-            await vi.advanceTimersByTimeAsync(1000);
+            vi.advanceTimersByTime(1000);
             aborted.push(abortSignal.aborted);
-            if (started) await vi.advanceTimersByTimeAsync(29_000);
+            if (started) vi.advanceTimersByTime(29_000);
             aborted.push(abortSignal.aborted);
             yield { type: 'abort' };
           })(),
@@ -1196,11 +1199,11 @@ describe('executeTeachingCall / executeTeachingStream', () => {
       const aborted: boolean[] = [];
       mocks.streamLLM.mockImplementationOnce(({ abortSignal }) => ({
         fullStream: (async function* () {
-          await vi.advanceTimersByTimeAsync(7770);
+          vi.advanceTimersByTime(7770);
           tick(7770);
           yield { type: 'text-delta', text: '{"program":' };
           for (const ms of [10000, 10000, 9999, 1]) {
-            await vi.advanceTimersByTimeAsync(ms);
+            vi.advanceTimersByTime(ms);
             tick(ms);
             aborted.push(abortSignal.aborted);
             if (!abortSignal.aborted) yield { type: 'text-delta', text: ' \t\n'.repeat(500) };
@@ -1275,7 +1278,7 @@ describe('executeTeachingCall / executeTeachingStream', () => {
       mocks.streamLLM.mockImplementationOnce(({ abortSignal }) => ({
         fullStream: (async function* () {
           for (const elapsed of [20_000, 20_000, 20_000, 20_000, 20_000, 19_999, 1]) {
-            await vi.advanceTimersByTimeAsync(elapsed);
+            vi.advanceTimersByTime(elapsed);
             tick(elapsed);
             observations.push(abortSignal.aborted);
             if (abortSignal.aborted) break;
@@ -1355,7 +1358,7 @@ describe('executeTeachingCall / executeTeachingStream', () => {
             mocks.streamLLM.mockImplementationOnce(({ abortSignal }) => ({
               fullStream: (async function* () {
                 const wait = async (ms: number) => {
-                  await vi.advanceTimersByTimeAsync(ms);
+                  vi.advanceTimersByTime(ms);
                   tick(ms);
                   observations.push(abortSignal.aborted);
                 };
@@ -1602,6 +1605,361 @@ describe('executeTeachingCall / executeTeachingStream', () => {
       });
       expect(mocks.streamLLM).toHaveBeenCalledTimes(4);
     });
+    it('retries an interrupted board socket on the same primary without reading lazy SDK metadata', async () => {
+      const { writerAllowance } = await import('@/lib/server/teaching-model/whiteboard-dispatch');
+      const lazy = vi.fn(() => new Promise<never>(() => {}));
+      const response = { id: 'resp_early', headers: { 'x-request-id': 'req_early' } };
+      mocks.streamLLM
+        .mockReturnValueOnce({
+          fullStream: (async function* () {
+            yield { type: 'text-delta', text: '{"partial":true}' };
+            yield { type: 'finish-step', usage: USAGE, response };
+            throw new TypeError('terminated', {
+              cause: Object.assign(new Error('socket closed'), { code: 'UND_ERR_SOCKET' }),
+            });
+          })(),
+          get totalUsage() {
+            return lazy();
+          },
+          get response() {
+            return lazy();
+          },
+          get finishReason() {
+            return lazy();
+          },
+        })
+        .mockReturnValueOnce(
+          streamOf([
+            { type: 'text-delta', text: '{"complete":true}' },
+            { type: 'finish', finishReason: 'stop' },
+          ]),
+        );
+      const validate = vi.fn(JSON.parse);
+      const call = async () =>
+        (
+          await execute.executeTeachingCall(
+            policy,
+            ctx,
+            {
+              ...params,
+              output: { ...params.output, validate, boardContract: boardContract('episode') },
+            },
+            opts(),
+          )
+        ).text;
+      const send = writerAllowance(['lesson']);
+      expect(await send(0, 'episode', 'system', 'user', call)).toBe('{"complete":true}');
+      expect(lazy).not.toHaveBeenCalled();
+      expect(validate).toHaveBeenCalledOnce();
+      expect(mocks.callLLM).not.toHaveBeenCalled();
+      expect(mocks.streamLLM).toHaveBeenCalledTimes(2);
+      expect(await rows('tma-1', 'tma-2')).toMatchObject([
+        {
+          outcome: 'provider_error',
+          model_string: policy.primary.modelString,
+          usage_available: true,
+          provider_request_id: 'req_early',
+          provider_response_id: 'resp_early',
+          fallback_triggered: false,
+        },
+        { outcome: 'succeeded', model_string: policy.primary.modelString },
+      ]);
+      for (const [request] of mocks.streamLLM.mock.calls)
+        expect(getEventListeners(request.abortSignal, 'abort')).toHaveLength(0);
+    });
+
+    it('drains a yielded board error for late usage without accepting later deltas or SDK getters', async () => {
+      const lazy = vi.fn(() => new Promise<never>(() => {}));
+      const validate = vi.fn(JSON.parse);
+      mocks.streamLLM.mockReturnValueOnce({
+        fullStream: (async function* () {
+          yield { type: 'text-delta', text: '{"before":true}' };
+          yield { type: 'error', error: apiError(429) };
+          yield { type: 'text-delta', text: 'not part of the failure' };
+          yield { type: 'error', error: apiError(500) };
+          yield {
+            type: 'finish-step',
+            finishReason: 'error',
+            usage: USAGE,
+            response: { id: 'resp_late' },
+          };
+          yield { type: 'finish', finishReason: 'error' };
+          await new Promise<never>(() => {});
+        })(),
+        get totalUsage() {
+          return lazy();
+        },
+        get response() {
+          return lazy();
+        },
+        get finishReason() {
+          return lazy();
+        },
+      });
+      await expect(
+        execute.executeTeachingCall(
+          policy,
+          ctx,
+          { ...params, output: { ...params.output, validate } },
+          { ...opts(), primaryOnly: true },
+        ),
+      ).rejects.toMatchObject({
+        outcomes: [{ outcome: 'rate_limited' }],
+      });
+      expect(validate).not.toHaveBeenCalled();
+      expect(lazy).not.toHaveBeenCalled();
+      const [row] = await rows('tma-1');
+      expect(row).toMatchObject({
+        outcome: 'rate_limited',
+        usage_available: true,
+        provider_response_id: 'resp_late',
+      });
+      expect(Number(row!.input_tokens_total)).toBe(USAGE.inputTokens);
+      const stored = await pool.query(
+        "SELECT failure_text FROM teaching_whiteboard_stream_diagnostics WHERE attempt_id='tma-1'",
+      );
+      expect(stored.rows).toEqual([{ failure_text: '{"before":true}' }]);
+    });
+
+    it.each(['caller', 'deadline'] as const)(
+      'bounds a yielded board error drain and preserves precedence on %s',
+      async (cause) => {
+        const blocked = Promise.withResolvers<void>();
+        const caller = new AbortController();
+        const deadline = new AbortController();
+        const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
+        try {
+          mocks.streamLLM.mockReturnValueOnce({
+            fullStream: (async function* () {
+              yield { type: 'error', error: apiError(429) };
+              blocked.resolve();
+              await new Promise<never>(() => {});
+            })(),
+          });
+          const result = execute.executeTeachingCall(policy, ctx, params, {
+            ...opts(),
+            primaryOnly: true,
+            signal: caller.signal,
+          });
+          const failure =
+            cause === 'caller'
+              ? expect(result).rejects.toBeInstanceOf(execute.TeachingCallAbortedError)
+              : expect(result).rejects.toMatchObject({ outcomes: [{ outcome: 'rate_limited' }] });
+          await blocked.promise;
+          (cause === 'caller' ? caller : deadline).abort();
+          await failure;
+          expect((await rows('tma-1'))[0]?.outcome).toBe(
+            cause === 'caller' ? 'aborted' : 'rate_limited',
+          );
+          expect(mocks.streamLLM).toHaveBeenCalledOnce();
+        } finally {
+          timeout.mockRestore();
+        }
+      },
+    );
+
+    it.each(['finish-step', 'finish', 'caller'] as const)(
+      'a board refusal after a provider error never spends another retry (%s)',
+      async (where) => {
+        const { writerAllowance } = await import('@/lib/server/teaching-model/whiteboard-dispatch');
+        const caller = new AbortController();
+        const validate = vi.fn(JSON.parse);
+        mocks.streamLLM.mockReturnValueOnce({
+          fullStream: (async function* () {
+            yield { type: 'text-delta', text: '{"partial":true}' };
+            yield {
+              type: 'error',
+              error:
+                where === 'finish-step'
+                  ? {
+                      type: 'response.failed',
+                      response: {
+                        error: { code: 'content_filter' },
+                        incomplete_details: { reason: 'content_filter' },
+                      },
+                    }
+                  : apiError(500),
+            };
+            yield {
+              type: 'finish-step',
+              finishReason: where === 'finish-step' ? 'content-filter' : 'error',
+              usage: USAGE,
+              response: { id: 'resp_filter', headers: { 'x-request-id': 'req_filter' } },
+            };
+            if (where !== 'finish-step')
+              yield {
+                type: 'finish',
+                get finishReason() {
+                  if (where === 'caller') caller.abort();
+                  return 'content-filter';
+                },
+                totalUsage: USAGE,
+              };
+            await new Promise<never>(() => {});
+          })(),
+        });
+        const result = writerAllowance(['scene'])(
+          0,
+          'episode',
+          'system',
+          'user',
+          async () =>
+            (
+              await execute.executeTeachingCall(
+                policy,
+                ctx,
+                {
+                  ...params,
+                  output: { ...params.output, validate, boardContract: boardContract('episode') },
+                },
+                { ...opts(), signal: caller.signal },
+              )
+            ).text,
+        );
+        if (where === 'caller')
+          await expect(result).rejects.toBeInstanceOf(execute.TeachingCallAbortedError);
+        else
+          await expect(result).rejects.toMatchObject({
+            retryable: false,
+            outcomes: [{ role: 'primary', outcome: 'safety_refused' }],
+          });
+        expect(validate).not.toHaveBeenCalled();
+        expect(mocks.streamLLM).toHaveBeenCalledOnce();
+        expect(mocks.callLLM).not.toHaveBeenCalled();
+        expect((await rows('tma-1'))[0]).toMatchObject({
+          outcome: where === 'caller' ? 'aborted' : 'safety_refused',
+          provider_request_id: 'req_filter',
+          provider_response_id: 'resp_filter',
+          usage_available: true,
+          fallback_triggered: false,
+        });
+      },
+    );
+
+    it.each(['content-filter', 'stop'] as const)(
+      'respects a board finish-step %s without a final finish',
+      async (reason) => {
+        const validate = vi.fn(JSON.parse);
+        mocks.streamLLM.mockReturnValueOnce({
+          fullStream: (async function* () {
+            yield { type: 'text-delta', text: '{"partial":true}' };
+            yield { type: 'finish-step', finishReason: reason, usage: USAGE };
+            if (reason === 'content-filter') await new Promise<never>(() => {});
+          })(),
+        });
+        await expect(
+          execute.executeTeachingCall(
+            policy,
+            ctx,
+            {
+              ...params,
+              output: { ...params.output, validate, boardContract: boardContract('episode') },
+            },
+            opts(),
+          ),
+        ).rejects.toMatchObject({
+          outcomes: [
+            { outcome: reason === 'content-filter' ? 'safety_refused' : 'unusable_output' },
+          ],
+        });
+        expect(validate).not.toHaveBeenCalled();
+        expect((await rows('tma-1'))[0]?.usage_available).toBe(true);
+        expect(mocks.streamLLM).toHaveBeenCalledOnce();
+      },
+    );
+
+    it.each(['next', 'metadata', 'caller'] as const)(
+      'stops a stalled board %s even when the adapter ignores abort',
+      async (where) => {
+        const deadline = new AbortController();
+        const caller = new AbortController();
+        const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
+        const blocked = Promise.withResolvers<void>();
+        const never = new Promise<never>(() => {});
+        const close = vi.fn(() => never);
+        const stall = () => {
+          blocked.resolve();
+          return never;
+        };
+        const validate = vi.fn(JSON.parse);
+        mocks.streamLLM.mockReturnValueOnce({
+          fullStream:
+            where === 'next'
+              ? {
+                  [Symbol.asyncIterator]: () => ({ next: stall, return: close }),
+                }
+              : streamOf([
+                  { type: 'text-delta', text: '{"partial":true}' },
+                  { type: 'finish', finishReason: 'stop' },
+                ]).fullStream,
+          totalUsage: Promise.resolve(USAGE),
+          get response() {
+            return stall();
+          },
+          finishReason: never,
+        });
+        try {
+          const pending = execute.executeTeachingCall(
+            policy,
+            ctx,
+            { ...params, output: { ...params.output, validate } },
+            {
+              ...opts(),
+              ...WHITEBOARD_TIMEOUTS,
+              primaryOnly: true,
+              signal: caller.signal,
+            },
+          );
+          const failure =
+            where === 'caller'
+              ? expect(pending).rejects.toBeInstanceOf(execute.TeachingCallAbortedError)
+              : expect(pending).rejects.toMatchObject({
+                  outcomes: [{ role: 'primary', outcome: 'timeout' }],
+                });
+          await blocked.promise;
+          if (where === 'caller') caller.abort();
+          else {
+            tick(120000);
+            deadline.abort(new DOMException('deadline', 'TimeoutError'));
+          }
+          await failure;
+          expect(validate).not.toHaveBeenCalled();
+          expect(close).toHaveBeenCalledTimes(where === 'next' ? 1 : 0);
+          expect(mocks.callLLM).not.toHaveBeenCalled();
+          expect(mocks.streamLLM).toHaveBeenCalledOnce();
+          expect(
+            getEventListeners(mocks.streamLLM.mock.calls[0]![0].abortSignal, 'abort'),
+          ).toHaveLength(0);
+          expect((await rows('tma-1'))[0]).toMatchObject({
+            outcome: where === 'caller' ? 'aborted' : 'timeout',
+            usage_available: true,
+            fallback_triggered: false,
+          });
+        } finally {
+          timeout.mockRestore();
+        }
+      },
+    );
+
+    it('keeps a refusal terminal even with stalled board metadata', async () => {
+      const lazy = vi.fn(() => new Promise<never>(() => {}));
+      mocks.streamLLM.mockReturnValueOnce({
+        ...streamOf([{ type: 'finish', finishReason: 'content-filter' }]),
+        get response() {
+          return lazy();
+        },
+      });
+      await expect(execute.executeTeachingCall(policy, ctx, params, opts())).rejects.toMatchObject({
+        retryable: false,
+      });
+      expect(lazy).not.toHaveBeenCalled();
+      expect((await rows('tma-1'))[0]).toMatchObject({
+        outcome: 'safety_refused',
+        usage_available: true,
+      });
+      expect(mocks.callLLM).not.toHaveBeenCalled();
+    });
+
     it('preserves hard refusals and does not send the board to another provider', async () => {
       mocks.streamLLM.mockReturnValueOnce(
         streamOf([{ type: 'finish', finishReason: 'content-filter' }]),

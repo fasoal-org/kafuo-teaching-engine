@@ -847,6 +847,9 @@ function observeBoardIds(model: ResolvedTarget['model'], ids: ProviderIds) {
 
 interface StreamPartShape {
   type: string;
+  usage?: unknown;
+  totalUsage?: unknown;
+  response?: { id?: unknown; headers?: unknown };
   text?: string;
   error?: unknown;
   finishReason?: FinishReason;
@@ -859,6 +862,71 @@ interface StreamResultShape {
   finishReason?: PromiseLike<unknown>;
   /** The final step's response metadata (`id`, `headers`), settled with `totalUsage`. */
   response?: PromiseLike<unknown>;
+}
+
+// Some adapters neither reject a pending next() nor finish the SDK's
+// deferred metadata on abort. Keep each wait under this attempt's signal.
+async function boardRead<T>(signal: AbortSignal, read: () => PromiseLike<T> | T) {
+  signal.throwIfAborted();
+  const pending = Promise.withResolvers<T>();
+  const abort = () => pending.reject(signal.reason);
+  signal.addEventListener('abort', abort, { once: true });
+  try {
+    Promise.resolve(read()).then(pending.resolve, pending.reject);
+  } catch (error) {
+    pending.reject(error);
+  }
+  try {
+    return await pending.promise;
+  } finally {
+    signal.removeEventListener('abort', abort);
+  }
+}
+
+async function* boardParts(source: AsyncIterable<unknown>, signal: AbortSignal) {
+  const iterator = source[Symbol.asyncIterator]();
+  let closed = false;
+  try {
+    while (true) {
+      const part = await boardRead(signal, () => iterator.next());
+      if (part.done) {
+        closed = true;
+        return;
+      }
+      yield part.value;
+    }
+  } finally {
+    // An async iterator can queue return() behind the very read that stalled.
+    if (!closed)
+      void Promise.resolve()
+        .then(() => iterator.return?.())
+        .catch(() => {});
+  }
+}
+
+async function boardMetadata(
+  stream: StreamResultShape,
+  signal: AbortSignal,
+  interrupted: boolean,
+  field: 'totalUsage' | 'response' | 'finishReason',
+) {
+  try {
+    if (interrupted || signal.aborted) {
+      // Never trigger lazy SDK getters after a broken stream. Adapters with
+      // already-settled data properties can still contribute usage and IDs.
+      const eager: unknown =
+        Object.getOwnPropertyDescriptor(stream, field)?.value ??
+        (field === 'totalUsage'
+          ? Object.getOwnPropertyDescriptor(stream, 'usage')?.value
+          : undefined);
+      return await Promise.race([eager, undefined]);
+    }
+    return await boardRead(signal, () =>
+      field === 'totalUsage' ? (stream.totalUsage ?? stream.usage) : stream[field],
+    );
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -884,8 +952,9 @@ async function runStream(
   if (plan.callerSignal) signals.push(plan.callerSignal);
   if (idle) signals.push(idle.signal);
   const abortSignal = AbortSignal.any(signals);
+  let drainingError = false;
   const context = () => ({
-    timedOut: timeoutSignal.aborted || idle?.signal.aborted === true,
+    timedOut: !drainingError && (timeoutSignal.aborted || idle?.signal.aborted === true),
     callerAborted: plan.callerSignal?.aborted === true,
   });
 
@@ -896,6 +965,7 @@ async function runStream(
   let sawError = false;
   let finishReason: FinishReason;
   let stream: StreamResultShape | undefined;
+  let rawUsage: unknown;
   let firstEventMs: number | null = null;
   let lastTextMs: number | null = null;
   const idleTimer = idle ? setTimeout(() => idle.abort(), BOARD_TEXT_IDLE_MS) : undefined;
@@ -920,9 +990,25 @@ async function runStream(
       plan.stage,
       plan.target.thinking,
     ) as unknown as StreamResultShape;
-    for await (const raw of stream.fullStream) {
+    const parts = board ? boardParts(stream.fullStream, abortSignal) : stream.fullStream;
+    for await (const raw of parts) {
       const part = raw as StreamPartShape;
       if (board && part.type === 'start-step') firstEventMs ??= deps.now() - startedAt;
+      if (board && part.type === 'finish-step') {
+        const ids = providerIdsOf(part.response);
+        earlyIds.requestId ??= ids.requestId;
+        earlyIds.responseId ??= ids.responseId;
+        rawUsage = part.usage ?? rawUsage;
+        // A single-step board refusal is final. A step-level stop is not.
+        if (part.finishReason === 'content-filter') {
+          finishReason = part.finishReason;
+          break;
+        }
+      }
+      // OpenAI may yield an error before flushing its usage and response IDs.
+      // Drain only accounting events under the original deadline. Extra deltas
+      // neither enter the buffer nor extend the idle timer.
+      if (drainingError && part.type !== 'finish') continue;
       if (part.type === 'text-delta') {
         const delta = part.text ?? '';
         if (delta.length === 0) continue;
@@ -947,6 +1033,7 @@ async function runStream(
       } else if (part.type === 'error') {
         sawError = true;
         streamError = part.error;
+        drainingError = board && !abortSignal.aborted;
         // The Responses adapter puts late failures under response.error.
         // Observe only the code, leaving classification and fallback untouched.
         if (monitor && part.error && typeof part.error === 'object') {
@@ -961,15 +1048,38 @@ async function runStream(
           streamError ?? Object.assign(new Error('stream aborted'), { name: 'AbortError' });
       } else if (part.type === 'finish') {
         finishReason = part.finishReason;
+        if (board) rawUsage = part.totalUsage ?? rawUsage;
       }
+      if (
+        board &&
+        (part.type === 'abort' ||
+          finishReason === 'content-filter' ||
+          (drainingError && part.type === 'finish'))
+      )
+        break;
     }
   } catch (error) {
     sawError = true;
-    streamError = error;
+    if (!drainingError) streamError = error;
   } finally {
     clearTimeout(idleTimer);
   }
 
+  if (board && stream) {
+    const interrupted = sawError || finishReason === 'content-filter';
+    const [usage, response, reason] = await Promise.all([
+      boardMetadata(stream, abortSignal, interrupted, 'totalUsage'),
+      boardMetadata(stream, abortSignal, interrupted, 'response'),
+      finishReason === undefined
+        ? boardMetadata(stream, abortSignal, interrupted, 'finishReason')
+        : undefined,
+    ]);
+    rawUsage = usage ?? rawUsage;
+    const ids = providerIdsOf(response as StreamPartShape['response']);
+    earlyIds.requestId = ids.requestId ?? earlyIds.requestId;
+    earlyIds.responseId = ids.responseId ?? earlyIds.responseId;
+    finishReason ??= reason as FinishReason;
+  }
   const totalMs = deps.now() - startedAt;
   const abortCause = !abortSignal.aborted
     ? null
@@ -978,7 +1088,11 @@ async function runStream(
       : idle?.signal.aborted
         ? 'text_idle'
         : 'deadline';
-  if (board && abortSignal.aborted) {
+  if (
+    board &&
+    abortSignal.aborted &&
+    (abortCause === 'caller' || (!drainingError && finishReason !== 'content-filter'))
+  ) {
     sawError = true;
     streamError = abortSignal.reason;
     log.warn(
@@ -993,9 +1107,8 @@ async function runStream(
       }),
     );
   }
-  let rawUsage: unknown;
   let providerIds: ProviderIds = sawError ? providerIdsOfError(streamError) : NO_PROVIDER_IDS;
-  if (stream) {
+  if (stream && !board) {
     try {
       rawUsage = await (stream.totalUsage ?? stream.usage);
     } catch {
@@ -1046,6 +1159,9 @@ async function runStream(
     }
   }
 
+  // The adapter may announce response.failed before confirming a refusal.
+  // Keep the error's accounting evidence without making a refusal retryable.
+  const refused = board && finishReason === 'content-filter' && !plan.callerSignal?.aborted;
   // A dropped connection can leave syntactically valid JSON in the buffer.
   // Only a normal stop may be committed. Preserve the existing refusal path.
   const incomplete =
@@ -1054,7 +1170,7 @@ async function runStream(
     sawError = true;
     streamError = new Error('Incomplete whiteboard response stream');
   }
-  if (sawError) {
+  if (sawError && !refused) {
     return {
       classification:
         incomplete &&
@@ -1081,7 +1197,16 @@ async function runStream(
     };
   }
   return {
-    ...judgeOutput(plan, text, finishReason),
+    ...(refused
+      ? {
+          classification: classifyResult({
+            text,
+            finishReason,
+            renderable: false,
+            structuredValid: null,
+          }),
+        }
+      : judgeOutput(plan, text, finishReason)),
     text,
     usage,
     finishReason,
