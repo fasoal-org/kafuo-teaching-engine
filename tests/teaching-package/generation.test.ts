@@ -354,33 +354,34 @@ describe('teaching package generation', () => {
         return { db: qp(), tenant: TENANT, id, claim: token, clock: () => now };
       };
       const a = await claim(attempt.id);
+      // A queued build from the earlier release has no clock yet.
+      await pool.query(
+        "DELETE FROM teaching_whiteboard_recovery WHERE attempt_id=$1 AND part='generation-budget:v1'",
+        [attempt.id],
+      );
+      now += 60000;
       const recovery = await openRecovery(qp(), attempt, 'source', undefined, false, a.claim);
       await recovery.recovery.save('plan', JSON.stringify({ outlines: [{ id: 'one' }] }));
-      const reserve = (job: typeof a, bound: number | null, remainingMicros = 0) =>
-        withBoardJob(job, () =>
-          reserveBoardWork({ kind: 'model', bound, timeoutMs: 120000, remainingMicros }),
-        );
-      expect(
-        await reserveBoardWork({ kind: 'speech', bound: null, timeoutMs: 120000 }),
-      ).toBeUndefined();
-      const settle = await reserve(a, 4000000);
-      await expect(reserve(a, null)).rejects.toMatchObject({ code: 'WB_WRITER_COST' });
-      await expect(reserve(a, 1000001)).rejects.toMatchObject({ code: 'WB_WRITER_COST' });
-      await settle!(2000000);
-      await expect(settle!(0)).rejects.toMatchObject({ code: 'WB_WRITER_COST' });
+      const reserve = (job: typeof a) =>
+        withBoardJob(job, () => reserveBoardWork({ kind: 'model', timeoutMs: 120000 }));
+      expect(await reserveBoardWork({ kind: 'speech', timeoutMs: 120000 })).toBeUndefined();
+      const held = await reserve(a);
       const b = await claim(attempt.id);
-      await expect(reserve(a, 1)).rejects.toMatchObject({ code: 'STALE_STATE' });
-      await expect(reserve(b, 2000001, 1000000)).rejects.toMatchObject({ code: 'WB_WRITER_COST' });
-      const pair = await Promise.allSettled([
-        reserve(b, 1600000),
-        withBoardJob(b, () =>
-          reserveBoardWork({ kind: 'speech', bound: 1600000, timeoutMs: 30000 }),
-        ),
+      await expect(held!.confirm()).rejects.toMatchObject({ code: 'STALE_STATE' });
+      await expect(reserve(a)).rejects.toMatchObject({ code: 'STALE_STATE' });
+      await Promise.all([
+        reserve(b),
+        withBoardJob(b, () => reserveBoardWork({ kind: 'speech', timeoutMs: 30000 })),
       ]);
-      expect(pair.filter((p) => p.status === 'fulfilled')).toHaveLength(1);
-      expect(pair.find((p) => p.status === 'rejected')).toMatchObject({
-        reason: { code: 'WB_WRITER_COST' },
-      });
+      const { rows } = await pool.query(
+        "SELECT payload FROM teaching_whiteboard_recovery WHERE attempt_id=$1 AND part='generation-budget:v1'",
+        [attempt.id],
+      );
+      expect(JSON.parse((rows[0] as { payload: string }).payload).calls.sort()).toEqual([
+        'model',
+        'model',
+        'speech',
+      ]);
       await pool.query(
         'UPDATE teaching_package_generation_attempts SET run_claim_id=NULL WHERE id=$1',
         [attempt.id],
@@ -391,15 +392,30 @@ describe('teaching package generation', () => {
         resumeFailedAttemptId: attempt.id,
       });
       const c = await claim(next.attempt.id);
-      await expect(reserve(c, 1400001)).rejects.toMatchObject({ code: 'WB_WRITER_COST' });
-      now += 41 * 60_000;
-      const delay = await reserve(c, 1400000);
-      await expect(reserve(c, 1)).rejects.toMatchObject({ code: 'WB_WRITER_COST' });
+      now += 40 * 60_000;
+      const delay = await reserve(c);
       now--;
-      await expect(reserve(c, 1)).rejects.toMatchObject({ code: 'WB_WRITER_TIME' });
+      await expect(reserve(c)).rejects.toMatchObject({ code: 'WB_WRITER_TIME' });
       now += 2;
       expect(() => delay!.ready()).toThrow('WB_WRITER_TIME');
-      await expect(reserve(c, 1)).rejects.toMatchObject({ code: 'WB_WRITER_TIME' });
+      await expect(reserve(c)).rejects.toMatchObject({ code: 'WB_WRITER_TIME' });
+      const { callLLM } = await import('@/lib/ai/llm');
+      const fetchStub = vi.fn().mockRejectedValue(new Error('unexpected dispatch'));
+      vi.stubGlobal('fetch', fetchStub);
+      try {
+        await withBoardJob(c, async () => {
+          await expect(
+            callLLM({ model: {} as never, prompt: 'test' }, 'test'),
+          ).rejects.toMatchObject({ code: 'WB_WRITER_TIME' });
+          now += 120000;
+          await expect(
+            reserveBoardWork({ kind: 'speech', timeoutMs: 30000 }),
+          ).rejects.toMatchObject({ code: 'WB_WRITER_TIME' });
+        });
+        expect(fetchStub).not.toHaveBeenCalled();
+      } finally {
+        vi.unstubAllGlobals();
+      }
     });
 
     it('fences the shared writer allowance across competing sections and a worker handoff', async () => {

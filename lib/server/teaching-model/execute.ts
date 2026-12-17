@@ -58,6 +58,10 @@ import {
   repeatableWriterFailure,
   WriterLimit,
 } from './whiteboard-dispatch';
+import {
+  reserveBoardWork,
+  withBoardModel,
+} from '../teaching-package/whiteboard-episode/job-budget';
 import { BOARD_TEXT_IDLE_MS } from './whiteboard-timeouts';
 import { WhiteboardStreamMonitor } from './whiteboard-stream-monitor';
 import { getServerPersistenceProvider } from '@/lib/persistence/server-provider';
@@ -1240,6 +1244,11 @@ async function execute(
     // Budget assertion first (conversational only): a refused request still
     // proves the attempt happened, so it gets a started row and a completion.
     const budget = await assertBudget(deps, ctx, target, params);
+    const requestTimeout =
+      hasNext && opts.primaryTimeoutMs !== undefined
+        ? Math.min(timeoutMs, opts.primaryTimeoutMs)
+        : timeoutMs;
+    const window = await reserveBoardWork({ kind: 'model', timeoutMs: requestTimeout });
     if (writer) {
       if (callerSignal?.aborted) throw new TeachingCallAbortedError(attemptIds);
       await beginWriterDispatch();
@@ -1304,21 +1313,45 @@ async function execute(
       });
     }
 
-    if (writer) checkWriterDispatch();
-    const record = await withReservedEvaluationModel(dispatch, () =>
-      run({
-        attemptId,
-        hasNext,
-        target,
-        params,
-        timeoutMs:
-          hasNext && opts.primaryTimeoutMs !== undefined
-            ? Math.min(timeoutMs, opts.primaryTimeoutMs)
-            : timeoutMs,
-        callerSignal,
-        stage: ctx.stage,
-        associationKind: ctx.association.kind,
-      }),
+    try {
+      if (window) await window.confirm();
+      if (writer) checkWriterDispatch();
+    } catch (error) {
+      const now = deps.now();
+      await finishRow(deps, ctx, attemptId, {
+        outcome: 'aborted',
+        fallbackTriggered: false,
+        fallbackReason: preCallFallbackReason,
+        error: { code: 'aborted', status: null, message: 'Generation stopped before dispatch' },
+        usage: { ...USAGE_MISSING },
+        cost: {
+          rateCardVersion: null,
+          costUsd: null,
+          costBasis: null,
+          costUnavailableReason: 'usage_missing',
+        },
+        budgetBreach: null,
+        ttftMs: null,
+        ttftUnavailableReason: 'not_called',
+        totalMs: now - startedAtMs,
+        primaryFailureMs,
+        completedAt: now / 1000,
+      });
+      throw error;
+    }
+    const record = await withBoardModel(window, () =>
+      withReservedEvaluationModel(dispatch, () =>
+        run({
+          attemptId,
+          hasNext,
+          target,
+          params,
+          timeoutMs: requestTimeout,
+          callerSignal,
+          stage: ctx.stage,
+          associationKind: ctx.association.kind,
+        }),
+      ),
     );
     await assertEvaluationSpendNotStopped();
     const succeeded = record.classification.outcome === 'succeeded';

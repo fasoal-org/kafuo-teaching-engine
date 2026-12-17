@@ -7,6 +7,7 @@
 import { generateText, streamText } from 'ai';
 import type { GenerateTextResult, JSONValue, LanguageModel, StreamTextResult } from 'ai';
 import { createLogger } from '@/lib/logger';
+import { directBoardWindow } from '@/lib/server/teaching-package/whiteboard-episode/job-budget';
 import { assertEvaluationModelCallPermitted } from '@/lib/server/teaching-package/evaluation-spend';
 import { PROVIDERS } from './providers';
 import { thinkingContext } from './thinking-context';
@@ -354,8 +355,19 @@ export async function callLLM<T extends GenerateTextParams>(
       // Wrap in thinkingContext so the custom fetch wrapper in providers.ts
       // can read the config and inject vendor-specific body params for
       // OpenAI-compatible providers.
+      const deadline = await directBoardWindow();
       const result = await thinkingContext.run(effectiveThinking, () =>
-        generateText(injectedParams),
+        generateText(
+          deadline
+            ? {
+                ...injectedParams,
+                maxRetries: 0,
+                abortSignal: injectedParams.abortSignal
+                  ? AbortSignal.any([deadline, injectedParams.abortSignal])
+                  : deadline,
+              }
+            : injectedParams,
+        ),
       );
 
       // Record before validating: every attempt that got this far was billed,

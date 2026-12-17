@@ -98,6 +98,9 @@ afterAll(async () => {
 
 describe('consumption read projection', () => {
   it('counts each ledger attempt once including backend-origin fallback, excludes other tenant/unscoped events', async () => {
+    await db.exec(
+      "INSERT INTO generation_usage_events (id,tenant_id,created_at,category,feature,provider,request_id,status,accounting_status,characters) VALUES ('unsent-general','1',600,'production','lesson_narration','cartesia','tts-3','not_called','complete',999)",
+    );
     const result = await queryConsumptionReport(db, filter);
     const t = result.totals as Record<string, unknown>;
     expect(t.attempts).toBe(5);
@@ -222,6 +225,7 @@ describe('consumption read projection', () => {
         inputTokens: 12,
       });
     }
+    await event('unsent-voice', 'wb-a', { status: 'not_called' });
     await event('voice-partial', 'wb-a', {
       seconds: 0.125,
       providerWorkMs: 120,
@@ -345,15 +349,16 @@ it('observational media wrapping preserves the provider result and failure', asy
 it('measures one build across resumes, excluding unrelated attempts and unpriced totals', async () => {
   const { packageCostReport } = await import('@/lib/server/consumption/package-cost');
   await db.exec(`
- ALTER TABLE teaching_package_generation_attempts ADD COLUMN status text, ADD COLUMN learning_item_id text, ADD COLUMN learning_item_type text, ADD COLUMN produced_stage_id text;
+ ALTER TABLE teaching_package_generation_attempts ADD COLUMN kind text DEFAULT 'initial', ADD COLUMN request_digest text DEFAULT 'same', ADD COLUMN status text, ADD COLUMN learning_item_id text, ADD COLUMN learning_item_type text, ADD COLUMN produced_stage_id text;
  CREATE TABLE document_scenes(stage_id text,data jsonb);
  INSERT INTO document_scenes VALUES('done','{"actions":[{"type":"speech","audioProvenance":{"measuredDurationMs":30000}}]}');
  INSERT INTO teaching_package_generation_attempts(id,tenant_id,version_id,status,learning_item_id,learning_item_type,input_snapshot,produced_stage_id) VALUES
- ('prev','own','v','failed','214','lesson','{}',null),
- ('done','own','v','succeeded','214','lesson','{"resumeFailedAttemptId":"prev"}','done'),
+ ('prev','own',null,'failed','214','lesson','{}',null),
+ ('done','own','v','succeeded','214','lesson','{"resumeFailedAttemptId":"prev","teachingMode":"whiteboard"}','done'),
  ('fresh','own','v','failed','214','lesson','{}',null);
  INSERT INTO generation_usage_events(id,tenant_id,created_at,category,feature,provider,generation_attempt_id,request_id,status,accounting_status,characters)
- VALUES('charge','own',1,'production','lesson_narration','cartesia-tts','prev','one','succeeded','complete',1000);
+ VALUES('unsent','own',1,'production','lesson_narration','cartesia-tts','prev','never','not_called','complete',2000),
+ ('charge','own',1,'production','lesson_narration','cartesia-tts','prev','one','succeeded','complete',1000);
  `);
   for (const id of ['prev', 'done', 'fresh'])
     await attempt('cost-' + id, 'own', {
@@ -367,6 +372,21 @@ it('measures one build across resumes, excluding unrelated attempts and unpriced
   const withoutRate = await packageCostReport(db, 'own', 'done');
   expect(withoutRate?.estimated_total_usd).toBeNull();
   expect(withoutRate?.priced_subtotal_usd).toBe(2);
+  expect(withoutRate?.whiteboard_cost_comparison).toEqual({
+    reference_usd: 5,
+    scope: 'attributed_work',
+    enforced: false,
+    status: 'incomplete',
+  });
+  expect(
+    (await packageCostReport(db, 'own', 'done', '3'))?.whiteboard_cost_comparison?.status,
+  ).toBe('within');
+  expect(
+    (await packageCostReport(db, 'own', 'done', '3.01'))?.whiteboard_cost_comparison?.status,
+  ).toBe('above');
+  expect(await packageCostReport(db, 'own', 'fresh')).not.toHaveProperty(
+    'whiteboard_cost_comparison',
+  );
   const result = await packageCostReport(db, 'own', 'done', '0.05');
   expect(result).toMatchObject({
     recorded_model_usd: 2,
@@ -376,6 +396,15 @@ it('measures one build across resumes, excluding unrelated attempts and unpriced
     size: { scenes: 1, spoken_seconds: 30 },
   });
   expect(result?.stages.filter((x) => x.repeat_usd === 1)).toHaveLength(1);
+  await db.exec(
+    "UPDATE teaching_package_generation_attempts SET request_digest='other' WHERE id='prev'",
+  );
+  expect(
+    (await packageCostReport(db, 'own', 'done', '4'))?.whiteboard_cost_comparison?.status,
+  ).toBe('incomplete');
+  await db.exec(
+    "UPDATE teaching_package_generation_attempts SET request_digest='same' WHERE id='prev'",
+  );
   await attempt('cost-missing', 'own', {
     generation_attempt_id: 'done',
     turn_id: null,

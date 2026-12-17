@@ -198,7 +198,7 @@ export class TTSInvalidResponseError extends Error {
  */
 const DEFAULT_TTS_REQUEST_TIMEOUT_MS = 30_000;
 
-function ttsRequestTimeoutMs(override?: number): number {
+export function ttsRequestTimeoutMs(override?: number): number {
   if (override !== undefined && Number.isFinite(override) && override > 0) return override;
   const raw = process.env.TTS_REQUEST_TIMEOUT_MS?.trim();
   const parsed = raw ? Number(raw) : NaN;

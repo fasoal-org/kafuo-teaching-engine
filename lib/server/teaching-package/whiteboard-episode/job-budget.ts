@@ -1,28 +1,19 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import type { Queryable } from '@openmaic/storage/document/pg';
 import { z } from 'zod';
 import { WriterLimit } from '../../teaching-model/whiteboard-dispatch';
 import { TeachingPackageError } from '../errors';
 
-// One balance for the generation, including its planning and speech. Recovery
-// transfers the row atomically, so neither reclaim nor resume grants new money.
+// The generation clock includes planning, speech and worker handoffs.
+// Cost comparison is independent and comes from packageCostReport.
 const part = 'generation-budget:v1';
 const lifetime = 45 * 60_000;
 const finalization = 120_000;
-const ceiling = 5_000_000;
-const micros = z.int().nonnegative();
 const state = z.strictObject({
   start: z.int().positive(),
   lastChange: z.int().positive(),
-  calls: z.array(
-    z.strictObject({
-      id: z.string().uuid(),
-      kind: z.enum(['model', 'speech', 'media', 'search']),
-      reserved: micros.positive(),
-      charged: micros.optional(),
-    }),
-  ),
+  calls: z.array(z.enum(['model', 'speech', 'media', 'search'])),
 });
 type Balance = z.infer<typeof state>;
 type Job = { db: Queryable; tenant: string; id: string; claim: string; clock: () => number };
@@ -47,7 +38,8 @@ export async function seedBoardBudget(
       [id, part],
     );
     const row = rows[0];
-    if (!row || digest(previous, tenant, row.payload) !== row.checksum)
+    if (!row) return; // Older jobs derive their original start at first dispatch.
+    if (digest(previous, tenant, row.payload) !== row.checksum)
       throw new TeachingPackageError('INVALID_REQUEST', 'Whiteboard budget unavailable for resume');
     await db.query(
       'UPDATE teaching_whiteboard_recovery SET checksum=$3 WHERE attempt_id=$1 AND part=$2',
@@ -69,9 +61,46 @@ export function boardJobActive() {
   return !!current.getStore();
 }
 
+// Old checkpoints predate the clock. Reuse the original admission time, never
+// the latest claim or the time at which a saved lesson was reopened.
+async function seedLegacyClock(job: Job) {
+  const { rows } = await job.db.query<{ created_at: number }>(
+    `
+ WITH RECURSIVE lineage AS (
+   SELECT id,learning_item_id,learning_item_type,version_id,request_digest,kind,created_at,input_snapshot->>'resumeFailedAttemptId' AS parent
+   FROM teaching_package_generation_attempts WHERE id=$1 AND tenant_id=$2
+   UNION
+   SELECT a.id,a.learning_item_id,a.learning_item_type,a.version_id,a.request_digest,a.kind,a.created_at,a.input_snapshot->>'resumeFailedAttemptId'
+   FROM teaching_package_generation_attempts a JOIN lineage l ON a.id=l.parent
+   WHERE a.tenant_id=$2 AND a.request_digest=l.request_digest AND a.kind=l.kind AND a.status='failed'
+     AND a.learning_item_id=l.learning_item_id AND a.learning_item_type=l.learning_item_type
+     AND a.version_id IS NOT DISTINCT FROM l.version_id)
+ SELECT created_at FROM lineage WHERE parent IS NULL`,
+    [job.id, job.tenant],
+  );
+  const start = Number(rows[0]?.created_at);
+  if (!Number.isSafeInteger(start) || start <= 0)
+    throw new TeachingPackageError('STALE_STATE', 'Missing whiteboard job origin');
+  const payload = JSON.stringify({ start, lastChange: start, calls: [] });
+  await job.db.query(
+    `INSERT INTO teaching_whiteboard_recovery(attempt_id,part,scope_hash,payload,checksum,expires_at)
+  SELECT id,$3,$3,$4,$5,$6 FROM teaching_package_generation_attempts
+  WHERE id=$1 AND status='running' AND run_claim_id=$2 FOR UPDATE
+  ON CONFLICT(attempt_id,part) DO NOTHING`,
+    [
+      job.id,
+      job.claim,
+      part,
+      payload,
+      digest(job.id, job.tenant, payload),
+      job.clock() + 7 * 86400_000,
+    ],
+  );
+}
+
 async function change(job: Job, update: (book: Balance, now: number) => void) {
   // A single conditional write works even on a shared connection. A losing
-  // reservation must re-read the winner's balance before it may dispatch.
+  // reservation must re-read the winner's clock before it may dispatch.
   for (let retry = 0; retry < 64; retry++) {
     const result = await job.db.query<{ payload: string; checksum: string }>(
       `SELECT r.payload,r.checksum FROM teaching_package_generation_attempts a
@@ -82,13 +111,17 @@ async function change(job: Job, update: (book: Balance, now: number) => void) {
     const row = result.rows[0];
     if (!row)
       throw new TeachingPackageError('STALE_STATE', 'Whiteboard generation ownership changed');
+    if (row.payload === null && retry === 0) {
+      await seedLegacyClock(job);
+      continue;
+    }
     if (!row.payload || digest(job.id, job.tenant, row.payload) !== row.checksum)
-      throw new WriterLimit('WB_WRITER_COST');
+      throw new TeachingPackageError('STALE_STATE', 'Whiteboard job history unavailable');
     let book: Balance;
     try {
       book = state.parse(JSON.parse(row.payload));
     } catch {
-      throw new WriterLimit('WB_WRITER_COST');
+      throw new TeachingPackageError('STALE_STATE', 'Whiteboard job history malformed');
     }
     const now = job.clock();
     if (!Number.isSafeInteger(now) || now < book.lastChange || book.lastChange < book.start)
@@ -113,18 +146,11 @@ async function change(job: Job, update: (book: Balance, now: number) => void) {
   throw new TeachingPackageError('STALE_STATE', 'Whiteboard admission contention');
 }
 
-export type Work = {
-  kind: Balance['calls'][number]['kind'];
-  bound: number | null;
-  timeoutMs: number;
-  remainingMs?: number;
-  remainingMicros?: number;
-};
+type Work = { kind: Balance['calls'][number]; timeoutMs: number; remainingMs?: number };
 export async function reserveBoardWork(work: Work) {
   const job = current.getStore();
   if (!job) return;
-  const id = randomUUID();
-  const { kind, bound, timeoutMs, remainingMs = 0, remainingMicros = 0 } = work;
+  const { kind, timeoutMs, remainingMs = 0 } = work;
   let latest = 0;
   let reservedAt = 0;
   await change(job, (book, now) => {
@@ -135,21 +161,10 @@ export async function reserveBoardWork(work: Work) {
       timeoutMs <= 0 ||
       !Number.isSafeInteger(remainingMs) ||
       remainingMs < 0 ||
-      now - book.start + timeoutMs + remainingMs + finalization > lifetime
+      now > latest
     )
       throw new WriterLimit('WB_WRITER_TIME');
-    const held = book.calls.reduce((sum, c) => sum + (c.charged ?? c.reserved), 0);
-    if (
-      !bound ||
-      !Number.isSafeInteger(bound) ||
-      bound < 0 ||
-      !Number.isSafeInteger(remainingMicros) ||
-      remainingMicros < 0 ||
-      book.calls.some((c) => c.charged !== undefined && c.charged > c.reserved) ||
-      held + bound + remainingMicros > ceiling
-    )
-      throw new WriterLimit('WB_WRITER_COST');
-    book.calls.push({ id, kind, reserved: bound });
+    book.calls.push(kind);
   });
   const ready = () => {
     const now = job.clock();
@@ -157,15 +172,37 @@ export async function reserveBoardWork(work: Work) {
       throw new WriterLimit('WB_WRITER_TIME');
   };
   ready();
-  // Missing usage (including a lost response) leaves the entire bound held.
-  const settle = async (charged: number | null) => {
-    if (charged === null || !Number.isSafeInteger(charged) || charged < 0) return;
-    await change(job, (book) => {
-      const call = book.calls.find((c) => c.id === id);
-      if (!call || call.charged !== undefined) throw new WriterLimit('WB_WRITER_COST');
-      call.charged = charged;
-    });
-    if (charged > bound!) throw new WriterLimit('WB_WRITER_COST');
+  const confirm = async () => {
+    const owner = await job.db.query(
+      "SELECT id FROM teaching_package_generation_attempts WHERE tenant_id=$1 AND id=$2 AND run_claim_id=$3 AND status='running'",
+      [job.tenant, job.id, job.claim],
+    );
+    if (!owner.rows.length)
+      throw new TeachingPackageError('STALE_STATE', 'Whiteboard generation ownership changed');
+    ready();
   };
-  return Object.assign(settle, { ready });
+  return { ready, confirm };
+}
+
+const modelGlobals = globalThis as typeof globalThis & {
+  __openmaicBoardModel?: AsyncLocalStorage<{ ready: () => void }>;
+};
+const modelWindow = (modelGlobals.__openmaicBoardModel ??= new AsyncLocalStorage<{
+  ready: () => void;
+}>());
+export function withBoardModel<T>(window: { ready: () => void } | undefined, call: () => T) {
+  if (!window) return call();
+  window.ready();
+  return modelWindow.run(window, call);
+}
+export async function directBoardWindow() {
+  if (!current.getStore()) return;
+  const outer = modelWindow.getStore();
+  if (outer) {
+    outer.ready();
+    return;
+  }
+  const timeoutMs = 120_000;
+  await reserveBoardWork({ kind: 'model', timeoutMs });
+  return AbortSignal.timeout(timeoutMs);
 }

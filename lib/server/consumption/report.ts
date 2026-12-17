@@ -73,7 +73,7 @@ SELECT 'engine:usage:' || u.id,u.created_at,'teaching_engine',u.category,u.featu
  NULL::numeric,'unavailable',NULL::text,
  CASE WHEN u.characters IS NOT NULL OR u.images IS NOT NULL THEN 'submitted_quantity' ELSE 'provider_reported' END,
  u.retry,false,u.accounting_status,(u.characters IS NOT NULL OR u.images IS NOT NULL OR u.input_tokens IS NOT NULL)
-FROM generation_usage_events u LEFT JOIN teaching_package_generation_attempts mg ON mg.id=u.generation_attempt_id AND mg.tenant_id=u.tenant_id WHERE u.tenant_id=$1 AND u.created_at >= $2 AND u.created_at < $3`;
+FROM generation_usage_events u LEFT JOIN teaching_package_generation_attempts mg ON mg.id=u.generation_attempt_id AND mg.tenant_id=u.tenant_id WHERE u.tenant_id=$1 AND u.status<>'not_called' AND u.created_at >= $2 AND u.created_at < $3`;
 
 export const SUMS = `count(*)::int AS attempts,
  count(DISTINCT request_id)::int AS requests,
@@ -217,7 +217,7 @@ export async function queryAttemptVoiceUsage(
      FROM selected_attempts a
      LEFT JOIN generation_usage_events u
        ON u.generation_attempt_id=a.id AND u.tenant_id=a.tenant_id
-       AND u.category='production' AND u.feature='lesson_narration'
+       AND u.category='production' AND u.feature='lesson_narration' AND u.status<>'not_called'
        AND u.created_at >= $2 AND u.created_at < $3
      GROUP BY GROUPING SETS ((a.id, a.teaching_mode), (a.teaching_mode))
      ORDER BY a.id NULLS LAST, a.teaching_mode NULLS LAST`,

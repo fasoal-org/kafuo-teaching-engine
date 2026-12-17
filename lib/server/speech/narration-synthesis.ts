@@ -14,6 +14,10 @@
  */
 import { validatedWords } from './validated-words';
 import { randomUUID } from 'node:crypto';
+import {
+  boardJobActive,
+  reserveBoardWork,
+} from '../teaching-package/whiteboard-episode/job-budget';
 import { startGenerationUsage, finishGenerationUsage } from '@/lib/persistence/generation-usage';
 import { createHash } from 'node:crypto';
 
@@ -23,6 +27,7 @@ import { getEncoding, type Tiktoken } from 'js-tiktoken';
 import { isQwenCloneVoice, QWEN_INTL_BASE_URL, TTS_PROVIDERS } from '@/lib/audio/constants';
 import {
   generateTTS,
+  ttsRequestTimeoutMs,
   TTSInvalidResponseError,
   TTSRateLimitError,
   TTSRequestTimeoutError,
@@ -628,6 +633,12 @@ export async function synthesizeNarration(req: SynthesisRequest): Promise<Synthe
           qwenInputMicros,
         );
       }
+      const speechWindow = boardJobActive()
+        ? await reserveBoardWork({
+            kind: 'speech',
+            timeoutMs: ttsRequestTimeoutMs(config.requestTimeoutMs),
+          })
+        : undefined;
       const usageEvent = req.recordUsage
         ? await startGenerationUsage({
             scope: req.usageScope,
@@ -641,6 +652,12 @@ export async function synthesizeNarration(req: SynthesisRequest): Promise<Synthe
             characters: segment.text.length,
           })
         : null;
+      try {
+        if (speechWindow) await speechWindow.confirm();
+      } catch (error) {
+        await finishGenerationUsage(usageEvent, 'not_called');
+        throw error;
+      }
       let providerCompleted = false;
       let observedUsage: Parameters<typeof finishGenerationUsage>[2];
       const providerStartedAt = performance.now();

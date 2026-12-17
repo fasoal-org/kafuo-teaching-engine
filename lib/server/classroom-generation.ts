@@ -316,6 +316,7 @@ import {
   isTimingError,
   provisionalTiming,
 } from './teaching-package/whiteboard-episode/timing-repair';
+import { reserveBoardWork } from './teaching-package/whiteboard-episode/job-budget';
 import { strictEpisodeSystem } from './teaching-package/whiteboard-episode/strict-instructions';
 import { legacyEpisodeInputs } from './teaching-package/whiteboard-episode/spoken-ink';
 import {
@@ -3346,7 +3347,12 @@ export async function generateClassroom(
           finalQueryLength: searchQuery.finalQueryLength,
         });
 
+        const searchWindow = await reserveBoardWork({
+          kind: 'search',
+          timeoutMs: WHITEBOARD_TIMEOUTS.timeoutMs,
+        });
         const searchResult = await searchWeb({
+          ...(searchWindow ? { signal: AbortSignal.timeout(WHITEBOARD_TIMEOUTS.timeoutMs) } : {}),
           providerId: webSearchConfig.providerId,
           query: searchQuery.query,
           apiKey: webSearchConfig.apiKey,

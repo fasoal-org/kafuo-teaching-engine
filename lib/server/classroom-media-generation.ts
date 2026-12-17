@@ -7,6 +7,8 @@
 
 import { matchesEpisodeAudioDuration } from './speech/episode-alignment';
 import { randomUUID } from 'node:crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { boardJobActive } from './teaching-package/whiteboard-episode/job-budget';
 import { observeMediaCall, type UsageScope } from '@/lib/persistence/generation-usage';
 import { promises as fs } from 'fs';
 import path from 'path';
@@ -155,6 +157,12 @@ export async function generateMediaForClassroom(
   // Collect all media generation requests from outlines
   const requests = outlines.flatMap((o) => o.mediaGenerations ?? []);
   if (requests.length === 0) return {};
+  // Optional generated media adapters cannot cancel a running poll. Whiteboard
+  // source figures have already been resolved via the approved manifest.
+  if (boardJobActive()) {
+    log.warn('WB_OPTIONAL_MEDIA_UNBOUNDED', { count: requests.length });
+    return {};
+  }
 
   // Resolve providers, excluding operator force-disabled ones (server
   // precedence, #665 — mirror the TTS listing's disabled flag).
@@ -399,7 +407,12 @@ export function processProviderLimiter(providerId: string, cap: number | undefin
   if (!cap) return null;
   const key = `${providerId}:${cap}`;
   let limiter = processProviderLimiters.get(key);
-  if (!limiter) processProviderLimiters.set(key, (limiter = createConcurrencyLimiter(cap)));
+  if (!limiter) {
+    const shared = createConcurrencyLimiter(cap);
+    // A slot may be released by another tenant or a slide build.
+    limiter = { run: <T>(fn: () => Promise<T>) => shared.run(AsyncLocalStorage.bind(fn)) };
+    processProviderLimiters.set(key, limiter);
+  }
   return limiter;
 }
 
