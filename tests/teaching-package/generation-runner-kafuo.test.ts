@@ -955,6 +955,125 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
       },
     );
 
+    it.each([5, 46])(
+      'traces a failed all-timeout board package reopened after %i minutes',
+      async (minutes) => {
+        const runner = await freshModules();
+        const layout =
+          await import('@/lib/server/teaching-package/whiteboard-episode/measured-layout');
+        vi.spyOn(layout, 'requireBoardRenderer').mockResolvedValue(undefined);
+        const { startGenerationAttempt } = await import('@/lib/server/teaching-package/generation');
+        const { getGenerationCorrection, resumeGenerationAttempt } =
+          await import('@/lib/server/teaching-package/generation-correction');
+        const { readAttemptById } = await import('@/lib/persistence/teaching-package');
+        const { TeachingModelUnavailableError } =
+          await import('@/lib/server/teaching-model/execute');
+        const { writerAllowance, beginWriterDispatch, reserveWriterRetry } =
+          await import('@/lib/server/teaching-model/whiteboard-dispatch');
+        const { recoverySummary } =
+          await import('@/lib/server/teaching-package/whiteboard-episode/recovery');
+        const item = randomUUID();
+        const first = await admit(item, randomUUID(), 'whiteboard', 'g5.v16');
+        const original = first.attempt.id;
+        const plan = { outlines: boardOutlines(), courseTitle: 'Fixture', languageDirective: '' };
+        const requests = vi.fn();
+        // The pipeline test pins this provider error. Use real dispatch reservations
+        // here to distinguish transferring a failed plan from confirming a new window.
+        const exhaust = async (
+          _input: unknown,
+          options: {
+            recovery: import('@/lib/server/teaching-package/whiteboard-episode/recovery').WhiteboardRecovery;
+          },
+        ) => {
+          await options.recovery.save('plan', JSON.stringify(plan));
+          const failed = await Promise.allSettled(
+            plan.outlines.map(async (o, index) => {
+              const send = writerAllowance([o.id], options.recovery.reserveWriter!(index));
+              return send(0, 'episode', 'system', 'user', async () => {
+                await beginWriterDispatch();
+                do {
+                  requests(o.id);
+                } while (await reserveWriterRetry());
+                throw new TeachingModelUnavailableError('timeout fixture', {
+                  attemptIds: ['1', '2', '3', '4'],
+                  retryable: true,
+                  outcomes: Array.from({ length: 4 }, () => ({
+                    role: 'primary' as const,
+                    outcome: 'timeout' as const,
+                  })),
+                });
+              });
+            }),
+          );
+          const cause = failed.find((r) => r.status === 'rejected');
+          if (cause?.status === 'rejected') throw cause.reason;
+          throw new Error('Expected the provider to time out');
+        };
+        mocks.generateClassroom.mockImplementationOnce(exhaust);
+        await runner.runGenerationAttempt(original, first.execution, first.kafuo);
+        const { tenantId, learningItem, requestDigest } = first.attempt;
+        expect(requests).toHaveBeenCalledTimes(4 * plan.outlines.length);
+        expect(await readAttemptById(qp(), original)).toMatchObject({
+          status: 'failed',
+          errorCode: 'TEACHING_MODEL_UNAVAILABLE',
+        });
+        expect(await recoverySummary(qp(), original)).toMatchObject({ scenes: 0, audio: 0 });
+        await expect(getGenerationCorrection(qp(), original, { tenantId })).rejects.toMatchObject({
+          code: 'CORRECTION_NOT_AWAITING',
+        });
+        const now = vi
+          .spyOn(Date, 'now')
+          .mockReturnValue(first.attempt.createdAt + minutes * 60000);
+        try {
+          const { start, kafuo } = await modeRequest(item, randomUUID(), 'whiteboard', 'g5.v16');
+          const next = await startGenerationAttempt(txPool(), {
+            ...start,
+            resumeFailedAttemptId: original,
+          });
+          const id = next.attempt.id;
+          requests.mockClear();
+          mocks.generateClassroom.mockClear();
+          if (minutes === 5) mocks.generateClassroom.mockImplementationOnce(exhaust);
+          await runner.runGenerationAttempt(id, next.execution, kafuo);
+          expect(requests).not.toHaveBeenCalled();
+          if (minutes === 5) {
+            expect(await readAttemptById(qp(), id)).toMatchObject({
+              status: 'failed',
+              errorCode: 'WB_WRITER_EXHAUSTED',
+            });
+            expect(await recoverySummary(qp(), id)).toMatchObject({ scenes: 0, audio: 0 });
+            await expect(getGenerationCorrection(qp(), id, { tenantId })).rejects.toMatchObject({
+              code: 'CORRECTION_NOT_AWAITING',
+            });
+            return;
+          }
+          expect(mocks.generateClassroom).not.toHaveBeenCalled();
+          const view = await getGenerationCorrection(qp(), id, { tenantId });
+          expect(view.canResume).toBe(true);
+          expect(view.blockingIssues[0]?.message).toContain('٤٥ دقيقة');
+          expect(
+            (
+              await resumeGenerationAttempt(txPool(), id, {
+                tenantId,
+                learningItem,
+                requestDigest: requestDigest!,
+                actorRef: 'teacher',
+                expectedRevision: view.revision,
+              })
+            ).resumed,
+          ).toBe(true);
+          mocks.generateClassroom.mockImplementationOnce(exhaust);
+          await runner.runGenerationAttempt(id, next.execution, kafuo, {
+            resume: true,
+            expectedRevision: view.revision,
+          });
+          expect(requests).toHaveBeenCalledTimes(4 * plan.outlines.length);
+        } finally {
+          now.mockRestore();
+        }
+      },
+    );
+
     function mockPartialWhiteboard(
       onSaved?: (stageId: string) => Promise<void>,
       reason = 'Pending',

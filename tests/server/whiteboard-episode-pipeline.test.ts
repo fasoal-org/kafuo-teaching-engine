@@ -1652,6 +1652,55 @@ describe('governed Whiteboard-Only episode pipeline', () => {
     },
   );
 
+  it('fails with no scenes after all independent writers time out and retains the plan', async () => {
+    vi.stubEnv('TE_SCENE_CONTENT_CONCURRENCY', '1');
+    const regular = callLLM.getMockImplementation()!;
+    const calls: string[] = [];
+    const saved = new Map<string, string>();
+    callLLM.mockImplementation(
+      async (params: { messages: { content: string }[] }, stage: string) => {
+        const id = independentEpisodeIds.find((s) =>
+          params.messages[1]?.content.includes('Episode ID: ' + s),
+        );
+        if (stage === 'scene-actions' && id) {
+          calls.push(id);
+          throw new DOMException('private', 'TimeoutError');
+        }
+        return regular(params, stage);
+      },
+    );
+    const job = run(
+      {},
+      {
+        resumeOutlines: {
+          outlines: independentPlan(),
+          courseTitle: 'Coordinate axes',
+          languageDirective: 'Use English.',
+        },
+        finalizeOutlines: (planned) => planned.filter((p) => independentEpisodeIds.includes(p.id)),
+      },
+      {
+        read: async (k) => saved.get(k) ?? null,
+        save: async (k, v) => {
+          saved.set(k, v);
+        },
+        discard: async (k) => {
+          saved.delete(k);
+        },
+      },
+      true,
+    );
+    await expect(job).rejects.toMatchObject({
+      code: 'TEACHING_MODEL_UNAVAILABLE',
+      retryable: true,
+      outcomes: Array.from({ length: 4 }, () => ({ outcome: 'timeout' })),
+    });
+    expect(calls).toEqual(independentEpisodeIds.flatMap((id) => Array(4).fill(id)));
+    expect(saved.has('plan')).toBe(true);
+    expect([...saved.keys()].some((key) => key.startsWith('scene:'))).toBe(false);
+    expect(persist).not.toHaveBeenCalled();
+  });
+
   it('prioritizes lost ownership on another board over an earlier pending timeout', async () => {
     vi.stubEnv('TE_SCENE_CONTENT_CONCURRENCY', '2');
     let firstBoardCalls = 0;
