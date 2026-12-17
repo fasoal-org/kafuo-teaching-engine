@@ -10,6 +10,8 @@ import {
 } from '@openmaic/dsl';
 import { audioDurationSeconds } from './audio-concat';
 
+type WordMapStatus = 'retained' | 'split' | 'missing' | 'empty' | 'invalid';
+
 /**
  * Provider-neutral offline probe for an emitted clip on any routed or fallback
  * voice. The tolerance allows rounding when duration sums cross container joins.
@@ -34,7 +36,10 @@ export function matchesEpisodeAudioDuration(
  * parts of one sentence give a measured clip window, which can include silence.
  * A segment shared by several sentences has no measured interior boundary.
  */
-function sentenceRunFromSegments(segmentMap: unknown): WhiteboardAudioRun | null {
+function sentenceRunFromSegments(
+  segmentMap: unknown,
+  statuses?: WordMapStatus[],
+): WhiteboardAudioRun | null {
   if (!isWhiteboardSegmentMap(segmentMap)) return null;
   const sentences: WhiteboardSentenceTiming[] = [];
   for (const { sentenceIds, startMs, endMs, words, speechEndMs } of segmentMap.segments) {
@@ -45,8 +50,18 @@ function sentenceRunFromSegments(segmentMap: unknown): WhiteboardAudioRun | null
       last.endMs = endMs;
       delete last.words;
       delete last.speechEndMs;
+      if (statuses) statuses[statuses.length - 1] = 'split';
     } else {
       const aligned = validatedWords(words, speechEndMs ?? endMs, Infinity, startMs);
+      statuses?.push(
+        aligned
+          ? 'retained'
+          : words === undefined
+            ? 'missing'
+            : Array.isArray(words) && !words.length
+              ? 'empty'
+              : 'invalid',
+      );
       sentences.push({
         sentenceId,
         startMs,
@@ -78,10 +93,14 @@ export function probeEpisodeAudioRun(input: {
   bytes: Uint8Array;
   format: string;
   segmentMap: unknown;
+  /** One code per sentence, in audio order. Never put this on stored provenance. */
+  onWordMaps?: (statuses: readonly WordMapStatus[]) => void;
 }): WhiteboardAudioRun | null {
-  const run = sentenceRunFromSegments(input.segmentMap);
-  if (!run) return null;
-  return matchesEpisodeAudioDuration(input, run.durationMs / 1000) ? run : null;
+  const statuses: WordMapStatus[] = [];
+  const run = sentenceRunFromSegments(input.segmentMap, input.onWordMaps ? statuses : undefined);
+  if (!run || !matchesEpisodeAudioDuration(input, run.durationMs / 1000)) return null;
+  input.onWordMaps?.(statuses);
+  return run;
 }
 
 /** Assemble persisted AU02 maps in play order without combining separate hold-bounded runs. */

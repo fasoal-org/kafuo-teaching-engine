@@ -128,6 +128,9 @@ describe('measured episode sentence timing', () => {
       expect(route?.providerId ?? 'fallback').toBe(expected);
       const temporaryRoot = await mkdtemp(join(tmpdir(), 'episode-time-map-'));
       vi.stubEnv('OPENMAIC_CLASSROOMS_DIR', temporaryRoot);
+      vi.stubEnv('LOG_LEVEL', 'info');
+      vi.stubEnv('LOG_FORMAT', 'text');
+      const log = vi.spyOn(console, 'log').mockImplementation(() => {});
       vi.resetModules();
       try {
         const { synthesizeEpisodeNarrationRun } =
@@ -150,6 +153,7 @@ describe('measured episode sentence timing', () => {
             : undefined;
         const synthesizeSentence = vi.fn(async (request: SynthesisRequest) => ({
           outcome: 'generated' as const,
+          wordTimingRequested: expected === 'cartesia-tts' || expected === 'qwen-tts',
           reason: request.reason,
           path: request.plan.path,
           audio: {
@@ -207,6 +211,23 @@ describe('measured episode sentence timing', () => {
         });
         expect(restored.reused).toBe(true);
         expect(restored.timeMapRun).toEqual(timeMapRun);
+        const cached = await synthesizeEpisodeNarrationRun(input);
+        expect(cached.timeMapRun).toEqual(timeMapRun);
+        const marker = 'speech.episode.word_timing_run ';
+        const counts = log.mock.calls.flatMap(([line]) =>
+          typeof line === 'string' && line.includes(marker)
+            ? [JSON.parse(line.split(marker)[1]!)]
+            : [],
+        );
+        expect(counts).toEqual(
+          words
+            ? [{ retained: 1 }, { retained: 1 }, { retained: 1 }]
+            : [
+                expected === 'cartesia-tts' ? { requested_missing: 1 } : { not_requested: 1 },
+                { checkpoint_missing: 1 },
+                { cache_missing: 1 },
+              ],
+        );
         expect(synthesizeSentence).toHaveBeenCalledOnce();
         for (const key of parts.keys()) parts.set(key, '{corrupt');
         const repaired = await synthesizeEpisodeNarrationRun({ ...input, stageId: 'damaged' });
@@ -232,6 +253,7 @@ describe('measured episode sentence timing', () => {
 
         synthesizeSentence.mockImplementationOnce(async (request) => ({
           outcome: 'generated',
+          wordTimingRequested: false,
           reason: request.reason,
           path: request.plan.path,
           audio: {
@@ -250,12 +272,64 @@ describe('measured episode sentence timing', () => {
         await expect(
           synthesizeEpisodeNarrationRun({ ...input, stageId: 'drift' }),
         ).resolves.toMatchObject({ timeMapRun });
+        if (words) {
+          // A valid time range can still point past the authored text.
+          const rejected = await synthesizeEpisodeNarrationRun({
+            ...input,
+            stageId: 'bad-offset',
+            recovery: undefined,
+            synthesizeSentence: async (request) => {
+              const result = await synthesizeSentence(request);
+              return {
+                ...result,
+                audio: { ...result.audio, words: [{ ...words[0]!, end: 1000 }] },
+              };
+            },
+          });
+          expect(rejected.timeMapRun.sentences[0]!.words).toBeUndefined();
+          expect(log).toHaveBeenCalledWith(
+            expect.stringContaining(marker + '{"assembly_rejected":1}'),
+          );
+        }
       } finally {
+        log.mockRestore();
         vi.unstubAllEnvs();
         await rm(temporaryRoot, { recursive: true, force: true });
       }
     },
   );
+});
+
+it('diagnoses stored word maps once per sentence only after verifying audio duration', () => {
+  const word = { start: 0, end: 3, startMs: 8, endMs: 9, source: 'provider' };
+  const segmentMap = {
+    durationMs: 16,
+    segments: [
+      ...beforeHold.segments,
+      { sentenceIds: ['one'], startMs: 7, endMs: 9, words: [word] },
+      { sentenceIds: ['two'], startMs: 9, endMs: 10 },
+      { sentenceIds: ['three'], startMs: 10, endMs: 11, words: [] },
+      {
+        sentenceIds: ['four'],
+        startMs: 11,
+        endMs: 16,
+        speechEndMs: 14,
+        words: [{ ...word, startMs: 12, endMs: 15 }],
+      },
+    ],
+  };
+  const onWordMaps = vi.fn();
+  const input = { segmentMap, format: 'wav', bytes: wav(16) };
+  expect(probeEpisodeAudioRun({ ...input, bytes: wav(15), onWordMaps })).toBeNull();
+  expect(onWordMaps).not.toHaveBeenCalled();
+  expect(probeEpisodeAudioRun({ ...input, onWordMaps })).toEqual(probeEpisodeAudioRun(input));
+  expect(onWordMaps).toHaveBeenCalledExactlyOnceWith([
+    'split',
+    'retained',
+    'missing',
+    'empty',
+    'invalid',
+  ]);
 });
 
 it('keeps provider timings only for a single measured sentence with ordered words', () => {

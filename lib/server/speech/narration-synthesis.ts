@@ -402,6 +402,8 @@ export interface SynthesisRequest {
 }
 
 export interface SynthesisOutcome {
+  /** Diagnostic for one measured segment, excluded from provenance and audio caches. */
+  wordTimingRequested?: boolean;
   outcome: 'generated' | 'regenerated' | 'failed';
   reason: SynthesisReason;
   path: 'general' | 'scientific';
@@ -586,6 +588,7 @@ export async function synthesizeNarration(req: SynthesisRequest): Promise<Synthe
 
   const parts: Uint8Array[] = [];
   let words: EpisodeSentenceAudio['words'];
+  let wordTimingRequested = false;
   const segmentDurationsSeconds: number[] | undefined = req.measureSegments ? [] : undefined;
   const measurePaidNarration = req.recordUsage && req.entry === 'batch';
   let format: string = profile.responseFormat ?? 'mp3';
@@ -651,6 +654,7 @@ export async function synthesizeNarration(req: SynthesisRequest): Promise<Synthe
             );
         if (req.measureSegments && plan.segments.length === 1 && segment.text === req.action.text)
           words = result.words;
+        wordTimingRequested = result.wordTimingRequested === true;
         providerCompleted = true;
         observedUsage = {
           ...result.usage,
@@ -796,6 +800,7 @@ export async function synthesizeNarration(req: SynthesisRequest): Promise<Synthe
   const outcome: SynthesisOutcome = {
     ...base,
     outcome: req.action.audioId ? 'regenerated' : 'generated',
+    ...(req.measureSegments && plan.segments.length === 1 && { wordTimingRequested }),
     audio: {
       bytes: joined.bytes,
       format,
@@ -851,12 +856,25 @@ export async function synthesizeEpisodeNarrationRun(input: {
   }
   const reason = input.action.audioId ? 'stale' : 'initial';
   const sentenceAudio: EpisodeSentenceAudio[] = [];
+  // Count the earliest observable gap. Reused clips cannot establish what
+  // the original provider returned. Never attach these codes to the audio.
+  const timingGaps: Array<
+    | 'cache_missing'
+    | 'checkpoint_missing'
+    | 'raw_cache_missing'
+    | 'prepared_text_changed'
+    | 'not_requested'
+    | 'requested_missing'
+    | 'request_unknown'
+    | 'performance_rejected'
+  > = [];
   let reused = true;
   for (const sentence of input.sentences) {
     const { plan, profile, sentenceId } = sentence;
     if (plan.blocking) throw new NarrationSynthesisError(plan.blocking.code, plan.blocking.message);
     const part = 'audio:sentence:' + plan.fingerprint;
     let cached = await readEpisodeSentenceAudio(input.stageId, plan.fingerprint);
+    const fromCache = !!cached;
     if (!cached && input.recovery) {
       const stored = await input.recovery.read(part).catch(() => {
         log.warn('WB_AUDIO_CHECKPOINT_READ_FAILED', {
@@ -880,12 +898,14 @@ export async function synthesizeEpisodeNarrationRun(input: {
     if (cached && cached.segmentDurationsSeconds.length === plan.segments.length) {
       recordReuse('batch', { id: sentenceId }, plan, 'current');
       sentenceAudio.push(cached);
+      timingGaps.push(fromCache ? 'cache_missing' : 'checkpoint_missing');
       continue;
     }
     const performance = plan.segments.length === 1 ? sentence.performance : undefined;
     let entry = performance
       ? await readEpisodeSentenceAudio(input.stageId, performance.rawKey)
       : null;
+    let gap: (typeof timingGaps)[number] = 'raw_cache_missing';
     if (!entry) {
       const decision = sentence.deliveryDecision;
       const outcome = await input.synthesizeSentence({
@@ -913,6 +933,10 @@ export async function synthesizeEpisodeNarrationRun(input: {
         measureSegments: true,
       });
       const audio = outcome.audio;
+      if (plan.segments.length === 1 && plan.segments[0]!.text !== sentence.context.originalText)
+        gap = 'prepared_text_changed';
+      else if (outcome.wordTimingRequested === undefined) gap = 'request_unknown';
+      else gap = outcome.wordTimingRequested ? 'requested_missing' : 'not_requested';
       if (outcome.error)
         throw new NarrationSynthesisError(outcome.error.code, outcome.error.message);
       if (!audio?.segmentDurationsSeconds || (audio.format !== 'mp3' && audio.format !== 'wav')) {
@@ -938,7 +962,9 @@ export async function synthesizeEpisodeNarrationRun(input: {
       if (performance) await writeEpisodeSentenceAudio(input.stageId, performance.rawKey, entry);
       reused = false;
     } else recordReuse('batch', { id: sentenceId }, plan, 'current');
+    const hadWords = !!entry.words?.length;
     if (performance) entry = await renderPerformance(entry, performance.settings);
+    timingGaps.push(hadWords && !entry.words?.length ? 'performance_rejected' : gap);
     await input.recovery
       ?.save(part, JSON.stringify({ ...entry, bytes: Buffer.from(entry.bytes).toString('base64') }))
       .catch(() =>
@@ -1002,6 +1028,21 @@ export async function synthesizeEpisodeNarrationRun(input: {
     bytes: joined.bytes,
     format,
     segmentMap: episodeSegmentMap,
+    onWordMaps(statuses) {
+      const counts: Record<string, number> = {};
+      statuses.forEach((status, i) => {
+        // A supplied map can fail local bounds before offsets are shifted
+        // into clip time, or later at the speech-only boundary.
+        const code =
+          status !== 'missing'
+            ? status
+            : sentenceAudio[i]?.words !== undefined
+              ? 'assembly_rejected'
+              : (timingGaps[i] ?? 'missing');
+        counts[code] = (counts[code] ?? 0) + 1;
+      });
+      log.info('speech.episode.word_timing_run', counts);
+    },
   });
   if (!timeMapRun) throw new AudioConcatError('episode sentence windows do not match the audio');
   const plans = input.sentences.map(({ plan }) => plan);

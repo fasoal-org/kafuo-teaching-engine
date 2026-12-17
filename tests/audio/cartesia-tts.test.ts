@@ -204,7 +204,9 @@ it.skipIf(spawnSync('ffmpeg', ['-version']).status !== 0)(
       endMs: 1300 + 1105 / 24,
       source: 'provider',
     });
-    expect((await generateTTS(config, 'ضوء المصباح')).words).toBeUndefined();
+    const mismatched = await generateTTS(config, 'ضوء المصباح');
+    expect(mismatched.words).toBeUndefined();
+    expect(mismatched.wordTimingRequested).toBe(true);
     await expect(generateTTS(config, 'الشجرة، والمصباح.')).rejects.toThrow(/Incomplete/);
   },
 );

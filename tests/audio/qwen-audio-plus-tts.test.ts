@@ -150,6 +150,23 @@ describe('Qwen3 TTS is unchanged', () => {
   });
 });
 
+it('distinguishes untimed audio from a timestamp request answered with audio only', async () => {
+  for (const requested of [false, true]) {
+    fetchMock
+      .mockResolvedValueOnce(json(200, { output: { audio: { url: RESULT_URL } } }))
+      .mockResolvedValueOnce(audio());
+    const result = await generateTTS(
+      {
+        ...plus,
+        providerOptions: { episodeWordTimestamps: requested },
+      },
+      'نقارن',
+    );
+    expect(result.words).toBeUndefined();
+    expect(result.wordTimingRequested === true).toBe(requested);
+  }
+});
+
 it('times two Arabic cues in one request and refuses partial audio', async () => {
   const words = [
     { text: 'الشجرة', begin_time: 10, end_time: 240 },

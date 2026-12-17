@@ -1,8 +1,27 @@
 import type { WhiteboardWordTiming } from '@openmaic/dsl';
+import { createLogger } from '@/lib/logger';
+
+const log = createLogger('EpisodeWordTiming');
+type TimingProvider = 'cartesia' | 'qwen';
+type TimingLoss =
+  | 'no_words'
+  | 'malformed'
+  | 'multiple_sentences'
+  | 'token_mismatch'
+  | 'incomplete'
+  | 'invalid_time';
+
+// A completed audio stream can still have unusable timestamps. Only count
+// the first failed timing check. Neither tokens nor raw events belong here.
+function unavailable(provider: TimingProvider, reason: TimingLoss): undefined {
+  log.info('speech.episode.word_timing_stream', { provider, reason });
+  return undefined;
+}
 
 // Match complete spoken units in order. Never search past omitted words or
 // assign offsets in normalized speech to different authored text.
 function matchWords(
+  provider: TimingProvider,
   text: string,
   events: unknown[],
   scale = 1000,
@@ -11,7 +30,7 @@ function matchWords(
   const result: WhiteboardWordTiming[] = [];
   const clean = (s: string) => s.replace(/[\s،؛؟,.!?\u064b-\u065f\u0670]/gu, '');
   for (const event of events) {
-    if (!event || typeof event !== 'object') return;
+    if (!event || typeof event !== 'object') return unavailable(provider, 'malformed');
     const { words, start, end } = event as Record<string, unknown>;
     if (
       !Array.isArray(words) ||
@@ -20,20 +39,20 @@ function matchWords(
       words.length !== start.length ||
       start.length !== end.length
     )
-      return;
+      return unavailable(provider, 'malformed');
     for (let i = 0; i < words.length; i++) {
       const token = tokens[result.length];
+      if (typeof words[i] !== 'string' || !clean(words[i]))
+        return unavailable(provider, 'malformed');
+      if (!token || clean(token[0]) !== clean(words[i]))
+        return unavailable(provider, 'token_mismatch');
       if (
-        !token ||
-        typeof words[i] !== 'string' ||
-        !clean(words[i]) ||
-        clean(token[0]) !== clean(words[i]) ||
         !Number.isFinite(start[i]) ||
         !Number.isFinite(end[i]) ||
         end[i] <= start[i] ||
         start[i] * scale < (result.at(-1)?.endMs ?? 0)
       )
-        return;
+        return unavailable(provider, 'invalid_time');
       result.push({
         start: token.index!,
         end: token.index! + token[0].length,
@@ -43,7 +62,8 @@ function matchWords(
       });
     }
   }
-  return result.length && result.length === tokens.length ? result : undefined;
+  if (!result.length) return unavailable(provider, 'no_words');
+  return result.length === tokens.length ? result : unavailable(provider, 'incomplete');
 }
 
 export function readCartesiaStream(body: string, text: string) {
@@ -68,7 +88,7 @@ export function readCartesiaStream(body: string, text: string) {
     if (frame.type === 'done' && frame.done === true) done = true;
   }
   if (!done || !chunks.length) throw new Error('Incomplete Cartesia TTS stream');
-  return { audio: joinChunks(chunks), words: matchWords(text, timings) };
+  return { audio: joinChunks(chunks), words: matchWords('cartesia', text, timings) };
 }
 function joinChunks(chunks: Uint8Array[]) {
   const audio = new Uint8Array(chunks.reduce((n, b) => n + b.length, 0));
@@ -85,8 +105,9 @@ function joinChunks(chunks: Uint8Array[]) {
 export function readQwenStream(body: string, text: string) {
   const chunks: Uint8Array[] = [];
   const words = new Map<string, { text: string; begin_time: number; end_time: number }>();
-  let done = false,
-    usable = true;
+  let done = false;
+  let loss: TimingLoss | undefined;
+  let malformedList = false;
   for (const line of body.split(/\r?\n/)) {
     if (!line.startsWith('data:')) continue;
     const { output } = JSON.parse(line.slice(5));
@@ -98,7 +119,7 @@ export function readQwenStream(body: string, text: string) {
       chunks.push(Uint8Array.from(atob(data), (c) => c.charCodeAt(0)));
     }
     const sentence = output.sentence;
-    if (sentence?.index > 0) usable = false;
+    if (sentence?.index > 0) loss ??= 'multiple_sentences';
     if (Array.isArray(sentence?.words)) {
       for (const w of sentence.words) {
         if (
@@ -106,20 +127,24 @@ export function readQwenStream(body: string, text: string) {
           !Number.isFinite(w.begin_time) ||
           !Number.isFinite(w.end_time)
         ) {
-          usable = false;
+          loss ??= 'malformed';
           continue;
         }
         words.set(JSON.stringify([w.text, w.begin_time, w.end_time]), w);
       }
-    }
+    } else if (sentence?.words !== undefined) malformedList = true;
     done = output.finish_reason === 'stop';
   }
   if (!done || !chunks.length) throw new Error('Incomplete Qwen TTS stream');
   const list = Array.from(words.values());
+  // A later sentence-end event can still supply a complete measured list.
+  if (malformedList && !list.length) loss ??= 'malformed';
   return {
     audio: joinChunks(chunks),
-    words: usable
-      ? matchWords(
+    words: loss
+      ? unavailable('qwen', loss)
+      : matchWords(
+          'qwen',
           text,
           [
             {
@@ -129,7 +154,6 @@ export function readQwenStream(body: string, text: string) {
             },
           ],
           1,
-        )
-      : undefined,
+        ),
   };
 }
