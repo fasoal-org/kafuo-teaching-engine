@@ -1811,7 +1811,6 @@ describe('governed Whiteboard-Only episode pipeline', () => {
           ...independentEpisodeIds,
           'positive-side',
         ]);
-        expect(result.pendingWhiteboard?.[2]?.reason).toContain('WB_WRITER_PAUSED');
         expect(result.pendingWhiteboard?.[2]?.reason).toContain('WB_WRITER_PAUSED_SILENCE');
         expect(calls).toEqual([...Array(4).fill('grid-left'), ...Array(4).fill('grid-right')]);
       } else if (scenario === 'terminal rejection') {
