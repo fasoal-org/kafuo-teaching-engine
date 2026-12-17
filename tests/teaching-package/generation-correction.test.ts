@@ -383,13 +383,14 @@ describe('admin-correction pause / resume (real runner + real generateClassroom 
   }
 
   /** Admit the attempt exactly as the Kafuo route does: flow + contract on the row. */
-  async function start(scenario: Scenario) {
+  async function start(scenario: Scenario, teachingMode?: 'whiteboard') {
     const learningItemId = scenario.learningItemId ?? `li-${randomUUID()}`;
     const { startGenerationAttempt } = await import('@/lib/server/teaching-package/generation');
     const started = await startGenerationAttempt(txPool(), {
       tenantId: scenario.tenantId ?? TENANT,
       learningItem: { type: 'lesson', id: learningItemId },
       teachingModel: scenario.teachingModel,
+      ...(teachingMode && { teachingMode }),
       generation: { requirement: 'Teach adding fractions.', teachingFlow: scenario.flow },
       ...(scenario.versionId ? { versionId: scenario.versionId } : {}),
       actorRef: 'kafuo:admin-1',
@@ -1570,16 +1571,11 @@ describe('admin-correction pause / resume (real runner + real generateClassroom 
   // (c) pause → edit → resume the SAME attempt
   // -------------------------------------------------------------------------
 
-  it('keeps an incomplete whiteboard unbound and restricts teacher changes to pending episodes', async () => {
+  async function partialBoard(mode?: 'whiteboard') {
     const flow = flowV4();
-    const { started } = await start({ flow, teachingModel: { key: 'g5', version: 'g5.v4' } });
+    const { started } = await start({ flow, teachingModel: { key: 'g5', version: 'g5.v4' } }, mode);
     const id = started.attempt.id;
-    const {
-      pauseAttemptForCorrection,
-      flowDigestOf,
-      getGenerationCorrection,
-      editGenerationCorrection,
-    } = await correction();
+    const { pauseAttemptForCorrection, flowDigestOf } = await correction();
     await pool.query(
       "UPDATE teaching_package_generation_attempts SET status='running' WHERE id=$1",
       [id],
@@ -1591,6 +1587,7 @@ describe('admin-correction pause / resume (real runner + real generateClassroom 
       keyPoints: [id],
       order: i + 1,
       type: 'whiteboard-episode' as const,
+      teachingStage: { key: flow[i]!.stage, flowIndex: i },
       teachingRole: 'explanation' as const,
       predecessorEpisodeIds: [],
       cameraNeeds: [],
@@ -1606,43 +1603,232 @@ describe('admin-correction pause / resume (real runner + real generateClassroom 
       speech: ['accepted'],
       notes: o.id === 'missing' ? [message] : [],
     }));
-    const paused = await pauseAttemptForCorrection(
-      txPool(),
-      id,
-      {
-        phase: 'scenes',
-        outlines,
-        courseTitle: 'Lesson',
-        languageDirective: 'Arabic',
-        pendingOutlineIds: ['missing'],
-        reservedStageId: 'partial-review',
-        repairs: [],
-        diagnostics: [
-          {
-            outlineIndex: 1,
-            outlineId: 'missing',
-            code: 'WHITEBOARD_PARTIAL',
-            disposition: 'admin_correctable',
-            field: 'scene',
-            message,
-          },
-        ],
-      },
-      {
-        partialWhiteboard,
-        flowDigest: flowDigestOf(flow),
-        requestDigest: DIGEST,
-        generationRun: 1,
-        sourceKind: 'pdf_fallback',
-        contentResourceId: 'cs-1',
-        measuredSha256: 'a'.repeat(64),
-        contentUnitIds: null,
-        contentUnits: [],
-        sourceImages: [],
-        visualVerdicts: { approved: [], withheld: [] },
-      },
-    );
+    const pause = () =>
+      pauseAttemptForCorrection(
+        txPool(),
+        id,
+        {
+          phase: 'scenes',
+          outlines,
+          courseTitle: 'Lesson',
+          languageDirective: 'Arabic',
+          pendingOutlineIds: ['missing'],
+          reservedStageId: 'partial-review',
+          repairs: [],
+          diagnostics: [
+            {
+              outlineIndex: 1,
+              outlineId: 'missing',
+              code: 'WHITEBOARD_PARTIAL',
+              disposition: 'admin_correctable',
+              field: 'scene',
+              message,
+            },
+          ],
+        },
+        {
+          partialWhiteboard,
+          flowDigest: flowDigestOf(flow),
+          requestDigest: DIGEST,
+          generationRun: 1,
+          sourceKind: 'pdf_fallback',
+          contentResourceId: 'cs-1',
+          measuredSha256: 'a'.repeat(64),
+          contentUnitIds: null,
+          contentUnits: [],
+          sourceImages: [],
+          visualVerdicts: { approved: [], withheld: [] },
+        },
+      );
+    const paused = await pause();
     expect(paused.paused).toBe(true);
+    const resume = async (
+      actorRef: string,
+      dryRun = false,
+      revision = paused.checkpoint!.revision,
+    ) =>
+      (await correction()).resumeGenerationAttempt(txPool(), id, {
+        tenantId: TENANT,
+        actorRef,
+        dryRun,
+        expectedRevision: revision,
+        learningItem: started.attempt.learningItem,
+        requestDigest: DIGEST,
+      });
+    const budget = async () => {
+      const { rows } = await pool.query<{ payload: string; expires_at: string; checksum: string }>(
+        "SELECT payload,expires_at,checksum FROM teaching_whiteboard_recovery WHERE attempt_id=$1 AND part='generation-budget:v1'",
+        [id],
+      );
+      return rows[0];
+    };
+    return { id, partialWhiteboard, resume, budget, pause, created: started.attempt.createdAt };
+  }
+
+  it('renews the whiteboard clock once per manual correction, keeping past calls and expiry', async () => {
+    const { withBoardJob, reserveBoardWork } =
+      await import('@/lib/server/teaching-package/whiteboard-episode/job-budget');
+    const { id, pause, resume, budget, created } = await partialBoard('whiteboard');
+    let now = created + 50 * 60000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const before = (await budget())!;
+    expect(await resume('admin-9', true)).toMatchObject({ wouldResume: true, resumed: false });
+    expect(await budget()).toEqual(before);
+    expect(await resume('admin-9')).toMatchObject({ resumed: true });
+    const first = (await budget())!;
+    expect(first.expires_at).toEqual(before.expires_at);
+    expect(JSON.parse(first.payload)).toMatchObject({
+      start: now,
+      previousWindows: [{ start: created, calls: 0, resumedRevision: 1 }],
+    });
+    const firstStart = now;
+    now += 60000;
+    expect(await resume('admin-9')).toMatchObject({ resumed: false, recoverQueued: true });
+    expect(await budget()).toEqual(first);
+    const claim = randomUUID();
+    await pool.query(
+      "UPDATE teaching_package_generation_attempts SET status='running',run_claim_id=$2 WHERE id=$1",
+      [id, claim],
+    );
+    const reserve = () =>
+      withBoardJob({ db: qp(), id, tenant: TENANT, claim, clock: () => now }, () =>
+        reserveBoardWork({ kind: 'speech', timeoutMs: 30000 }),
+      );
+    expect(await reserve()).toBeDefined();
+    now += 45 * 60000;
+    await expect(reserve()).rejects.toMatchObject({ code: 'WB_WRITER_TIME' });
+    await pool.query(
+      'UPDATE teaching_package_generation_attempts SET run_claim_id=NULL WHERE id=$1',
+      [id],
+    );
+    const next = await pause();
+    expect(await resume('42', false, next.checkpoint!.revision)).toMatchObject({ resumed: true });
+    const last = (await budget())!;
+    expect(last.expires_at).toEqual(before.expires_at);
+    expect(JSON.parse(last.payload)).toMatchObject({
+      start: now,
+      calls: ['speech'],
+      previousWindows: [
+        { start: created, calls: 0, resumedRevision: 1 },
+        { start: firstStart, calls: 1, resumedRevision: 2 },
+      ],
+    });
+  });
+
+  it('preserves the legacy admission expiry on a manually resumed whiteboard clock', async () => {
+    const { id, resume, budget, created } = await partialBoard('whiteboard');
+    const before = (await budget())!;
+    await pool.query(
+      "DELETE FROM teaching_whiteboard_recovery WHERE attempt_id=$1 AND part='generation-budget:v1'",
+      [id],
+    );
+    const now = created + 46 * 60000;
+    vi.spyOn(Date, 'now').mockReturnValue(now);
+    expect(await resume('42')).toMatchObject({ resumed: true });
+    const after = (await budget())!;
+    expect(after.expires_at).toEqual(before.expires_at);
+    expect(JSON.parse(after.payload)).toMatchObject({
+      start: now,
+      previousWindows: [{ start: created, calls: 0, resumedRevision: 1 }],
+    });
+  });
+
+  it.each(['current', 'legacy'])(
+    'keeps only the %s whiteboard clock through a near-expiry sweep',
+    async (mode) => {
+      const { withBoardJob, reserveBoardWork } =
+        await import('@/lib/server/teaching-package/whiteboard-episode/job-budget');
+      const { cleanRecovery } =
+        await import('@/lib/server/teaching-package/whiteboard-episode/recovery');
+      const { id, resume, budget, created } = await partialBoard('whiteboard');
+      const expires = Number((await budget())!.expires_at);
+      if (mode === 'legacy')
+        await pool.query(
+          "DELETE FROM teaching_whiteboard_recovery WHERE attempt_id=$1 AND part='generation-budget:v1'",
+          [id],
+        );
+      await pool.query(
+        "INSERT INTO teaching_whiteboard_recovery(attempt_id,part,scope_hash,payload,checksum,expires_at) VALUES ($1,'scene:0','scope','synthetic','test',$2)",
+        [id, expires],
+      );
+      const resumed = expires - 60000;
+      let now = resumed;
+      vi.spyOn(Date, 'now').mockImplementation(() => now);
+      expect(await resume('42')).toMatchObject({ resumed: true });
+      expect(Number((await budget())!.expires_at)).toBe(resumed + 45 * 60000);
+      now = expires;
+      await cleanRecovery(qp());
+      expect(
+        (
+          await pool.query('SELECT part FROM teaching_whiteboard_recovery WHERE attempt_id=$1', [
+            id,
+          ])
+        ).rows,
+      ).toEqual([{ part: 'generation-budget:v1' }]);
+      const claim = randomUUID();
+      await pool.query(
+        "UPDATE teaching_package_generation_attempts SET status='running',run_claim_id=$2 WHERE id=$1",
+        [id, claim],
+      );
+      const reserve = () =>
+        withBoardJob({ db: qp(), id, tenant: TENANT, claim, clock: () => now }, () =>
+          reserveBoardWork({ kind: 'model', timeoutMs: 120000 }),
+        );
+      expect(await reserve()).toBeDefined();
+      expect(JSON.parse((await budget())!.payload)).toMatchObject({
+        start: resumed,
+        calls: ['model'],
+        previousWindows: [{ start: created, resumedRevision: 1 }],
+      });
+      now = resumed + 45 * 60000;
+      await cleanRecovery(qp());
+      await expect(reserve()).rejects.toMatchObject({ code: 'WB_WRITER_TIME' });
+      expect(await budget()).toBeUndefined();
+    },
+  );
+
+  it('rolls back a manual whiteboard clock renewal if history is damaged or expired', async () => {
+    const { id, resume, budget, created } = await partialBoard('whiteboard');
+    const before = (await budget())!;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(created - 1);
+    await expect(resume('42')).rejects.toMatchObject({ code: 'STALE_STATE' });
+    clock.mockRestore();
+    expect((await attempt(id)).status).toBe('awaiting_admin_correction');
+    expect(await budget()).toEqual(before);
+    await pool.query(
+      "UPDATE teaching_whiteboard_recovery SET checksum='broken' WHERE attempt_id=$1",
+      [id],
+    );
+    await expect(resume('42')).rejects.toMatchObject({ code: 'STALE_STATE' });
+    expect((await attempt(id)).status).toBe('awaiting_admin_correction');
+    await pool.query(
+      'UPDATE teaching_whiteboard_recovery SET checksum=$2,expires_at=$3 WHERE attempt_id=$1',
+      [id, before.checksum, Date.now() - 1],
+    );
+    await expect(resume('42')).rejects.toMatchObject({ code: 'STALE_STATE' });
+    expect((await attempt(id)).status).toBe('awaiting_admin_correction');
+    expect((await budget())!.payload).toEqual(before.payload);
+  });
+
+  it('never renews the whiteboard clock on automated, evaluation or unrelated resumes', async () => {
+    for (const kind of ['agent:5', 'system:generation-runner', 'evaluation', 'unrelated']) {
+      const { id, resume, budget } = await partialBoard(
+        kind === 'unrelated' ? undefined : 'whiteboard',
+      );
+      if (kind === 'evaluation')
+        await pool.query(
+          `UPDATE teaching_package_generation_attempts SET input_snapshot=input_snapshot || '{"evaluationSpend":{}}'::jsonb WHERE id=$1`,
+          [id],
+        );
+      const before = await budget();
+      expect(await resume(kind.includes(':') ? kind : '42')).toMatchObject({ resumed: true });
+      expect(await budget()).toEqual(before);
+    }
+  });
+
+  it('keeps an incomplete whiteboard unbound and restricts teacher changes to pending episodes', async () => {
+    const { id, partialWhiteboard } = await partialBoard();
+    const { getGenerationCorrection, editGenerationCorrection } = await correction();
     expect(await attempt(id)).toMatchObject({
       status: 'awaiting_admin_correction',
       progress: { scenesGenerated: 1 },

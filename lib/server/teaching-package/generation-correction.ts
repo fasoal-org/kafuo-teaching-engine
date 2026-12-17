@@ -20,6 +20,7 @@
  * A paused candidate is never bound: binding still requires `running`.
  */
 import { createHash } from 'node:crypto';
+import { renewBoardWindow } from './whiteboard-episode/job-budget';
 import { isLesson214EvaluationLane } from '@/lib/server/teaching-package/evaluation-admission';
 import {
   assertEvaluationSpendNotStopped,
@@ -990,6 +991,18 @@ export async function resumeGenerationAttempt(
     if (!requeued) {
       throw new TeachingPackageError('STALE_STATE', 'the attempt changed concurrently; reload it');
     }
+    // Staff actor references are opaque. The agent endpoint enforces the agent:
+    // namespace, while worker and reviewer actions are system-owned.
+    const snapshot = attempt.inputSnapshot as {
+      resolvedTeachingMode?: string;
+      teachingMode?: string;
+    };
+    if (
+      (snapshot.resolvedTeachingMode ?? snapshot.teachingMode) === 'whiteboard' &&
+      !/^(?:agent|system):/i.test(actorRef) &&
+      !isLesson214EvaluationLane()
+    )
+      await renewBoardWindow(tx, attemptId, attempt.tenantId, checkpoint.revision, now);
     committing = true;
     return { attempt: requeued, resumed: true };
   }).catch(async (error: unknown) => {
