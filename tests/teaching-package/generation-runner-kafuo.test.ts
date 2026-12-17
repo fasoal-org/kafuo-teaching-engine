@@ -956,7 +956,7 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
     );
 
     it.each([5, 46])(
-      'traces a failed all-timeout board package reopened after %i minutes',
+      'traces a legacy failed all-timeout board package reopened after %i minutes',
       async (minutes) => {
         const runner = await freshModules();
         const layout =
@@ -977,8 +977,8 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
         const original = first.attempt.id;
         const plan = { outlines: boardOutlines(), courseTitle: 'Fixture', languageDirective: '' };
         const requests = vi.fn();
-        // The pipeline test pins this provider error. Use real dispatch reservations
-        // here to distinguish transferring a failed plan from confirming a new window.
+        // Previously failed plans predate the timeout checkpoint. Reproduce their
+        // spent dispatch allowance to verify resume across the old window.
         const exhaust = async (
           _input: unknown,
           options: {
@@ -1073,6 +1073,95 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
         }
       },
     );
+
+    it('pauses the first zero-scene timeout and renews only on manual confirmation', async () => {
+      const runner = await freshModules();
+      const layout =
+        await import('@/lib/server/teaching-package/whiteboard-episode/measured-layout');
+      vi.spyOn(layout, 'requireBoardRenderer').mockResolvedValue(undefined);
+      const { getGenerationCorrection, resumeGenerationAttempt } =
+        await import('@/lib/server/teaching-package/generation-correction');
+      const { writerAllowance, beginWriterDispatch, reserveWriterRetry } =
+        await import('@/lib/server/teaching-model/whiteboard-dispatch');
+      const started = await admit(randomUUID(), randomUUID(), 'whiteboard', 'g5.v16');
+      const { id, tenantId, learningItem, requestDigest } = started.attempt;
+      const outlines = boardOutlines();
+      const missing = outlines.map((o) => o.id);
+      const requests: string[] = [];
+      const timeOutBoards = async (
+        recovery: import('@/lib/server/teaching-package/whiteboard-episode/recovery').WhiteboardRecovery,
+      ) => {
+        for (const [index, outline] of outlines.entries()) {
+          const send = writerAllowance([outline.id], recovery.reserveWriter!(index));
+          await send(0, 'episode', 'system', 'user', async () => {
+            await beginWriterDispatch();
+            do {
+              requests.push(outline.id);
+            } while (await reserveWriterRetry());
+            return '';
+          });
+        }
+        return missing.map((outlineId) => ({
+          outlineId,
+          completedSections: [],
+          reason: 'المشهد يحتاج إصلاحًا (WB_WRITER_TIMEOUT)',
+        }));
+      };
+      mocks.generateClassroom.mockImplementationOnce(async (_, options) => {
+        const reserved = await options.persistence.reserve((id: string) => ({
+          id,
+          name: 'Fixture',
+          teachingMode: 'whiteboard',
+          createdAt: 1,
+          updatedAt: 1,
+        }));
+        const pendingWhiteboard = await timeOutBoards(options.recovery);
+        await options.persistence.persist({ ...reserved, scenes: [], outlines }, '');
+        return { ...reserved, scenes: [], outlines, pendingWhiteboard };
+      });
+      await runner.runGenerationAttempt(id, started.execution, started.kafuo);
+      const view = await getGenerationCorrection(qp(), id, { tenantId });
+      expect(view).toMatchObject({
+        attemptStatus: 'awaiting_admin_correction',
+        phase: 'scenes',
+        canResume: true,
+      });
+      expect(view.partialWhiteboard?.map((row) => row.outlineId)).toEqual(missing);
+      expect(view.blockingIssues[0]?.message).toContain('انتهت المهلة');
+      expect(view.partialWhiteboard?.[0]?.notes[0]).toContain('المشاهد الناقصة فقط');
+      expect(view.partialWhiteboard?.[0]?.notes[0]).not.toContain('WB_WRITER');
+      const command = {
+        tenantId,
+        learningItem,
+        requestDigest: requestDigest!,
+        actorRef: 'teacher',
+        expectedRevision: view.revision,
+      };
+      expect((await resumeGenerationAttempt(txPool(), id, command)).resumed).toBe(true);
+      expect((await resumeGenerationAttempt(txPool(), id, command)).resumed).toBe(false);
+      expect(requests).toEqual(missing.flatMap((o) => Array(4).fill(o)));
+      requests.length = 0;
+      mocks.generateClassroom.mockImplementationOnce(async (_, options) => {
+        const { resumeScenes } = options.correction;
+        expect(resumeScenes.regenerateOutlineIds).toEqual(missing);
+        expect(resumeScenes.scenes).toEqual([]);
+        return {
+          id: resumeScenes.stageId,
+          stage: resumeScenes.stage,
+          scenes: [],
+          outlines,
+          pendingWhiteboard: await timeOutBoards(options.recovery),
+        };
+      });
+      await runner.runGenerationAttempt(id, started.execution, started.kafuo, {
+        resume: true,
+        expectedRevision: view.revision,
+      });
+      expect(requests).toEqual(missing.flatMap((o) => Array(4).fill(o)));
+      const again = await getGenerationCorrection(qp(), id, { tenantId });
+      expect(again.revision).toBeGreaterThan(view.revision);
+      expect(again.canResume).toBe(true);
+    });
 
     function mockPartialWhiteboard(
       onSaved?: (stageId: string) => Promise<void>,

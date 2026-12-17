@@ -21,6 +21,7 @@ export class WriterLimit extends Error {
       | 'WB_WRITER_TIME'
       | 'WB_WRITER_COST',
     private readonly clockFault = false,
+    readonly timeoutOnly = false,
   ) {
     super(code);
   }
@@ -140,6 +141,7 @@ export async function directWriter<T extends { text: string; finishReason?: stri
     throw new WriterLimit('WB_WRITER_UNAVAILABLE');
   caller?.throwIfAborted();
   await beginWriterDispatch();
+  let timeoutOnly = true;
   for (;;) {
     caller?.throwIfAborted();
     checkWriterDispatch();
@@ -151,8 +153,10 @@ export async function directWriter<T extends { text: string; finishReason?: stri
     } catch (error) {
       caller?.throwIfAborted();
       const cause = classifyError(error, { timedOut: signal.aborted, callerAborted: false });
+      if (cause.outcome !== 'timeout') timeoutOnly = false;
       if (repeatableWriterFailure(cause) && (await reserveWriterRetry())) continue;
-      if (cause.outcome === 'timeout') throw new WriterLimit('WB_WRITER_TIMEOUT');
+      if (cause.outcome === 'timeout')
+        throw new WriterLimit('WB_WRITER_TIMEOUT', false, timeoutOnly);
       if (cause.outcome === 'empty_output') throw new WriterLimit('WB_WRITER_EMPTY');
       if (cause.outcome === 'request_rejected')
         throw new WriterLimit(
@@ -162,6 +166,7 @@ export async function directWriter<T extends { text: string; finishReason?: stri
     }
     if (reply.finishReason === 'content-filter') throw new WriterLimit('WB_WRITER_REFUSAL');
     if (reply.finishReason === 'stop' && reply.text.trim()) return reply;
+    timeoutOnly = false;
     if (!(await reserveWriterRetry()))
       throw new WriterLimit(reply.text.trim() ? 'WB_WRITER_INTERRUPTED' : 'WB_WRITER_EMPTY');
   }

@@ -1502,6 +1502,26 @@ describe('executeTeachingCall / executeTeachingStream', () => {
       },
     );
 
+    it.each(['timeout', 'empty reply', 'empty error'] as const)(
+      'identifies a direct timeout-only failure after an initial %s',
+      async (first) => {
+        const { writerAllowance, directWriter } =
+          await import('@/lib/server/teaching-model/whiteboard-dispatch');
+        const send = vi.fn().mockRejectedValue(new DOMException('deadline', 'TimeoutError'));
+        if (first === 'empty reply') send.mockResolvedValueOnce({ text: '', finishReason: 'stop' });
+        if (first === 'empty error')
+          send.mockRejectedValueOnce(
+            Object.assign(new Error('private'), { name: 'AI_NoContentGeneratedError' }),
+          );
+        const run = async () => (await directWriter('openai', 'gpt-6.1-terra', send)).text;
+        await expect(writerAllowance(['a'])(0, 'episode', 's', 'u', run)).rejects.toMatchObject({
+          code: 'WB_WRITER_TIMEOUT',
+          timeoutOnly: first === 'timeout',
+        });
+        expect(send).toHaveBeenCalledTimes(4);
+      },
+    );
+
     it('charges every direct board retry to the same allowance and refuses a substitute', async () => {
       const { writerAllowance, directWriter } =
         await import('@/lib/server/teaching-model/whiteboard-dispatch');

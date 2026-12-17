@@ -5697,12 +5697,16 @@ export async function generateClassroom(
     };
     // Only independent episodes may advance after a local defect. Route and storage failures stay fatal.
     let failedWriter: BoardDefect | undefined;
+    // Count root causes, not downstream gaps or writers skipped by the silence guard.
+    let hasWriterTimeout = false;
+    let hasOtherFailure = false;
     const blockedEpisodes = new Set<string>();
     const pendingWhiteboard: NonNullable<GenerateClassroomResult['pendingWhiteboard']> = [];
     const retainQuizGap = (index: number) => {
       const error = timedOutQuizzes.get(index);
       if (!error) return false;
       failedWriter = preferredDefect(failedWriter, error);
+      hasOtherFailure = true;
       pendingWhiteboard.push({
         outlineId: outlines[index]!.id,
         reason: 'المشهد يحتاج إصلاحًا (' + error.reasonCode + ')',
@@ -6008,6 +6012,14 @@ export async function generateClassroom(
             });
             if (!isolated) throw error;
             failedWriter = preferredDefect(failedWriter, error);
+            if (
+              code === 'WB_WRITER_TIMEOUT' &&
+              (error instanceof TeachingModelUnavailableError
+                ? error.outcomes.every((o) => o.outcome === 'timeout')
+                : error instanceof WriterLimit && error.timeoutOnly)
+            ) {
+              hasWriterTimeout = true;
+            } else if (code !== 'WB_WRITER_PAUSED_SILENCE') hasOtherFailure = true;
             const done = sectionProgress.get(outline.id);
             const missing = done
               ? exerciseSections(outline).flatMap((_, i) => (done.has(i) ? [] : [i + 1]))
@@ -6670,10 +6682,14 @@ export async function generateClassroom(
       }
       await commitStartedNarrations(0);
       assertRouteAvailable();
+      // With only timeouts even an empty stage can be resumed by explicit
+      // confirmation. A failed-plan retry would inherit the spent allowances.
+      const onlyTimeouts = hasWriterTimeout && !hasOtherFailure;
       if (
         failedWriter &&
         (!allowPartial ||
           (!store.getState().scenes.length &&
+            !onlyTimeouts &&
             !pendingWhiteboard.some((p) => p.completedSections?.length || boardAction(p.reason))))
       )
         throw failedWriter;
