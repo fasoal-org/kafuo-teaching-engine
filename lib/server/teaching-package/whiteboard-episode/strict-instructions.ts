@@ -1,8 +1,7 @@
 import type { BoardFormat } from './writer-output';
 
-// The generation package also serves callbacks without constrained output.
-// Only the strict episode route can delegate field lists to boardContract.
-// Keep the original input available for exact checkpoint lookup.
+// Reconstruct the compact system used by earlier strict writer checkpoints.
+// Only for exact recovery lookups. New calls use the full generation template.
 const hints: Record<string, string> = {
   write: 'size defaults to 40. ',
   line: 'width defaults to 5. Use arrow=true or "both" for arrowheads. ',
@@ -30,7 +29,7 @@ function compactOperations(block: string) {
 
 // Change only the static wire instructions. Never run substitutions over
 // arbitrary lesson text, teacher revisions, the skill or the teaching flow.
-export function strictEpisodeSystem(system: string, format: BoardFormat) {
+export function legacyCompactEpisodeSystem(system: string, format: BoardFormat) {
   if (!format.startsWith('episode')) return system;
   const reportsEnabled = format.endsWith('reports');
   const start = system.indexOf('\n## Board operations\n');
