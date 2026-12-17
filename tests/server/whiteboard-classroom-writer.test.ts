@@ -119,12 +119,30 @@ describe('whiteboard episode system prompt', () => {
       }),
     );
     await generateClassroomWhiteboardEpisode(episode, call, options);
-    const [, system, user] = call.mock.calls[0]! as [string, string, string];
-    return { system, user };
+    const [, system, user, format] = call.mock.calls[0]! as [string, string, string, string];
+    return { system, user, format };
   }
 
   it('matches the reviewed ten-part Saudi mathematics prompt byte for byte', async () => {
-    const { system, user } = await capture(math, config);
+    const { system, user, format } = await capture(math, config);
+    // Synthetic request only. Keep instruction sizes separate from schema bytes
+    // and avoid logging prompt content or estimating billed/cached tokens.
+    const size = (input: string) => ({
+      chars: Array.from(input).length,
+      bytes: Buffer.byteLength(input),
+    });
+    // Count the preamble first. Include each level-two heading in its own
+    // section and leave the preceding separator with the preceding section.
+    const sections = system.split(/(?=^## )/m).map((part, index) => ({
+      section: index + 1,
+      chars: Array.from(part).length,
+    }));
+    expect(sections.reduce((sum, part) => sum + part.chars, 0)).toBe(size(system).chars);
+    expect(format).toBe('episode_checks_reports');
+    console.info(
+      'Board prompt inventory',
+      JSON.stringify({ format, system: size(system), user: size(user), sections }),
+    );
     expect(system).not.toMatch(
       /Plan 30 scenes|When you plan the lesson|## 9\. Depth|with the term in bold|Chemical formulas and symbols|One-slide check|Never invent Quran|upstream_protocol|\{\{/,
     );

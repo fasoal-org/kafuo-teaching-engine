@@ -32,6 +32,44 @@ async function wire(format: BoardFormat) {
   return response.schema as z.core.JSONSchema.JSONSchema;
 }
 
+// Count definitions once in the serialized schema, but walk every use of a
+// reference for nesting. A union itself adds no container to the reply.
+function replyDepths(schema: z.core.JSONSchema.JSONSchema) {
+  let objectDepth = 0;
+  let containerDepth = 0;
+  const widgetDepths: number[] = [];
+  const stack = new Set<z.core.JSONSchema.JSONSchema>();
+  function walk(node: z.core.JSONSchema._JSONSchema, path: string, objects: number, depth: number) {
+    if (typeof node === 'boolean') return;
+    if (stack.has(node)) throw new Error('Recursive board schema');
+    stack.add(node);
+    if (node.$ref) {
+      const name = /^#\/\$defs\/([^/]+)$/.exec(node.$ref)?.[1];
+      const definition = name && schema.$defs?.[name];
+      if (!definition) throw new Error('Unresolved board schema reference');
+      walk(definition, path, objects, depth);
+    }
+    for (const branch of node.anyOf ?? []) walk(branch, path, objects, depth);
+    if (node.type === 'object') {
+      objectDepth = Math.max(objectDepth, objects + 1);
+      containerDepth = Math.max(containerDepth, depth + 1);
+      for (const [key, child] of Object.entries(node.properties ?? {}))
+        walk(child, path + '.' + key, objects + 1, depth + 1);
+    } else if (node.type === 'array') {
+      containerDepth = Math.max(containerDepth, depth + 1);
+      if (path === '.program.steps[].sentences[].parts[].ops[].params.show')
+        widgetDepths.push(depth + 1);
+      if (node.items === undefined || Array.isArray(node.items))
+        throw new Error('Expected one board item schema');
+      // A silent step declares sentence items but permits only an empty array.
+      if (node.maxItems !== 0) walk(node.items, path + '[]', objects, depth + 1);
+    }
+    stack.delete(node);
+  }
+  walk(schema, '', 0, 0);
+  return { objectDepth, containerDepth, widgetDepths };
+}
+
 describe('Whiteboard strict output', () => {
   it('scopes strict schemas to OpenAI and the two enabled Qwen models', () => {
     const contract = boardContract('episode');
@@ -42,8 +80,9 @@ describe('Whiteboard strict output', () => {
     expect(contract.supports('custom', 'qwen4-max')).toBe(false);
   });
   it('closes every object in the actual provider schema and requires every declared key', async () => {
-    function visit(node: unknown) {
+    function visit(node: unknown, counts: { properties: number; required: number; enums: number }) {
       if (!node || typeof node !== 'object') return;
+      if ('enum' in node && Array.isArray(node.enum)) counts.enums += node.enum.length;
       if ('type' in node && node.type === 'object') {
         if (!('properties' in node) || typeof node.properties !== 'object' || !node.properties)
           throw new Error('Missing properties');
@@ -51,24 +90,52 @@ describe('Whiteboard strict output', () => {
           additionalProperties: false,
           required: Object.keys(node.properties),
         });
+        counts.properties += Object.keys(node.properties).length;
+        if ('required' in node && Array.isArray(node.required))
+          counts.required += node.required.length;
       }
       if ('$ref' in node) expect(Object.keys(node)).toEqual(['$ref']);
       for (const key of ['allOf', 'oneOf', 'not', 'if', 'then', 'else', '$schema'])
         expect(Object.hasOwn(node, key)).toBe(false);
-      for (const child of Object.values(node)) visit(child);
+      for (const child of Object.values(node)) visit(child, counts);
     }
-    for (const format of [
+    const inventory = [];
+    const formats = [
+      'episode',
+      'episode_checks',
+      'episode_reports',
       'episode_checks_reports',
       'checks',
       'coordinate',
       'cue',
       'timing',
       'speech',
-    ] as const) {
+    ] as const satisfies readonly BoardFormat[];
+    for (const format of formats) {
       const schema = await wire(format);
       expect(schema.type).toBe('object');
-      visit(schema);
+      const counts = { properties: 0, required: 0, enums: 0 };
+      visit(schema, counts);
+      expect(counts.required).toBe(counts.properties);
+      const { objectDepth, containerDepth, widgetDepths } = replyDepths(schema);
+      // Both widget variants reach params.show through the narrated path.
+      // Report arrays separately rather than inferring provider acceptance.
+      if (format.startsWith('episode')) {
+        expect(widgetDepths).toEqual([containerDepth, containerDepth]);
+        expect(objectDepth).toBe(7);
+        expect(containerDepth).toBe(12);
+      }
+      const json = JSON.stringify(schema);
+      inventory.push({
+        format,
+        ...counts,
+        objectDepth,
+        containerDepth,
+        chars: Array.from(json).length,
+        bytes: Buffer.byteLength(json),
+      });
     }
+    console.info('Board schema inventory', JSON.stringify(inventory));
   });
   it('rejects the misplaced checks and string step seen in production on the wire', async () => {
     const contract = z.fromJSONSchema(await wire('episode_checks'));
