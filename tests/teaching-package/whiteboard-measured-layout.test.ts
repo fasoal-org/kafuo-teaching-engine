@@ -835,6 +835,81 @@ it('keeps a blocked label and grouped ink for teacher review without stopping th
 });
 
 it.runIf(process.env.WHITEBOARD_RTL_BROWSER === '1')(
+  'wraps overflowing grouped prose alone on a row without changing narration, cues or drawings',
+  async () => {
+    const episode = board('x');
+    const prefix = 'الخطوة الأولى\nلاحظ معايا\n';
+    const note = {
+      op: 'write' as const,
+      id: 'note',
+      groupId: graphGroup,
+      text: prefix + 'نجمع الأعداد في كل صف عشان نعرف عدد المربعات في الشكل كله. '.repeat(3).trim(),
+      x: 800,
+      y: 540,
+      size: 32,
+      anchor: 'middle' as const,
+      cue: { sentenceId: 'voice', text: 'شرح' },
+    };
+    const step = episode.program.steps[0]!;
+    step.ops = [figure, note, { op: 'spotlight', target: note.id, cue: note.cue }];
+    const before = structuredClone(episode);
+    const placed = await layoutEpisode(episode, [], false, 'initial');
+    const wrapped = placed.program.steps[0]!.ops[1]!;
+    if (wrapped.op !== 'write') throw Error();
+    expect(wrapped.text.startsWith(prefix)).toBe(true);
+    expect(wrapped.text.split('\n').length).toBeGreaterThan(3);
+    expect(wrapped.text.replaceAll('\n', ' ')).toBe(note.text.replaceAll('\n', ' '));
+    expect(episode).toEqual(before);
+    before.program.steps[0]!.ops[1] = { ...note, text: wrapped.text };
+    expect(placed).toEqual(before);
+    const box = layoutBox(wrapped)!;
+    expect(box.x).toBeGreaterThanOrEqual(56);
+    expect(box.x + box.width).toBeLessThanOrEqual(1544);
+    const replay = structuredClone(placed);
+    const result = await checkMeasuredEpisode(replay, []);
+    expect(result.findings.filter((f) => f.code === 'WHITEBOARD_OUT_OF_BOUNDS')).toEqual([]);
+    expect(boardMeasurement(replay.program.steps[0]!.ops[1] as typeof note)).toEqual(
+      boardMeasurement(wrapped),
+    );
+    expect(await layoutEpisode(placed, [], false, 'initial')).toEqual(placed);
+    expect(await layoutEpisode(episode, [])).toEqual(episode);
+  },
+  30000,
+);
+
+it.runIf(process.env.WHITEBOARD_RTL_BROWSER === '1')(
+  'retains grouped prose and warnings for shared groups, occupied rows and unbreakable words',
+  async () => {
+    const episode = board('x');
+    const note = {
+      op: 'write' as const,
+      id: 'shared',
+      groupId: graphGroup,
+      text: 'نقارن بين الأعداد في كل صف من الصفوف. '.repeat(6).trim(),
+      x: 800,
+      y: 540,
+      size: 32,
+      anchor: 'middle' as const,
+    };
+    episode.program.steps[0]!.ops = [
+      { ...figure, groupId: graphGroup },
+      note,
+      { ...note, id: 'blocked', groupId: 'wbg_8', y: 900 },
+      { ...figure, id: 'lower', y: 970 },
+      { ...note, id: 'word', groupId: 'wbg_9', y: 1500, text: 'كلمة ' + 'ع'.repeat(180) },
+    ];
+    const placed = await layoutEpisode(episode, [], false, 'initial');
+    expect(placed).toEqual(episode);
+    expect(
+      (await checkMeasuredEpisode(placed, [])).findings
+        .filter((f) => f.code === 'WHITEBOARD_OUT_OF_BOUNDS' && f.severity === 'warning')
+        .flatMap((f) => f.objectIds),
+    ).toEqual(['shared', 'blocked', 'word']);
+  },
+  30000,
+);
+
+it.runIf(process.env.WHITEBOARD_RTL_BROWSER === '1')(
   'uses SVG direction for each saved line and reflows only the overflowing standalone frame',
   async () => {
     const episode = board('x');

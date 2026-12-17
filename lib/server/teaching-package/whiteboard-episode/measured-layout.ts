@@ -746,6 +746,49 @@ export function settleSavedEpisode(
   return placeIndependentEpisode(reserveBoardHeading(content), prior);
 }
 
+// A group can be just one standalone note. Measure a line-wrapped alternative
+// in the same batch, without giving the row aligner permission to move the group.
+async function measurePlacedInk(drawings: Drawing[], initial: boolean) {
+  const probes = drawings.flatMap((op) => {
+    if (
+      !initial ||
+      op.op !== 'write' ||
+      !op.groupId ||
+      op.anchor !== 'middle' ||
+      op.x !== width / 2 ||
+      !isProse(op.text) ||
+      drawings.some((peer) => peer !== op && peer.groupId === op.groupId)
+    )
+      return [];
+    return [{ op, probe: { ...op, groupId: undefined } }];
+  });
+  await measureInk([...drawings.filter(textOp), ...probes.map(({ probe }) => probe)], drawings);
+  for (const { op, probe } of probes) {
+    const original = layoutBox(op);
+    const box = layoutBox(probe);
+    const metric = boardMeasurement(probe);
+    if (
+      !original ||
+      (original.x >= 0 && original.x + original.width <= width) ||
+      !box ||
+      !metric ||
+      box.x < margin ||
+      box.x + box.width > width - margin ||
+      probe.text.replaceAll('\n', ' ') !== op.text.replaceAll('\n', ' ')
+    )
+      continue;
+    // Keep diagram labels, framed notes and rows without vertical room intact.
+    const occupied = drawings.some((peer) => {
+      if (peer === op) return false;
+      const other = layoutBox(peer);
+      return !other || (other.y < box.y + box.height + 24 && other.y + other.height > box.y - 24);
+    });
+    if (occupied) continue;
+    op.text = probe.text;
+    registerBoardMeasurement(op, metric);
+  }
+}
+
 export async function layoutEpisode(
   content: WhiteboardEpisodeContent,
   prior: readonly WhiteboardEpisodeContent[],
@@ -766,7 +809,7 @@ export async function layoutEpisode(
   // Measure the placed objects, so the final checker sees the very same ink.
   const placed = flowWhiteboardEpisode(draft, prior, compact, true);
   const placedInk = ink(placed);
-  await measureInk(placedInk.filter(textOp), placedInk);
+  await measurePlacedInk(placedInk, source === 'initial');
   if (source === 'initial') {
     const figure = fitMeasuredFigure(placed, prior, margin);
     if (figure !== placed) return figure;
