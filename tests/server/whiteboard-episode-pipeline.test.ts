@@ -1463,6 +1463,72 @@ describe('governed Whiteboard-Only episode pipeline', () => {
     expect(requested).not.toContain(2);
   });
 
+  it.each(['scene-content:quiz', 'scene-actions'])(
+    'retains both boards when the job clock refuses quiz %s and resumes only missing quiz work',
+    async (stage) => {
+      const execution = await import('@/lib/server/teaching-model/execute');
+      const { WriterLimit } = await import('@/lib/server/teaching-model/whiteboard-dispatch');
+      const original = execution.executeTeachingCall;
+      const dispatch = vi
+        .spyOn(execution, 'executeTeachingCall')
+        .mockImplementation((policy, ctx, params, opts) => {
+          if (
+            ctx.stage === stage &&
+            !(params.output && params.output !== 'text' && params.output.boardContract)
+          )
+            throw new WriterLimit('WB_WRITER_TIME');
+          return original(policy, ctx, params, opts);
+        });
+      onTestFinished(() => dispatch.mockRestore());
+      const parts = new Map<string, string>();
+      const recovery = {
+        read: async (k: string) => parts.get(k) ?? null,
+        save: async (k: string, v: string) => {
+          parts.set(k, v);
+        },
+        discard: async (k: string) => {
+          parts.delete(k);
+        },
+      };
+      const partial = await run({}, {}, recovery, true);
+      expect(partial.pendingWhiteboard).toEqual([
+        expect.objectContaining({
+          outlineId: 'origin-check',
+          reason: expect.stringContaining('WB_WRITER_TIME'),
+        }),
+      ]);
+      expect(partial.scenes.map((s) => s.outlineId)).toEqual(['axis', 'positive-side']);
+      expect(persist).toHaveBeenCalledOnce();
+      if (stage === 'scene-actions') expect(parts.has('scene:1')).toBe(true);
+      dispatch.mockRestore();
+      callLLM.mockClear();
+      const result = await run(
+        {},
+        {
+          resumeOutlines: {
+            outlines: partial.outlines,
+            courseTitle: 'Coordinate axes',
+            languageDirective: partial.stage.languageDirective ?? '',
+          },
+          resumeScenes: {
+            stageId: partial.id,
+            stage: partial.stage,
+            scenes: partial.scenes,
+            regenerateOutlineIds: ['origin-check'],
+            sourceServingMapping: {},
+            sourceManifest: [],
+          },
+        },
+        recovery,
+        true,
+      );
+      expect(result.pendingWhiteboard).toBeUndefined();
+      expect(result.scenes.map((s) => s.outlineId)).toEqual(plan().map((o) => o.id));
+      expect(callLLM.mock.calls.map(([, name]) => name)).toEqual(
+        stage === 'scene-actions' ? ['scene-actions'] : ['scene-content:quiz', 'scene-actions'],
+      );
+    },
+  );
   it('reuses a validated prefetched quiz even when the first episode failed before the quiz turn', async () => {
     const parts = new Map<string, string>();
     const recovery = {

@@ -5138,6 +5138,20 @@ export async function generateClassroom(
     // g5.v12 (A-32): the check quizzes known to be dropped (kept from an earlier pass, or
     // settled by the prefetch), so a narration's page context never counts one.
     const knownCheckQuizDrops = new Set(keptCheckQuizDrops);
+    // Quiz content is prefetched out of order. A clock refusal belongs to the
+    // quiz, and must not abort the pool or become a silently dropped question.
+    const timedOutQuizzes = new Map<number, WriterLimit>();
+    const quizDeadline = (index: number, error: unknown) => {
+      if (
+        !allowPartial ||
+        outlines[index]?.type !== 'quiz' ||
+        !(error instanceof WriterLimit) ||
+        error.code !== 'WB_WRITER_TIME'
+      )
+        return false;
+      timedOutQuizzes.set(index, error);
+      return true;
+    };
     const sceneContents = lazyBoundedMap(
       outlines,
       sceneContentConcurrency(),
@@ -5147,7 +5161,13 @@ export async function generateClassroom(
         if (droppedGuideOutlines.has(outline.id)) return null;
         if (!ready || (whiteboardOnly && ready.safeOutline.type === 'whiteboard-episode'))
           return null;
-        const produced = await produceSceneContent(index, ready.safeOutline);
+        let produced: Awaited<ReturnType<typeof produceSceneContent>>;
+        try {
+          produced = await produceSceneContent(index, ready.safeOutline);
+        } catch (error) {
+          if (quizDeadline(index, error)) return null;
+          throw error;
+        }
         // Prefetched quizzes may finish long before an earlier Writer fails.
         // Save validated content before the serial scene loop reaches it.
         // Do not yield on unrelated slides. Even awaiting undefined shifts
@@ -5581,6 +5601,16 @@ export async function generateClassroom(
     let failedWriter: BoardDefect | undefined;
     const blockedEpisodes = new Set<string>();
     const pendingWhiteboard: NonNullable<GenerateClassroomResult['pendingWhiteboard']> = [];
+    const retainQuizGap = (index: number) => {
+      const error = timedOutQuizzes.get(index);
+      if (!error) return false;
+      failedWriter = preferredDefect(failedWriter, error);
+      pendingWhiteboard.push({
+        outlineId: outlines[index]!.id,
+        reason: 'المشهد يحتاج إصلاحًا (' + error.code + ')',
+      });
+      return true;
+    };
     const sectionProgress = new Map<string, Map<number, string[]>>();
     const isolatedDefect = (error: unknown): error is BoardDefect =>
       !!recovery && isLocalBoardDefect(error, allowPartial);
@@ -5930,6 +5960,7 @@ export async function generateClassroom(
         let produced = await sceneContents[index];
         assertRouteAvailable();
         assertNarrationAvailable();
+        if (retainQuizGap(index)) continue;
         if (!produced) continue; // only when a route failure stopped the pool (thrown above)
         const guideGuard = input.guideAnswerGuard;
         if (produced.content && guideGuard) {
@@ -5950,7 +5981,13 @@ export async function generateClassroom(
             log.warn(
               `Scene ${index + 1}/${outlines.length} keys an answer its solution slide no longer shows; regenerating it once without that key: ${safeOutline.title}`,
             );
-            const again = await produceSceneContent(index, rekeyed);
+            let again: Awaited<ReturnType<typeof produceSceneContent>>;
+            try {
+              again = await produceSceneContent(index, rekeyed);
+            } catch (error) {
+              if (quizDeadline(index, error) && retainQuizGap(index)) continue;
+              throw error;
+            }
             assertRouteAvailable();
             assertNarrationAvailable();
             produced = { ...again, guideOutline: again.guideOutline ?? rekeyed };
@@ -6079,7 +6116,17 @@ export async function generateClassroom(
           continue;
         }
 
-        const actionsAiCall = bankQuiz ? null : await getSceneActionsAiCall();
+        const sendActions = bankQuiz ? null : await getSceneActionsAiCall();
+        // The action generator may convert a failed call to default speech.
+        // Save the validated quiz content, but never commit a timeout placeholder.
+        const actionsAiCall: BoardAICall | null =
+          sendActions && allowPartial && safeOutline.type === 'quiz'
+            ? (...args) =>
+                sendActions(...args).catch((error) => {
+                  quizDeadline(index, error);
+                  throw error;
+                })
+            : sendActions;
         // Module 3/4 W2 (TAE-RQ-017): a governed run must never bind a fallback
         // Action sequence — the defaults are model-free, so they cannot be a
         // governed pedagogical result. The observer records whether THIS attempt
@@ -6479,6 +6526,21 @@ export async function generateClassroom(
         const narration = narrationPool.run(() =>
           contentRefusalScopes.run(narrationHolder, narrate),
         );
+        if (allowPartial && safeOutline.type === 'quiz') {
+          // Whiteboard quizzes always commit serially, before the next board.
+          const actions = await narration.catch((error) => {
+            if (quizDeadline(index, error)) return null;
+            throw error;
+          });
+          assertRouteAvailable();
+          if (retainQuizGap(index)) {
+            taughtSoFar.pop();
+            sceneNarrationContextByOutlineId.delete(safeOutline.id);
+            continue;
+          }
+          await commit(actions!);
+          continue;
+        }
         // C5.6: a failed narration is observed at once (no further narration or Scene
         // starts) and thrown in plan order when this Scene's commit is reached.
         narration.catch((error) => {

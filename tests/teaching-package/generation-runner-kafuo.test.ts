@@ -1113,6 +1113,7 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
       'source',
       'provider',
       'board rate limit',
+      'board job time',
       'retained reference',
       'retained TeX',
       'retained dimensions',
@@ -1465,7 +1466,10 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
               findings: [{ code: 'WHITEBOARD_REFERENCE_NOT_LIVE', path: '/program/steps/0/ops/0' }],
             }),
           );
-        else if (failure === 'board rate limit') {
+        else if (failure === 'board job time') {
+          const { WriterLimit } = await import('@/lib/server/teaching-model/whiteboard-dispatch');
+          mocks.generateClassroom.mockRejectedValueOnce(new WriterLimit('WB_WRITER_TIME'));
+        } else if (failure === 'board rate limit') {
           const { recordPausedBoard } =
             await import('@/lib/server/teaching-package/whiteboard-episode/pending-reason');
           const error = new TeachingModelUnavailableError('private', {
@@ -1581,6 +1585,9 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
           expect(retried.sourceRefs.unconfirmedStageSave).toBeUndefined();
           expect(retried.pendingOutlineIds).toEqual(aborted ? before.pendingOutlineIds : []);
           return;
+        }
+        if (failure === 'board job time') {
+          expect(after.diagnostics.some((d) => d.message.includes('WB_WRITER_TIME'))).toBe(true);
         }
         if (failure === 'board rate limit') {
           const { pendingBoardMessage } =

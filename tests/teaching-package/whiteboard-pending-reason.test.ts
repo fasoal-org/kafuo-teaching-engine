@@ -78,6 +78,11 @@ it.each([
   expect(note).toMatch(/[ء-ي]/);
   expect(note).not.toMatch(/اكتب المشهد|قسّم|أعد محاولة المشهد|[A-Z_]/);
   if (note.includes('استكمل الدرس')) expect(note).toContain('مدفوع عند التوليد');
+  if (cause === 'jobTime') {
+    expect(note).not.toContain('استكمل الدرس');
+    expect(note).toContain('لا يمدّد المهلة');
+    expect(note).toContain('توليد جديد (مدفوع عند التوليد)');
+  }
   if (['refusal', 'image', 'tooLarge', 'invalidRequest'].includes(cause))
     expect(note).toContain('لا يوجد إصلاح مباشر');
 });

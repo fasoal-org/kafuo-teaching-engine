@@ -21,6 +21,7 @@ import { BoardMeasurementError, requireBoardRenderer } from './whiteboard-episod
 import { WHITEBOARD_CHECKER_CODES } from './whiteboard-episode/checker-codes';
 import { pausedBoardFailure } from './whiteboard-episode/pending-reason';
 import { withBoardJob } from './whiteboard-episode/job-budget';
+import { WriterLimit } from '../teaching-model/whiteboard-dispatch';
 import { openRecovery, cleanRecovery } from './whiteboard-episode/recovery';
 import { createHash } from 'node:crypto';
 import { createLogger } from '@/lib/logger';
@@ -634,20 +635,22 @@ function createResumeRecovery(
     if (error instanceof Error && 'code' in error && error.code === 'EVALUATION_SPEND_REFUSED')
       return false;
     const fault =
-      error instanceof BoardMeasurementError
-        ? error.fault
-        : (error instanceof ContentResourceAcquisitionError ||
-              error instanceof TeachingModelUnavailableError) &&
-            error.retryable
-          ? error.code
-          : (lateInfrastructureFailure ||
-                error instanceof UnconfirmedStageSave ||
-                transientResumeFault(error)) &&
-              error instanceof Error &&
-              !(error instanceof TeachingPackageError) &&
-              !('retryable' in error && error.retryable === false)
-            ? 'WHITEBOARD_RESUME_INTERRUPTED'
-            : null;
+      error instanceof WriterLimit && error.code === 'WB_WRITER_TIME'
+        ? error.code
+        : error instanceof BoardMeasurementError
+          ? error.fault
+          : (error instanceof ContentResourceAcquisitionError ||
+                error instanceof TeachingModelUnavailableError) &&
+              error.retryable
+            ? error.code
+            : (lateInfrastructureFailure ||
+                  error instanceof UnconfirmedStageSave ||
+                  transientResumeFault(error)) &&
+                error instanceof Error &&
+                !(error instanceof TeachingPackageError) &&
+                !('retryable' in error && error.retryable === false)
+              ? 'WHITEBOARD_RESUME_INTERRUPTED'
+              : null;
     const { retainedDigest, persistedOnResume } = progress;
     const broken = retainedBoardFailure(error, retained);
     let sourceRefs = resume.sourceRefs;
