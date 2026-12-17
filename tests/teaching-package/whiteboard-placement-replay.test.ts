@@ -9,6 +9,7 @@ import {
   registerBoardMeasurement,
 } from '@/lib/server/teaching-package/whiteboard-episode/checker';
 import { placeMeasuredBlock } from '../../scripts/whiteboard-placement-replay';
+import { ensureBoardMeasurements } from '@/lib/server/teaching-package/whiteboard-episode/measured-layout';
 
 const relations: Parameters<typeof placeMeasuredBlock>[1] = new Map([
   ['line', { kind: 'next_row' }],
@@ -105,9 +106,15 @@ it('places measured RTL comparisons under a live prefix without changing speech,
   expect(normalize(result.placed)).toEqual(normalize(before));
 });
 it('refuses to flatten an oversized comparison, guess missing metrics or cross a hold', () => {
-  expect(placeMeasuredBlock(fixture(1300), relations, [], new Set()).failure).toBe(
-    'comparison_width',
-  );
+  expect(placeMeasuredBlock(fixture(1300), relations, [], new Set())).toMatchObject({
+    failure: 'comparison_width',
+    id: 'comparison',
+    kind: 'table',
+    relation: 'beside',
+    measuredWidth: 1300,
+    availableWidth: 1136,
+    correction: 'revise_comparison',
+  });
   expect(placeMeasuredBlock(structuredClone(fixture()), relations, [], new Set()).failure).toBe(
     'unmeasured',
   );
@@ -125,6 +132,96 @@ it('refuses to flatten an oversized comparison, guess missing metrics or cross a
       ).failure,
     ).toBe('target');
 });
+it.each([
+  [980, 'center_prose'],
+  [1520, 'rewrap_prose'],
+  [undefined, 'rewrap_prose'],
+] as const)(
+  'suggests centering only when the measured middle span fits (width %s)',
+  (width, correction) => {
+    const original = fixture();
+    const note = original.program.steps[0]!.ops[1]!;
+    if (note.op !== 'write') throw new Error('missing caption');
+    note.text = 'نقارن القيمتين\nABCDEFGHIJKLMNOPQRSTUVWXYZ123456789';
+    note.anchor = 'start';
+    registerBoardMeasurement(note, {
+      width: width ?? 1830,
+      height: 104,
+      spans:
+        width === undefined
+          ? undefined
+          : {
+              start: { left: -850, right: 980 },
+              end: { left: -980, right: 850 },
+              middle: { left: -width / 2, right: width / 2 },
+            },
+    });
+    const before = structuredClone(original);
+    const rows = new Map(relations).set('note', { kind: 'next_row' });
+    expect(placeMeasuredBlock(original, rows, prefix, new Set())).toMatchObject({
+      failure: 'row_width',
+      id: 'note',
+      measuredWidth: 1830,
+      availableWidth: 1488,
+      correction,
+    });
+    expect(original).toEqual(before);
+  },
+);
+it('retains grouped drawings in place until their relative geometry can be preserved', () => {
+  const original = fixture();
+  for (const op of original.program.steps[0]!.ops) {
+    if (op.op === 'equation' || op.op === 'write') op.groupId = 'wbg_1';
+  }
+  const before = structuredClone(original);
+  expect(placeMeasuredBlock(original, relations, prefix, new Set())).toEqual({
+    failure: 'grouped',
+    id: 'line',
+  });
+  expect(original).toEqual(before);
+});
+
+it.runIf(process.env.WHITEBOARD_RTL_BROWSER === '1')(
+  'replays measured Arabic notes, MathML and tables, returning precise oversized row corrections',
+  async () => {
+    // Cloning discards hand-assigned metrics so every dimension comes from Chromium.
+    const original = structuredClone(fixture());
+    const equation = structuredClone(fixture());
+    const table = structuredClone(fixture());
+    const long = equation.program.steps[0]!.ops[0]!;
+    const wide = table.program.steps[1]!.ops[1]!;
+    if (long.op !== 'equation' || wide.op !== 'table') throw new Error('unexpected fixture');
+    long.latex = 'x+'.repeat(70) + '1';
+    wide.rows[0]![0] = 'العنوان '.repeat(35);
+    await ensureBoardMeasurements([original, equation, table]);
+    const { placed } = placeMeasuredBlock(original, relations, prefix, new Set());
+    if (!placed) throw new Error('expected measured block');
+    expect(whiteboardEpisodeIssues(placed)).toEqual([]);
+    const boxes = placed.program.steps.flatMap((step) =>
+      step.ops.map((op) => {
+        if (!('id' in op)) throw new Error('missing drawing');
+        return layoutBox(op)!;
+      }),
+    );
+    const [line, note, second, comparison] = boxes;
+    expect(line!.y).toBe(5122);
+    expect(note!.x + note!.width + 32).toBeCloseTo(line!.x);
+    expect(second!.x + second!.width).toBeCloseTo(line!.x + line!.width);
+    expect(comparison!.x + comparison!.width + 32).toBeCloseTo(second!.x);
+    for (const [input, id, correction] of [
+      [equation, 'line', 'split_equation'],
+      [table, 'comparison', 'split_table'],
+    ] as const) {
+      const before = structuredClone(input);
+      const rows = new Map(relations).set(id, { kind: 'next_row' });
+      const result = placeMeasuredBlock(input, rows, prefix, new Set());
+      expect(result).toMatchObject({ failure: 'row_width', id, availableWidth: 1488, correction });
+      expect(result.measuredWidth).toBeGreaterThan(1488);
+      expect(input).toEqual(before);
+    }
+  },
+  30000,
+);
 it('leaves movement, erasure, widgets and connected transformations out of automatic placement', () => {
   const special: WhiteboardOp[] = [
     { op: 'transform', target: 'line', kind: 'geometric', dx: 120 },

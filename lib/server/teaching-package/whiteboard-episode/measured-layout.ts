@@ -585,8 +585,13 @@ export function alignArabicRows(drawings: Drawing[]) {
   // original column while a following row is still being positioned.
   for (const row of shifted) {
     const op = row.op;
-    if (op.op === 'write' && row.width <= width - 2 * margin) {
-      const target = width - margin - row.width;
+    if (op.op !== 'write') continue;
+    // A figure can block the first alignment. Mixed RTL/LTR lines may still
+    // have a wide start-anchor union even though the centered ink fits.
+    const middle = boardMeasurement(op)?.spans?.middle;
+    const placedWidth = middle ? middle.right - middle.left : row.width;
+    if (placedWidth <= width - 2 * margin) {
+      const target = width - margin - placedWidth;
       const occupied = boxes.some(
         (b) =>
           b !== row &&
@@ -597,8 +602,9 @@ export function alignArabicRows(drawings: Drawing[]) {
       );
       if (!occupied) {
         row.x = target;
+        row.width = placedWidth;
         op.anchor = 'middle';
-        op.x = target - (boardMeasurement(op)?.spans?.middle.left ?? -row.width / 2);
+        op.x = target - (middle?.left ?? -placedWidth / 2);
       }
     }
   }

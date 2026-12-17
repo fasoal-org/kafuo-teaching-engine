@@ -32,6 +32,56 @@ it('moves overlapping prose below images, preserves diagram coordinates and is s
   expect(first.y).toBeGreaterThan(430);
   expect(next.y).toBeGreaterThan(first.y + 52);
 });
+const mixedCaption = () => ({
+  op: 'write' as const,
+  id: 'comparison',
+  x: 760,
+  y: 90,
+  text: 'نقارن القيمتين في المثال الأول ونحسب الفرق بينهما\nABCDEFGHIJKLMNOPQRSTUVWXYZ123456789',
+  cue: { sentenceId: 'voice', text: 'شرح' },
+});
+const figure = { op: 'image' as const, id: 'fig', src: '/a.jpg', x: 0, y: 50, w: 1600, h: 380 };
+
+it('fits opposite-direction lines after moving below a figure on the first pass', () => {
+  const caption = mixedCaption();
+  registerBoardMeasurement(caption, {
+    width: 980,
+    height: 104,
+    spans: {
+      start: { left: -850, right: 980 },
+      end: { left: -980, right: 850 },
+      middle: { left: -490, right: 490 },
+    },
+  });
+  expect(layoutBox(caption)!.width).toBe(1830);
+  alignArabicRows([figure, caption]);
+  expect(layoutBox(caption)).toEqual({ x: 564, y: 454, width: 980, height: 104 });
+  const placed = structuredClone(caption);
+  alignArabicRows([figure, caption]);
+  expect(caption).toEqual(placed);
+});
+
+it.runIf(process.env.WHITEBOARD_RTL_BROWSER === '1')(
+  'places measured mixed prose below a figure without clipping either language on first layout',
+  async () => {
+    const episode = board('x');
+    const caption = mixedCaption();
+    episode.program.steps[0]!.ops = [figure, caption];
+    const placed = await layoutEpisode(episode, []);
+    const [image, label] = placed.program.steps[0]!.ops;
+    expect(image).toEqual(figure);
+    if (label?.op !== 'write') throw new Error('missing comparison');
+    expect(label.cue).toEqual(caption.cue);
+    expect(label.text).toBe(caption.text);
+    const box = layoutBox(label)!;
+    expect(box.y).toBeGreaterThan(figure.y + figure.h);
+    expect(box.x).toBeGreaterThanOrEqual(56);
+    expect(box.x + box.width).toBeCloseTo(1544);
+    expect(await layoutEpisode(placed, [])).toEqual(placed);
+  },
+  30000,
+);
+
 it.runIf(process.env.WHITEBOARD_RTL_BROWSER === '1')(
   'measures Arabic and math using the player font and rendered MathML',
   async () => {

@@ -22,6 +22,8 @@ export function placeMeasuredBlock(
     for (const op of step.ops) {
       if (op.op !== 'write' && op.op !== 'equation' && op.op !== 'table')
         return { failure: 'unsupported', kind: op.op } as const;
+      // A row annotation cannot authorize moving one member of a diagram.
+      if (op.groupId) return { failure: 'grouped', id: op.id } as const;
     }
   const placed = translateEpisode(content, 0);
   const known = new Map<string, Box>();
@@ -39,7 +41,8 @@ export function placeMeasuredBlock(
     for (const op of step.ops) {
       if (op.op !== 'write' && op.op !== 'equation' && op.op !== 'table')
         return { failure: 'unsupported', kind: op.op } as const;
-      if (!boardMeasurement(op)) return { failure: 'unmeasured', id: op.id } as const;
+      const measurement = boardMeasurement(op);
+      if (!measurement) return { failure: 'unmeasured', id: op.id } as const;
       const box = layoutBox(op);
       if (!box || !valid(box)) return { failure: 'invalid_box', id: op.id } as const;
       const relation = relations.get(op.id);
@@ -56,8 +59,29 @@ export function placeMeasuredBlock(
         return { failure: 'comparison_row', id: op.id } as const;
       const edge = adjacent ? target!.x - gap : target ? target.x + target.width : right;
       const x = edge - box.width;
-      if (x < left)
-        return { failure: adjacent ? 'comparison_width' : 'row_width', id: op.id } as const;
+      if (x < left) {
+        const availableWidth = Math.max(0, edge - left);
+        const middle = op.op === 'write' ? measurement.spans?.middle : undefined;
+        const centeredWidth = middle ? middle.right - middle.left : 0;
+        return {
+          failure: adjacent ? 'comparison_width' : 'row_width',
+          id: op.id,
+          kind: op.op,
+          relation: relation.kind,
+          measuredWidth: box.width,
+          availableWidth,
+          // Preserve required comparisons, including their relative order.
+          correction: adjacent
+            ? 'revise_comparison'
+            : op.op === 'equation'
+              ? 'split_equation'
+              : op.op === 'table'
+                ? 'split_table'
+                : centeredWidth > 0 && centeredWidth <= availableWidth
+                  ? 'center_prose'
+                  : 'rewrap_prose',
+        } as const;
+      }
       if (!adjacent) currentRow = bottom + gap;
       op.x += x - box.x;
       op.y = currentRow;
