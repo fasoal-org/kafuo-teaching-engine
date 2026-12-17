@@ -39,6 +39,9 @@ it('isolates only verified scene outcomes and keeps service failures global', ()
   expect(pendingBoardMessage('المشهد يحتاج إصلاحًا (WB_WRITER_PAUSED)')).toBe(
     pendingBoardNote('transient'),
   );
+  const stopped = pendingBoardMessage('المشهد يحتاج إصلاحًا (WB_WRITER_PAUSED_SILENCE)');
+  expect(stopped).toContain('لمشهدين');
+  expect(stopped).toContain('الناقصة فقط');
   for (const [outcome, reason] of [
     ['safety_refused', 'refusal'],
     ['request_rejected', 'invalidRequest'],

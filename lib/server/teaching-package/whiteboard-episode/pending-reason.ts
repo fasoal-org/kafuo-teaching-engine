@@ -91,6 +91,8 @@ export function pendingBoardReason(code: string): PendingReason {
       return 'refusal';
     case 'WB_WRITER_REQUEST_REJECTED':
       return 'invalidRequest';
+    case 'WB_WRITER_PAUSED_SILENCE':
+      return 'silence';
     case 'WB_WRITER_PAUSED':
       return 'transient';
     case 'WB_WRITER_TIMEOUT':

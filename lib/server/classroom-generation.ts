@@ -5914,6 +5914,9 @@ export async function generateClassroom(
                 : undefined) ??
               issue ??
               (error instanceof WriterLimit ? error.reasonCode : undefined) ??
+              (error instanceof WriterDispatchPaused && writerPaused
+                ? 'WB_WRITER_PAUSED_SILENCE'
+                : undefined) ??
               (error instanceof TeachingPackageError ||
               error instanceof WhiteboardWriterError ||
               error instanceof WriterDispatchPaused
