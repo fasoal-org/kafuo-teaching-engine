@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { generateRegisterCompliantActions } from '@/lib/server/classroom-generation';
 import {
   isSignpostingRerollIssue,
+  missingBoardTopic,
   validateNarrationSignposting,
   type NarrationSceneContext,
 } from '@/lib/server/speech/narration-signposting';
@@ -20,6 +21,18 @@ const newTopicScene: NarrationSceneContext = {
 };
 
 describe('W2 signposting checker (D-4 a)', () => {
+  it('reviews missing topics without forcing a formulaic transition or flagging the lesson opening', () => {
+    expect(missingBoardTopic(['كيف يتكوّن الأوزون في طبقات الجو العليا؟'], newTopicScene)).toBe(
+      false,
+    );
+    expect(missingBoardTopic(['شوفوا الشكل اللي قدامكم.'], newTopicScene)).toBe(true);
+    expect(
+      missingBoardTopic(['شوفوا الشكل اللي قدامكم.'], {
+        ...newTopicScene,
+        ctx: { ...newTopicScene.ctx, pageIndex: 1 },
+      }),
+    ).toBe(false);
+  });
   it('detector still flags TOPIC_NOT_SIGNALED, while isSignpostingRerollIssue excludes it', () => {
     const naturalOpening = [
       'كيف يتكوّن الأوزون في طبقات الجو العليا؟ الأشعة فوق البنفسجية تفكك جزيء الأكسجين إلى ذرتين.',

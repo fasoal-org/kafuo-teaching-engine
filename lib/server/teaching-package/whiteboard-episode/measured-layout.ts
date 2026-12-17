@@ -1,3 +1,4 @@
+import { boardLayoutIssue } from '@/lib/whiteboard/review-details';
 import { fitWhiteboardFrames } from '../../../../packages/@openmaic/whiteboard-runtime/src/ext/frames';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -399,10 +400,7 @@ export function refreshBoardLayoutIssues(scene: AppScene, checked: WhiteboardChe
     ),
     ...checked.findings
       .filter(({ code }) => layoutCode(code))
-      .map(({ code, message }) => ({
-        code,
-        message,
-      })),
+      .map((f) => boardLayoutIssue(f, scene.content)),
   ];
   if (issues.length) scene.generationIssues = issues;
   else delete scene.generationIssues;

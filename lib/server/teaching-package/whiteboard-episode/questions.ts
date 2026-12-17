@@ -383,6 +383,7 @@ export function checkedQuestions(
 ) {
   const holds = new Map<string, Hold>();
   const notes = new Set<string>();
+  const targets: NonNullable<SceneGenerationIssue['boardTargets']> = [];
   const prefix = 'wb-check-' + sha256Hex(program.episodeId).slice(0, 24) + '-';
   const { steps } = program;
   const cues = steps.map((step) => boardSpeechCue(step.say ?? ''));
@@ -393,6 +394,7 @@ export function checkedQuestions(
     if (step?.sentences.length) {
       holds.set(step.id, thinkingPause(prefix + index));
       notes.add(`الخطوة ${index + 1} — ${reason}`);
+      targets.push({ stepId: step.id, message: reason + ' الوقفة للتفكير دون درجات.' });
     } else {
       // Never guess a question/solution boundary from a missing or foreign id.
       initialPause = thinkingPause(prefix + 'start');
@@ -460,6 +462,7 @@ export function checkedQuestions(
   const questionWarning = notes.size
     ? {
         code: WHITEBOARD_UNGRADED_CHECK,
+        ...(targets.length === notes.size && { boardTargets: targets }),
         message: `راجع قبل الإرسال. ${[...notes].join(' ')} الوقفة للتفكير دون درجات.`,
       }
     : undefined;

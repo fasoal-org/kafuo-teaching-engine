@@ -1,3 +1,4 @@
+import { boardLayoutIssue, topicReview } from '@/lib/whiteboard/review-details';
 import { normalizeBoardLatex } from './teaching-package/whiteboard-episode/equation-normalization';
 import { describeErrorSafely } from './teaching-package/safe-error';
 import { citedReadings, teacherSpeech, type ReadingSource } from './speech/book-readings';
@@ -229,6 +230,7 @@ import {
   formatNarrationSignpostingCorrection,
   isSignpostingRerollIssue,
   validateNarrationSignposting,
+  missingBoardTopic,
   type NarrationSceneContext,
   type NarrationSignpostingIssue,
 } from '@/lib/server/speech/narration-signposting';
@@ -727,6 +729,7 @@ function projectWhiteboardNarration(result: ParsedWhiteboardEpisode): {
 
 export interface ClassroomWhiteboardWriterOptions extends WhiteboardWriterOptions {
   readonly readingSources?: readonly ReadingSource[];
+  readonly onTopicReview?: (issue: SceneGenerationIssue) => void;
   readonly onDialectReview?: (issue: SceneGenerationIssue) => void;
   readonly questions?: QuestionScope;
   readonly sectionAssets?: ReadonlyMap<string, string>;
@@ -1490,6 +1493,35 @@ export async function generateClassroomWhiteboardEpisode(
     },
   );
   const result = accepted.get(chosen)!.result;
+  // Only inspect the final accepted narration, including replays and assembled sections.
+  if (
+    options.onTopicReview &&
+    options.registerPolicy &&
+    options.signposting &&
+    !options.sectionReports
+  ) {
+    const steps = result.content.program.steps;
+    const first = steps.find((step) => step.sentences.length);
+    if (
+      first &&
+      missingBoardTopic(
+        steps.flatMap((step) => step.sentences.map((s) => s.text)),
+        {
+          ...options.signposting,
+          outline: {
+            ...options.signposting.outline,
+            contentRole: options.signposting.outline.contentRole ?? outline.teachingRole,
+          },
+        },
+      )
+    )
+      options.onTopicReview({
+        code: topicReview,
+        message:
+          'راجع بداية الشرح. اسم الموضوع مش واضح في أول الكلام. لو محتاج توضيح، عدّل الجملة الافتتاحية من غير كشف الحل.',
+        boardTargets: [{ stepId: first.id }],
+      });
+  }
   if (options.sectionReports) {
     const split = splitQuestions(acceptedRaw.get(result)!);
     options.sectionReports(
@@ -5210,6 +5242,7 @@ export async function generateClassroom(
                 contentRefusalScopes.getStore()?.actionsAttempt ?? holder.actionsAttempt,
                 detail,
               ),
+            onTopicReview: (issue) => sceneIssues.push(issue),
             onDialectReview: (issue) => {
               if (!sceneIssues.some((i) => i.code === issue.code && i.message === issue.message))
                 sceneIssues.push(issue);
@@ -5226,7 +5259,8 @@ export async function generateClassroom(
         ),
       );
       if (result.questionWarning) sceneIssues.push(result.questionWarning);
-      if (result.timingReview) sceneIssues.push(timingWarning(result.timingReview));
+      if (result.timingReview)
+        sceneIssues.push(timingWarning(result.timingReview, result.content.program.steps));
       if (missingNoteFacts(result.content, notes).length)
         sceneIssues.push({
           code: 'WHITEBOARD_NOTE_INCOMPLETE',
@@ -5462,7 +5496,7 @@ export async function generateClassroom(
             if (technical.verdict === 'fail')
               issue = technical.findings.find((f) => f.severity === 'error')?.code;
             requireTechnicalPass(technical, safeOutline.id);
-            sceneIssues.push(...technical.findings.map(({ code, message }) => ({ code, message })));
+            sceneIssues.push(...technical.findings.map((f) => boardLayoutIssue(f, result.content)));
 
             phase = 'actions';
             const program = result.content.program;

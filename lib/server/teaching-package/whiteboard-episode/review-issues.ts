@@ -1,3 +1,4 @@
+import { registerReview, topicReview } from '@/lib/whiteboard/review-details';
 import { WHITEBOARD_CHECKER_CODES } from './checker-codes';
 import { verifiedCheckShape } from './source-quality';
 import {
@@ -29,7 +30,12 @@ export function isBoardReviewIssue(scene: AppScene, code: string): boolean {
           action.type === 'pause' && action.purpose === 'thinking' && action.resume === 'learner',
       )
     );
-  if (code === SYMBOL_REVIEW || code === WHITEBOARD_TIMING_REVIEW)
+  if (
+    registerReview(code) ||
+    code === topicReview ||
+    code === SYMBOL_REVIEW ||
+    code === WHITEBOARD_TIMING_REVIEW
+  )
     return scene.type === 'whiteboard-episode' && scene.content.type === 'whiteboard-episode';
   if (
     code !== DERIVED_KEY_REVIEW ||

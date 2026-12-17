@@ -1,3 +1,4 @@
+import { boardLayoutIssue } from '@/lib/whiteboard/review-details';
 import { timingWarning } from './timing-repair';
 import { attemptReviewContext } from '../attempt-quizzes';
 import { episodeActions, nativeQuestionScope } from './questions';
@@ -390,6 +391,7 @@ export async function writeEditedWhiteboardEpisode(input: NativeSceneWriterInput
         })),
         digitStyle: detectLessonDigitStyle(sourceTexts, language),
         onAttemptIssues: input.onNarrationIssues,
+        onTopicReview: (issue) => sceneIssues.push(issue),
         onDialectReview: (issue) => sceneIssues.push(issue),
         onLearnerFirstUnresolved: (issues) =>
           sceneIssues.push(
@@ -472,7 +474,9 @@ export async function writeEditedWhiteboardEpisode(input: NativeSceneWriterInput
   }
   const now = (input.now ?? Date.now)();
   const generationIssues = [
-    ...(answer.timingReview ? [timingWarning(answer.timingReview)] : []),
+    ...(answer.timingReview
+      ? [timingWarning(answer.timingReview, answer.content.program.steps)]
+      : []),
     ...sceneIssues,
     ...(heldStyleSource
       ? (heldStyleSource.generationIssues ?? []).filter(
@@ -483,7 +487,7 @@ export async function writeEditedWhiteboardEpisode(input: NativeSceneWriterInput
       : answer.questionWarning
         ? [answer.questionWarning]
         : []),
-    ...checked.findings.map(({ code, message }) => ({ code, message })),
+    ...checked.findings.map((f) => boardLayoutIssue(f, answer.content)),
   ];
   let scene: AppScene;
   if (heldStyleSource) {

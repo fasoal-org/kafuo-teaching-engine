@@ -2,7 +2,8 @@
 import { useState } from 'react';
 import { ChevronUp, ChevronDown } from 'lucide-react';
 import { useI18n } from '@/lib/hooks/use-i18n';
-import { WHITEBOARD_TIMING_REVIEW, WHITEBOARD_UNGRADED_CHECK, type Scene } from '@/lib/types/stage';
+import type { Scene } from '@/lib/types/stage';
+import { boardReviewDetails } from '@/lib/whiteboard/review-details';
 import { keepsTeachingOrder } from '@/lib/edit/scene-defaults';
 import { WhiteboardDraftRepair } from './WhiteboardDraftRepair';
 import { useWhiteboardEditSession } from './whiteboard-edit-session';
@@ -57,10 +58,7 @@ export function BoardRail({
       <ol className="space-y-2">
         {order.map((id, i) => {
           const scene = byId.get(id)!;
-          const warnings = scene.generationIssues?.filter(
-            (issue) =>
-              issue.code === WHITEBOARD_UNGRADED_CHECK || issue.code === WHITEBOARD_TIMING_REVIEW,
-          );
+          const warnings = boardReviewDetails(scene);
           return (
             <li
               key={id}
@@ -93,15 +91,17 @@ export function BoardRail({
                   {i + 1} {scene.type === 'quiz' && t('edit.whiteboard.quizLabel')}
                 </span>
                 <span className="line-clamp-3">{scene.title}</span>
-                {warnings?.map((warning) => (
+                {warnings.length > 0 && (
                   <span
-                    key={warning.code}
                     role="status"
                     className="mt-1 block rounded bg-amber-50 p-1 text-amber-900 dark:bg-amber-950 dark:text-amber-200"
                   >
-                    {warning.message}
+                    {t('edit.pronunciation.warnings')} · {warnings.length}
+                    <span className="line-clamp-2" dir="auto">
+                      {warnings[0]!.message}
+                    </span>
                   </span>
-                ))}
+                )}
               </button>
               <div className="flex flex-col">
                 {([-1, 1] as const).map((delta) => (

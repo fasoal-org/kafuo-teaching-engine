@@ -188,6 +188,15 @@ function namesTopic(normalisedOpening: string, tokens: readonly string[]): boole
   return tokens.some((token) => spoken.some((word) => tokensMatch(token, word)));
 }
 
+/** A natural opening that names the topic needs no stock transition phrase. */
+export function missingBoardTopic(texts: readonly string[], scene: NarrationSceneContext) {
+  if (sceneTransitionFor(scene)?.kind !== 'new-topic') return false;
+  const opening = normalizeSpokenText(firstWords(texts, TOPIC_WINDOW_WORDS));
+  return (
+    /\p{Script=Arabic}/u.test(opening) && !namesTopic(opening, sceneTopicTokens(scene.outline))
+  );
+}
+
 export function sceneTransitionFor(scene: NarrationSceneContext): SceneTransition | null {
   return classifySceneTransition(scene.outline, scene.ctx);
 }

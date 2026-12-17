@@ -1,7 +1,8 @@
 'use client';
 
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import type { WhiteboardEpisodeContent, WhiteboardOp, WhiteboardProgramStep } from '@openmaic/dsl';
+import { boardReviewDetails } from '@/lib/whiteboard/review-details';
 import { useI18n } from '@/lib/hooks/use-i18n';
 import {
   isEditableWhiteboardOperation,
@@ -135,6 +136,16 @@ export function WhiteboardSequencePanel({
   );
   const [selectedStep, setSelectedStep] = useState('');
   const [opIndex, setOpIndex] = useState(0);
+  const stepControl = useRef<HTMLSelectElement>(null);
+  const groups = useMemo(() => {
+    const result = new Map<number, ReturnType<typeof boardReviewDetails>>();
+    for (const detail of boardReviewDetails(source)) {
+      const key = detail.step ?? 0;
+      if (!result.has(key)) result.set(key, []);
+      result.get(key)!.push(detail);
+    }
+    return [...result].sort(([a], [b]) => a - b);
+  }, [source]);
   const steps = content.program.steps;
   const step = steps.find(({ id }) => id === selectedStep) ?? steps[0];
   const op = step?.ops[opIndex];
@@ -167,10 +178,104 @@ export function WhiteboardSequencePanel({
       aria-label={t('edit.whiteboard.timeline.title')}
     >
       <h2 className="text-sm font-medium">{t('edit.whiteboard.timeline.title')}</h2>
+      {groups.length > 0 && (
+        <aside
+          className="rounded-lg border border-amber-300 p-3 text-sm"
+          aria-label={t('edit.pronunciation.warnings')}
+        >
+          <h3 className="font-medium">{t('edit.pronunciation.warnings')}</h3>
+          {source.content !== content ? (
+            <p>{t('edit.whiteboard.saveFirst')}</p>
+          ) : (
+            groups.map(([number, rows]) => {
+              const target = steps[number - 1];
+              return (
+                <details key={number} className="mt-2">
+                  <summary className="cursor-pointer">
+                    {target ? (
+                      <>
+                        {t('edit.whiteboard.timeline.step')} {number} · {target.title}
+                      </>
+                    ) : (
+                      source.title
+                    )}{' '}
+                    ({rows.length})
+                  </summary>
+                  <ul className="space-y-2 py-2">
+                    {rows.map(({ message, opIndex }, index) => {
+                      const entry =
+                        opIndex === undefined
+                          ? timing?.timeMap.runs
+                              .flatMap((r) => r.sentences)
+                              .find((sentence) => sentence.sentenceId === target?.sentences[0]?.id)
+                          : windows?.timeline.entries.find(
+                              (e) => e.stepId === target?.id && e.opIndex === opIndex,
+                            );
+                      const run = entry && timing ? measuredRunIndex(timing, entry.sentenceId) : -1;
+                      const time =
+                        entry && run >= 0 && timing
+                          ? Math.floor(
+                              (timing.timeMap.runs
+                                .slice(0, run)
+                                .reduce((total, r) => total + r.durationMs, 0) +
+                                entry.startMs) /
+                                1000,
+                            )
+                          : null;
+                      const cue =
+                        target && opIndex !== undefined ? target.ops[opIndex]?.cue : undefined;
+                      return (
+                        <li key={index} className="border-s-2 border-amber-400 ps-3">
+                          <p dir="auto">{message}</p>
+                          {target && (
+                            <button
+                              className="mt-1 underline disabled:opacity-50"
+                              type="button"
+                              disabled={disabled}
+                              onClick={() => {
+                                setSelectedStep(target.id);
+                                setOpIndex(opIndex ?? 0);
+                                stepControl.current?.focus();
+                              }}
+                            >
+                              {t('edit.whiteboard.timeline.step')} {number}
+                              {opIndex !== undefined && (
+                                <>
+                                  {' '}
+                                  · {t('edit.whiteboard.timeline.operation')} {opIndex + 1}
+                                </>
+                              )}
+                              {cue && (
+                                <>
+                                  {' '}
+                                  · <bdi>{cue.text}</bdi>
+                                </>
+                              )}
+                              {time !== null ? (
+                                <bdi>
+                                  {' '}
+                                  · ≈ {Math.floor(time / 60)}:{String(time % 60).padStart(2, '0')}
+                                </bdi>
+                              ) : (
+                                <> · {t('edit.whiteboard.timeline.measurementPending')}</>
+                              )}
+                            </button>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </details>
+              );
+            })
+          )}
+        </aside>
+      )}
       <div className="grid gap-3 sm:grid-cols-2">
         <label className="space-y-1 text-sm">
           <span>{t('edit.whiteboard.timeline.step')}</span>
           <select
+            ref={stepControl}
             className={controlClass}
             value={step.id}
             disabled={disabled}

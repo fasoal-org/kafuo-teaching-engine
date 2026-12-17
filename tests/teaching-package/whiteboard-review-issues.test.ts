@@ -29,6 +29,40 @@ describe('board review decisions', () => {
       expect(classifyBoardOpener(item)).toBe(item);
     }
   });
+  it('preserves distinct findings under one scene decision and renews it when evidence changes', async () => {
+    const { slidesNeedingRegeneration } = await import('@/lib/server/teaching-package/lifecycle');
+    const { timingWarning } =
+      await import('@/lib/server/teaching-package/whiteboard-episode/timing-repair');
+    const scene = whiteboardEpisodeScene('b', 'st', 1);
+    if (scene.content.type !== 'whiteboard-episode') throw new Error('fixture');
+    const timing = timingWarning([{ step: 1, operations: [1, 2, 2] }], scene.content.program.steps);
+    const version = {
+      teachingMode: 'whiteboard',
+      teachingModel: { key: 'g5', version: 'g5.v16' },
+    } as const;
+    scene.generationIssues = [
+      timing,
+      { code: 'WHITEBOARD_REGISTER_REVIEW', message: 'tone' },
+      { code: 'WHITEBOARD_TOPIC_REVIEW', message: 'topic' },
+    ];
+    expect(slidesNeedingRegeneration([scene], [], version)).toEqual([]);
+    const read = () =>
+      boardIssueWarnings({ gate: 'submit', version, scenes: async () => [scene] } as never);
+    const warnings = await read();
+    expect(warnings).toHaveLength(3);
+    expect(warnings[0]?.params).toMatchObject({ step: 1, count: 2 });
+    timing.boardTargets!.splice(1);
+    const changed = await read();
+    expect(changed[0]?.scope.digest).not.toBe(warnings[0]?.scope.digest);
+    expect(changed[1]?.scope.digest).toBe(warnings[1]?.scope.digest);
+    expect(changed[0]?.params?.count).toBe(1);
+    expect(JSON.stringify(changed)).not.toContain('src_wb_1');
+    const { boardReviewDetails } = await import('@/lib/whiteboard/review-details');
+    scene.content.program.steps[0]!.ops.reverse();
+    expect(boardReviewDetails(scene)[0]).toMatchObject({ step: 1, opIndex: 1 });
+    scene.content.program.steps[0]!.ops.pop();
+    expect(boardReviewDetails(scene)[0]?.opIndex).toBeUndefined();
+  });
   it('requires separate decisions and invalidates them when narration audio changes', async () => {
     const scene = whiteboardEpisodeScene('b', 'st', 1);
     scene.generationIssues = [
