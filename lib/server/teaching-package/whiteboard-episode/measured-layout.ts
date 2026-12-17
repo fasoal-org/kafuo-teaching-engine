@@ -417,10 +417,10 @@ export async function requireBoardRenderer(language: string) {
 
 // Only a complete grid of exact authored anchors proves the same columns
 // recur under one another. Never infer a grid from nearby labels or shapes.
-function fitMeasuredColumns(drawings: Drawing[], initial: boolean, retryCentered = false): boolean {
+function fitMeasuredColumns(drawings: Drawing[], initial: boolean): boolean {
   const rows = new Map<number, { height: number; anchors: Set<number> }>();
-  const columns = new Map<number, { left: number; right: number; alignRight: boolean }>();
-  const centered = new Set<TextOp>();
+  type Span = { left: number; right: number };
+  const columns = new Map<number, Span & { middle: Span; candidates: TextOp[] }>();
   for (const op of drawings) {
     if (!textOp(op) || op.groupId || !boardMeasurement(op)) return false;
     const box = layoutBox(op);
@@ -431,18 +431,21 @@ function fitMeasuredColumns(drawings: Drawing[], initial: boolean, retryCentered
     row.height = Math.max(row.height, Math.ceil(box.height));
     rows.set(op.y, row);
     // Keep the same anchor even when RTL and LTR ink extend on opposite sides.
-    const column = columns.get(op.x) ?? { left: 0, right: 0, alignRight: false };
-    const middle =
-      retryCentered && op.op === 'write' ? boardMeasurement(op)?.spans?.middle : undefined;
-    if (middle && middle.right > middle.left && middle.right - middle.left < box.width) {
-      centered.add(op);
-      column.alignRight = true;
-      column.left = Math.max(column.left, Math.ceil(-middle.left));
-      column.right = Math.max(column.right, Math.ceil(middle.right));
-    } else {
-      column.left = Math.max(column.left, Math.ceil(op.x - box.x));
-      column.right = Math.max(column.right, Math.ceil(box.x + box.width - op.x));
-    }
+    const column = columns.get(op.x) ?? {
+      left: 0,
+      right: 0,
+      middle: { left: 0, right: 0 },
+      candidates: [] as TextOp[],
+    };
+    const left = op.x - box.x;
+    const right = box.x + box.width - op.x;
+    column.left = Math.max(column.left, Math.ceil(left));
+    column.right = Math.max(column.right, Math.ceil(right));
+    const middle = op.op === 'write' ? boardMeasurement(op)?.spans?.middle : undefined;
+    const center = middle && middle.right > middle.left && middle.right - middle.left <= box.width;
+    if (center) column.candidates.push(op);
+    column.middle.left = Math.max(column.middle.left, Math.ceil(center ? -middle.left : left));
+    column.middle.right = Math.max(column.middle.right, Math.ceil(center ? middle.right : right));
     columns.set(op.x, column);
   }
   if (columns.size < 2 || [...rows.values()].some((row) => row.anchors.size !== columns.size))
@@ -453,16 +456,25 @@ function fitMeasuredColumns(drawings: Drawing[], initial: boolean, retryCentered
   const gap = 32;
   let remaining = (columns.size - 1) * gap;
   for (const column of columns.values()) remaining += column.left + column.right;
-  // A mixed RTL/LTR write can occupy less space when centered. Retry once
-  // before committing any positions. If still too wide, keep the original
-  // comparison for review instead of stacking its columns.
-  if (remaining > width - 2 * margin)
-    return retryCentered || fitMeasuredColumns(drawings, initial, true);
+  // An RTL heading and an LTR equation can extend in opposite directions.
+  // Compare their combined spans even when the heading itself is no narrower.
+  const centered = new Set<TextOp>();
+  if (remaining > width - 2 * margin) {
+    for (const column of columns.values()) {
+      const saved = column.left + column.right - column.middle.left - column.middle.right;
+      if (saved <= 0) continue;
+      column.left = column.middle.left;
+      column.right = column.middle.right;
+      remaining -= saved;
+      for (const op of column.candidates) centered.add(op);
+    }
+    if (remaining > width - 2 * margin) return true;
+  }
   const xs = new Map<number, number>();
   let left = margin;
   for (const [x, column] of [...columns].sort(([a], [b]) => a - b)) {
     const rightmost = width - margin - remaining;
-    const origin = column.alignRight
+    const origin = column.candidates.some((op) => centered.has(op))
       ? rightmost
       : Math.max(left, Math.min(x - column.left, rightmost));
     xs.set(x, origin + column.left);

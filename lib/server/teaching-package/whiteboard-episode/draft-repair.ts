@@ -90,6 +90,21 @@ export function orderedDraft(
   return { scenes: sorted, outlines: sortedPlans };
 }
 
+export async function layoutDraftEpisode(
+  sceneId: string,
+  content: WhiteboardEpisodeContent,
+  prior: readonly WhiteboardEpisodeContent[],
+  request: Repair,
+  compact: boolean,
+) {
+  if (request.repairSavedLayout) return settleSavedEpisode(content, prior);
+  // Narration and image descriptions change no pixels. Reflowing the saved
+  // board could move an object out of a later absolute erasure region.
+  if (!compact && !request.edits.some((edit) => edit.sceneId === sceneId && edit.kind === 'write'))
+    return content;
+  return layoutEpisode(content, prior, compact);
+}
+
 export async function repairDraft({ pool, grant }: ResolvedRegenerationGrant, request: Repair) {
   const { stageId } = grant;
   async function assertCurrent(db: Queryable) {
@@ -212,9 +227,7 @@ export async function repairDraft({ pool, grant }: ResolvedRegenerationGrant, re
       )
         invalid('Unsafe layout change.');
     }
-    if (request.repairSavedLayout) scene.content = settleSavedEpisode(scene.content, prior);
-    else if (!request.order || compact)
-      scene.content = await layoutEpisode(scene.content, prior, compact);
+    scene.content = await layoutDraftEpisode(scene.id, scene.content, prior, request, compact);
     const checked = await checkMeasuredEpisode(scene.content, prior);
     if (checked.verdict === 'fail') invalid('Invalid board layout.');
     refreshBoardLayoutIssues(scene, checked);

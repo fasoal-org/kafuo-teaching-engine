@@ -81,6 +81,11 @@ it('does not merge concentric rings, shallow secants, parallel diagonals or stro
   for (const ops of [
     [ring, { ...ring, id: 'inner', rx: 1194, ry: 1194 }],
     [ring, { ...diagonal, x1: -400, x2: 2000, y1: 106, y2: 106 }],
+    [ring, { ...diagonal, x1: 800, x2: 2000, y1: 106, y2: 106 }],
+    [
+      { ...diagonal, x1: -400, x2: 2000, y1: 500, y2: 500 },
+      { ...diagonal, id: 'cross', x1: -400, x2: 2000, y1: 494, y2: 506 },
+    ],
     [diagonal, { ...diagonal, id: 'parallel', y1: 109, y2: 2509 }],
     // Crossing both sides does not justify merging into the top edge.
     [frame, { ...diagonal, x1: -400, x2: 2400, y1: 306, y2: 306 }],
@@ -263,6 +268,34 @@ it('reserves measured columns together, including the tallest cell and repeated 
   const placed = structuredClone(ops);
   alignArabicRows(ops);
   expect(ops).toEqual(placed);
+});
+
+it('fits equal-width RTL headers when centering shrinks the whole comparison column', () => {
+  const ops = [100, 900].flatMap((x) => {
+    const heading = { op: 'write' as const, id: 'title' + x, x, y: 100, text: 'قيمة المتغير' };
+    const equation = { op: 'equation' as const, id: 'value' + x, x, y: 200, latex: 'x+1=2' };
+    registerBoardMeasurement(heading, {
+      width: 400,
+      height: 65,
+      spans: {
+        start: { left: -400, right: 0 },
+        end: { left: 0, right: 400 },
+        middle: { left: -200, right: 200 },
+      },
+    });
+    registerBoardMeasurement(equation, { width: 400, height: 70 });
+    return [heading, equation];
+  });
+  alignArabicRows(ops);
+  for (const i of [0, 2]) {
+    expect(ops[i]).toMatchObject({ anchor: 'middle', x: ops[i + 1]!.x });
+    expect(layoutBox(ops[i]!)!.x).toBeGreaterThanOrEqual(56);
+    expect(ops[i + 1]!.x + 400).toBeLessThanOrEqual(1544);
+  }
+  expect(ops[1]!.x + 432).toBeLessThanOrEqual(layoutBox(ops[2]!)!.x);
+  const before = structuredClone(ops);
+  alignArabicRows(ops);
+  expect(ops).toEqual(before);
 });
 
 it('does not silently turn an unfit measured comparison into separate rows', () => {

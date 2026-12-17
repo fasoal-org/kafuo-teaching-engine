@@ -776,6 +776,19 @@ function safeFigureContact(a: FigurePart, b: FigurePart, scale: number): boolean
     (strokeReach(a.width ?? 5, a.op === 'line' && a.arrow) +
       strokeReach(b.width ?? 5, b.op === 'line' && b.arrow)) /
     scale;
+  // Keep endpoints which were visibly separate from the other stroke
+  // separate after fitting. A crossing of centerlines alone is insufficient.
+  const pen = ((a.width ?? 5) + (b.width ?? 5)) / 2;
+  const closesGap = (distance: number) => distance > pen && distance * scale <= pen;
+  const losesEndpoint = ([x, y, u, v]: Segment, [p, q, r, s]: Segment) => {
+    const dx = r - p,
+      dy = s - q;
+    const distance = (px: number, py: number) => {
+      const t = Math.max(0, Math.min(1, ((px - p) * dx + (py - q) * dy) / (dx * dx + dy * dy)));
+      return Math.hypot(px - p - t * dx, py - q - t * dy);
+    };
+    return closesGap(distance(x, y)) || closesGap(distance(u, v));
+  };
   const bounds = ([x, y, u, v]: Segment): BoardBox => ({
     x: Math.min(x, u),
     y: Math.min(y, v),
@@ -804,11 +817,14 @@ function safeFigureContact(a: FigurePart, b: FigurePart, scale: number): boolean
       const [x, y, u, v] = segment;
       const dx = u - x,
         dy = v - y;
+      const start = Math.hypot(x - cx, y - cy);
+      const end = Math.hypot(u - cx, v - cy);
+      if (closesGap(Math.abs(start - rx)) || closesGap(Math.abs(end - rx))) return false;
       const t = Math.max(0, Math.min(1, ((cx - x) * dx + (cy - y) * dy) / (dx * dx + dy * dy)));
       // Preserve tangency, but don't fill the thin cap between two crossings.
       const depth = rx - Math.hypot(x + t * dx - cx, y + t * dy - cy);
       if (t > 0 && t < 1 && depth > 0 && depth <= gap) return false;
-      return depth >= 0 && Math.max(Math.hypot(x - cx, y - cy), Math.hypot(u - cx, v - cy)) >= rx;
+      return depth >= 0 && Math.max(start, end) >= rx;
     });
   }
   return edges(a).every((first) =>
@@ -816,6 +832,7 @@ function safeFigureContact(a: FigurePart, b: FigurePart, scale: number): boolean
       const left = bounds(first),
         right = bounds(second);
       if (disjointPaint(widenPaint(left, gap), right)) return true;
+      if (losesEndpoint(first, second) || losesEndpoint(second, first)) return false;
       const [x, y, u, v] = first,
         [p, q, r, s] = second;
       const dx = u - x,

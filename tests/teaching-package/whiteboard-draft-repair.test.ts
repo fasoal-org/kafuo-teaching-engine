@@ -1,8 +1,12 @@
 import { it, expect } from 'vitest';
 import type { WhiteboardOp, WhiteboardEpisodeContent } from '@openmaic/dsl';
-import { flowWhiteboardEpisode } from '@/lib/server/teaching-package/whiteboard-episode/checker';
+import {
+  checkWhiteboardEpisode,
+  flowWhiteboardEpisode,
+} from '@/lib/server/teaching-package/whiteboard-episode/checker';
 import {
   draftRepairSchema,
+  layoutDraftEpisode,
   repairDraft,
   orderedDraft,
 } from '@/lib/server/teaching-package/whiteboard-episode/draft-repair';
@@ -39,6 +43,47 @@ it('leaves explicit edits in their own coordinate system', () => {
   const a = episode('a', [{ op: 'line', id: 'l', x1: 0, y1: 100, x2: 100, y2: 100 }]);
   const b = episode('b', [{ op: 'transform', target: 'l', kind: 'geometric', dy: 25 }]);
   expect(flowWhiteboardEpisode(b, [a])).toBe(b);
+});
+it('preserves disjoint ink under a later erase when speech and a different scene change', async () => {
+  const first = episode('a', [
+    { op: 'line', id: 'moved', x1: 100, x2: 200, y1: 100, y2: 100 },
+    { op: 'transform', target: 'moved', kind: 'geometric', dy: 400 },
+  ]);
+  const saved = episode('b', [{ op: 'line', id: 'keep', x1: 900, x2: 1100, y1: 500, y2: 500 }]);
+  const next = episode('c', [
+    { op: 'erase', region: { x: 980, y: 490, w: 40, h: 20 } },
+    { op: 'line', id: 'keep', x1: 900, x2: 1100, y1: 710, y2: 710 },
+  ]);
+  const restored = await layoutDraftEpisode(
+    'b',
+    saved,
+    [first],
+    {
+      revision: 2,
+      edits: [
+        { kind: 'sentence', sceneId: 'a', id: 'voice', previousText: 'قبل', text: 'بعد' },
+        { kind: 'write', sceneId: 'd', id: 'label', previousText: 'قبل', text: 'بعد' },
+      ],
+    },
+    false,
+  );
+  expect(restored.program.steps[0]!.ops[0]).toMatchObject({ y1: 500, y2: 500 });
+  expect(checkWhiteboardEpisode(next, { predecessors: [first, restored] }).verdict).not.toBe(
+    'fail',
+  );
+  const collision = episode('d', [{ op: 'line', id: 'other', x1: 100, x2: 200, y1: 500, y2: 500 }]);
+  const repaired = await layoutDraftEpisode(
+    'd',
+    collision,
+    [first],
+    {
+      revision: 2,
+      edits: [],
+      repairSavedLayout: true,
+    },
+    false,
+  );
+  expect(repaired.program.steps[0]!.ops[0]).toMatchObject({ y1: 600, y2: 600 });
 });
 it('rejects attempts to replace a source image or inject a program', () => {
   expect(
