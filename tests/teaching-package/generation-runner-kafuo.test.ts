@@ -888,12 +888,12 @@ describe('teaching package generation runner — Kafuo Layer B', () => {
             return startGenerationAttempt(txPool(), { ...start, resumeFailedAttemptId: parent });
           };
           if (kind === 'legacy chain') {
-            await qp().query(
+            await pool.query(
               "DELETE FROM teaching_whiteboard_recovery WHERE attempt_id=$1 AND part='generation-budget:v1'",
               [parent],
             );
             parent = (await reopen()).attempt.id;
-            await qp().query(
+            await pool.query(
               "UPDATE teaching_package_generation_attempts SET status='running' WHERE id=$1",
               [parent],
             );
