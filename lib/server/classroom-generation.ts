@@ -316,6 +316,7 @@ import {
   isTimingError,
   provisionalTiming,
 } from './teaching-package/whiteboard-episode/timing-repair';
+import { strictEpisodeSystem } from './teaching-package/whiteboard-episode/strict-instructions';
 import { legacyEpisodeInputs } from './teaching-package/whiteboard-episode/spoken-ink';
 import {
   bindEpisodeAnchors,
@@ -1174,7 +1175,8 @@ export async function generateClassroomWhiteboardEpisode(
           normalizeDigitsInLatex(normalizeBoardLatex(latex), options.digitStyle),
         hasDeliveryLeak: (text) => findDeliveryCueLeaks(text).length > 0,
       };
-      const writerCall: WhiteboardWriterModelCall = async (stage, system, user) => {
+      const writerCall: WhiteboardWriterModelCall = async (stage, originalSystem, user) => {
+        const system = strictEpisodeSystem(originalSystem, format);
         firstPrompt ??= recoveryInput([system, user]);
         let replay =
           attempt === 1 ? await options.recoveryScene?.reuse(firstPrompt, restoreReview) : null;
@@ -1191,6 +1193,7 @@ export async function generateClassroomWhiteboardEpisode(
             instructions,
             options.questions,
           );
+          if (originalSystem !== system) previousInputs.unshift([originalSystem, user]);
           for (const nativePrompt of previousInputs) {
             const previousInput = recoveryInput(nativePrompt);
             replay = await options.recoveryScene.reuse(previousInput, restoreReview);

@@ -1,5 +1,6 @@
 import { recordNarrationRejectionCodes } from '@/lib/persistence/teaching-model-attempts';
 import { WhiteboardWriterError } from '@openmaic/generation';
+import { z } from 'zod';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { formalPassages } from '@/lib/server/speech/whiteboard-saudi';
@@ -123,8 +124,31 @@ describe('whiteboard episode system prompt', () => {
     return { system, user, format };
   }
 
-  it('matches the reviewed ten-part Saudi mathematics prompt byte for byte', async () => {
-    const { system, user, format } = await capture(math, config);
+  it('keeps the original Saudi control and changes only strict transport instructions', async () => {
+    const reuse = vi.fn().mockResolvedValue(null);
+    const { system, user, format } = await capture(math, {
+      ...config,
+      recoveryScene: { reuse, record: vi.fn(), commit: vi.fn(), replayQuizCall: vi.fn() },
+    });
+    const [original, priorUser] = reuse.mock.calls[1]![0] as string[];
+    expect(priorUser).toBe(user);
+    expect(reuse.mock.calls[0]![0]).toEqual([system, user]);
+    expect(createHash('sha256').update(original!).digest('hex')).toBe(
+      '47bdb4271ffec217dbc24fe79a58daf336f0ce4bcf831c4952e8017c49117f8d',
+    );
+    expect(system.split('## Board operations')[0]).toEqual(
+      original!.split('## Board operations')[0],
+    );
+    const guidance = (text: string) =>
+      text.split('### Transforms')[1]?.split('## Scientific issue reports')[0];
+    expect(guidance(system)).toEqual(guidance(original!));
+    expect(system).toContain('Use null when there is no supported issue.');
+    expect(system).not.toContain('| op | fields | notes |');
+    expect(system).toContain('Preserve punctuation and never split a word');
+    expect(system).toContain('Show later mathematical transformations');
+    expect(system).toContain('Never reveal an answer early.');
+    expect(system).toContain('الحين نكتب","ops":[]');
+    expect(system.length).toBeLessThan(original!.length);
     // Synthetic request only. Keep instruction sizes separate from schema bytes
     // and avoid logging prompt content or estimating billed/cached tokens.
     const size = (input: string) => ({
@@ -160,9 +184,57 @@ describe('whiteboard episode system prompt', () => {
       /REJECTED|Use a later occurrence|English chemical symbol|Plan 30 scenes/,
     );
     expect(createHash('sha256').update(system).digest('hex')).toBe(
-      '47bdb4271ffec217dbc24fe79a58daf336f0ce4bcf831c4952e8017c49117f8d',
+      'c7292f8c150552661ea926698fa6b82ebfce006b798cb7c699d42acaf40a12d2',
     );
   });
+
+  it.each(['episode', 'episode_checks', 'episode_reports', 'episode_checks_reports'] as const)(
+    'uses strict field guidance only for the enabled %s envelope',
+    async (format) => {
+      const questions = format.includes('checks') ? config.questions : undefined;
+      const reports = format.includes('reports');
+      const prompt = await capture(math, {
+        ...config,
+        questions,
+        scientificIssueReporting: reports,
+      });
+      expect(prompt.format).toBe(format);
+      expect(prompt.system).toContain('dx and dy (zero if unchanged)');
+      const example = {
+        type: 'whiteboard-episode',
+        formatVersion: 1,
+        program: JSON.parse(prompt.system.match(/^Example program: (.+)$/m)![1]!),
+        ...(questions ? { checks: [] } : {}),
+        ...(reports ? { scientificIssueReports: null } : {}),
+      };
+      const wire = await boardContract(format).output.responseFormat;
+      if (wire?.type !== 'json' || !wire.schema) throw new Error('Missing schema');
+      expect(z.fromJSONSchema(wire.schema as z.core.JSONSchema.JSONSchema).parse(example)).toEqual(
+        example,
+      );
+      expect(prompt.system.includes('## Learner checks')).toBe(Boolean(questions));
+      expect(prompt.system.includes('Use null when there is no supported issue.')).toBe(reports);
+      expect(prompt.system).toContain('A silent step has "sentences": []');
+      expect(prompt.system).toContain('Use non-empty text and ops:[]');
+      for (const op of [
+        'write',
+        'rect',
+        'line',
+        'ellipse',
+        'path',
+        'erase',
+        'equation',
+        'table',
+        'connector',
+        'transform',
+        'image',
+        'refer',
+        'spotlight',
+        'laser',
+      ])
+        expect(prompt.system).toContain('\n- ' + op + ': ');
+    },
+  );
 
   it('protects the attempt and keeps the continuity, framing and decision map rules consistent', async () => {
     const { system } = await capture(math, config);
@@ -177,7 +249,7 @@ describe('whiteboard episode system prompt', () => {
     );
     expect(system).toContain('Recognise a textbook unit by its printed heading');
     expect(system).toContain('keep the complete rendered bounds');
-    expect(system).toContain('dash and underline are booleans.');
+    expect(system).toContain('stroke widths must be positive.');
   });
 
   it('keeps the Skill prefix stable and scopes textbook rules to the cited units', async () => {
@@ -2235,6 +2307,20 @@ describe('speech and ink authored together', () => {
       expect(input.join('').split(revisionInstruction)).toHaveLength(2);
     expect(call).toHaveBeenCalledTimes(1);
   });
+  it('still matches pre-parts checkpoints after both native input versions miss', async () => {
+    const reuse = vi.fn(async ([system]: string[]) =>
+      system?.includes('<upstream_protocol_v1>') ? reply('الشرح المحفوظ.') : null,
+    );
+    const call = vi.fn(),
+      record = vi.fn();
+    const result = await generateClassroomWhiteboardEpisode(outline, call, {
+      ...opts,
+      recoveryScene: { reuse, record, commit: vi.fn(), replayQuizCall: vi.fn() },
+    });
+    expect(call).not.toHaveBeenCalled();
+    expect(result.content.program.steps[0]?.say).toBe('الشرح المحفوظ.');
+    expect(record.mock.calls[0]?.[0]).toEqual(reuse.mock.calls.at(-1)?.[0]);
+  });
   it('does not replace an accepted native checkpoint or send its data to the writer', async () => {
     const record = vi.fn();
     const reuse = vi
@@ -2250,7 +2336,8 @@ describe('speech and ink authored together', () => {
     expect(call).not.toHaveBeenCalled();
     expect(record.mock.calls[0]?.[0]).toEqual(reuse.mock.calls[1]?.[0]);
     expect(reuse.mock.calls[0]![0][0]).not.toContain('<upstream_protocol');
-    expect(reuse.mock.calls[1]![0][0]).toContain('<upstream_protocol_v1>');
+    expect(reuse.mock.calls[1]![0][0]).toContain('| op | fields | notes |');
+    expect(reuse.mock.calls[0]![0][0]).not.toContain('| op | fields | notes |');
   });
   it('normalizes text-only fallback parts without inventing or removing ink anchors', () => {
     const draft = spoken();
