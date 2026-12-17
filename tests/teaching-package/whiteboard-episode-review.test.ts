@@ -1157,6 +1157,22 @@ it('matches the engine-created attempt by exact outline suffix even with no plan
   );
 });
 
+it('keeps attempt writer input stable on resume while retaining ordered givens', async () => {
+  const { attemptReviewContext } = await import('@/lib/server/teaching-package/attempt-quizzes');
+  const context = (id: string, stems: string[]) => {
+    const scene = { ...quiz(1), id, stageId: id, outlineId: 'target-attempt' };
+    if (scene.content.type !== 'quiz') throw new Error('expected a quiz');
+    const first = scene.content.questions[0]!;
+    scene.content.questions = stems.map((question, i) => ({ ...first, question, id: id + i }));
+    return attemptReviewContext(planned(target), id, [scene]);
+  };
+  const writer = context('original-id', ['Find x', 'Find y']);
+  expect(writer).not.toContain('original-id');
+  expect(context('new-id', ['Find x', 'Find y'])).toBe(writer);
+  expect(context('new-id', ['Find y', 'Find x'])).not.toBe(writer);
+  expect(context('new-id', ['Find x', 'Find z'])).not.toBe(writer);
+});
+
 it('keeps scoped plan and measured attention evidence in the private prompt only', () => {
   const voice = action('aim');
   const segment = voice.audioProvenance!.episodeSegmentMap!.segments[0]!;
