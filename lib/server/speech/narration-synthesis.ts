@@ -1002,22 +1002,36 @@ export async function synthesizeEpisodeNarrationRun(input: {
   let elapsedSeconds = 0;
   let endMs = 0;
   const segments = sourceSegments.map(
-    ({ seconds, sentenceIds, words, textLength, pauseMs }, index) => {
+    ({ seconds, sentenceIds, words, textLength, pauseMs = 0 }, index) => {
       const startMs = endMs;
       elapsedSeconds += seconds;
       endMs = index === sourceSegments.length - 1 ? durationMs : elapsedSeconds * 1000;
       if (endMs <= startMs)
         throw new AudioConcatError('episode narration segment offsets disagree');
-      const aligned = validatedWords(words, endMs - startMs, textLength)?.map((w) => ({
+      const speechEndMs = endMs - pauseMs;
+      // renderPerformance subtracts silence in seconds, the run clock in ms.
+      // Accept either representation of the same local boundary.
+      let localSpeechMs = Math.max(seconds * 1000 - pauseMs, (seconds - pauseMs / 1000) * 1000);
+      // Recover an integer millisecond only if it exactly reproduces the clip duration.
+      const integerMs = Math.round(localSpeechMs);
+      if (!pauseMs && integerMs / 1000 === seconds)
+        localSpeechMs = Math.max(localSpeechMs, integerMs);
+      // Only the shifted clock accumulates error from summing the prefix.
+      // The final WAV boundary comes independently from the joined sample count.
+      const roundoffMs = (index + 2) * Number.EPSILON * endMs;
+      const limitMs = Math.min(localSpeechMs, speechEndMs - startMs + roundoffMs);
+      const shifted = validatedWords(words, limitMs, textLength)?.map((w) => ({
         ...w,
         startMs: startMs + w.startMs,
-        endMs: startMs + w.endMs,
+        endMs: Math.min(speechEndMs, startMs + w.endMs),
       }));
+      // Two distinct local offsets can round to the same instant after shifting.
+      const aligned = validatedWords(shifted, speechEndMs, textLength, startMs);
       return {
         startMs,
         endMs,
         sentenceIds,
-        ...(pauseMs ? { speechEndMs: endMs - pauseMs } : {}),
+        ...(pauseMs ? { speechEndMs } : {}),
         ...(aligned ? { words: aligned } : {}),
       };
     },
@@ -1030,8 +1044,7 @@ export async function synthesizeEpisodeNarrationRun(input: {
     onWordMaps(statuses) {
       const counts: Record<string, number> = {};
       statuses.forEach((status, i) => {
-        // A supplied map can fail local bounds before offsets are shifted
-        // into clip time, or later at the speech-only boundary.
+        // Assembly validates both local and shifted speech boundaries.
         const code =
           status !== 'missing'
             ? status

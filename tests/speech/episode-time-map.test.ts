@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import type { WhiteboardEpisodeContent, WhiteboardSegmentMap } from '@openmaic/dsl';
 import { describe, expect, it, vi } from 'vitest';
 import { resolveTeachingTtsRoute } from '@/lib/audio/teaching-tts-routing';
+import { boardPerformance } from '@/lib/server/speech/board-performance';
 import { readSpeechConfig } from '@/lib/server/speech/config';
 import {
   episodeSentenceTimeMap,
@@ -115,6 +116,163 @@ describe('measured episode sentence timing', () => {
       }),
     ).toBeNull();
   });
+
+  it.each([
+    // 2.002 * 1000 rounds below 2002, but the integer converts back to exactly 2.002.
+    { position: 'standalone', clipMs: 2002, startMs: 1900, overrun: 0, keep: true },
+    { position: 'standalone', clipMs: 2002, startMs: 1900, overrun: 2 ** -42, keep: false },
+    { position: 'standalone', clipMs: 2002.5, startMs: 1900, overrun: 0, keep: true },
+    // A seconds-based provider can also round above the integer boundary.
+    {
+      position: 'standalone',
+      clipMs: 2007,
+      startMs: 1900,
+      overrun: 2.007 * 1000 - 2007,
+      keep: true,
+    },
+    { position: 'interior', clipMs: 600, startMs: 500, overrun: 0, keep: true },
+    // renderPerformance subtracts the pause in seconds, yielding 818.0000000000001 ms.
+    {
+      position: 'interior',
+      clipMs: 1368,
+      startMs: 500,
+      overrun: 0,
+      keep: true,
+      speechMs: (1.368 - 0.55) * 1000,
+    },
+    { position: 'final', clipMs: 802, startMs: 500, overrun: 0, keep: true },
+    { position: 'interior', clipMs: 600, startMs: 500, overrun: 0.01, keep: false },
+    { position: '40th', clipMs: 100, startMs: 90, overrun: 0, keep: true },
+    // The adjacent floats on either side of 802 both shift to exactly 2002.
+    { position: 'collapsed', clipMs: 802, startMs: 802 - 2 ** -43, overrun: 0, keep: false },
+    { position: 'past end', clipMs: 802, startMs: 802, overrun: 2 ** -43, keep: false },
+    { position: 'local overrun', clipMs: 802, startMs: 500, overrun: 2 ** -43, keep: false },
+  ])(
+    'checks the $position word boundary ($clipMs ms, $overrun ms overrun) before and after cache reuse',
+    async ({ position, clipMs, startMs, overrun, keep, speechMs }) => {
+      const root = await mkdtemp(join(tmpdir(), 'episode-word-boundary-'));
+      vi.stubEnv('OPENMAIC_CLASSROOMS_DIR', root);
+      vi.stubEnv('LOG_LEVEL', 'warn');
+      vi.resetModules();
+      try {
+        const { synthesizeEpisodeNarrationRun } =
+          await import('@/lib/server/speech/narration-synthesis');
+        const config = readSpeechConfig({ SCIENTIFIC_TTS_MODE: 'off' });
+        const sentences = await prepareEpisodeNarration(episode.program, {
+          stage: null,
+          config,
+          fallback: {
+            providerId: 'qwen-tts',
+            modelId: 'qwen3-tts-flash',
+            voice: 'fixture-voice',
+            speed: 1,
+          },
+          route: null,
+        });
+        const prefixMs = position === '40th' ? 100 : 1200;
+        if (position === 'standalone') sentences.shift();
+        if (position === '40th') {
+          while (sentences.length < 40) {
+            sentences.unshift({ ...sentences[0]!, sentenceId: 'lead-' + sentences.length });
+          }
+        }
+        const index = sentences.length - 1;
+        if (position === 'interior') sentences.push({ ...sentences[0]!, sentenceId: 'reprise' });
+        const word = {
+          start: 10,
+          end: 15,
+          startMs,
+          endMs: clipMs + overrun,
+          source: 'provider' as const,
+        };
+        const synthesizeSentence = vi.fn(async (request: SynthesisRequest) => {
+          const answer = request.action.id === 'answer';
+          const ms = answer ? clipMs : prefixMs;
+          return {
+            outcome: 'generated' as const,
+            reason: request.reason,
+            path: request.plan.path,
+            audio: {
+              bytes: wav(ms),
+              format: 'wav',
+              durationSeconds: ms / 1000,
+              segmentDurationsSeconds: [ms / 1000],
+              words: answer ? [word] : undefined,
+            },
+            warnings: [],
+            usage: { segments: 1, preparedChars: request.action.text.length },
+          };
+        });
+        const input = {
+          stageId: 'boundary',
+          action: {
+            id: 'run',
+            type: 'speech' as const,
+            text: sentences.map((s) => s.context.originalText).join(' '),
+          },
+          sentences,
+          config,
+          synthesizeSentence,
+        };
+        const fresh = await synthesizeEpisodeNarrationRun(input);
+        const cached = await synthesizeEpisodeNarrationRun(input);
+        expect(fresh.reused).toBe(false);
+        expect(cached.reused).toBe(true);
+        expect(synthesizeSentence).toHaveBeenCalledTimes(position === 'standalone' ? 1 : 2);
+        // The final WAV end comes from joined samples, not the sum of the prefix durations.
+        for (const run of [fresh, cached]) {
+          const answer = run.timeMapRun.sentences[index]!;
+          expect(answer.startMs).toBeCloseTo(prefixMs * index, 9);
+          expect(answer.endMs).toBeCloseTo(prefixMs * index + clipMs, 9);
+          const expected = keep
+            ? [{ ...word, startMs: answer.startMs + startMs, endMs: answer.endMs }]
+            : undefined;
+          expect.soft(answer.words).toEqual(expected);
+          expect.soft(run.provenance.episodeSegmentMap!.segments[index]!.words).toEqual(expected);
+        }
+
+        if (position === 'interior') {
+          // Replay a finished clip with its last 550ms reserved for silence.
+          const { writeEpisodeSentenceAudio } =
+            await import('@/lib/server/speech/narration-audio-store');
+          const settings = boardPerformance('نقارن', 'focused-explanation', false);
+          const speech = {
+            ...word,
+            startMs: 20,
+            endMs: (speechMs ?? clipMs - settings.pauseMs) + overrun,
+            source: 'alignment' as const,
+          };
+          const answer = sentences[1]!;
+          await writeEpisodeSentenceAudio(input.stageId, answer.plan.fingerprint, {
+            bytes: wav(clipMs),
+            format: 'wav',
+            segmentDurationsSeconds: [clipMs / 1000],
+            words: [speech],
+          });
+          const paused = await synthesizeEpisodeNarrationRun({
+            ...input,
+            sentences: [
+              sentences[0]!,
+              { ...answer, performance: { settings, rawKey: 'unused' } },
+              sentences[2]!,
+            ],
+          });
+          expect(paused.reused).toBe(true);
+          const timed = paused.timeMapRun.sentences[1]!;
+          expect(timed.speechEndMs).toBe(timed.endMs - 550);
+          const expected = overrun
+            ? undefined
+            : [{ ...speech, startMs: 1220, endMs: timed.speechEndMs }];
+          expect(timed.words).toEqual(expected);
+          expect(paused.provenance.episodeSegmentMap!.segments[1]!.words).toEqual(expected);
+        }
+      } finally {
+        vi.unstubAllEnvs();
+        vi.resetModules();
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+  );
 
   it.each([
     ['en', 'MATH', 'openai-tts'],
