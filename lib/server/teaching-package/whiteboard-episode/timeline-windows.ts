@@ -15,6 +15,7 @@ import {
 import { LASER_MAX_MS } from '@/lib/choreography/effect-lifetime';
 
 export const WHITEBOARD_TIMELINE_BUILD_INVALID = 'WHITEBOARD_TIMELINE_BUILD_INVALID';
+const MIN_WRITING_MS = 600;
 
 export class WhiteboardTimelineBuildError extends Error {
   readonly code = WHITEBOARD_TIMELINE_BUILD_INVALID;
@@ -83,8 +84,13 @@ function operationStarts(
   const { startMs, words } = timing;
   const endMs = timing.speechEndMs ?? timing.endMs;
   const fallback = assigned.map((_, i) => startMs + (endMs - startMs) * (i / assigned.length));
-  // Without a word map, preserve sentence timing. Only coalesce explicitly
-  // repeated cues, never claim their interpolated starts as measured.
+  // A lone write has no other stroke to displace. Never replace a partial
+  // word map, estimate from an estimated sentence, or move a lone effect.
+  const lone = assigned.length === 1 ? step.ops[assigned[0]!] : undefined;
+  const loneFallback =
+    !words?.length &&
+    timing.source !== 'approximate' &&
+    (lone?.op === 'write' || lone?.op === 'equation');
   const sharedFallback =
     !words?.length &&
     assigned.some((index, i) => {
@@ -92,8 +98,9 @@ function operationStarts(
       const b = i > 0 ? step.ops[assigned[i - 1]!]!.cue : undefined;
       return a && b && a.text === b.text && a.occurrence === b.occurrence;
     });
-  if (!words?.length && !sharedFallback) return fallback;
+  if (!words?.length && !loneFallback && !sharedFallback) return fallback;
   const text = step.sentences[sentenceIndex]!.text;
+  const estimate = (offset: number) => startMs + ((endMs - startMs) * offset) / text.length;
   const starts = [...fallback];
   const groups: { at: number; first: number; last: number; sources: Map<number, string> }[] = [];
   const effect = (i: number) => {
@@ -107,10 +114,17 @@ function operationStarts(
     if (!cue.occurrence && spans.length !== 1) continue;
     const span = spans[(cue.occurrence ?? 1) - 1];
     if (!span) continue;
+    if (loneFallback) {
+      // Leading punctuation is not spoken lead-in. Keep the original end
+      // and leave enough room to write, without using a trailing pause.
+      if (!/[\p{L}\p{N}]/u.test(text.slice(0, span.start)) || !/[\p{L}\p{N}]/u.test(cue.text))
+        return fallback;
+      return [Math.max(startMs, Math.min(estimate(span.start), endMs - MIN_WRITING_MS))];
+    }
     const word = sharedFallback
       ? {
           source: 'estimated',
-          startMs: startMs + ((endMs - startMs) * span.start) / text.length,
+          startMs: estimate(span.start),
           endMs,
         }
       : words?.find((w) => {
@@ -226,7 +240,10 @@ export function buildWhiteboardEpisodeWindows(
         let endMs = starts[next] ?? speechEnd;
         if (sources[index] && (op.op === 'write' || op.op === 'equation')) {
           const label = op.op === 'write' ? op.text : op.latex.replace(/\\[a-z]+/gi, 'x');
-          endMs = Math.min(endMs, startMs + Math.max(600, Array.from(label).length * 110));
+          endMs = Math.min(
+            endMs,
+            startMs + Math.max(MIN_WRITING_MS, Array.from(label).length * 110),
+          );
         }
         if (op.op === 'spotlight') endMs = speechEnd;
         if (op.op === 'laser') endMs = Math.min(speechEnd, startMs + LASER_MAX_MS);

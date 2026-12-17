@@ -874,6 +874,12 @@ it.each([0.75, 1, 1.5])('tracks the second Arabic cue after a hold at %sx', asyn
   const estimated = build();
   expect(estimated[0]!.startMs).toBeCloseTo((6600 * start) / text.length);
   expect(estimated.every((e) => !sources.has(e))).toBe(true);
+  const lone = structuredClone(content);
+  lone.program.steps[0]!.ops.splice(1);
+  const [loneWrite] = buildWhiteboardEpisodeWindows(lone, map, undefined, sources).timeline.entries;
+  expect(loneWrite!.startMs).toBe(estimated[0]!.startMs);
+  expect(loneWrite!.endMs).toBe(6600);
+  expect(sources.has(loneWrite!)).toBe(false);
   answer.words = [
     { start: 0, end: 4, startMs: 0, endMs: 400, source: 'alignment' },
     { start, end: start + 4, startMs: 5700, endMs: 6100, source: 'alignment' },
@@ -901,16 +907,18 @@ it.each([0.75, 1, 1.5])('tracks the second Arabic cue after a hold at %sx', asyn
     bridge.start();
     player.pause();
     bridge.emitPause();
-    expect(player.seek(5400)).toBe(true);
+    expect(player.seek(4500)).toBe(true);
     expect(bridge.emitSeek('answer')).toBe(true);
     await vi.advanceTimersByTimeAsync(1000);
-    expect(bridge.readClock().episodeTimeMs).toBe(offset + 5400);
-    expect(clocks.every((ms) => ms < offset + 5700)).toBe(true);
+    expect(bridge.readClock().episodeTimeMs).toBe(offset + 4500);
+    expect(clocks.every((ms) => ms < offset + loneWrite!.startMs)).toBe(true);
     player.resume();
     bridge.emitResume();
     await vi.advanceTimersByTimeAsync(1000);
-    expect(bridge.readClock().episodeTimeMs).toBeCloseTo(offset + 5400 + 1000 * rate, 0);
-    for (const entry of entries) {
+    expect(bridge.readClock().episodeTimeMs).toBeCloseTo(offset + 4500 + 1000 * rate, 0);
+    // Advance through the last aligned stroke at every rate without reaching clip end.
+    await vi.advanceTimersByTimeAsync(Math.ceil(1600 / rate) - 1000);
+    for (const entry of [loneWrite!, ...entries]) {
       const target = offset + entry.startMs;
       const crossing = clocks.find((ms) => ms >= target);
       expect(crossing).toBeDefined();

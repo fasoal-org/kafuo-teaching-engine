@@ -13,6 +13,7 @@ import {
   buildWhiteboardEpisodeTimeline,
   WhiteboardTimelineBuildError,
 } from '@/lib/server/teaching-package/whiteboard-episode/timeline';
+import { buildWhiteboardEpisodeWindows } from '@/lib/server/teaching-package/whiteboard-episode/timeline-windows';
 
 function write(id: string, cue?: WhiteboardCue): WhiteboardOp {
   return { op: 'write', id, text: id, x: 100, y: 140, ...(cue ? { cue } : {}) };
@@ -327,7 +328,7 @@ it('serializes vertex labels on a shared first word without stretching them thro
 
 // W5 control. Same sentence duration and cue offsets as the late lone write,
 // entirely synthetic words. No inference about the missing provider map.
-it('reproduces the late lone write and compares the shared estimate with verified alignment', () => {
+it('estimates a late lone write on the same clock as a shared cue and prefers verified alignment', () => {
   const text =
     'نراجع الخطوة الأولى ونقارن بين القيمتين، وبعد ما نتأكد من الحساب هنكتب النتيجة على اللوحة';
   const cue = { sentenceId: 'spoken', text: 'النتيجة' };
@@ -344,18 +345,95 @@ it('reproduces the late lone write and compares the shared estimate with verifie
       map.runs[0]!.sentences[0]!.words = [
         { start: 71, end: 78, startMs: 5700, endMs: 6100, source: 'alignment' },
       ];
-    const { timeline } = buildWhiteboardEpisodeTimeline(content, map);
+    const sources = new WeakMap<object, string>();
+    const { timeline } = buildWhiteboardEpisodeWindows(content, map, undefined, sources);
+    expect(sources.get(timeline.entries[0]!)).toBe(aligned ? 'alignment' : undefined);
     expect(timeline.entries.every((e) => e.endMs <= 6936)).toBe(true);
     return timeline.entries.map((e) => e.startMs);
   };
   const lone = write('mark', cue);
-  expect(run([lone], false)).toEqual([0]);
+  const [estimated] = run([lone], false);
+  expect(estimated).toBeCloseTo((6936 * 71) / 89);
   expect(run([lone], true)).toEqual([5700]);
-  // Exercise the existing positional estimate without changing the lone-cue fallback.
   const shared = run([lone, { op: 'spotlight', target: 'mark', cue }], false);
-  expect(shared[0]).toBeCloseTo((6936 * 71) / 89);
+  expect(shared[0]).toBe(estimated);
   expect(shared[1]).toBe(shared[0]);
 });
+
+it('keeps a late equation inside its speech window after a hold and leaves time for the stroke', () => {
+  const text = 'نكتب المعطيات وبعد المقارنة نكتب';
+  const content = episode(
+    step(
+      's',
+      [
+        { id: 'before', text: 'كم الناتج؟' },
+        { id: 'intro', text: 'نراجع.' },
+        { id: 'spoken', text },
+      ],
+      [
+        write('lead', { sentenceId: 'before', text: 'كم' }),
+        {
+          op: 'equation',
+          id: 'answer',
+          x: 120,
+          y: 200,
+          latex: '2+2=4',
+          cue: { sentenceId: 'spoken', text: 'نكتب', occurrence: 2 },
+        },
+      ],
+    ),
+  );
+  const map = timeMap(
+    content,
+    [['before', 9000]],
+    [
+      ['intro', 500],
+      ['spoken', 3000],
+    ],
+  );
+  const timing = map.runs[1]!.sentences[1]!;
+  timing.speechEndMs = 2500;
+  const entries = () => buildWhiteboardEpisodeTimeline(content, map).timeline.entries;
+  expect(entries().map(({ startMs, endMs }) => [startMs, endMs])).toEqual([
+    [0, 9000],
+    [1900, 2500],
+  ]);
+  timing.speechEndMs = 950;
+  expect(entries()[1]).toMatchObject({ startMs: 500, endMs: 950 });
+});
+
+it('keeps ambiguous, missing, first-word and partially timed lone cues at sentence start', () => {
+  const text = '«نبدأ» هنا ثم نبدأ الحل';
+  const cue = (word: string, occurrence?: number) => ({
+    sentenceId: 'spoken',
+    text: word,
+    occurrence,
+  });
+  for (const anchor of [undefined, cue('نبدأ'), cue('نبدأ', 1)]) {
+    const content = episode(step('s', [{ id: 'spoken', text }], [write('a', anchor)]));
+    const map = timeMap(content, [['spoken', 4000]]);
+    expect(buildWhiteboardEpisodeTimeline(content, map).timeline.entries[0]).toMatchObject({
+      startMs: 0,
+      endMs: 4000,
+    });
+  }
+  const content = episode(step('s', [{ id: 'spoken', text }], [write('a', cue('الحل'))]));
+  const map = timeMap(content, [['spoken', 4000]]);
+  for (const anchor of [cue('نبدأ', 3), cue('غائب')]) {
+    const invalid = episode(step('s', [{ id: 'spoken', text }], [write('a', anchor)]));
+    expect(() => buildWhiteboardEpisodeTimeline(invalid, map)).toThrow(
+      WhiteboardTimelineBuildError,
+    );
+  }
+  map.runs[0]!.sentences[0]!.source = 'approximate';
+  expect(buildWhiteboardEpisodeTimeline(content, map).timeline.entries[0]!.startMs).toBe(0);
+  map.runs[0]!.sentences[0]!.source = 'segment';
+  map.runs[0]!.sentences[0]!.words = [
+    { start: 1, end: 5, startMs: 100, endMs: 400, source: 'provider' },
+  ];
+  expect(buildWhiteboardEpisodeTimeline(content, map).timeline.entries[0]!.startMs).toBe(0);
+});
+
 it('keeps a repeated writing and spotlight cue together even on sentence-only audio', () => {
   const cue = { sentenceId: 'spoken', text: 'نكتب' };
   const content = episode(
