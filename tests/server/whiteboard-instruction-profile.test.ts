@@ -208,24 +208,25 @@ const profilePins: Record<
   Record<(typeof formats)[number], readonly [number, string, string]>
 > = {
   'math-board-1': {
+    // Phases 3 and 4 of the plan share this profile: the row was set when Phase 4 closed it.
     episode: [
-      41649,
-      '95575c3a52fd8069ba5c343ce5fdef465c76283e479b13aac17d2c78162a8d02',
+      42202,
+      'e47e8a29084aa577e090014bc317c1304611eba89e6c27d00669ad83937571c8',
       'd07b1b2ad887082f68d684898d955baab3ecca6c7089dadc00393b0c0523310c',
     ],
     episode_checks: [
-      41938,
-      'd574896f1b7dce78d97a54a71ab629222eb65d27b973097297dfe3965ba35e5e',
+      42491,
+      '78d018c6d44f1e6f883f4eb48ba888bde6cd38fb1d68030ff7be926c04fe89e5',
       '226a0200e54993e0ab7c09f9327293a10b188d355c8a1068cbc9833d2d822ec4',
     ],
     episode_reports: [
-      42246,
-      'a6cb7eb1bfda8fff075ed2a12af74452d008b4bd3ac8d98150cf59d960c7d285',
+      42799,
+      'c9baa81a39ebdc370e56418385bb3a46f1faee646b3600028f301dae36dd28ce',
       'd07b1b2ad887082f68d684898d955baab3ecca6c7089dadc00393b0c0523310c',
     ],
     episode_checks_reports: [
-      42535,
-      'cb134ec81db53dbfb8f58da24af4618f13c08de7808f859d48eaed047381526d',
+      43088,
+      'b27075d13724ed4ca647eff6c908bd6459d6a643f19cb81290e0598762dc2964',
       '226a0200e54993e0ab7c09f9327293a10b188d355c8a1068cbc9833d2d822ec4',
     ],
   },
@@ -413,6 +414,174 @@ it.each(teachingProfiles)(
     );
   },
 );
+
+// Phase 4 (plan rule L08). The prohibition-shaped humor paragraph becomes teacher
+// presence for a profile. Every limit of the original paragraph is still there.
+const humorLimits = [
+  'It stays respectful and age-appropriate',
+  'never mocks a learner, a group, a region or a way of speaking',
+  'never touches a Quran verse, a hadith or a religious matter',
+  'never changes, blurs or exaggerates the scientific meaning, a value or a definition',
+  'never hints at an answer the learner has not yet attempted',
+  'is left out wherever it would distract from a difficult step',
+  'Never force a joke or add one by habit.',
+  'A lesson may have none.',
+  'Never copy them mechanically.',
+];
+
+it.each(teachingProfiles)(
+  'gives %s a teacher presence paragraph that keeps every humor limit',
+  async (profile) => {
+    const plain = await capture('MATH', 'episode_checks');
+    const { system } = await capture(
+      'MATH',
+      'episode_checks',
+      {},
+      { whiteboardInstructionProfile: profile },
+    );
+    const policy = (text: string) =>
+      text.slice(
+        text.indexOf('## Spoken Language — Server Policy (Highest Priority)'),
+        text.indexOf('## Spoken Script'),
+      );
+    const classroom = (text: string, heading: string) => {
+      const block = policy(text);
+      expect(block.split(heading), heading).toHaveLength(2);
+      return block.slice(block.indexOf(heading));
+    };
+    const before = classroom(plain.system, '### Educational Humor');
+    const after = classroom(system, '### Teacher Presence and Humor');
+    // The register rules above the paragraph are the same text.
+    expect(policy(system).slice(0, -after.length)).toBe(
+      policy(plain.system).slice(0, -before.length),
+    );
+    expect(Array.from(before)).toHaveLength(1308);
+    // The replacement is not longer than what it replaces.
+    expect(Array.from(after).length).toBeLessThanOrEqual(Array.from(before).length);
+    for (const limit of humorLimits) {
+      expect(before.split(limit), limit).toHaveLength(2);
+      expect(after.split(limit), limit).toHaveLength(2);
+    }
+    expect(after).toContain('Sound like a patient teacher the class enjoys');
+    expect(after).toContain('after the idea has landed');
+    expect(after).toContain('a callback to a line said earlier,');
+    expect(after).not.toContain('Light educational humor is welcome');
+    expect(system).not.toContain('### Educational Humor');
+    expect(plain.system).not.toContain('### Teacher Presence and Humor');
+    // No quota, no form of address that assumes the audience, no promise of ease.
+    expect(system).not.toContain('يا شباب');
+    expect(system).not.toMatch(/at least (?:one|two|\d+) (?:joke|playful)/i);
+  },
+);
+
+// P4-T04: the writer's opening rules agree with the profile's hook-first plan.
+it.each(teachingProfiles)('keeps the opening rules of %s consistent', async (profile) => {
+  const { system } = await capture(
+    'MATH',
+    'episode_checks',
+    {},
+    {
+      whiteboardInstructionProfile: profile,
+      readingSources: [{ id: 'line', subtype: 'LESSON_OPENER', text: 'لماذا؟ سؤال الكتاب.' }],
+      ctx: {
+        pageIndex: 1,
+        totalPages: 3,
+        allTitles: ['ميل المستقيم', 'أمثلة', 'خاتمة'],
+        previousSpeeches: [],
+      },
+    },
+  );
+  expect(system).toContain(
+    'Opening episode: greet once (the only greeting of the session) and introduce the lesson or its first topic by name.',
+  );
+  expect(system).toContain(
+    "pose the textbook's exact question without answering or adding a story.",
+  );
+  expect(system).toContain('Resolve it explicitly on those same numbers only when authorized.');
+  expect(system).not.toContain('Within the first minute');
+  expect(system).not.toContain('at most two short, source-grounded sentences');
+});
+
+// Negative test N3: nothing checks for a playful line. An episode with none is accepted
+// on the first answer, with no retry and no issue.
+it.each(teachingProfiles)('accepts a %s episode that has no playful line', async (profile) => {
+  const [skillId, version] = subjects.MATH;
+  const primary = { skillId, version };
+  const policy = resolveSpeechRegisterPolicy({
+    language: 'ar',
+    subjectCode: 'MATH',
+    teachingModelVersion: 'g5.v16',
+  })!;
+  const sentences = [
+    'ننتقل الحين لميل المستقيم.',
+    'الميل يقول لنا وش مقدار ميلان المستقيم.',
+    'نشوف الارتفاع ونقسمه على المسافة الأفقية، وكذا يطلع معنا الميل.',
+  ];
+  const answer = JSON.stringify({
+    type: 'whiteboard-episode',
+    formatVersion: 1,
+    program: {
+      episodeId: 'episode',
+      lang: 'ar-SA',
+      title: 'ميل المستقيم',
+      steps: [
+        {
+          title: 'معنى الميل',
+          say: sentences.join(' '),
+          sentences: sentences.map((text, i) => ({ id: 's' + i, text })),
+          ops: [{ op: 'write', x: 20, y: 40, text: 'ميل المستقيم' }],
+        },
+      ],
+    },
+  });
+  const call = vi
+    .fn<Parameters<typeof generateClassroomWhiteboardEpisode>[1]>()
+    .mockResolvedValue(answer);
+  const onAttemptIssues = vi.fn();
+  const episode = await generateClassroomWhiteboardEpisode(
+    {
+      id: 'outline',
+      type: 'whiteboard-episode',
+      order: 2,
+      title: 'ميل المستقيم',
+      teachingRole: 'explanation',
+      description: 'Explains the process',
+      keyPoints: [],
+      teachingSkills: { classification: 'instructional', primary },
+    },
+    call,
+    {
+      episodeId: 'episode',
+      language: 'ar-SA',
+      digitStyle: 'arabic-indic',
+      registerPolicy: policy,
+      languageDirective: policy.directive,
+      spokenLanguagePolicy: policy.directive,
+      subjectCode: 'MATH',
+      resolvedSkills: [
+        {
+          ...primary,
+          definition: readFileSync(
+            `skills/agent-runtime/${skillId}/versions/${version}/SKILL.md`,
+            'utf8',
+          ),
+        },
+      ],
+      ctx: {
+        pageIndex: 2,
+        totalPages: 3,
+        allTitles: ['الجبر', 'ميل المستقيم', 'خاتمة'],
+        previousSpeeches: [],
+      },
+      flowContext: objective('MATH'),
+      whiteboardInstructionProfile: profile,
+      onAttemptIssues,
+    },
+  );
+  expect(call).toHaveBeenCalledTimes(1);
+  expect(onAttemptIssues).not.toHaveBeenCalled();
+  expect(episode.content.program.steps[0]!.sentences.map((s) => s.text)).toEqual(sentences);
+});
 
 it('measures what each profile adds to the mathematics writer prompt', async () => {
   const plain = await capture('MATH', 'episode_checks');

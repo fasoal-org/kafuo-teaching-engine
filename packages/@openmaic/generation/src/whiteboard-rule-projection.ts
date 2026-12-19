@@ -71,7 +71,7 @@ const approvedMathDigest = 'ed15da4fac39987a5806835597bc3ec5e066b5e80093bee76cf5
 // that is missing or differs is never sent: the caller falls back to the method above.
 const approvedProfileMethods: Readonly<Record<string, string>> = {
   'mathematics-v6-math-board-1.md':
-    '08280bf3d3be9e039d95a53d1fa3bdafd69e24ceb7ae9d9cf3e97d66dc3a111d',
+    '681f6cfaca5d21e8573c9a93666522acaa58cd596b4065eb5a3791c1264316e1',
 };
 
 export class MathMethodDigestMismatch extends Error {}

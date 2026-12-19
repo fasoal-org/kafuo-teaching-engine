@@ -317,6 +317,9 @@ export function whiteboardTeaching(
     ...(reviewedBoardRules && { decimalExample: arabic }),
     mathReview: math,
     whiteboardSaudiPolicy: useSaudi,
+    // The humor paragraph and classroom examples of the Saudi policy, as a pair.
+    saudiClassroomStandard: useSaudi && !teaching,
+    saudiClassroomTeaching: useSaudi && teaching,
     hasSpokenLanguagePolicy: !useSaudi && !!options.spokenLanguagePolicy,
     legacyArabicRegisterRule: arabic && !useSaudi && !options.spokenLanguagePolicy && !spokenScript,
     arabicNarration: arabic,

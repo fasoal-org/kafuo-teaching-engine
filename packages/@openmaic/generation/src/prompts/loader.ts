@@ -245,6 +245,8 @@ function applyPromptVariableDefaults(
       resolved['sample' + name] ??= variables.saudiExamples;
     }
     resolved.postExamples ??= variables.saudiExamples;
+    // A caller that sets only the Saudi policy keeps its humor paragraph and examples.
+    resolved.saudiClassroomStandard ??= variables.whiteboardSaudiPolicy;
   }
   for (const [key, value] of Object.entries(defaults)) {
     if (resolved[key] === undefined) resolved[key] = value;

@@ -30,7 +30,7 @@ const sha256 = (text: string) => createHash('sha256').update(text).digest('hex')
 // The approved digest of each profile's board text, over the bytes the loader ships.
 const approved: Record<string, string> = {
   'mathematics-v6-math-board-1.md':
-    '08280bf3d3be9e039d95a53d1fa3bdafd69e24ceb7ae9d9cf3e97d66dc3a111d',
+    '681f6cfaca5d21e8573c9a93666522acaa58cd596b4065eb5a3791c1264316e1',
 };
 
 const profilesWithText = whiteboardInstructionProfiles().flatMap((profile) => {
@@ -143,6 +143,28 @@ describe.each(profilesWithText)('the board text of %s (%s)', (profile, file) => 
       'Keep all hypotheses, domain and equivalence conditions and special cases.',
     ])
       expect(text, phrase).toContain(phrase);
+  });
+
+  // Phase 4: the moves are optional, and each carries its limit.
+  it('carries the teaching moves with every limit', () => {
+    for (const phrase of [
+      'each only where it fits and never as a quota',
+      'reassure before a long definition or proof without calling it easy',
+      "say why a construction or transformation helps, never before the learner's own attempt",
+      'Address a real risk of error or doubt where it arises.',
+      'Link each symbol to its meaning in the approved context',
+      'keep a playful observation until the idea has landed, never during a hard step or before a reveal',
+      'call back only to a line that was said earlier',
+      'invite an independent try only on a step that carries a hold',
+      'No simulated learner reply, no praise of an unseen answer, no unnecessary disclaimer.',
+      'Address the class without assuming who is listening.',
+      'Avoid filler, forced questions, artificial transitions and mere recitation.',
+      'Add no extra quiz',
+    ])
+      expect(text, phrase).toContain(phrase);
+    // No form of address that assumes the audience, and no quota of any kind.
+    expect(text).not.toContain('يا شباب');
+    expect(text).not.toMatch(/at least (?:one|two|\d+) (?:joke|playful|question)/i);
   });
 
   it('reaches the Writer for its own profile only, and never a recovery input', () => {

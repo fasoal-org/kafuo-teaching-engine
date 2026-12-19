@@ -105,6 +105,15 @@ describe.each(teachingProfiles)('the whiteboard Planner under %s', (profile) => 
     );
   });
 
+  // Phase 4 (P4-T01): an optional move is a plain note in `description`. It is never a
+  // beat, so nothing downstream is obliged to perform it, and never a tag.
+  test('lets an optional teaching move be noted in the description only', () => {
+    expect(prompt.system).toContain(
+      'An optional teaching move (a reassurance, a playful observation, a callback) may be noted in `description` in one plain sentence, never in a beat and never as a tag; a callback names the earlier line it relies on. A lesson may note none.',
+    );
+    expect(baseline.system).not.toContain('An optional teaching move');
+  });
+
   // Rule L40: a beat that starts «اعرض …» or «قدّم … محاولة» would change how an
   // exercise outline is split into sections, and with it the saved section keys.
   test('never asks for beats that begin with a section-split marker', () => {
