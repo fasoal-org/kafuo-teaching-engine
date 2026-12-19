@@ -499,6 +499,7 @@
       "resetOrder": "重置顺序",
       "orderError": "请在同一教学阶段内移动并保持依赖顺序。",
       "saveFirst": "请先保存白板修改。",
+      "ungradedCheckHelp": "The learner gets a thinking pause here and nothing is graded. You can review the question and the full solution, edit the narration and timing while the pause stays in place, accept this note with a written reason at Submit and Approve, or regenerate the episode. A thinking pause cannot be turned into a graded check.",
       "discard": "放弃未保存的修改？",
       "moveUp": "上移",
       "moveDown": "下移",
@@ -2622,6 +2623,16 @@
       "suspense": "What do you expect?",
       "transition": "On to the next idea",
       "reflection": "A moment to reflect"
+    },
+    "hold": {
+      "headingCheck": "Check your understanding",
+      "headingTurn": "Your turn",
+      "generic": "Think about the question you heard, then continue when you are ready.",
+      "takeYourTime": "Take your time",
+      "elapsed": "Time: {{time}}",
+      "sessionTime": "Time this session: {{time}}",
+      "remaining": "Continues in {{seconds}} s",
+      "staffUngraded": "Thinking pause, not graded ({{position}} of {{total}})"
     },
     "feedback": {
       "correct": "Your answer is correct.",

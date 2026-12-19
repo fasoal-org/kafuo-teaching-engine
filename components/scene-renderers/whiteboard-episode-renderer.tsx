@@ -81,6 +81,7 @@ import {
   createWhiteboardEpisodeCamera,
   type WhiteboardEpisodeViewState,
 } from '@/lib/whiteboard/whiteboard-episode-camera';
+import { holdOverlayUnits } from '@/lib/playback/whiteboard-hold-card';
 
 export type WhiteboardEpisodeScene = Extract<Scene, { type: 'whiteboard-episode' }>;
 
@@ -96,6 +97,16 @@ export interface WhiteboardEpisodePlaybackContextValue {
   readonly evidenceScope?: WhiteboardEvidenceScope;
   readonly onRetryEvidence?: () => void;
   readonly authorPlayback?: WhiteboardAuthorPlayback;
+  /**
+   * A learner hold is on screen for this step (D14). The camera frames the step's own
+   * ink with the objects it pointed at, above the docked card. `overlay` reads the card's
+   * rectangle when it is asked for, so the covered band is measured once, for the hold only.
+   */
+  readonly hold?: {
+    readonly key: string;
+    readonly stepId: string;
+    readonly overlay: () => { top: number; bottom: number } | null;
+  };
   readonly pdfExport?: { readonly learnerKey: string };
   readonly audio: WhiteboardWebAudio;
   readonly rate: number;
@@ -488,6 +499,21 @@ function EpisodePlayer({
       camera.current?.frameReview();
     }
   }, [reviewing]);
+  const hold = context.hold;
+  useLayoutEffect(() => {
+    const followed = camera.current;
+    if (!hold || !followed) return;
+    // The card is already laid out: this effect runs after the commit that showed it.
+    followed.hold(
+      hold.stepId,
+      holdOverlayUnits(
+        viewport.current?.getBoundingClientRect(),
+        hold.overlay(),
+        followed.viewHeight,
+      ),
+    );
+    return () => followed.release();
+  }, [hold]);
   const total = lesson?.timing?.total ?? run?.windows.at(-1)?.endMs ?? 0;
   const elapsed = Math.min(total, (lesson?.timing?.before ?? 0) + seconds * 1000);
   const interactive = episode.program.steps.some((step) =>

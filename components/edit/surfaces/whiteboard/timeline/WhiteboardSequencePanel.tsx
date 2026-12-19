@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import type { WhiteboardEpisodeContent, WhiteboardOp, WhiteboardProgramStep } from '@openmaic/dsl';
 import { boardReviewDetails } from '@/lib/whiteboard/review-details';
+import { WHITEBOARD_UNGRADED_CHECK } from '@/lib/types/stage';
 import { useI18n } from '@/lib/hooks/use-i18n';
 import {
   isEditableWhiteboardOperation,
@@ -202,7 +203,7 @@ export function WhiteboardSequencePanel({
                     ({rows.length})
                   </summary>
                   <ul className="space-y-2 py-2">
-                    {rows.map(({ message, opIndex }, index) => {
+                    {rows.map(({ code, message, opIndex }, index) => {
                       const entry =
                         opIndex === undefined
                           ? timing?.timeMap.runs
@@ -227,6 +228,14 @@ export function WhiteboardSequencePanel({
                       return (
                         <li key={index} className="border-s-2 border-amber-400 ps-3">
                           <p dir="auto">{message}</p>
+                          {code === WHITEBOARD_UNGRADED_CHECK && (
+                            <p
+                              className="mt-1 text-muted-foreground"
+                              data-testid="ungraded-check-help"
+                            >
+                              {t('edit.whiteboard.ungradedCheckHelp')}
+                            </p>
+                          )}
                           {target && (
                             <button
                               className="mt-1 underline disabled:opacity-50"

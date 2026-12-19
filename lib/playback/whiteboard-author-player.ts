@@ -28,6 +28,11 @@ export interface WhiteboardAuthorPlayback {
   readonly presentHold: (
     action: ActivityAction | PauseAction,
     resume: (options?: { recheck?: boolean }) => void,
+    /**
+     * Where the hold sits: the last sentence heard before it, from the hold's own
+     * timeline entry. Absent at the initial boundary. Nothing after the hold is named.
+     */
+    hold?: { lastSentenceId?: string },
   ) => () => void;
 }
 
@@ -118,7 +123,9 @@ export function createWhiteboardAuthorPlayer(
         if (action.type === 'activity') armedRecheck = options?.recheck ? action.id : undefined;
         resume();
       };
-      const hide = presentHold(action, proceed);
+      const hide = presentHold(action, proceed, {
+        lastSentenceId: plan.timeMap.runs[entry.runBoundary - 1]?.sentences.at(-1)?.sentenceId,
+      });
       if (author.resumeHoldOnPlay && action.type === 'pause') resumeHold = proceed;
       const deadline =
         action.type === 'pause' && action.resume === 'auto'

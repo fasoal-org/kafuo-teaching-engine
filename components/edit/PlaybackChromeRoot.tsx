@@ -33,7 +33,17 @@ import {
 import { ActivityPanel } from '@/components/scene-renderers/activity-panel';
 import type { WhiteboardWidgetTransport } from '@/components/scene-renderers/WhiteboardRuntimeHost';
 import { authoredRecheckIdOf } from '@/lib/interaction/activity';
-import { AuthoredPausePanel } from '@/components/scene-renderers/authored-pause-panel';
+import {
+  AuthoredPausePanel,
+  type HoldCardView,
+} from '@/components/scene-renderers/authored-pause-panel';
+import { authoredPauseMs } from '@/lib/choreography/pause';
+import {
+  describeWhiteboardHold,
+  signedWhiteboardHoldCard,
+  whiteboardHoldStep,
+} from '@/lib/playback/whiteboard-hold-card';
+import { WHITEBOARD_UNGRADED_CHECK } from '@/lib/types/stage';
 import { HeldScenePanel } from '@/components/scene-renderers/held-scene-panel';
 import { WhiteboardEpisodePlaybackContext } from '@/components/scene-renderers/whiteboard-episode-renderer';
 import {
@@ -331,6 +341,13 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
     const [discussionTrigger, setDiscussionTrigger] = useState<TriggerEvent | null>(null);
     // GTP DG5-WP1/WP4: the authored pause / in-slide activity the lecture waits on.
     const [authoredPause, setAuthoredPause] = useState<AuthoredPauseEvent | null>(null);
+    // The staff preview's hold card for the pause above (whiteboard episodes only).
+    const [previewHold, setPreviewHold] = useState<{
+      id: string;
+      card: HoldCardView;
+      stepId?: string;
+    } | null>(null);
+    const holdPresentations = useRef(0);
     // GTP fix-plan V1.1 A4: the scenes whose authored pause has ended (a non-Math
     // pause-and-try offers "show solution" only after it).
     const authoredPauseRef = useRef<AuthoredPauseEvent | null>(null);
@@ -430,6 +447,57 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
     const shownPause = visibleSignedPause
       ? { ...visibleSignedPause.action, sceneId: visibleSignedPause.sceneId }
       : authoredPause;
+    // D11: the hold card of a whiteboard learner pause, from released material only. A
+    // signed hold reads its own verified cursor: the delivered program ends at the hold's
+    // step. A leading pause or a cursor that no longer matches gets the generic card.
+    const signedHold = visibleSignedPause
+      ? signedWhiteboardHoldCard({
+          sceneTitle: signedStep?.scene.title ?? currentScene?.title,
+          leading: Boolean(leadingPause),
+          pause: visibleSignedPause.position,
+          delivered: signedStep?.position
+            ? { ...signedStep.position, program: signedStep.scene.content.program }
+            : null,
+        })
+      : null;
+    const signedHoldKey = visibleSignedPause
+      ? JSON.stringify([
+          visibleSignedPause.stageId,
+          visibleSignedPause.sceneId,
+          visibleSignedPause.action.id,
+          visibleSignedPause.position.versionId,
+          visibleSignedPause.position.cursorVersion,
+        ])
+      : null;
+    const shownHold: { card: HoldCardView; stepId?: string } | null =
+      signedHold && signedHoldKey
+        ? {
+            stepId: signedHold.stepId,
+            card: {
+              heading: signedHold.heading,
+              generic: signedHold.generic,
+              timerKey: signedHoldKey,
+            },
+          }
+        : authoredPause && previewHold?.id === authoredPause.id
+          ? previewHold
+          : null;
+    const holdCardElement = useRef<HTMLDivElement | null>(null);
+    const shownHoldStep = shownPause?.resume === 'learner' ? shownHold?.stepId : undefined;
+    const shownHoldKey = shownPause?.resume === 'learner' ? shownHold?.card.timerKey : undefined;
+    // D14: the board camera frames the hold's own step above the card. A hold whose
+    // step is unknown leaves the camera as it is.
+    const boardHold = useMemo(
+      () =>
+        shownHoldKey && shownHoldStep
+          ? {
+              key: shownHoldKey,
+              stepId: shownHoldStep,
+              overlay: () => holdCardElement.current?.getBoundingClientRect() ?? null,
+            }
+          : undefined,
+      [shownHoldKey, shownHoldStep],
+    );
     const automaticPause = visibleSignedPause?.action.resume === 'auto' ? visibleSignedPause : null;
     const automaticPauseKey =
       automaticPause &&
@@ -643,7 +711,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
         plan: participation,
         openRun: (request, signal) =>
           openAuthorWhiteboardRun(evidenceScope, request, signal, !isOwner),
-        presentHold(action, resume) {
+        presentHold(action, resume, at) {
           const hold = { actionId: action.id, resume };
           nativeHold.current = hold;
           const dismiss = () => {
@@ -651,10 +719,35 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
           };
           if (action.type === 'pause') {
             const event = { ...action, sceneId };
+            // Only the hold's own step is read. A new presentation restarts the time.
+            const step = whiteboardHoldStep(program, at?.lastSentenceId);
+            const described = describeWhiteboardHold({ sceneTitle: scene.title, step });
+            const marks =
+              scene.generationIssues?.find(({ code }) => code === WHITEBOARD_UNGRADED_CHECK)
+                ?.boardTargets ?? [];
+            const mark = step ? marks.findIndex(({ stepId }) => stepId === step.id) : -1;
+            const view = {
+              id: action.id,
+              stepId: described.stepId,
+              card: {
+                heading: described.heading,
+                generic: described.generic,
+                timerKey: JSON.stringify([
+                  stageId,
+                  sceneId,
+                  action.id,
+                  versionId ?? null,
+                  (holdPresentations.current += 1),
+                ]),
+                ...(mark >= 0 ? { staff: { position: mark + 1, total: marks.length } } : {}),
+              },
+            };
             setAuthoredPause(event);
+            setPreviewHold(view);
             return () => {
               dismiss();
               setAuthoredPause((current) => (current === event ? null : current));
+              setPreviewHold((current) => (current === view ? null : current));
             };
           }
           const event = { sceneId, id: action.id, action };
@@ -2852,6 +2945,15 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
             {mode === 'playback' && !activeActivity && shownPause && (
               <AuthoredPausePanel
                 pause={shownPause}
+                card={shownHold?.card}
+                cardRef={holdCardElement}
+                remainingMs={
+                  automaticPause
+                    ? automaticPause.autoPauseRemainingMs
+                    : previewHold?.id === shownPause.id
+                      ? authoredPauseMs(shownPause)
+                      : undefined
+                }
                 onContinue={
                   automaticPause
                     ? undefined
@@ -3215,6 +3317,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
               : undefined),
           onRetryEvidence: isOwner && authorPreview ? retryPreview : undefined,
           authorPlayback,
+          hold: boardHold,
           run: nativeRun,
           rasters: signedBoard ? signedBoard.rasters : staffPreview?.rasters,
           predecessors:

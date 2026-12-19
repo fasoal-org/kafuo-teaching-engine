@@ -18,6 +18,12 @@ import {
   type WhiteboardRuntimeMessage,
 } from '@/packages/@openmaic/whiteboard-runtime/src/host-protocol';
 
+import {
+  unionHoldSpan,
+  whiteboardHoldTarget,
+  type WhiteboardHoldSpan,
+} from '@/lib/playback/whiteboard-hold-card';
+
 const SVG_SCALE = 1600 / BOARD_BASE.width;
 export const WHITEBOARD_EPISODE_VIEW_HEIGHT = BOARD_BASE.height * SVG_SCALE;
 const VIEW_ACK_TIMEOUT_MS = 350;
@@ -187,6 +193,10 @@ export function createWhiteboardEpisodeCamera({
   let due: { top: number; atMs: number }[] = [];
   let pending: { requestId: string; top: number; timer: ReturnType<typeof setTimeout> } | null =
     null;
+  // Learner holds (D14). Per step, the measured span of the ink it painted and of the live
+  // objects it named, gathered as its own cues arrived. Later steps are never read.
+  const spans = new Map<string, { own?: WhiteboardHoldSpan; named?: WhiteboardHoldSpan }>();
+  let holding = false;
 
   const nextId = () => 'camera-' + identity + '-' + ++serial;
   const maxTop = () => Math.max(0, extent - height);
@@ -260,14 +270,34 @@ export function createWhiteboardEpisodeCamera({
       const order = step * WHITEBOARD_BRIDGE_MAX_OPS + opIndex;
       if (order <= ordinal) return;
       const position = { episodeId, stepId, opIndex };
+      const timing = windows.get(stepId)?.get(opIndex);
+      const op = episode.program.steps[step]?.ops[opIndex];
+      const remember = (kind: 'own' | 'named', box: { y: number; height: number }) => {
+        const measured = spans.get(stepId) ?? {};
+        measured[kind] = unionHoldSpan([
+          measured[kind],
+          { top: box.y, bottom: box.y + box.height },
+        ]);
+        spans.set(stepId, measured);
+      };
+      // A pointer is not a camera target and moves nothing, exactly as before. The object
+      // it points at is still part of what a hold on this step should keep in view.
+      if (op?.op === 'spotlight' || op?.op === 'laser') {
+        const pointed =
+          timing && op.cue?.sentenceId === timing.sentenceId
+            ? whiteboardEpisodeGeometryAt(programs, position, reply.boxes)?.objects.get(op.target)
+            : undefined;
+        if (pointed) remember('named', pointed.box);
+        return;
+      }
       const framed = resolveWhiteboardEpisodeCameraCue(programs, position, {
         position,
         boxes: reply.boxes,
       });
-      const timing = windows.get(stepId)?.get(opIndex);
       if (!framed?.cue || !timing || framed.cue.sentenceId !== timing.sentenceId) return;
       ordinal = order;
       extent = Math.max(extent, reply.height);
+      remember(op?.op === 'refer' || op?.op === 'transform' ? 'named' : 'own', framed.target.box);
       const views = planWhiteboardEpisodeViews(taught, framed, height, extent);
       // The runtime sampled this cue on the audio clock. Preserve the author's
       // order and distribute the remaining targets within that same C2 window.
@@ -339,6 +369,41 @@ export function createWhiteboardEpisodeCamera({
       exploring = true;
       override = Math.min(maxTop(), Math.max(0, top));
       pump();
+    },
+    /** The window's height in board units. The scale never changes. */
+    get viewHeight() {
+      return height;
+    },
+    /**
+     * Frame a learner hold: the hold step's ink together with the objects it pointed at
+     * when both fit above the card, otherwise its own ink. `covered` is the part of the
+     * window a docked card hides, in board units, counted once. Returns false and leaves
+     * today's view when the step was never measured (direct entry, an initial pause).
+     */
+    hold(stepId: string | null | undefined, covered = 0) {
+      if (disposed || exploring || !stepId) return false;
+      const measured = spans.get(stepId);
+      const visible = height - Math.min(Math.max(0, covered), height / 2);
+      const target = measured && whiteboardHoldTarget(measured.own, measured.named, visible);
+      if (!target) return false;
+      const { top, bottom } = target.span;
+      const move = advanceNativeView(
+        shown,
+        { elementIds: [], box: { x: 0, y: top, width: 1, height: bottom - top } },
+        visible,
+        extent,
+      );
+      holding = true;
+      override = Math.min(maxTop(), Math.max(0, move.top));
+      pump();
+      return true;
+    },
+    /** The hold ended. The next authored cue moves the view again, as before the hold. */
+    release() {
+      holding = false;
+    },
+    get holding() {
+      return holding;
     },
     dispose() {
       disposed = true;
