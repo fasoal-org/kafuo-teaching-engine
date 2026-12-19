@@ -5,7 +5,6 @@ import {
   solveUnkeyedCheck,
   localQuizIssues,
   quizEvidence,
-  missingNoteFacts,
   completeProofStem,
   proofStatements,
   mathQuestionRules,
@@ -155,16 +154,6 @@ describe('book-grounded Arabic math', () => {
     ]);
     expect(call.mock.calls[0][1]).not.toContain('غير مرتبط');
     expect(call.mock.calls[0][2]).toEqual([{ id: 'a', src: 'imga' }]);
-  });
-  it('checks what is actually taught, not only the history citation', () => {
-    const note =
-      'تاريخ الرياضيات\nجوهان كارل فردريك\nجاوس (1777م – 1855م) قدّم رمز التطابق. برهان النظرية الأساسية في الجبر.';
-    const episode = (say: string) =>
-      ({ program: { steps: [{ say, ops: [] }] } }) as unknown as WhiteboardEpisodeContent;
-    expect(missingNoteFacts(episode('قدّم جاوس رمز التطابق'), [note])).toEqual([note]);
-    expect(missingNoteFacts(episode(note), [note])).toEqual([]);
-    expect(missingNoteFacts(episode(note.replace('كارل ', '')), [note])).toEqual([note]);
-    expect(missingNoteFacts(episode(note.replace('الجبر', 'الْجَبْر')), [note])).toEqual([]);
   });
 });
 

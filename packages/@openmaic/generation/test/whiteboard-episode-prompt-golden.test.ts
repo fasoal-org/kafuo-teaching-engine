@@ -73,6 +73,9 @@ describe('native whiteboard Writer prompt', () => {
     expect(prompt).not.toBeNull();
     expect(prompt!.system).not.toMatch(/\{\{/);
     expect(prompt!.user).not.toMatch(/\{\{/);
+    expect(
+      prompt!.system.split('The complete response follows the native Kafuo JSON contract.'),
+    ).toHaveLength(2);
     const example = prompt!.system.match(/^Example episode: (.+)$/m);
     expect(example).not.toBeNull();
     const wire = JSON.parse(example![1]!);

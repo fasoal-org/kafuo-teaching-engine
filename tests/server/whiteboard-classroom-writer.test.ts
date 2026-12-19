@@ -135,8 +135,8 @@ describe('whiteboard episode system prompt', () => {
       ...config,
       recoveryScene: { reuse, record: vi.fn(), commit: vi.fn(), replayQuizCall: vi.fn() },
     });
-    const [system] = reuse.mock.calls[1]![0] as [string, string];
-    const [compact, priorUser] = reuse.mock.calls[2]![0] as [string, string];
+    const [system] = reuse.mock.calls[2]![0] as [string, string];
+    const [compact, priorUser] = reuse.mock.calls[3]![0] as [string, string];
     expect(priorUser).toBe(user);
     expect(reuse.mock.calls[0]![0]).toEqual([sent, user]);
     expect(sent.length).toBeLessThan(compact.length);
@@ -207,11 +207,11 @@ describe('whiteboard episode system prompt', () => {
         recoveryScene: { reuse, record: vi.fn(), commit: vi.fn(), replayQuizCall: vi.fn() },
       });
       expect(prompt.format).toBe(format);
-      const [full] = reuse.mock.calls[1]![0] as [string, string];
+      const [full] = reuse.mock.calls[2]![0] as [string, string];
       expect(full).toContain('dx, dy or both');
       expect(prompt.system).toContain('Example episode:');
       expect(full).toContain('A part has non-empty text and optional ops');
-      const [compact] = reuse.mock.calls[2]![0] as [string, string];
+      const [compact] = reuse.mock.calls[3]![0] as [string, string];
       expect(compact).toContain('dx and dy (zero if unchanged)');
       const example = {
         type: 'whiteboard-episode',
@@ -259,9 +259,11 @@ describe('whiteboard episode system prompt', () => {
     expect(system).not.toMatch(/^- First episode:|^### Transforms and erasing/m);
     expect(system).toContain('- Opening episode: greet once');
     expect(system).toContain("in the book's names. A map never replaces");
-    expect(system).toMatch(/## 8\. By scene role[\s\S]+## 10\. Internal self-review/);
     expect(system).toMatch(
-      /### Imagined Framing and Real-World Context\n\n[^\n]+\n\n"Definitions come first"/,
+      /## 8\. By scene role[\s\S]+## Before returning[\s\S]+Mathematics: check/,
+    );
+    expect(system).toMatch(
+      /### Imagined Framing and Real-World Context\n\n[^\n]+\n\n### Additional Textbook Requirements/,
     );
     expect(system).toContain('Recognise a textbook unit by its printed heading');
     expect(system).toContain('keep the complete rendered bounds');
@@ -285,7 +287,7 @@ describe('whiteboard episode system prompt', () => {
     const beforeRole = (text: string) => text.split('### Imagined Framing')[0];
     expect(beforeRole(other.system)).toBe(beforeRole(system));
     expect(other.system).toContain('On a worked example:');
-    expect(other.system).toContain('(HISTORY_NOTE)');
+    expect(other.system).not.toMatch(/HISTORY_NOTE|REAL_WORLD_LINK/);
     expect(other.system).not.toMatch(
       /\(LESSON_OPENER\)|\(MATH_READING\)|## Scientific issue reports/,
     );
@@ -1368,15 +1370,28 @@ it('repairs a long spoken explanation while preserving the original board, cue a
   expect(result.content.program.steps[0]?.ops[0]?.cue).toEqual(step.ops[0].cue);
 });
 
-it('requests missing history details inside the existing retry budget', async () => {
+it('omits historical trivia without retrying and retains the exact legacy instruction for recovery', async () => {
   const note = 'ولد كارل فريدريش جاوس عام 1777 وتوفي عام 1855.';
-  const call = vi
-    .fn()
-    .mockResolvedValueOnce(reply('نتعرف على جاوس.', 'جاوس'))
-    .mockResolvedValueOnce(reply('نتعرف على جاوس.', note));
-  await generateClassroomWhiteboardEpisode(outline, call, { ...opts, sourceNotes: [note] });
-  expect(call).toHaveBeenCalledTimes(2);
-  expect(call.mock.calls[1]!.join(' ')).toContain('Restore the entire printed historical note');
+  const reuse = vi.fn().mockResolvedValue(null);
+  const call = vi.fn().mockResolvedValue(reply('نوضّح السبب.'));
+  await generateClassroomWhiteboardEpisode(outline, call, {
+    ...opts,
+    sourceNotes: [note],
+    recoveryScene: { reuse, record: vi.fn(), commit: vi.fn(), replayQuizCall: vi.fn() },
+  });
+  expect(call).toHaveBeenCalledTimes(1);
+  expect(call.mock.calls[0]![1]).toContain(
+    'Even in mixed units teach only the curricular material',
+  );
+  expect(call.mock.calls[0]![2]).not.toContain(note);
+  expect(reuse.mock.calls[0]![0][1]).toBe(call.mock.calls[0]![2]);
+  for (const [input] of reuse.mock.calls.filter(([key]) =>
+    key[0].includes('Never reveal an answer early.'),
+  )) {
+    expect(input[1]).toContain('Include these complete printed historical notes verbatim');
+    expect(input[1]).toContain(note);
+  }
+  expect(reuse.mock.calls.at(-1)![0][1]).toContain(note);
 });
 
 describe('native timed interaction contract', () => {
@@ -2855,11 +2870,9 @@ describe('speech and ink authored together', () => {
   });
   it('does not replace an accepted native checkpoint or send its data to the writer', async () => {
     const record = vi.fn();
-    const reuse = vi
-      .fn()
-      .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce(reply('المشهد المحفوظ.'));
+    const reuse = vi.fn(async ([system]: string[]) =>
+      system?.includes('Example program:') ? reply('المشهد المحفوظ.') : null,
+    );
     const call = vi.fn();
     const result = await generateClassroomWhiteboardEpisode(outline, call, {
       ...opts,
@@ -2867,10 +2880,10 @@ describe('speech and ink authored together', () => {
     });
     expect(result.content.program.steps[0]?.say).toBe('المشهد المحفوظ.');
     expect(call).not.toHaveBeenCalled();
-    expect(record.mock.calls[0]?.[0]).toEqual(reuse.mock.calls[2]?.[0]);
+    expect(record.mock.calls[0]?.[0]).toEqual(reuse.mock.calls.at(-1)?.[0]);
     expect(reuse.mock.calls[0]![0][0]).not.toContain('<upstream_protocol');
-    expect(reuse.mock.calls[1]![0][0]).toContain('| op | fields | notes |');
-    expect(reuse.mock.calls[2]![0][0]).not.toContain('| op | fields | notes |');
+    expect(reuse.mock.calls.at(-2)![0][0]).toContain('| op | fields | notes |');
+    expect(reuse.mock.calls.at(-1)![0][0]).not.toContain('| op | fields | notes |');
   });
   it('normalizes text-only fallback parts without inventing or removing ink anchors', () => {
     const draft = spoken();

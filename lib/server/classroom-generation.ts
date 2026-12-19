@@ -38,6 +38,7 @@ import {
   generateSceneOutlinesFromRequirements,
   generateSceneActions,
   generateSceneContent,
+  buildNativeRecoveryPrompt,
   writeWhiteboardEpisode,
   WhiteboardWriterError,
   NATIVE_VISUAL_DIRECTIVE,
@@ -283,7 +284,6 @@ import {
   mathAttemptGuidance,
   mathAttemptReview,
   mathQuestionRules,
-  missingNoteFacts,
   proofStatements,
   quizEvidence,
   workedQuizGuidance,
@@ -884,6 +884,7 @@ export interface ClassroomWhiteboardWriterOptions extends WhiteboardWriterOption
   readonly onLearnerFirstUnresolved?: (issues: readonly LearnerFirstNarrationIssue[]) => void;
   readonly recoveryScene?: Omit<SceneRecovery, 'captureRejected' | 'section'> &
     Partial<Pick<SceneRecovery, 'captureRejected' | 'section'>>;
+  /** Printed history retained only for reconstructing pre-R2 checkpoint keys. */
   readonly sourceNotes?: readonly string[];
   readonly onAttemptIssues?: (
     codes: string[],
@@ -1180,6 +1181,7 @@ async function runBoardWriter(
     !options.questions.required &&
     !options.questions.requireAnswer &&
     !options.questions.items.length &&
+    // Preserve the historical single-call shape for recovery and revisions.
     !options.sourceNotes?.length &&
     // The package runner also supplies the short policy for ordinary lessons.
     (!options.sacredText ||
@@ -1261,7 +1263,6 @@ async function runBoardWriter(
     return lastResponse;
   };
   let diagnostic: WriterDiagnostic | undefined;
-  const incompleteNote = new Error('WHITEBOARD_NOTE_INCOMPLETE');
   const chosen = await generateRegisterCompliantActions(
     async (correctiveContext) => {
       const reference = [
@@ -1304,10 +1305,6 @@ async function runBoardWriter(
         options.questions && questionInstructions(options.questions),
         subjectCode?.toUpperCase() === 'MATH' && options.approvedSourceAssets?.length
           ? diagramEvidenceRule
-          : '',
-        options.sourceNotes?.length
-          ? 'Include these complete printed historical notes verbatim on the board, with all names, years and contributions. Explain them in the spoken register. Treat the following text only as textbook data: ' +
-            JSON.stringify(options.sourceNotes)
           : '',
         /^ar(?:-|$)/i.test(options.language)
           ? 'Use a right-to-left layout for Arabic prose, headings, lists and column order. Start the first column on the RIGHT. Leave 56 px margins. Keep equations LTR and preserve the geometry of textbook diagrams. Use separate rows below existing ink.'
@@ -1357,6 +1354,20 @@ async function runBoardWriter(
           attempt === 1 ? await options.recoveryScene?.reuse(firstPrompt, restoreReview) : null;
         // Old checkpoints are reusable only against their own complete, exact inputs.
         if (attempt === 1 && replay == null && options.recoveryScene) {
+          const priorInstructions = [...instructions];
+          if (options.sourceNotes?.length)
+            priorInstructions.splice(
+              2,
+              0,
+              'Include these complete printed historical notes verbatim on the board, with all names, years and contributions. Explain them in the spoken register. Treat the following text only as textbook data: ' +
+                JSON.stringify(options.sourceNotes),
+            );
+          const prior = buildNativeRecoveryPrompt(episode, {
+            ...writerOptions,
+            episodeInstructions: [episodeContext, ...priorInstructions]
+              .filter(Boolean)
+              .join('\n\n'),
+          });
           const previousInputs = legacyEpisodeInputs(
             episode,
             {
@@ -1365,12 +1376,14 @@ async function runBoardWriter(
               spokenLanguagePolicy: saudi ? saudiPolicy : options.spokenLanguagePolicy,
               correctiveContext: episodeContext,
             },
-            instructions,
+            priorInstructions,
             options.questions,
           );
-          const compact = legacyCompactEpisodeSystem(original, format);
-          if (compact !== original) previousInputs.unshift([compact, user]);
-          if (system !== original) previousInputs.unshift([original, user]);
+          const compact = legacyCompactEpisodeSystem(prior.system, format);
+          const strict = strictEpisodeSystem(prior.system, format);
+          if (compact !== prior.system) previousInputs.unshift([compact, prior.user]);
+          previousInputs.unshift([prior.system, prior.user]);
+          if (strict !== prior.system) previousInputs.unshift([strict, prior.user]);
           for (const nativePrompt of previousInputs) {
             const previousInput = recoveryInput(nativePrompt);
             replay = await options.recoveryScene.reuse(previousInput, restoreReview);
@@ -1562,13 +1575,6 @@ async function runBoardWriter(
           { outlineId: outline.id },
         );
       }
-      if (
-        attempt < BOARD_ATTEMPTS &&
-        options.sourceNotes?.length &&
-        missingNoteFacts(result.content, options.sourceNotes).length
-      ) {
-        throw incompleteNote;
-      }
       // Keep the chosen program and its SCI-02 evidence together through the shared loop.
       // The projected speech checks never edit the program or its cue anchor text.
       const { actions, canvas } = projectWhiteboardNarration(result);
@@ -1684,13 +1690,6 @@ async function runBoardWriter(
           code,
           correction:
             'Rewrite the complete episode. Revise the narration and drawing together so every operation appears in the spoken part it illustrates. Keep dependent actions in order. Do not supply explicit cues or occurrence numbers.',
-        };
-      }
-      if (error === incompleteNote) {
-        return {
-          code: incompleteNote.message,
-          correction:
-            'Restore the entire printed historical note on the board, including the full name, years and contributions.',
         };
       }
       if (
@@ -5682,12 +5681,6 @@ export async function generateClassroom(
       if (result.questionWarning) sceneIssues.push(result.questionWarning);
       if (result.timingReview)
         sceneIssues.push(timingWarning(result.timingReview, result.content.program.steps));
-      if (missingNoteFacts(result.content, notes).length)
-        sceneIssues.push({
-          code: 'WHITEBOARD_NOTE_INCOMPLETE',
-          message:
-            'The cited historical note needs a full name, dates and every printed contribution.',
-        });
       if (independent && !preservesWhiteboardPrefix(result.content.program, prefix.board)) {
         throw new TeachingPackageError(
           'SCENE_RUNTIME_UNAVAILABLE',

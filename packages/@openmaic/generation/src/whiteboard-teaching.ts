@@ -1,3 +1,4 @@
+import { consolidateFlow, consolidateSkill } from './whiteboard-rule-projection.js';
 import { episodeContextBoundaries } from './context-boundaries.js';
 import { flowInstructionsForRole } from './flow-role-instructions.js';
 import { CHEMICAL_READINGS } from './narration-script.js';
@@ -129,7 +130,11 @@ function mathRoleRequirements(text: string, role: SceneOutline['teachingRole']) 
     .replaceAll('slide', 'episode');
 }
 
-export function whiteboardTeaching(outline: SceneOutline, options: WhiteboardWriterOptions) {
+export function whiteboardTeaching(
+  outline: SceneOutline,
+  options: WhiteboardWriterOptions,
+  legacy = false,
+) {
   const { flowContext: flow, spokenScript, subjectCode, resolvedSkills } = options;
   const primary = outline.teachingSkills?.primary;
   const math =
@@ -140,7 +145,22 @@ export function whiteboardTeaching(outline: SceneOutline, options: WhiteboardWri
     math &&
     flow?.teachingModelVersion === 'g5.v16' &&
     flow.stageKey === 'outcome_visual_explanations';
-  const skill = math ? buildSceneSkillContext(outline, resolvedSkills?.map(forBoard)) : undefined;
+  const skill = buildSceneSkillContext(
+    outline,
+    resolvedSkills?.map((entry) => {
+      if (
+        !legacy &&
+        entry.skillId === primary?.skillId &&
+        entry.version === primary.version &&
+        (!mathV6(entry) || math)
+      ) {
+        const projected = consolidateSkill(entry);
+        if (projected !== entry) return projected;
+      }
+      return math ? forBoard(entry) : entry;
+    }),
+  );
+  const detailed = compactMathFlow ? '' : detailedFlow(flow, outline.teachingRole);
   const arabic = spokenScript
     ? spokenScript.language === 'arabic'
     : /^ar(?:[-_]|$)/i.test(options.language);
@@ -155,7 +175,8 @@ export function whiteboardTeaching(outline: SceneOutline, options: WhiteboardWri
 
   return {
     ...skill,
-    ...(skill && { skillContextText: skill.skillContextText.trimEnd() }),
+    ...(math && { skillContextText: skill.skillContextText.trimEnd() }),
+    mathReview: math,
     whiteboardSaudiPolicy: useSaudi,
     hasSpokenLanguagePolicy: !useSaudi && !!options.spokenLanguagePolicy,
     legacyArabicRegisterRule: arabic && !useSaudi && !options.spokenLanguagePolicy && !spokenScript,
@@ -167,11 +188,14 @@ export function whiteboardTeaching(outline: SceneOutline, options: WhiteboardWri
     voiceGuidance: options.voiceGuidance,
     hasLearnerChecks: options.learnerChecks,
     compactMathFlow,
-    flowContextText: compactMathFlow ? '' : detailedFlow(flow, outline.teachingRole),
+    flowContextText:
+      !legacy && flow?.teachingModelVersion === 'g5.v16'
+        ? consolidateFlow(detailed, role === 'explanation')
+        : detailed,
     mathRoleRequirements: compactMathFlow
       ? mathRoleRequirements(flow.instructions, outline.teachingRole)
       : '',
-    v16ContextBoundariesText: episodeContextBoundaries(role, math),
+    v16ContextBoundariesText: episodeContextBoundaries(role, math, legacy),
     mathReadingNotes: needs(
       'MATH_READING',
       'VOCABULARY_LINK',
@@ -179,6 +203,7 @@ export function whiteboardTeaching(outline: SceneOutline, options: WhiteboardWri
       'CAUTION',
       'WARNING',
     ),
+    mathRealWorldNotes: needs('REAL_WORLD_LINK'),
     mathHistoryNotes: needs('HISTORY_NOTE', 'REAL_WORLD_LINK'),
     mathOpener: needs('LESSON_OPENER'),
   };

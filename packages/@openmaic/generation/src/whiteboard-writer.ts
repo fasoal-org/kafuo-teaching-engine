@@ -96,7 +96,11 @@ function episodeGuidance(outline: SceneOutline): string {
     .join('\n\n');
 }
 
-function episodePrompt(outline: SceneOutline, options: WhiteboardWriterOptions, recovery: boolean) {
+function episodePrompt(
+  outline: SceneOutline,
+  options: WhiteboardWriterOptions,
+  recovery?: 'v1' | 'v2',
+) {
   if (outline.type !== 'whiteboard-episode') {
     throw new WhiteboardWriterError(
       'WHITEBOARD_WRITER_WRONG_EPISODE',
@@ -138,7 +142,7 @@ function episodePrompt(outline: SceneOutline, options: WhiteboardWriterOptions, 
   );
   const variables = {
     ...shared,
-    ...(!recovery && whiteboardTeaching(outline, options)),
+    ...(recovery !== 'v1' && whiteboardTeaching(outline, options, recovery === 'v2')),
     ...learnerFirst,
     episodeId: options.episodeId,
     title: outline.title,
@@ -162,7 +166,7 @@ function episodePrompt(outline: SceneOutline, options: WhiteboardWriterOptions, 
         {
           id: PROMPT_IDS.WHITEBOARD_EPISODE,
           systemPrompt: processSnippets(
-            loadPromptAsset('templates/whiteboard-episode/recovery-v1.md'),
+            loadPromptAsset(`templates/whiteboard-episode/recovery-${recovery}.md`),
           ),
           userPromptTemplate: processSnippets(
             loadPromptAsset('templates/whiteboard-episode/user.md'),
@@ -179,7 +183,7 @@ function episodePrompt(outline: SceneOutline, options: WhiteboardWriterOptions, 
     );
   }
   const user =
-    !recovery && options.episodeInstructions
+    recovery !== 'v1' && options.episodeInstructions
       ? prompt.user + '\n\n' + options.episodeInstructions
       : prompt.user;
   return {
@@ -195,7 +199,12 @@ export function buildWhiteboardRecoveryPrompt(
   outline: SceneOutline,
   options: WhiteboardWriterOptions,
 ) {
-  return episodePrompt(outline, options, true);
+  return episodePrompt(outline, options, 'v1');
+}
+
+/** Original native input before rule consolidation. Recovery only. */
+export function buildNativeRecoveryPrompt(outline: SceneOutline, options: WhiteboardWriterOptions) {
+  return episodePrompt(outline, options, 'v2');
 }
 
 export async function writeWhiteboardEpisode(
@@ -204,7 +213,7 @@ export async function writeWhiteboardEpisode(
   options: WhiteboardWriterOptions,
 ): Promise<ParsedWhiteboardEpisode> {
   const source = options.sourceContext ?? NO_SOURCE;
-  const prompt = episodePrompt(outline, options, false);
+  const prompt = episodePrompt(outline, options);
   const response = await call('scene-actions', prompt.system, prompt.user);
   return parseWhiteboardEpisodeResponse(response, {
     ...options,

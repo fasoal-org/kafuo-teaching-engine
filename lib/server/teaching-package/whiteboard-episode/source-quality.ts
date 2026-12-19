@@ -37,47 +37,6 @@ export function completeProofStem(text: string, statements: ReadonlyMap<string, 
   return statement && !text.includes(statement) ? text + '\n' + statement : text;
 }
 
-export function missingNoteFacts(content: WhiteboardEpisodeContent, notes: readonly string[]) {
-  const shown = plain(
-    content.program.steps
-      .flatMap((step) => [
-        step.say,
-        ...step.ops.map((op) =>
-          op.op === 'write'
-            ? op.text
-            : op.op === 'table'
-              ? op.rows.flat().join(' ')
-              : op.op === 'equation'
-                ? op.latex
-                : '',
-        ),
-      ])
-      .join(' '),
-  );
-  const tokens = new Set(shown.match(/[ء-ي]+|\d+/gu));
-  return notes.filter((note) =>
-    note
-      .split(/[.۔؛\n]/u)
-      .map(plain)
-      .filter(Boolean)
-      .some((sentence, index, lines) => {
-        const words = sentence.match(/[ء-ي]{3,}|\d+/gu) ?? [];
-        return (
-          words.some((w) => /^\d{3,}$/u.test(w) && !tokens.has(w)) ||
-          // Preserve the full printed name on a line immediately before the dates.
-          (/^[ء-ي ]+$/u.test(sentence) &&
-            words.length >= 2 &&
-            !sentence.startsWith('تاريخ ') &&
-            /\d{3,}/u.test(lines[index + 1] ?? '') &&
-            words.some((w) => !tokens.has(w))) ||
-          (words.length >= 2 &&
-            !sentence.startsWith('تاريخ ') &&
-            words.filter((w) => tokens.has(w)).length < Math.ceil(words.length * 0.65))
-        );
-      }),
-  );
-}
-
 export const unkeyedCheckDirective =
   'Create one original self-contained conceptual question testing a reasoning step taught by the cited textbook material. Never claim a guide answer. Use type "single", four distinct options, one answer and an analysis explaining the proof or calculation and why the distractors fail. Do not need a diagram, disclose the answer in the stem or include reference tags.';
 
