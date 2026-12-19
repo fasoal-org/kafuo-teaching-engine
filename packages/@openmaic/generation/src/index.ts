@@ -386,6 +386,11 @@ export {
   type WhiteboardWriterOptions,
 } from './whiteboard-writer.js';
 export {
+  whiteboardInstructionFeatures,
+  whiteboardInstructionProfiles,
+  type WhiteboardInstructionFeatures,
+} from './whiteboard-instruction-profile.js';
+export {
   compileSpokenInk,
   parseWhiteboardEpisodeResponse,
   WhiteboardWriterError,

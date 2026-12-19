@@ -2338,6 +2338,12 @@ export interface GenerateClassroomInput {
    */
   subjectCode?: string | null;
   /**
+   * The attempt's mathematics whiteboard instruction profile, already checked for
+   * eligibility by the caller (`effectiveWhiteboardProfile`). Read by the whiteboard
+   * Planner and Writer only. Absent → every prompt is byte-identical.
+   */
+  whiteboardInstructionProfile?: string;
+  /**
    * The superadmin-configured narration route for the subject, already
    * validated by the caller (Kafuo: `narration.ttsRoute` resolved against the
    * catalogue). Stamped on the Stage as `ttsRoute`, so every later narration of
@@ -3730,6 +3736,9 @@ export async function generateClassroom(
           logger: log,
           ...(whiteboardOnly ? { teachingMode: 'whiteboard' } : {}),
           ...(mathBoard ? { oneEpisodeMathChecks: true } : {}),
+          ...(whiteboardOnly && input.whiteboardInstructionProfile
+            ? { whiteboardInstructionProfile: input.whiteboardInstructionProfile }
+            : {}),
           ...(rejectMalformedAnswer ? { rejectMalformedAnswer: true } : {}),
           ...(rejectMalformedAnswer && correction?.requiredBookUnitIds?.length
             ? { requiredSourceUnitIds: correction.requiredBookUnitIds }
@@ -5633,6 +5642,7 @@ export async function generateClassroom(
               input.subjectCode,
             ),
             sourceNotes: notes,
+            whiteboardInstructionProfile: input.whiteboardInstructionProfile,
             episodeId: safeOutline.id,
             language: input.language!.trim(),
             languageDirective,

@@ -124,6 +124,7 @@ import {
 } from '@/lib/server/teaching-package/scientific-issue-reports';
 import type { AppScene } from '@/lib/types/stage';
 import { createLogger } from '@/lib/logger';
+import { effectiveWhiteboardProfile } from '@/lib/server/teaching-package/whiteboard-instruction-profile';
 
 const log = createLogger('SceneRegeneration');
 
@@ -1097,6 +1098,15 @@ export async function regenerateSlideScene(
         }
       },
       registerPolicy,
+      // A package is edited with the instructions of its own producing attempt.
+      whiteboardInstructionProfile: effectiveWhiteboardProfile(
+        retained?.inputSnapshot.whiteboardInstructionProfile,
+        {
+          teachingModel: version.teachingModel,
+          subjectCode: stage.subjectCode ?? subjectCode,
+          teachingMode: stage.teachingMode,
+        },
+      ),
       ...(governed ? { governed } : {}),
       refuseFallbackActions: true,
       now: clock,

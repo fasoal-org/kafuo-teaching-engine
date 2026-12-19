@@ -14,6 +14,7 @@ import {
   sortDocumentImagesForVision,
 } from './outline-formatters.js';
 import { uniquifyMediaElementIds } from './outline-media.js';
+import { whiteboardInstructionFeatures } from './whiteboard-instruction-profile.js';
 import { formatBlockingOutlineDiagnostics, type OutlineDiagnostic } from './outline-diagnostics.js';
 import {
   OUTLINE_EPISODE_SEMANTICS_ERROR,
@@ -76,6 +77,12 @@ export interface OutlinePromptContext {
   teachingMode?: StageTeachingMode;
   /** The scoped book/subject policy requires a single teaching episode per Mathematics check. */
   oneEpisodeMathChecks?: boolean;
+  /**
+   * The attempt's mathematics whiteboard instruction profile, already checked for
+   * eligibility by the caller. Read by the whiteboard Planner only. Absent or
+   * unknown → the prompt is byte-identical.
+   */
+  whiteboardInstructionProfile?: string;
   /**
    * Which runtime scene families this generation can deliver. The planner is
    * told up front, so it does not plan an unavailable runtime; a plan that
@@ -923,8 +930,15 @@ export function buildOutlinePrompt(
   const unavailableRuntimesText = describeUnavailableRuntimes(context.availableRuntimes);
   const prohibitedWidgetTypesText = describeProhibitedWidgetTypes(context.prohibitedWidgetTypes);
 
+  // The mathematics whiteboard instruction profile reaches the whiteboard section only.
+  // Without it both variables stay absent and the loader's default renders today's text.
+  const mathBoardPlanner =
+    whiteboardPlanner &&
+    whiteboardInstructionFeatures(context.whiteboardInstructionProfile)?.teaching === true;
+
   const prompts = buildPrompt(PROMPT_IDS.REQUIREMENTS_TO_OUTLINES, {
     whiteboardPlanner,
+    ...(mathBoardPlanner ? { mathBoardPlanner: true, standardBoardPlanner: false } : {}),
     inferWhiteboardLanguage: !hasDirective,
     oneEpisodeMathChecks: whiteboardPlanner && context.oneEpisodeMathChecks === true,
     episodeTeachingRoles: SLIDE_CONTENT_ROLES.join(', '),

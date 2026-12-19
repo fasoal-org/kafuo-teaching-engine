@@ -109,7 +109,92 @@ describe('attempt snapshot: an optional key', () => {
     expect((await stored(first.id))[KEY]).toBe('profile-under-test');
     expect(await recoverySummary(pool as never, first.id)).toBeUndefined();
     expect(await recoverySummary(pool as never, second.id)).toBeDefined();
-    // Before the profile mechanism exists nothing copies the key to the successor.
+    // Truth table row 6: the successor copies the failed attempt's label,
+    // whatever the admission default is. Here the default is the baseline.
+    expect((await stored(second.id))[KEY]).toBe('profile-under-test');
+  });
+
+  it('labels a new attempt from the switch only, and only where a profile can apply', async () => {
+    const generation = await import('@/lib/server/teaching-package/generation');
+    const start = async (id: string, overrides: Record<string, unknown> = {}) => {
+      const { attempt } = await generation.startGenerationAttempt(
+        tx(),
+        request({ learningItem: { type: 'lesson' as const, id }, ...overrides }),
+      );
+      return stored(attempt.id);
+    };
+    // No switch: the baseline, so nothing is written (rows 1 to 5).
+    expect(KEY in (await start('li-default'))).toBe(false);
+    vi.stubEnv('WHITEBOARD_INSTRUCTION_PROFILE', 'math-board-0');
+    expect((await start('li-switched'))[KEY]).toBe('math-board-0');
+    expect(KEY in (await start('li-slide', { resolvedTeachingMode: 'slide' }))).toBe(false);
+    expect(
+      KEY in (await start('li-pinned', { teachingModel: { key: 'g5', version: 'g5.v15' } })),
+    ).toBe(false);
+    // The rollback lever: baseline, and anything the build does not know.
+    vi.stubEnv('WHITEBOARD_INSTRUCTION_PROFILE', 'baseline');
+    expect(KEY in (await start('li-rollback'))).toBe(false);
+    vi.stubEnv('WHITEBOARD_INSTRUCTION_PROFILE', 'math-board-999');
+    expect(KEY in (await start('li-unknown'))).toBe(false);
+  });
+
+  it('keeps an unlabelled attempt unlabelled on resume after the switch moves', async () => {
+    const generation = await import('@/lib/server/teaching-package/generation');
+    const persistence = await import('@/lib/persistence/teaching-package');
+    const { openRecovery } =
+      await import('@/lib/server/teaching-package/whiteboard-episode/recovery');
+    const { attempt: first } = await generation.startGenerationAttempt(tx(), request());
+    await db.query(
+      "UPDATE teaching_package_generation_attempts SET status = 'running' WHERE id = $1",
+      [first.id],
+    );
+    const running = await persistence.readAttemptById(tx(), first.id);
+    const opened = await openRecovery(pool as never, running!, 'source');
+    await opened.recovery.save('plan', JSON.stringify({ outlines: [{ id: 'axis' }] }));
+    await generation.failGenerationAttempt(tx(), first.id, 'worker stopped');
+    vi.stubEnv('WHITEBOARD_INSTRUCTION_PROFILE', 'math-board-0');
+    const { attempt: second } = await generation.startGenerationAttempt(
+      tx(),
+      request({ resumeFailedAttemptId: first.id }),
+    );
     expect(KEY in (await stored(second.id))).toBe(false);
+  });
+});
+
+describe('the instruction profile in effect', () => {
+  const math = {
+    teachingModel: { key: 'g5', version: 'g5.v16' },
+    subjectCode: 'MATH',
+    teachingMode: 'whiteboard',
+  };
+
+  it('applies a known label to a mathematics g5.v16 whiteboard attempt only', async () => {
+    const { effectiveWhiteboardProfile } =
+      await import('@/lib/server/teaching-package/whiteboard-instruction-profile');
+    expect(effectiveWhiteboardProfile('math-board-0', math)).toBe('math-board-0');
+    // Rows 9 and 15: a package from an unlabelled attempt stays on the baseline.
+    expect(effectiveWhiteboardProfile(undefined, math)).toBeUndefined();
+    // An unknown label reads as the baseline and is never an error (row 13).
+    expect(effectiveWhiteboardProfile('math-board-999', math)).toBeUndefined();
+    expect(effectiveWhiteboardProfile({ name: 'math-board-0' }, math)).toBeUndefined();
+    // Row 14: inert on another subject, on slides and on a pinned model.
+    for (const scope of [
+      { ...math, subjectCode: 'PHYSICS' },
+      { ...math, subjectCode: null },
+      { ...math, teachingMode: 'slide' },
+      { ...math, teachingMode: undefined },
+      { ...math, teachingModel: { key: 'g5', version: 'g5.v15' } },
+    ])
+      expect(effectiveWhiteboardProfile('math-board-0', scope)).toBeUndefined();
+  });
+
+  it('admits on the baseline unless the switch names a known profile', async () => {
+    const { admissionWhiteboardProfile, WHITEBOARD_INSTRUCTION_PROFILE_ENV } =
+      await import('@/lib/server/teaching-package/whiteboard-instruction-profile');
+    const env = (value?: string) => ({ [WHITEBOARD_INSTRUCTION_PROFILE_ENV]: value });
+    expect(admissionWhiteboardProfile(env('math-board-0'))).toBe('math-board-0');
+    expect(admissionWhiteboardProfile(env(' math-board-0 '))).toBe('math-board-0');
+    expect(admissionWhiteboardProfile(env('baseline'))).toBeNull();
+    expect(admissionWhiteboardProfile(env('math-board-999'))).toBeNull();
   });
 });

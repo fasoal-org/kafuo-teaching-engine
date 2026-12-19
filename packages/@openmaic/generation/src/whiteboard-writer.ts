@@ -53,6 +53,11 @@ export interface WhiteboardWriterOptions
   readonly whiteboardSaudiPolicy?: boolean;
   readonly voiceGuidance?: string;
   readonly readingSources?: readonly { id: string; subtype?: string | null }[];
+  /**
+   * The attempt's mathematics whiteboard instruction profile. Absent or unknown
+   * → the instructions are byte-identical. Ignored for every recovery input.
+   */
+  readonly whiteboardInstructionProfile?: string;
 }
 
 // Preserve paint order and every occupied object, even when an episode never

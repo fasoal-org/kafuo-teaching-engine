@@ -82,6 +82,9 @@ const PROMPT_VARIABLE_DEFAULTS = {
     legacyArabicRegisterRule: true,
     legacySpokenScriptRule: true,
     legacyNarratorIdentity: true,
+    // The standard wording renders unless a mathematics whiteboard instruction
+    // profile replaces it (`whiteboardTeaching`). Recovery inputs never set it.
+    mathBoardStandard: true,
   },
   'pbl-actions': {
     projectSummary:
@@ -93,6 +96,8 @@ const PROMPT_VARIABLE_DEFAULTS = {
   // render as before unless `buildOutlinePrompt` says otherwise (see OUTLINE_PLAN_FIELD_TODAY).
   'requirements-to-outlines': {
     standardOpener: true,
+    // The whiteboard Planner's standard wording, unless a profile replaces it.
+    standardBoardPlanner: true,
     planIdsAsked: true,
     languageDirectiveAsked: true,
     ...OUTLINE_PLAN_FIELD_TODAY,

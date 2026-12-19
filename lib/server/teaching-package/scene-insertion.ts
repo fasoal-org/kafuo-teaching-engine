@@ -170,6 +170,7 @@ import type {
 } from '@/lib/types/teaching-package';
 import type { AppScene } from '@/lib/types/stage';
 import { createLogger } from '@/lib/logger';
+import { effectiveWhiteboardProfile } from '@/lib/server/teaching-package/whiteboard-instruction-profile';
 
 const log = createLogger('SceneInsertion');
 
@@ -1310,6 +1311,15 @@ export async function insertGeneratedSlide(
         }
       },
       registerPolicy,
+      // A package is edited with the instructions of its own producing attempt.
+      whiteboardInstructionProfile: effectiveWhiteboardProfile(
+        retained?.inputSnapshot.whiteboardInstructionProfile,
+        {
+          teachingModel: context.version.teachingModel,
+          subjectCode: stage.subjectCode ?? subjectCode,
+          teachingMode: stage.teachingMode,
+        },
+      ),
       ...(governedContext ? { governed: governedContext } : {}),
       teachingModel: context.version.teachingModel,
       // GTP DG2-WP4 W4: the stored plan (read only on g5.v16, for its live intents).

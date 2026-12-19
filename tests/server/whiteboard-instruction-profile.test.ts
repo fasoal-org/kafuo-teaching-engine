@@ -4,6 +4,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { expect, it, vi } from 'vitest';
+import { whiteboardInstructionProfiles } from '@openmaic/generation';
 import {
   generateClassroomWhiteboardEpisode,
   type ClassroomWhiteboardWriterOptions,
@@ -133,12 +134,60 @@ const baselineMath: Record<(typeof formats)[number], readonly [string, string]> 
   ],
 };
 
-it('replays a baseline mathematics episode on its first lookup in every format', async () => {
+async function mathKeys(overrides: Partial<ClassroomWhiteboardWriterOptions> = {}) {
   const seen: Record<string, readonly [string, string]> = {};
   for (const format of formats) {
-    const { system, user, keys } = await capture('MATH', format);
+    const { system, user, keys } = await capture('MATH', format, {}, overrides);
     expect(keys[0]).toEqual([system, user]);
     seen[format] = [hash(system), hash(user)];
   }
-  expect(seen).toEqual(baselineMath);
+  return seen;
+}
+
+it('replays a baseline mathematics episode on its first lookup in every format', async () => {
+  expect(await mathKeys()).toEqual(baselineMath);
+});
+
+// Plan §15.5 rows 1 to 5 and 13: an attempt with no label, with the mechanism
+// rehearsal profile, or with a label this build does not know, sends and looks
+// up exactly the baseline pair.
+it.each([undefined, 'math-board-0', 'math-board-999'])(
+  'keeps the baseline bytes for the label %s',
+  async (whiteboardInstructionProfile) => {
+    expect(await mathKeys({ whiteboardInstructionProfile })).toEqual(baselineMath);
+  },
+);
+
+// Row 14 and negative test N8: a label changes nothing for another subject,
+// and no historical lookup candidate moves or changes.
+it.each(['PHYSICS', 'CHEMISTRY', 'ARABIC', 'BIOLOGY'] as const)(
+  'ignores a label on %s and leaves every lookup candidate in place',
+  async (subject) => {
+    for (const format of formats) {
+      const plain = await capture(subject, format);
+      for (const whiteboardInstructionProfile of whiteboardInstructionProfiles()) {
+        const labelled = await capture(subject, format, {}, { whiteboardInstructionProfile });
+        expect(labelled.system).toBe(plain.system);
+        expect(labelled.user).toBe(plain.user);
+        expect(labelled.keys).toEqual(plain.keys);
+      }
+    }
+  },
+);
+
+it('leaves every historical mathematics lookup candidate in place under any profile', async () => {
+  for (const format of formats) {
+    const plain = await capture('MATH', format);
+    for (const whiteboardInstructionProfile of whiteboardInstructionProfiles()) {
+      const labelled = await capture('MATH', format, {}, { whiteboardInstructionProfile });
+      // The live pair may differ. The recovery inputs behind it never do.
+      const history = (keys: [string, string][]) =>
+        keys.filter((key) => key[0] !== keys[0]![0] || key[1] !== keys[0]![1]);
+      expect(history(labelled.keys).slice(-history(plain.keys).length)).toEqual(
+        history(plain.keys),
+      );
+      expect(labelled.keys.at(-6)).toEqual(plain.keys.at(-6));
+      expect(labelled.keys.at(-7)).toEqual(plain.keys.at(-7));
+    }
+  }
 });

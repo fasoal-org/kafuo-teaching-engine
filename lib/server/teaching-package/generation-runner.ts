@@ -25,6 +25,7 @@ import {
   triedInstruction,
 } from './whiteboard-episode/pending-reason';
 import { failedBoardWindow, withBoardJob } from './whiteboard-episode/job-budget';
+import { effectiveWhiteboardProfile } from './whiteboard-instruction-profile';
 import { WriterLimit } from '../teaching-model/whiteboard-dispatch';
 import {
   openRecovery,
@@ -861,6 +862,12 @@ async function runKafuoAttempt(
     ? (source as import('@/lib/server/teaching-package/normalized-content-resource').AcquiredNormalizedSource)
     : null;
   const previous = attemptRow?.inputSnapshot.resumeFailedAttemptId;
+  // The label admission stored. Every run of this attempt, a correction resume
+  // included, reads the same one: a release never changes a lesson midway.
+  const instructionProfile = effectiveWhiteboardProfile(
+    attemptRow?.inputSnapshot.whiteboardInstructionProfile,
+    { teachingModel: kafuo.teachingModel, subjectCode: kafuo.subjectCode, teachingMode },
+  );
   // Recovered admin-corrected plans must keep the exact selection facts
   // used before the scene failure. Never reapply an older outline revision.
   const priorCheckpoint =
@@ -1687,6 +1694,7 @@ async function runKafuoAttempt(
     ...(kafuo.ttsRoute ? { ttsRoute: kafuo.ttsRoute } : {}),
     // The mode used (WB-C01): generation stamps it on the Stage, as it does the route above.
     ...(teachingMode ? { teachingMode } : {}),
+    ...(instructionProfile ? { whiteboardInstructionProfile: instructionProfile } : {}),
     // The prompt contract itself, not just prose on the requirement: this is
     // what makes the outline templates render `sourceContentUnitIds` into the
     // scene schema, the field table, and the closing reminders.

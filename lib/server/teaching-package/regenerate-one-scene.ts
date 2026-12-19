@@ -329,6 +329,8 @@ export interface RegenerateOneSceneInput {
   /** Natural narration W1: persist sanitized validator codes on the scene-actions ledger row. */
   onNarrationIssues?: WriterIssues;
   registerPolicy: SpeechRegisterPolicy | null;
+  /** The package's own whiteboard instruction profile (its retained attempt snapshot). */
+  whiteboardInstructionProfile?: string;
   governed?: GovernedRegenerationContext;
   /** Refuse model-free fallback Actions (every package regeneration does). */
   refuseFallbackActions: boolean;

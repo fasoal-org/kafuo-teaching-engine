@@ -475,6 +475,13 @@ export interface GenerationInputSnapshot {
    */
   engineBuild?: { sha: string | null };
   resumeEngineBuild?: { sha: string | null };
+  /**
+   * The mathematics whiteboard instruction profile the attempt was admitted on
+   * (`whiteboard-instruction-profile.ts`). An internal compatibility label, not
+   * a Teaching Model or Skill version. Absent → the baseline instructions. A
+   * resumed attempt copies its failed predecessor's value, or its absence.
+   */
+  whiteboardInstructionProfile?: string;
   /** True when any teaching-call ledger row of this attempt did not reach `complete`. */
   ledgerIncomplete?: boolean;
   /**

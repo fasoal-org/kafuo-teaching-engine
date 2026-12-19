@@ -91,6 +91,8 @@ interface NativeSceneWriterInput {
   teachingModel?: TeachingModelLineage | null;
   governed?: GovernedRegenerationContext;
   registerPolicy: SpeechRegisterPolicy | null;
+  /** The package's own instruction profile, from its retained attempt snapshot. */
+  whiteboardInstructionProfile?: string;
   aiCallFor: (stage: string, whiteboardWriter?: boolean) => BoardAICall;
   assertRouteAvailable?: () => void;
   onNarrationIssues?: WriterIssues;
@@ -356,6 +358,7 @@ export async function writeEditedWhiteboardEpisode(input: NativeSceneWriterInput
       (_route, system, user, format) => call(system, user, undefined, format),
       {
         questions: nativeQuestionScope(safe, guide, sourceUnits, stage.subjectCode),
+        whiteboardInstructionProfile: input.whiteboardInstructionProfile,
         episodeId: safe.id,
         language: language!,
         languageDirective: stage.languageDirective ?? '',

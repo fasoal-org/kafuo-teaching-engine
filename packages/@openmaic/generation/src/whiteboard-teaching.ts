@@ -9,6 +9,7 @@ import { flowInstructionsForRole } from './flow-role-instructions.js';
 import { CHEMICAL_READINGS, classifySceneTransition } from './narration-script.js';
 import type { SceneOutline } from './outline-types.js';
 import { buildSceneSkillContext, type ResolvedSkillDefinition } from './teaching-rules.js';
+import { whiteboardInstructionFeatures } from './whiteboard-instruction-profile.js';
 import type { WhiteboardWriterOptions } from './whiteboard-writer.js';
 
 const mathV6 = (skill: { skillId: string; version: string } | undefined) =>
@@ -216,6 +217,16 @@ export function whiteboardTeaching(
     flow.teachingModelVersion === 'g5.v16' &&
     (math || ['MATH', 'PHYSICS', 'CHEMISTRY', 'BIOLOGY', 'ARABIC'].includes(subject ?? ''));
   const selected = recovery === 'r3' || !recovery;
+  // A profile is the attempt's own instruction text. A recovery input is a stored
+  // text and never takes one. Without a known label the variables below stay
+  // absent, and the template defaults render the standard wording byte for byte.
+  const profile =
+    !recovery &&
+    flow?.teachingModelKey === 'g5' &&
+    flow.teachingModelVersion === 'g5.v16' &&
+    (math || subject === 'MATH')
+      ? whiteboardInstructionFeatures(options.whiteboardInstructionProfile)
+      : undefined;
   const roleOutline = selected && !options.independentAttempt ? outline : undefined;
   const canonical =
     reviewedBoardRules && compactMathFlow ? resolvedSkills?.find(mathV6) : undefined;
@@ -314,5 +325,7 @@ export function whiteboardTeaching(
     mathRealWorldNotes: needs('REAL_WORLD_LINK'),
     mathHistoryNotes: needs('HISTORY_NOTE', 'REAL_WORLD_LINK'),
     mathOpener: needs('LESSON_OPENER'),
+    // Paired flat conditionals: the loader cannot nest and has no else.
+    ...(profile?.teaching && { mathBoardTeaching: true, mathBoardStandard: false }),
   };
 }
