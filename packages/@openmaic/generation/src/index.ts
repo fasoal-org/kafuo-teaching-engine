@@ -379,6 +379,7 @@ export * from './prompts/index.js';
 export {
   writeWhiteboardEpisode,
   buildNativeRecoveryPrompt,
+  buildUnselectedRecoveryPrompt,
   buildWhiteboardRecoveryPrompt,
   type WhiteboardWriterModelCall,
   type WhiteboardWriterOptions,

@@ -39,6 +39,7 @@ import {
   generateSceneActions,
   generateSceneContent,
   buildNativeRecoveryPrompt,
+  buildUnselectedRecoveryPrompt,
   writeWhiteboardEpisode,
   WhiteboardWriterError,
   NATIVE_VISUAL_DIRECTIVE,
@@ -1384,6 +1385,9 @@ async function runBoardWriter(
           if (compact !== prior.system) previousInputs.unshift([compact, prior.user]);
           previousInputs.unshift([prior.system, prior.user]);
           if (strict !== prior.system) previousInputs.unshift([strict, prior.user]);
+          const unselected = buildUnselectedRecoveryPrompt(episode, writerOptions);
+          const r2 = strictEpisodeSystem(unselected.system, format);
+          if (r2 !== system) previousInputs.unshift([r2, unselected.user]);
           for (const nativePrompt of previousInputs) {
             const previousInput = recoveryInput(nativePrompt);
             replay = await options.recoveryScene.reuse(previousInput, restoreReview);

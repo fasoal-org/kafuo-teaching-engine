@@ -135,8 +135,8 @@ describe('whiteboard episode system prompt', () => {
       ...config,
       recoveryScene: { reuse, record: vi.fn(), commit: vi.fn(), replayQuizCall: vi.fn() },
     });
-    const [system] = reuse.mock.calls[2]![0] as [string, string];
-    const [compact, priorUser] = reuse.mock.calls[3]![0] as [string, string];
+    const [system] = reuse.mock.calls.at(-5)![0] as [string, string];
+    const [compact, priorUser] = reuse.mock.calls.at(-4)![0] as [string, string];
     expect(priorUser).toBe(user);
     expect(reuse.mock.calls[0]![0]).toEqual([sent, user]);
     expect(sent.length).toBeLessThan(compact.length);
@@ -207,11 +207,11 @@ describe('whiteboard episode system prompt', () => {
         recoveryScene: { reuse, record: vi.fn(), commit: vi.fn(), replayQuizCall: vi.fn() },
       });
       expect(prompt.format).toBe(format);
-      const [full] = reuse.mock.calls[2]![0] as [string, string];
+      const [full] = reuse.mock.calls.at(-5)![0] as [string, string];
       expect(full).toContain('dx, dy or both');
       expect(prompt.system).toContain('Example episode:');
       expect(full).toContain('A part has non-empty text and optional ops');
-      const [compact] = reuse.mock.calls[3]![0] as [string, string];
+      const [compact] = reuse.mock.calls.at(-4)![0] as [string, string];
       expect(compact).toContain('dx and dy (zero if unchanged)');
       const example = {
         type: 'whiteboard-episode',
@@ -284,7 +284,7 @@ describe('whiteboard episode system prompt', () => {
         ],
       },
     );
-    const beforeRole = (text: string) => text.split('### Imagined Framing')[0];
+    const beforeRole = (text: string) => text.split('## 8. By scene role')[0];
     expect(beforeRole(other.system)).toBe(beforeRole(system));
     expect(other.system).toContain('On a worked example:');
     expect(other.system).not.toMatch(/HISTORY_NOTE|REAL_WORLD_LINK/);

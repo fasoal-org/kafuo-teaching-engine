@@ -99,7 +99,7 @@ function episodeGuidance(outline: SceneOutline): string {
 function episodePrompt(
   outline: SceneOutline,
   options: WhiteboardWriterOptions,
-  recovery?: 'v1' | 'v2',
+  recovery?: 'v1' | 'v2' | 'r2',
 ) {
   if (outline.type !== 'whiteboard-episode') {
     throw new WhiteboardWriterError(
@@ -142,7 +142,7 @@ function episodePrompt(
   );
   const variables = {
     ...shared,
-    ...(recovery !== 'v1' && whiteboardTeaching(outline, options, recovery === 'v2')),
+    ...(recovery !== 'v1' && whiteboardTeaching(outline, options, recovery)),
     ...learnerFirst,
     episodeId: options.episodeId,
     title: outline.title,
@@ -161,20 +161,21 @@ function episodePrompt(
     approvedSourceAssets: JSON.stringify(options.approvedSourceAssets ?? []),
     hasScientificIssueReporting: options.scientificIssueReporting === true,
   };
-  const prompt = recovery
-    ? renderPrompt(
-        {
-          id: PROMPT_IDS.WHITEBOARD_EPISODE,
-          systemPrompt: processSnippets(
-            loadPromptAsset(`templates/whiteboard-episode/recovery-${recovery}.md`),
-          ),
-          userPromptTemplate: processSnippets(
-            loadPromptAsset('templates/whiteboard-episode/user.md'),
-          ),
-        },
-        variables,
-      )
-    : buildPrompt(PROMPT_IDS.WHITEBOARD_EPISODE, variables);
+  const prompt =
+    recovery && recovery !== 'r2'
+      ? renderPrompt(
+          {
+            id: PROMPT_IDS.WHITEBOARD_EPISODE,
+            systemPrompt: processSnippets(
+              loadPromptAsset(`templates/whiteboard-episode/recovery-${recovery}.md`),
+            ),
+            userPromptTemplate: processSnippets(
+              loadPromptAsset('templates/whiteboard-episode/user.md'),
+            ),
+          },
+          variables,
+        )
+      : buildPrompt(PROMPT_IDS.WHITEBOARD_EPISODE, variables);
   if (!prompt) {
     throw new WhiteboardWriterError(
       'WHITEBOARD_WRITER_PROMPT_UNAVAILABLE',
@@ -205,6 +206,14 @@ export function buildWhiteboardRecoveryPrompt(
 /** Original native input before rule consolidation. Recovery only. */
 export function buildNativeRecoveryPrompt(outline: SceneOutline, options: WhiteboardWriterOptions) {
   return episodePrompt(outline, options, 'v2');
+}
+
+/** Exact unselected R2 input. Called only after a live checkpoint miss. */
+export function buildUnselectedRecoveryPrompt(
+  outline: SceneOutline,
+  options: WhiteboardWriterOptions,
+) {
+  return episodePrompt(outline, options, 'r2');
 }
 
 export async function writeWhiteboardEpisode(

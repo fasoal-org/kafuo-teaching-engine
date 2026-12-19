@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import type { SceneOutline } from './outline-types.js';
 import type { ResolvedSkillDefinition } from './teaching-rules.js';
 
 // R0 register, immutable SKILL.md line numbers (including six header lines).
@@ -16,7 +17,39 @@ const bodies: Readonly<Record<string, string>> = {
     'aa8009407e8e50c033398418afb27ca07b2286812533e2956e44924905c892a9',
 };
 
-export function consolidateSkill(skill: ResolvedSkillDefinition): ResolvedSkillDefinition {
+// Only the role bullets in the pinned primary are conditional. Keep
+// unlabelled participation, closing caveats and neighbouring sections.
+const roleNames: Partial<Record<NonNullable<SceneOutline['teachingRole']>, string>> = {
+  explanation: 'explanation',
+  example: 'worked_example',
+  worked_example: 'worked_example',
+  practice: 'check_understanding',
+  check_understanding: 'check_understanding',
+  summary: 'summary',
+};
+
+function selectRole(rows: string[], outline: SceneOutline) {
+  const role = outline.teachingRole && roleNames[outline.teachingRole];
+  if (!role) return;
+  const header = rows.findIndex(
+    (row) => row === '## 8. By scene role' || row === '## By slide role',
+  );
+  if (header < 0) return;
+  for (let i = header + 1; i < rows.length; i++) {
+    if (rows[i]!.startsWith('## ')) break;
+    const label = rows[i]!.match(/^- \*\*(.+?):\*\*/)?.[1]
+      ?.toLowerCase()
+      .replace(' / practice', '')
+      .replaceAll(' ', '_');
+    if (!label || label === role || (label === 'transition' && outline.transition)) continue;
+    if (label === 'transition' || Object.values(roleNames).includes(label)) rows[i] = '';
+  }
+}
+
+export function consolidateSkill(
+  skill: ResolvedSkillDefinition,
+  scene?: SceneOutline,
+): ResolvedSkillDefinition {
   const body = skill.definition
     .replace(/\r\n/g, '\n')
     .replace(/^---\n[\s\S]*?\n---\n/, '')
@@ -118,6 +151,7 @@ export function consolidateSkill(skill: ResolvedSkillDefinition): ResolvedSkillD
       omit(49, 50);
     }
   }
+  if (scene) selectRole(rows, scene);
   return {
     ...skill,
     definition: rows

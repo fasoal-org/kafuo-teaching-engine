@@ -1,7 +1,7 @@
 import { consolidateFlow, consolidateSkill } from './whiteboard-rule-projection.js';
 import { episodeContextBoundaries } from './context-boundaries.js';
 import { flowInstructionsForRole } from './flow-role-instructions.js';
-import { CHEMICAL_READINGS } from './narration-script.js';
+import { CHEMICAL_READINGS, classifySceneTransition } from './narration-script.js';
 import type { SceneOutline } from './outline-types.js';
 import { buildSceneSkillContext, type ResolvedSkillDefinition } from './teaching-rules.js';
 import type { WhiteboardWriterOptions } from './whiteboard-writer.js';
@@ -130,11 +130,51 @@ function mathRoleRequirements(text: string, role: SceneOutline['teachingRole']) 
     .replaceAll('slide', 'episode');
 }
 
+// Mirror the classifier behind the unchanged user message. A missing
+// position, incomplete title history or absent spoken script means all cases.
+function sceneRules(
+  outline: SceneOutline,
+  options: WhiteboardWriterOptions,
+  saudi: boolean,
+  arabic: boolean,
+) {
+  const { ctx, spokenScript } = options;
+  const reliable =
+    ctx &&
+    spokenScript &&
+    Number.isInteger(ctx.totalPages) &&
+    ctx.pageIndex <= ctx.totalPages &&
+    (ctx.pageIndex === 1 || (ctx.allTitles[ctx.pageIndex - 2]?.trim() && outline.title.trim()));
+  const kind = reliable
+    ? classifySceneTransition({ ...outline, contentRole: outline.teachingRole }, ctx)?.kind
+    : undefined;
+  const all = !kind;
+  const subject = options.subjectCode?.toUpperCase();
+  const physicsExamples =
+    arabic && !['MATH', 'ARABIC', 'BIOLOGY', 'CHEMISTRY'].includes(subject ?? '');
+  return {
+    physicsExamples,
+    postOpening: all || kind === 'opening',
+    postNewTopic: all || kind === 'new-topic',
+    postContinuation: all || kind === 'continuation',
+    postWorked: all || kind === 'worked-example',
+    postPractice: all || kind === 'practice',
+    postSummary: all || kind === 'summary',
+    postExamples: saudi && kind !== 'opening',
+    sampleNewTopic: saudi && (all || kind === 'new-topic'),
+    sampleContinuation: saudi && (all || kind === 'continuation'),
+    sampleWorked: saudi && (all || kind === 'worked-example'),
+    samplePractice: saudi && (all || kind === 'practice'),
+    sampleSummary: saudi && (all || kind === 'summary'),
+  };
+}
+
 export function whiteboardTeaching(
   outline: SceneOutline,
   options: WhiteboardWriterOptions,
-  legacy = false,
+  recovery?: 'v2' | 'r2',
 ) {
+  const legacy = recovery === 'v2';
   const { flowContext: flow, spokenScript, subjectCode, resolvedSkills } = options;
   const primary = outline.teachingSkills?.primary;
   const math =
@@ -154,7 +194,11 @@ export function whiteboardTeaching(
         entry.version === primary.version &&
         (!mathV6(entry) || math)
       ) {
-        const projected = consolidateSkill(entry);
+        // Mixed example/attempt scenes have more than one applicable role.
+        const projected = consolidateSkill(
+          entry,
+          recovery || options.independentAttempt ? undefined : outline,
+        );
         if (projected !== entry) return projected;
       }
       return math ? forBoard(entry) : entry;
@@ -166,6 +210,7 @@ export function whiteboardTeaching(
     : /^ar(?:[-_]|$)/i.test(options.language);
   const chemistry = subjectCode?.toUpperCase() === 'CHEMISTRY';
   const useSaudi = !!options.whiteboardSaudiPolicy && arabic && !chemistry;
+  const saudiExamples = useSaudi || spokenScript?.register === 'saudi-white-spoken';
   const role = options.independentAttempt ? 'practice' : outline.teachingRole;
   // An incomplete classification must never suppress the book's supporting notes.
   const types = new Map(options.readingSources?.map((u) => [u.id, u.subtype]));
@@ -181,7 +226,8 @@ export function whiteboardTeaching(
     hasSpokenLanguagePolicy: !useSaudi && !!options.spokenLanguagePolicy,
     legacyArabicRegisterRule: arabic && !useSaudi && !options.spokenLanguagePolicy && !spokenScript,
     arabicNarration: arabic,
-    saudiExamples: useSaudi || spokenScript?.register === 'saudi-white-spoken',
+    saudiExamples,
+    ...(!recovery && sceneRules(outline, options, saudiExamples, arabic)),
     chemicalReadings:
       arabic && chemistry && spokenScript?.chemicalSymbolsByName ? CHEMICAL_READINGS : '',
     hasVoiceGuidance: !!options.voiceGuidance,

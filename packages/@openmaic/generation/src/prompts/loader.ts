@@ -230,6 +230,16 @@ function applyPromptVariableDefaults(
   if (!defaults) return variables;
 
   const resolved = { ...variables };
+  // The flat template syntax cannot nest the case and language conditions.
+  // Unselected whiteboard callers (including R2 recovery) see every case.
+  if (promptId === 'whiteboard-episode') {
+    resolved.physicsExamples ??= variables.arabicNarration;
+    for (const name of ['Opening', 'NewTopic', 'Continuation', 'Worked', 'Practice', 'Summary']) {
+      resolved['post' + name] ??= true;
+      resolved['sample' + name] ??= variables.saudiExamples;
+    }
+    resolved.postExamples ??= variables.saudiExamples;
+  }
   for (const [key, value] of Object.entries(defaults)) {
     if (resolved[key] === undefined) resolved[key] = value;
   }
