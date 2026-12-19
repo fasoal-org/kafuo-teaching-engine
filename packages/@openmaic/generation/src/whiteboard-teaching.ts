@@ -2,6 +2,7 @@ import {
   boardMathematicsMethod,
   consolidateFlow,
   consolidateSkill,
+  MathMethodDigestMismatch,
 } from './whiteboard-rule-projection.js';
 import { episodeContextBoundaries } from './context-boundaries.js';
 import { flowInstructionsForRole } from './flow-role-instructions.js';
@@ -160,10 +161,23 @@ function sceneRules(
     (reviewed &&
       (kind === 'new-topic' || (kind === 'continuation' && outline.slideType !== 'contents')));
   const subject = options.subjectCode?.toUpperCase();
+  // Keep the mathematics opener's original shared wording, even without page context.
+  const mathLessonOpener =
+    options.flowContext?.stageKey === 'lesson_opener' &&
+    (subject === 'MATH' || mathV6(outline.teachingSkills?.primary));
   const physicsExamples =
     arabic && !['MATH', 'ARABIC', 'BIOLOGY', 'CHEMISTRY'].includes(subject ?? '');
   return {
     physicsExamples,
+    listRealLifeLink: reviewed && !mathLessonOpener,
+    // Incomplete context shows every line, even for a known non-topic role.
+    topicException:
+      reviewed &&
+      !mathLessonOpener &&
+      both &&
+      !['example', 'worked_example', 'practice', 'check_understanding', 'summary'].includes(
+        outline.teachingRole ?? '',
+      ),
     postOpening: all || kind === 'opening',
     postNewTopic: both || kind === 'new-topic',
     postContinuation: both || kind === 'continuation',
@@ -209,9 +223,10 @@ export function whiteboardTeaching(
   if (canonical) {
     try {
       boardMathMethod = boardMathematicsMethod(canonical, roleOutline);
-    } catch {
-      // A missing or damaged packaged asset must not block a lesson.
-      options.logger?.warn('Mathematics board method unavailable. Retaining the v6 projection.');
+    } catch (error) {
+      // Never log the underlying error: file paths and prompt contents are private.
+      const reason = error instanceof MathMethodDigestMismatch ? 'digest_mismatch' : 'missing';
+      options.logger?.warn('WB_MATH_METHOD_UNAVAILABLE', { reason });
     }
   }
   if (boardMathMethod && outline.teachingSkills?.supporting?.length) {
@@ -221,7 +236,13 @@ export function whiteboardTeaching(
       },
       resolvedSkills,
     );
-    if (supporting.hasSkillContext) boardMathMethod += '\n\n---\n\n' + supporting.skillContextText;
+    if (supporting.hasSkillContext) {
+      boardMathMethod +=
+        '\n\n---\n\n' +
+        'Read “slide” or “scene” as episode, “on the slide” as on the board and “slide elements” as live board objects. ' +
+        'Use only native drawing, attention and assessment tools. “R1–R11” is an internal rubric requiring no extra action.\n\n' +
+        supporting.skillContextText;
+    }
   }
   const skill = boardMathMethod
     ? { hasSkillContext: false, skillContextText: '' }

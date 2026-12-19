@@ -2,7 +2,9 @@ import { recordNarrationRejectionCodes } from '@/lib/persistence/teaching-model-
 import { WhiteboardWriterError } from '@openmaic/generation';
 import { z } from 'zod';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import fs, { readFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import { checkWhiteboardEpisode } from '@/lib/server/teaching-package/whiteboard-episode/checker';
 import { formalPassages } from '@/lib/server/speech/whiteboard-saudi';
 import {
   bindEpisodeAnchors,
@@ -267,6 +269,63 @@ describe('whiteboard episode system prompt', () => {
     expect(result.content.program.steps[0]!.ops).toContainEqual(expect.objectContaining(reference));
   });
 
+  it('reports the existing live-reference failure for a summary targeting an absent box', async () => {
+    const response = JSON.parse(reply('الحين نرجع لتعريف الميل.'));
+    response.program.steps[0].ops = [{ op: 'refer', ids: ['missing-definition'] }];
+    const call = vi.fn().mockResolvedValue(JSON.stringify({ ...response, checks: [] }));
+    const result = await generateClassroomWhiteboardEpisode(
+      { ...math, teachingRole: 'summary' },
+      call,
+      { ...config, predecessorBoard: [] },
+    );
+    expect(call).toHaveBeenCalledOnce();
+    expect(checkWhiteboardEpisode(result.content)).toMatchObject({
+      verdict: 'fail',
+      findings: [{ code: 'WHITEBOARD_REFERENCE_NOT_LIVE', objectIds: ['missing-definition'] }],
+    });
+  });
+
+  it('warns once and still offers R3 and calls the writer with v6 when the math asset is missing', async () => {
+    const original = fs.readFileSync;
+    const read = vi.spyOn(fs, 'readFileSync').mockImplementation((...args) => {
+      if (String(args[0]).endsWith('/whiteboard-episode/mathematics-v6.md'))
+        throw new Error('ENOENT');
+      return original(...args);
+    });
+    const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const reuse = vi.fn().mockResolvedValue(null);
+    const call = vi.fn().mockResolvedValue(
+      JSON.stringify({
+        ...JSON.parse(reply('الحين نرسم الخط.', 'الميل')),
+        checks: [],
+      }),
+    );
+    try {
+      // The compiled generation package imports the named node:fs binding.
+      syncBuiltinESMExports();
+      await generateClassroomWhiteboardEpisode(math, call, {
+        ...config,
+        logger,
+        recoveryScene: { reuse, record: vi.fn(), commit: vi.fn(), replayQuizCall: vi.fn() },
+      });
+    } finally {
+      read.mockRestore();
+      syncBuiltinESMExports();
+    }
+    expect(call).toHaveBeenCalledOnce();
+    expect(logger.warn.mock.calls).toEqual([['WB_MATH_METHOD_UNAVAILABLE', { reason: 'missing' }]]);
+    const [, system, user] = call.mock.calls[0]!;
+    expect(system).toContain('## 8. By scene role');
+    expect(system).toContain('Teach every assigned caution, study tip, real-life link,');
+    expect(system).not.toContain('## Mathematics method');
+    const [prior, priorUser] = reuse.mock.calls[1]![0];
+    expect(prior).toContain('## 8. By scene role');
+    expect(prior).toContain('**Explanation:**');
+    expect(prior).not.toContain('**Worked example:**');
+    expect(prior).not.toContain('Teach every assigned caution');
+    expect(priorUser).toBe(user);
+  });
+
   it('resumes the exact R3 math writer input without spending another call', async () => {
     const raw = JSON.stringify({ ...JSON.parse(reply('الحين نرسم الخط.', 'الميل')), checks: [] });
     const reuse = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(raw);
@@ -324,7 +383,14 @@ describe('whiteboard episode system prompt', () => {
       },
     );
     const beforeRole = (text: string) => text.split('### Role')[0];
-    expect(beforeRole(other.system)).toBe(beforeRole(system));
+    // The only permitted difference before the role is the exact F1 exception.
+    const exception =
+      "Follow the case in the user message. One exception: it separates a new topic from a continuation by comparing titles. If it says continuation but this episode's content starts a topic the lesson has not taught yet, follow the New topic line. Never treat a new topic as a continuation.";
+    expect(system).toContain(exception);
+    expect(other.system).not.toContain(exception);
+    expect(beforeRole(other.system)).toBe(
+      beforeRole(system.replace(exception, 'Follow the case in the user message.')),
+    );
     expect(other.system).toContain('On a worked example:');
     expect(other.system).not.toMatch(/HISTORY_NOTE|REAL_WORLD_LINK/);
     expect(other.system).not.toMatch(

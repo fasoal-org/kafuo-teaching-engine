@@ -66,6 +66,8 @@ function pinnedBody(skill: ResolvedSkillDefinition) {
 // ships with generation. Never pass it through v6's line-based projection.
 const approvedMathDigest = 'ed15da4fac39987a5806835597bc3ec5e066b5e80093bee76cf52df9dfe48e7e';
 
+export class MathMethodDigestMismatch extends Error {}
+
 export function boardMathematicsMethod(
   primary: ResolvedSkillDefinition,
   scene?: SceneOutline,
@@ -81,7 +83,7 @@ export function boardMathematicsMethod(
     '\n',
   );
   if (createHash('sha256').update(text).digest('hex') !== approvedMathDigest)
-    throw new Error('Unexpected mathematics board method');
+    throw new MathMethodDigestMismatch();
   const rows = text.split('\n');
   if (scene) selectRole(rows, scene);
   return rows

@@ -47,6 +47,9 @@ it.each(['missing', 'damaged'])('keeps v6 available when the board asset is %s',
     },
   );
   expect(warn).toHaveBeenCalledOnce();
+  expect(warn).toHaveBeenCalledWith('WB_MATH_METHOD_UNAVAILABLE', {
+    reason: problem === 'missing' ? 'missing' : 'digest_mismatch',
+  });
   expect(result.boardMathMethod).toBe('');
   expect(result.hasSkillContext).toBe(true);
   expect(result.skillContextText).toContain('## 8. By scene role');
