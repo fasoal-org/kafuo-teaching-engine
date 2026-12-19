@@ -208,47 +208,48 @@ const profilePins: Record<
   Record<(typeof formats)[number], readonly [number, string, string]>
 > = {
   'math-board-1': {
-    // Phases 3 and 4 of the plan share this profile: the row was set when Phase 4 closed it.
+    // Phases 3 and 4 of the plan share this profile. The rows of all three profiles were
+    // set at the end of the run, before any attempt was admitted on a profile.
     episode: [
-      42202,
-      'e47e8a29084aa577e090014bc317c1304611eba89e6c27d00669ad83937571c8',
+      42233,
+      '3c0c37b8fd8bf2426a6fddc3a5a70c85aeb57fb3e1b0b9a8d545015111ffb5cc',
       'd07b1b2ad887082f68d684898d955baab3ecca6c7089dadc00393b0c0523310c',
     ],
     episode_checks: [
-      42491,
-      '78d018c6d44f1e6f883f4eb48ba888bde6cd38fb1d68030ff7be926c04fe89e5',
+      42522,
+      'fcacd8cc22cfe8d40d9b2a88284ff59b5bd4b972f65e8e0395d1c081f851f4c9',
       '226a0200e54993e0ab7c09f9327293a10b188d355c8a1068cbc9833d2d822ec4',
     ],
     episode_reports: [
-      42799,
-      'c9baa81a39ebdc370e56418385bb3a46f1faee646b3600028f301dae36dd28ce',
+      42830,
+      'd9a62d6aeb7df0900f9ec7038b2805249b5b639164efc160d18c25deed47745a',
       'd07b1b2ad887082f68d684898d955baab3ecca6c7089dadc00393b0c0523310c',
     ],
     episode_checks_reports: [
-      43088,
-      'b27075d13724ed4ca647eff6c908bd6459d6a643f19cb81290e0598762dc2964',
+      43119,
+      'd43b1656cd8f3335cda4acf61221e017961d9b7c4fe74c121444814420727492',
       '226a0200e54993e0ab7c09f9327293a10b188d355c8a1068cbc9833d2d822ec4',
     ],
   },
   'math-board-2': {
     episode: [
-      43527,
-      '027a5e870ff8f723ed1feceb603b52a67b14d1ecc7868933b821486f92a87ee5',
+      43558,
+      '15a9964efc1712e554eb7b9babdd34d65e5504c00a1af05c1d6e4cad1cf04e9f',
       'd07b1b2ad887082f68d684898d955baab3ecca6c7089dadc00393b0c0523310c',
     ],
     episode_checks: [
-      43816,
-      '3af839f076f986fd70e7568e307eb5459a8101f364d6c2e393b17f54b63da8ab',
+      43847,
+      'd13dd416625973331ff90674c82cb34b5fa7742af6b6cbb84de79ebf2b722ad3',
       '226a0200e54993e0ab7c09f9327293a10b188d355c8a1068cbc9833d2d822ec4',
     ],
     episode_reports: [
-      44124,
-      'a91bc88346327bff7abdd8efbcdeecdfb9724e0907f7cb7ea7ef0b4b310719af',
+      44155,
+      'd7c189a898312bb67c0e93272cbc4e4bdd010b5a6ca0d80aa199ebd6ce053aa9',
       'd07b1b2ad887082f68d684898d955baab3ecca6c7089dadc00393b0c0523310c',
     ],
     episode_checks_reports: [
-      44413,
-      '3f43c5d0ce4e593335a2f924092d014860646cfeb8f063ec3d3d6d31062b11d8',
+      44444,
+      'f68b854cec131ba183f29b9a795b0f0bdfc6153bbfe76e0aa5f9d3e153736872',
       '226a0200e54993e0ab7c09f9327293a10b188d355c8a1068cbc9833d2d822ec4',
     ],
   },
@@ -256,23 +257,23 @@ const profilePins: Record<
   // that carry check instructions.
   'math-board-3': {
     episode: [
-      43752,
-      '3a62c66a0a6c4e075ede600219603e976f18bafc6aa43a608bfc25c9c6c89caa',
+      43783,
+      '753a5b7f36cea435bab7d0b51b9733a96b1d7168f5b18556cea4651544e97a88',
       'd07b1b2ad887082f68d684898d955baab3ecca6c7089dadc00393b0c0523310c',
     ],
     episode_checks: [
-      44041,
-      'c52fb3a2730e49dd0379feaa154ebdd985e822753d1e83bda5e06d4ea401b6c3',
+      44072,
+      '4ef690ceb11a6dcf44c6227616d84e882c77da1bf80fa185d55bdd7c4f2b066b',
       '1a4ac13d47511d108b50257ed3c05e8ef2e240a3d4f325b956fa805e0eca18fb',
     ],
     episode_reports: [
-      44349,
-      '5f3c591672bf67232788aa493cf194cfb99ad997eb5b532f7bcfccc139dbe949',
+      44380,
+      'b8a551c4894eee8d0f94ce385cd1510f024e569551584fe84af8e92806fbe091',
       'd07b1b2ad887082f68d684898d955baab3ecca6c7089dadc00393b0c0523310c',
     ],
     episode_checks_reports: [
-      44638,
-      'dcc24f70e1eb376ea65e0f1d0128181eeb9e18092f873844ef0b56508145ce7a',
+      44669,
+      '98dc1a06013cab102f157a1fb3eefcde42d3c033299318eaaa32bee43f1e351b',
       '1a4ac13d47511d108b50257ed3c05e8ef2e240a3d4f325b956fa805e0eca18fb',
     ],
   },

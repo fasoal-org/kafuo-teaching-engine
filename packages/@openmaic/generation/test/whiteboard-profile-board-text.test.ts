@@ -30,11 +30,11 @@ const sha256 = (text: string) => createHash('sha256').update(text).digest('hex')
 // The approved digest of each profile's board text, over the bytes the loader ships.
 const approved: Record<string, string> = {
   'mathematics-v6-math-board-1.md':
-    '681f6cfaca5d21e8573c9a93666522acaa58cd596b4065eb5a3791c1264316e1',
+    'bb23b1e7068a87c5392c799c28bd00caa98d838aa63c456af9d52babe2f0077f',
   'mathematics-v6-math-board-2.md':
-    '9b35575a675e013e5e109576fd28fb3d922a2b037c2c3fd32f958839fa812b8a',
+    '53e61cbeab63eeb62ca9d883eb93441ef6433c8a28ee8bab561e0fcd4dc93b78',
   'mathematics-v6-math-board-3.md':
-    '0ac1fb25bca9b3db2476360b7f3e78aa23b3c71fd3d20574b50688751af67271',
+    'eb2d6a140dfe28070f8887378b8725373d4d6055362d76326b5dccd1526cc9f2',
 };
 
 const profilesWithText = whiteboardInstructionProfiles().flatMap((profile) => {
@@ -143,7 +143,8 @@ describe.each(profilesWithText)('the board text of %s (%s)', (profile, file) => 
       'Never invent misconceptions, claim frequency or attribute a mistake or reply to the learner.',
       'A worked example never replaces a definition.',
       'Respect definition-first order.',
-      'Never attribute',
+      "An added diagram must be mathematically equivalent to the book's content and introduces no problem, data, method or claim.",
+      'Never attribute your own example or diagram to the book.',
       'Keep all hypotheses, domain and equivalence conditions and special cases.',
     ])
       expect(text, phrase).toContain(phrase);
