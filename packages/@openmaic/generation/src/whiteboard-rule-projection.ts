@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { loadPromptAsset } from './prompts/loader.js';
 import type { SceneOutline } from './outline-types.js';
 import type { ResolvedSkillDefinition } from './teaching-rules.js';
 
@@ -32,7 +33,7 @@ function selectRole(rows: string[], outline: SceneOutline) {
   const role = outline.teachingRole && roleNames[outline.teachingRole];
   if (!role) return;
   const header = rows.findIndex(
-    (row) => row === '## 8. By scene role' || row === '## By slide role',
+    (row) => row === '### Role' || row === '## 8. By scene role' || row === '## By slide role',
   );
   if (header < 0) return;
   for (let i = header + 1; i < rows.length; i++) {
@@ -42,20 +43,59 @@ function selectRole(rows: string[], outline: SceneOutline) {
       .replace(' / practice', '')
       .replaceAll(' ', '_');
     if (!label || label === role || (label === 'transition' && outline.transition)) continue;
-    if (label === 'transition' || Object.values(roleNames).includes(label)) rows[i] = '';
+    if (label === 'transition' || Object.values(roleNames).includes(label)) {
+      // Keep the old blank lines for exact replay. The new list has contiguous bullets.
+      if (rows[header] === '### Role') rows.splice(i--, 1);
+      else rows[i] = '';
+    }
   }
+}
+
+function pinnedBody(skill: ResolvedSkillDefinition) {
+  const body = skill.definition
+    .replace(/\r\n/g, '\n')
+    .replace(/^---\n[\s\S]*?\n---\n/, '')
+    .trim();
+  const expected = bodies[skill.skillId + '@' + skill.version];
+  return expected && createHash('sha256').update(body).digest('hex') === expected
+    ? body
+    : undefined;
+}
+
+// The review document is not a registry entry. Only its approved board body
+// ships with generation. Never pass it through v6's line-based projection.
+const approvedMathDigest = 'ed15da4fac39987a5806835597bc3ec5e066b5e80093bee76cf52df9dfe48e7e';
+
+export function boardMathematicsMethod(
+  primary: ResolvedSkillDefinition,
+  scene?: SceneOutline,
+): string {
+  if (
+    primary.skillId !== 'mathematics-academic-teaching' ||
+    primary.version !== 'v6' ||
+    !pinnedBody(primary)
+  )
+    return '';
+  const text = loadPromptAsset('templates/whiteboard-episode/mathematics-v6.md').replace(
+    /\r\n/g,
+    '\n',
+  );
+  if (createHash('sha256').update(text).digest('hex') !== approvedMathDigest)
+    throw new Error('Unexpected mathematics board method');
+  const rows = text.split('\n');
+  if (scene) selectRole(rows, scene);
+  return rows
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
 }
 
 export function consolidateSkill(
   skill: ResolvedSkillDefinition,
   scene?: SceneOutline,
 ): ResolvedSkillDefinition {
-  const body = skill.definition
-    .replace(/\r\n/g, '\n')
-    .replace(/^---\n[\s\S]*?\n---\n/, '')
-    .trim();
-  const expected = bodies[skill.skillId + '@' + skill.version];
-  if (!expected || createHash('sha256').update(body).digest('hex') !== expected) return skill;
+  const body = pinnedBody(skill);
+  if (!body) return skill;
 
   const rows = body.split('\n');
   const omit = (first: number, last = first) => rows.fill('', first - 7, last - 6);

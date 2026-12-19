@@ -1,4 +1,8 @@
-import { consolidateFlow, consolidateSkill } from './whiteboard-rule-projection.js';
+import {
+  boardMathematicsMethod,
+  consolidateFlow,
+  consolidateSkill,
+} from './whiteboard-rule-projection.js';
 import { episodeContextBoundaries } from './context-boundaries.js';
 import { flowInstructionsForRole } from './flow-role-instructions.js';
 import { CHEMICAL_READINGS, classifySceneTransition } from './narration-script.js';
@@ -137,6 +141,7 @@ function sceneRules(
   options: WhiteboardWriterOptions,
   saudi: boolean,
   arabic: boolean,
+  reviewed: boolean,
 ) {
   const { ctx, spokenScript } = options;
   const reliable =
@@ -149,20 +154,25 @@ function sceneRules(
     ? classifySceneTransition({ ...outline, contentRole: outline.teachingRole }, ctx)?.kind
     : undefined;
   const all = !kind;
+  // A title comparison is a hint, not a reliable new-topic boundary.
+  const both =
+    all ||
+    (reviewed &&
+      (kind === 'new-topic' || (kind === 'continuation' && outline.slideType !== 'contents')));
   const subject = options.subjectCode?.toUpperCase();
   const physicsExamples =
     arabic && !['MATH', 'ARABIC', 'BIOLOGY', 'CHEMISTRY'].includes(subject ?? '');
   return {
     physicsExamples,
     postOpening: all || kind === 'opening',
-    postNewTopic: all || kind === 'new-topic',
-    postContinuation: all || kind === 'continuation',
+    postNewTopic: both || kind === 'new-topic',
+    postContinuation: both || kind === 'continuation',
     postWorked: all || kind === 'worked-example',
     postPractice: all || kind === 'practice',
     postSummary: all || kind === 'summary',
     postExamples: saudi && kind !== 'opening',
-    sampleNewTopic: saudi && (all || kind === 'new-topic'),
-    sampleContinuation: saudi && (all || kind === 'continuation'),
+    sampleNewTopic: saudi && (both || kind === 'new-topic'),
+    sampleContinuation: saudi && (both || kind === 'continuation'),
     sampleWorked: saudi && (all || kind === 'worked-example'),
     samplePractice: saudi && (all || kind === 'practice'),
     sampleSummary: saudi && (all || kind === 'summary'),
@@ -172,7 +182,7 @@ function sceneRules(
 export function whiteboardTeaching(
   outline: SceneOutline,
   options: WhiteboardWriterOptions,
-  recovery?: 'v2' | 'r2',
+  recovery?: 'v2' | 'r2' | 'r3',
 ) {
   const legacy = recovery === 'v2';
   const { flowContext: flow, spokenScript, subjectCode, resolvedSkills } = options;
@@ -185,25 +195,52 @@ export function whiteboardTeaching(
     math &&
     flow?.teachingModelVersion === 'g5.v16' &&
     flow.stageKey === 'outcome_visual_explanations';
-  const skill = buildSceneSkillContext(
-    outline,
-    resolvedSkills?.map((entry) => {
-      if (
-        !legacy &&
-        entry.skillId === primary?.skillId &&
-        entry.version === primary.version &&
-        (!mathV6(entry) || math)
-      ) {
-        // Mixed example/attempt scenes have more than one applicable role.
-        const projected = consolidateSkill(
-          entry,
-          recovery || options.independentAttempt ? undefined : outline,
-        );
-        if (projected !== entry) return projected;
-      }
-      return math ? forBoard(entry) : entry;
-    }),
-  );
+  const subject = subjectCode?.toUpperCase();
+  const reviewedBoardRules =
+    !recovery &&
+    flow?.teachingModelKey === 'g5' &&
+    flow.teachingModelVersion === 'g5.v16' &&
+    (math || ['MATH', 'PHYSICS', 'CHEMISTRY', 'BIOLOGY', 'ARABIC'].includes(subject ?? ''));
+  const selected = recovery === 'r3' || !recovery;
+  const roleOutline = selected && !options.independentAttempt ? outline : undefined;
+  const canonical =
+    reviewedBoardRules && compactMathFlow ? resolvedSkills?.find(mathV6) : undefined;
+  let boardMathMethod = '';
+  if (canonical) {
+    try {
+      boardMathMethod = boardMathematicsMethod(canonical, roleOutline);
+    } catch {
+      // A missing or damaged packaged asset must not block a lesson.
+      options.logger?.warn('Mathematics board method unavailable. Retaining the v6 projection.');
+    }
+  }
+  if (boardMathMethod && outline.teachingSkills?.supporting?.length) {
+    const supporting = buildSceneSkillContext(
+      {
+        teachingSkills: { ...outline.teachingSkills, primary: undefined },
+      },
+      resolvedSkills,
+    );
+    if (supporting.hasSkillContext) boardMathMethod += '\n\n---\n\n' + supporting.skillContextText;
+  }
+  const skill = boardMathMethod
+    ? { hasSkillContext: false, skillContextText: '' }
+    : buildSceneSkillContext(
+        outline,
+        resolvedSkills?.map((entry) => {
+          if (
+            !legacy &&
+            entry.skillId === primary?.skillId &&
+            entry.version === primary.version &&
+            (!mathV6(entry) || math)
+          ) {
+            // Mixed example/attempt scenes have more than one applicable role.
+            const projected = consolidateSkill(entry, roleOutline);
+            if (projected !== entry) return projected;
+          }
+          return math ? forBoard(entry) : entry;
+        }),
+      );
   const detailed = compactMathFlow ? '' : detailedFlow(flow, outline.teachingRole);
   const arabic = spokenScript
     ? spokenScript.language === 'arabic'
@@ -221,13 +258,17 @@ export function whiteboardTeaching(
   return {
     ...skill,
     ...(math && { skillContextText: skill.skillContextText.trimEnd() }),
+    boardMathMethod,
+    reviewedBoardRules,
+    reviewGivens: reviewedBoardRules && math,
+    ...(reviewedBoardRules && { decimalExample: arabic }),
     mathReview: math,
     whiteboardSaudiPolicy: useSaudi,
     hasSpokenLanguagePolicy: !useSaudi && !!options.spokenLanguagePolicy,
     legacyArabicRegisterRule: arabic && !useSaudi && !options.spokenLanguagePolicy && !spokenScript,
     arabicNarration: arabic,
     saudiExamples,
-    ...(!recovery && sceneRules(outline, options, saudiExamples, arabic)),
+    ...(selected && sceneRules(outline, options, saudiExamples, arabic, reviewedBoardRules)),
     chemicalReadings:
       arabic && chemistry && spokenScript?.chemicalSymbolsByName ? CHEMICAL_READINGS : '',
     hasVoiceGuidance: !!options.voiceGuidance,

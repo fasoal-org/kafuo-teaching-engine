@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { getEncoding } from 'js-tiktoken';
 import { expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import {
@@ -208,28 +209,36 @@ const conditions = {
   ],
 };
 
-// Per subject in formats order: live character count, SHA-256 of live, R1 and R2.
+// Per format, pin live and R3 sizes and SHA-256 digests, then the R1 and R2 digests.
 const sentControls = {
   MATH: [
     [
+      40536,
+      '0044b0751a47c6aa8d14d3507273e2fdad9cee3798ccca54d1057e6135d5cf91',
       39485,
       'bedd0fe6673eea32e5611e817c272e3660f42806e49d1880a63a2de2dacb1427',
       '9bf26392609fb3bfd05d735e87dba4589c4e8d575cb79977ae59747caf2937a2',
       '7281e5f5882d0e923086e24fb4d234d0e2541e000a50be7d182e6535e007b932',
     ],
     [
+      40825,
+      '5e8ebc2d7250b6d90721d985d8bcb5cd8b87c0e5a3c9d7ccd52b207bf0f3ada4',
       39774,
       'e303ef52daf7e13e34d9016428a88d69ba4d261342c34316556bb0b1db2530f8',
       '3f5adc3e367e83327313c76adac3c904af4a77821086e9771b2cb0b78b5db34c',
       '400a08fd89753cd1eb88a741d18ba500b65692700f964899be8aa8ea7a8d3fd3',
     ],
     [
+      41133,
+      '164e09ffb725057ec0c3f1ed5d5b00b7eb86371fbfa5f11d913ef96e07ac0d1f',
       40082,
       '8e06d6a977db694287a98aa3f8f70a7fa85efc1ae338eb9683d703de80069be2',
       'ddbcb332c559b9b779b975acb7d3bcd8b19a9c69f5025f4dd6c99f2b0963521b',
       '71bfef064b37e9899945d8988b48929131e6c587dca8b90ec8ec556a0cc5e05e',
     ],
     [
+      41422,
+      '925d52bee16ccec4d31f1fb39c1e7cf14e40fde017abe9d5fab6da40d83ed8c6',
       40371,
       'ee04d1930fdf9bc16a286ec7b9066c26846e12262832c0b8cc6793f23f7e3e9c',
       '32f63f2d864f07da25e2e1d40f92d38f10639306a5e992fac4571e76477142e8',
@@ -238,24 +247,32 @@ const sentControls = {
   ],
   PHYSICS: [
     [
+      33087,
+      '136c2497973cf8c27b76e9f1398a7dc22c8cdf67224e16f74a2f8e1d2f5f03af',
       32059,
       '89f7b97d16f5169b2c712707e52458bd9e5c7ec5f7d11da6269664f8949ce9aa',
       'c0ab2e6e62d3818f3e9af2d7d4439a5339fa0222bc6f8609bebe890c6a2cc041',
       '3fc4bf87fae9f69fad830f3e9058fafb6671e583ff1b99b96afa5c12fd128a5e',
     ],
     [
+      33376,
+      '8977cf6ef8b6febca31e7328903d2bfad1871503a66e6b6d150885ddcf7a9b62',
       32348,
       '33b040883962b55f288f96d9cd2415e9915f1f845087bbae538390c93a8c8713',
       'a6021dfc240d7b1be2ccc087cadbb1a605c1acf731f46215abd1528e6708285c',
       '0c448dc1c97e336df387521f3cadf9e55464602e1155326a3a144e2cb5f90cf6',
     ],
     [
+      33684,
+      'afed1acf311fd5f9cbe336fe8c2d0f10a93375eb2862b4f75087244f75906627',
       32656,
       '24cca204be6230ca8f0b9c6455529615694cd42b5420ab8dda6bd26770dc503d',
       '8e095f018f132858b2af69a761fecb3b60b5bc159dd3c18c0a2f43875484d0da',
       '6249975e45273bdf2e537c2cdf2ba5682050494af53c12bedb850ac0507a4e99',
     ],
     [
+      33973,
+      '140b9da7d36c2a764a4da5aa220353606662aebcc2c5a97ebfff65043374e1c7',
       32945,
       '06a14c2d9e1fe1b73337e458bc38d2db455adc4d133570cf0c9a4165d26aa4ee',
       'bd7f4f9f884b862a9d3937380a6ee1a741eb5a0dc853f414d8454a6e60cb5be0',
@@ -264,24 +281,32 @@ const sentControls = {
   ],
   CHEMISTRY: [
     [
+      33042,
+      '0d29937740c63d8b01c978a96e506c051f17ff6e519419decce74ee226fa4299',
       31961,
       '4f1c261910ae77ef015331b56a511bec101d6b66329a5d6997637006d81bd3c0',
       'fab57c570f9ae5a15688b484c29ecb444626ffe2539b499cfdafe555e29bd28b',
       'b2bc22c274f011e5ec72ddaa9aef9f2e2ae5af2553313e838ede9e4652a42e20',
     ],
     [
+      33331,
+      'a6f2f50c4a9133267f2fde661502ae5db1fa4b93e4a7c3ff47e39d5ab1f60eb3',
       32250,
       '4671a228aceda1fbd129c60e53c75f90096ecb5fe59c58101fd27a4b9e6f9e0f',
       'c889a266e9cc73c9815cae725344f21dc56ae324208878edcbcecda6c21bed32',
       '23b88714b22e554aeca40853c347e007ad524af83e7f67f627e95ab8d17280c2',
     ],
     [
+      33639,
+      '171766d15e2efb6f5fcd19a80770f9d75e24b8fd1cfc4bdb7738f177a8e2f92e',
       32558,
       'cd2242cf185a96bc3255da7d9239d62a131e7c4f406c69e5d034e8bf38f47dcb',
       '46a7fca6327f548fdf299938327350f9fd6b5383a634bf7fe60af6e2ab93fb90',
       '41ba2abc2c39cd5f39d576f35b001f0803b44cd886b9c6398015c877c77d170b',
     ],
     [
+      33928,
+      '20c3cfe82a4e3d62e37abd0cee9255b6c80ab11d474c24682e3be8f7d2a798a4',
       32847,
       '1ab4bfd88f7cbfa3c710411be232c06c78093e9ea0ef073ef119ee0bae9b7255',
       '174224745aa4b6da9cdf6a2bc60c51c3d1f70da7c300461e9238fe7c9378034c',
@@ -290,24 +315,32 @@ const sentControls = {
   ],
   ARABIC: [
     [
+      26700,
+      'be0c24562c40a2d716beeee43179bbede65b859668716ac3bb2635012576709b',
       25619,
       'f91091971338ea30c6337669292a2ee2819ee5cd242a8f4ce975e662385a7c27',
       '5f088b9e5c47c3677a68a8bca73e4671db8e6d0df906cfa45e7dc498f12bff73',
       '92af22cd9882df4a8ef8f009a3b194429903c8023e5b347441e3b6988daef13c',
     ],
     [
+      26989,
+      '5d2ef7c4199d550e4902e84aa2554f04f1f2d6036d9be5e15dd9b360ffe837a7',
       25908,
       '3f1874906099148295ff29be7063e6a046137a089a1b3f71e9fc4b2ba7a4fca6',
       '18487fbea12c4ecd3d525b700251a4d630a06b7705f177dbbe33257169cead88',
       'fd494d313a0e50e9c4a7ae46470cd880cfa21e342356d9bec91f6adcf2da0ed3',
     ],
     [
+      27297,
+      '9a715c0a4fd5246780734f794bd55770ec4aa3a9f5f7afc2d7c96099c486fcb8',
       26216,
       '7bed6ddfbc9a8b33f787cd46e0950a264d2f36ef977b1825949cf1e5e198d518',
       '71bdf7710b96177d64ac4d38227019466ed5a74304e49a89007d83bfca2edbfd',
       '93ef271f8d5325f3cb36a924d8aafa5f9e424758cc568c78014e6d035311bf46',
     ],
     [
+      27586,
+      '3cf1aa78d9b4b73b9c9d370fb120d7c3ba1d035e889e6e1beb530165541db546',
       26505,
       '459448c42ffbb95303e45b7be660300f49a10b018fdbf4b1404a2737003842c1',
       '6cb9405070da9e597e1f09a887656a318bebf6a15e9f08195008dce6edf5c3b9',
@@ -316,24 +349,32 @@ const sentControls = {
   ],
   BIOLOGY: [
     [
+      29601,
+      '22f0b2a0c374aeed04eadb916928cdc8fbaef5068e9f208a86d7d85b7379f383',
       28520,
       '58c48425d9657a0c88ca03211c6bff9fd569fb751981e1ab855c4ce58948dc26',
       '7385857eb5da2a9313e19e1c32270bf25104dae945037cb20034e0540b18aeb7',
       '148640d21cc4ce41368be983ea0b8e9b86ed79c391c03d594f9e5c0bb619901a',
     ],
     [
+      29890,
+      '94de3974be1fc67a03a7c9dee5ef092ef08b647fe8ad91632567c085a72d5435',
       28809,
       '78670ded4e49bff0cd48895f16b77325fe43cb09ea1edbf521ad91ad28c2c64a',
       '60f81419bd295a03513a8985502ea23a9d60417ecd0b6eeb7ddec48d6630e73d',
       '8f493c890a6dfcd07ca8fc34771d3ff9277add8900d3344222183c1a8590bfce',
     ],
     [
+      30198,
+      '6a75444b89d828a6cbf1fe959f6523e0c999f081aaa25e2d4cabcdbb5838c3e4',
       29117,
       'e16a916b292040cee5ce1c34b86bf11d822c37f9d148d56fe2fb50e1bda363b9',
       '46bc4b9cffee8d720ce8216a9b0a88b357fad61e47f4428fe296f7198b8e5ba6',
       'cf61c07c337d605b146cd6edc9b81d43b691b354b98af1f448987215f3927003',
     ],
     [
+      30487,
+      '46acbb0f07e2ac055a9dca061d312b41be6b54aeb210f6cc9689bfa95a2fb834',
       29406,
       'a4731a46af6d4abc8a555051e8a22b545d369221396eb86a549b874e17e6bbce',
       '80ac25fe438f61c924cc97b022420eecf7e0b37b6a57b56cb8b49ccdf5a06247',
@@ -363,9 +404,13 @@ it.each(Object.keys(subjects) as (keyof typeof subjects)[])(
       expect([
         Array.from(system).length,
         hash(system),
+        Array.from(keys[1]![0]).length,
+        hash(keys[1]![0]),
         hash(keys.at(-6)![0]),
         hash(keys.at(-7)![0]),
       ]).toEqual(sentControls[subject][formats.indexOf(format)]);
+      expect(keys[1]![1]).toBe(user);
+      expect(system).toContain('Recheck the corrections and their dependencies');
       expect(keys.at(-6)![1]).toBe(user);
       expect(keys.at(-7)![1]).toBe(user);
       const wire = await boardContract(format).output.responseFormat;
@@ -412,7 +457,22 @@ it.each(Object.keys(subjects) as (keyof typeof subjects)[])(
           .split('### Spoken parts')[1]!
           .split('A silent step cannot hold spotlight or laser.')[0];
       expect(parts(system)).toEqual(parts(keys.at(-6)![0]));
+      const r3 = keys[1]![0];
       for (const [family, rules] of Object.entries(conditions)) {
+        if (family === 'authority' && subject === 'MATH') {
+          for (const rule of rules) expect(r3.split(rule), rule).toHaveLength(2);
+          expect(system).toContain(
+            'The Teaching Model Flow and plan set content, order, role and assessment',
+          );
+          expect(system).toContain('Never add, merge, split, reorder or omit');
+          expect(system).toContain(
+            'This primary method governs mathematics. Supporting techniques may only complement it.',
+          );
+          expect(system).toContain(
+            'Both respect scope, source, definitions, learner protection, language and the board contract.',
+          );
+          continue;
+        }
         for (const rule of rules)
           expect(system.split(rule).length - 1, [teachingRole, family, rule].join(' ')).toBe(1);
       }
@@ -421,10 +481,15 @@ it.each(Object.keys(subjects) as (keyof typeof subjects)[])(
       );
       for (const rule of [
         'Never put reports, source markers or their metadata',
-        'PRIMARY SKILL: ' + subjects[subject].join('@'),
+        subject === 'MATH'
+          ? '## Mathematics method'
+          : 'PRIMARY SKILL: ' + subjects[subject].join('@'),
       ]) {
         expect(system.split(rule), rule).toHaveLength(2);
       }
+      // Keep the R3 assertions on the replay input. The new method's exact
+      // text and all five selectable lines are pinned separately below.
+      const skillInput = subject === 'MATH' ? r3 : system;
       const skillRoles = (text: string) =>
         text.split(/## (?:8\. By scene role|By slide role)/)[1]!.split('\n## ')[0]!;
       const rows = (text: string) =>
@@ -450,10 +515,11 @@ it.each(Object.keys(subjects) as (keyof typeof subjects)[])(
           .replaceAll('_', ' ')
           .startsWith('- **' + role),
       );
-      expect(rows(system)).toEqual(expected);
-      expect(rows(system)).toHaveLength(role ? 1 : all.length);
+      expect(rows(skillInput)).toEqual(expected);
+      expect(rows(skillInput)).toHaveLength(role ? 1 : all.length);
       expect(system.includes('F = ma →')).toBe(subject === 'PHYSICS');
-      expect(system.includes('9.8 m/s² →')).toBe(subject === 'PHYSICS');
+      expect(r3.includes('9.8 m/s² →')).toBe(subject === 'PHYSICS');
+      expect(system.split('9.8 m/s² →')).toHaveLength(2);
       const globalRule = {
         MATH: 'Rhetorical predictions, a single authored pause',
         PHYSICS: 'For conceptual physics lessons',
@@ -461,7 +527,7 @@ it.each(Object.keys(subjects) as (keyof typeof subjects)[])(
         ARABIC: 'Do not apply the grammar teaching sequence',
         BIOLOGY: 'Do not force a process-based explanation',
       }[subject];
-      expect(skillRoles(system)).toContain(globalRule);
+      expect(skillRoles(skillInput)).toContain(globalRule);
       if (subject === 'ARABIC') {
         for (const phrase of [
           'never write new example sentences for the grammar point',
@@ -474,6 +540,23 @@ it.each(Object.keys(subjects) as (keyof typeof subjects)[])(
       if (subject === 'MATH') {
         for (const rule of [
           'Within the first minute',
+          'Before solving a new type or a multi-stage problem',
+          'stages joined by arrows',
+          'Write each meaningful transformation on its own line even on repeats.',
+          'Keep equations balanced',
+          'Say why each transformation works',
+          'Mathematics: check notation, givens, theorem citations',
+          'Check summaries cover the whole lesson',
+          'ص هي واي، س هي إكس',
+          'Algebra and functions.',
+          'Analytic geometry.',
+          'Geometry. Name the figure',
+          'Proof and classification.',
+          'Transformations and constructions.',
+        ])
+          expect(system.split(rule), rule).toHaveLength(2);
+        for (const rule of [
+          'Within the first minute',
           'For a new problem type or a multi-stage problem',
           'stages joined by arrows',
           'Write every mathematically meaningful intermediate transformation',
@@ -482,7 +565,7 @@ it.each(Object.keys(subjects) as (keyof typeof subjects)[])(
           'Check summaries cover the whole lesson',
           'ص هي واي، س هي إكس',
         ]) {
-          expect(system.split(rule).length - 1, rule).toBe(1);
+          expect(r3.split(rule).length - 1, rule).toBe(1);
         }
         for (const domain of [
           'Algebra and functions',
@@ -491,7 +574,7 @@ it.each(Object.keys(subjects) as (keyof typeof subjects)[])(
           'Proof and classification',
           'Transformations and constructions',
         ]) {
-          expect(system.split('**' + domain + ':**'), domain).toHaveLength(2);
+          expect(r3.split('**' + domain + ':**'), domain).toHaveLength(2);
         }
       }
     }
@@ -579,9 +662,13 @@ it.each([
     expect(user).toContain("This episode's place in the lesson");
     expect(openings(unselected)).toHaveLength(6);
     expect(samples(unselected)).toHaveLength(5);
-    expect(openings(system)).toEqual([openings(unselected)[selected]]);
-    expect(openings(system)[0]).toContain(signposts[selected]!);
-    expect(samples(system)).toEqual(selected ? [samples(unselected)[selected - 1]] : []);
+    const previousSystem = keys[1]![0];
+    expect(openings(previousSystem)).toEqual([openings(unselected)[selected]]);
+    expect(samples(previousSystem)).toEqual(selected ? [samples(unselected)[selected - 1]] : []);
+    const choices = selected === 1 || selected === 2 ? [1, 2] : [selected];
+    expect(openings(system)).toEqual(choices.map((i) => openings(unselected)[i]));
+    expect(openings(previousSystem)[0]).toContain(signposts[selected]!);
+    expect(samples(system)).toEqual(selected ? choices.map((i) => samples(unselected)[i - 1]) : []);
     expect(system).not.toMatch(/\{\{|\{\{\/if/);
   },
 );
@@ -614,10 +701,175 @@ it('retains only the explanation and transition role bullets when both apply', a
     teachingRole: 'explanation',
     transition: 'Connect the previous graph to its equation.',
   });
-  const section = system.split('## 8. By scene role')[1]!.split('\n## ')[0]!;
+  const section = system.split('### Role')[1]!.split('\n## ')[0]!;
   expect([...section.matchAll(/^- \*\*(.+?):\*\*/gm)].map((match) => match[1])).toEqual([
     'Explanation',
     'Transition',
   ]);
-  expect(section).toContain('Rhetorical predictions');
+  expect(section).toContain('ask for a rhetorical prediction');
+});
+
+// Real g5.v16 outcome_visual_explanations projected with project_g5_v16_subject_addendum,
+// objective 1, "Understand the concept." No lesson, student or provider data.
+function objective(subject: keyof typeof subjects) {
+  return {
+    teachingModelKey: 'g5',
+    teachingModelVersion: 'g5.v16',
+    stageKey: 'outcome_visual_explanations',
+    flowIndex: 1,
+    instructions: readFileSync(
+      'tests/fixtures/whiteboard-writer/g5-v16-' + subject.toLowerCase() + '.txt',
+      'utf8',
+    ).trimEnd(),
+  };
+}
+
+it.each(Object.keys(subjects) as (keyof typeof subjects)[])(
+  'applies approved shared board rules once for %s without changing the user request',
+  async (subject) => {
+    const { system, keys, user } = await capture(
+      subject,
+      'episode_checks_reports',
+      {},
+      { flowContext: objective(subject) },
+    );
+    for (const rule of [
+      "Use only the book's definitions, examples and methods.",
+      'Never add a step, case or method it does not support.',
+      'Apply a subject method only where the cited content supports it.',
+      'Teach every assigned caution, study tip, main idea, lab, experiment, critical-thinking question and challenge problem where the book prints it. Never skip one.',
+      '9.8 m/s² → «تسعة فاصلة ثمانية متر لكل ثانية تربيع»',
+      'While explaining a link or comparison, keep the needed parts together and readable',
+      'the same live object when each pair fits in one view',
+      'Keep colour meanings consistent and always pair colour',
+      'Before output, correct any error in your draft',
+      'Recheck the corrections and their dependencies against the available evidence.',
+    ])
+      expect(system.split(rule), rule).toHaveLength(2);
+    expect(system.includes('## Mathematics method')).toBe(subject === 'MATH');
+    expect(system.includes('check notation, givens, theorem citations')).toBe(subject === 'MATH');
+    expect(keys[1]![1]).toBe(user);
+    expect(keys[1]![0]).not.toContain('Before output, correct any error in your draft');
+  },
+);
+
+it('pins the approved math method and measures the complete writer inputs on seven g5.v16 scenes', async () => {
+  const encoding = getEncoding('o200k_base');
+  const sizes = (value: string) => [Array.from(value).length, encoding.encode(value).length];
+  const method = readFileSync(
+    'packages/@openmaic/generation/templates/whiteboard-episode/mathematics-v6.md',
+    'utf8',
+  ).trim();
+  expect(hash(method)).toBe('ed15da4fac39987a5806835597bc3ec5e066b5e80093bee76cf52df9dfe48e7e');
+  const lines = method.split('\n');
+  const roleLines = lines.slice(-5);
+  const base = lines.slice(0, -5);
+  const all = [0, 1, 2, 3, 4];
+  // Keep the full protocol, tags and topic guidance here. No favourable
+  // lesson-level omissions are assumed at the dispatch boundary.
+  const cases = [
+    ['explanation', [0], [11410, 2162], [40834, 8565]],
+    ['worked_example', [1], [11360, 2157], [41638, 8729]],
+    ['practice', [2], [11411, 2169], [41586, 8717]],
+    ['summary', [3], [11950, 2273], [40845, 8550]],
+    ['hold', all, [12647, 2397], [42822, 8945]],
+    ['transition', [0, 4], [11526, 2182], [40950, 8585]],
+    ['unknown', all, [12647, 2397], [41572, 8699]],
+  ] as const;
+  for (const [kind, indices, blockSize, total] of cases) {
+    const teachingRole =
+      kind === 'unknown'
+        ? undefined
+        : kind === 'transition'
+          ? 'explanation'
+          : kind === 'hold'
+            ? 'practice'
+            : kind;
+    const { system, user, keys } = await capture(
+      'MATH',
+      'episode_checks_reports',
+      {
+        title: 'الكسور المتكافئة',
+        order: 2,
+        teachingRole,
+        ...(kind === 'transition' && { transition: 'connect' }),
+      },
+      {
+        ctx: {
+          pageIndex: 2,
+          totalPages: 3,
+          allTitles: ['الهندسة', 'الكسور المتكافئة', 'خاتمة'],
+          previousSpeeches: [],
+        },
+        flowContext: objective('MATH'),
+        questions: { required: kind === 'hold', items: [], subject: 'MATH' },
+      },
+    );
+    const block = system.slice(
+      system.indexOf('## Mathematics method'),
+      system.indexOf('## Teaching Model Flow'),
+    );
+    expect(block, kind).toBe([...base, ...indices.map((i) => roleLines[i])].join('\n') + '\n\n');
+    expect(user).toBe(keys[1]![1]);
+    expect(system).not.toMatch(
+      /PRIMARY SKILL: mathematics|## 8\. By scene role|## 9\. Depth|\{\{|Awaiting written/,
+    );
+    expect(system.includes('CLOSING: the closing slide gathers every formal definition')).toBe(
+      kind === 'summary',
+    );
+    expect(sizes(block), kind).toEqual(blockSize);
+    expect.soft(sizes(system), kind).toEqual(total);
+  }
+});
+
+it('keeps supporting skills separate and selects only the assigned mathematics role', async () => {
+  const [skillId, version] = subjects.MATH;
+  const primary = { skillId, version };
+  const supporting = { skillId: 'teach-back', version: 'v1' };
+  const definition = readFileSync(
+    'skills/agent-runtime/' + skillId + '/versions/' + version + '/SKILL.md',
+    'utf8',
+  );
+  const { system } = await capture(
+    'MATH',
+    'episode',
+    {
+      teachingRole: 'example',
+      teachingSkills: { classification: 'instructional', primary, supporting: [supporting] },
+    },
+    {
+      resolvedSkills: [
+        { ...primary, definition },
+        { ...supporting, definition: 'Technique with ## 8. By scene role inside it.' },
+      ],
+    },
+  );
+  expect(system).toContain('**Worked example:** at the authorized solution');
+  expect(system).not.toContain('**Explanation:**');
+  expect(system.split('SUPPORTING SKILL: teach-back@v1')).toHaveLength(2);
+  expect(system).toContain('Technique with ## 8. By scene role inside it.');
+});
+
+it('keeps older flows and customised primary definitions outside the approved math method', async () => {
+  const [skillId, version] = subjects.MATH;
+  const definition = readFileSync(
+    'skills/agent-runtime/' + skillId + '/versions/' + version + '/SKILL.md',
+    'utf8',
+  );
+  const custom = await capture(
+    'MATH',
+    'episode',
+    {},
+    { resolvedSkills: [{ skillId, version, definition: definition + '\nCustom teaching rule.' }] },
+  );
+  expect(custom.system).toContain('Custom teaching rule.');
+  expect(custom.system).not.toContain('## Mathematics method');
+  const prior = await capture(
+    'MATH',
+    'episode',
+    {},
+    { flowContext: { ...objective('MATH'), teachingModelVersion: 'g5.v15' } },
+  );
+  expect(prior.system).not.toContain('## Mathematics method');
+  expect(prior.system).not.toContain('Recheck the corrections and their dependencies');
 });

@@ -234,6 +234,7 @@ function applyPromptVariableDefaults(
   // Unselected whiteboard callers (including R2 recovery) see every case.
   if (promptId === 'whiteboard-episode') {
     resolved.physicsExamples ??= variables.arabicNarration;
+    resolved.decimalExample ??= resolved.physicsExamples;
     for (const name of ['Opening', 'NewTopic', 'Continuation', 'Worked', 'Practice', 'Summary']) {
       resolved['post' + name] ??= true;
       resolved['sample' + name] ??= variables.saudiExamples;

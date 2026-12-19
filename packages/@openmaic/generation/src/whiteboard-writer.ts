@@ -99,7 +99,7 @@ function episodeGuidance(outline: SceneOutline): string {
 function episodePrompt(
   outline: SceneOutline,
   options: WhiteboardWriterOptions,
-  recovery?: 'v1' | 'v2' | 'r2',
+  recovery?: 'v1' | 'v2' | 'r2' | 'r3',
 ) {
   if (outline.type !== 'whiteboard-episode') {
     throw new WhiteboardWriterError(
@@ -162,7 +162,7 @@ function episodePrompt(
     hasScientificIssueReporting: options.scientificIssueReporting === true,
   };
   const prompt =
-    recovery && recovery !== 'r2'
+    recovery === 'v1' || recovery === 'v2'
       ? renderPrompt(
           {
             id: PROMPT_IDS.WHITEBOARD_EPISODE,
@@ -214,6 +214,11 @@ export function buildUnselectedRecoveryPrompt(
   options: WhiteboardWriterOptions,
 ) {
   return episodePrompt(outline, options, 'r2');
+}
+
+// Recreate the last role-selected prompt with the original shared rules.
+export function buildR3RecoveryPrompt(outline: SceneOutline, options: WhiteboardWriterOptions) {
+  return episodePrompt(outline, options, 'r3');
 }
 
 export async function writeWhiteboardEpisode(

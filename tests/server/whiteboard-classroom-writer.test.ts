@@ -252,16 +252,55 @@ describe('whiteboard episode system prompt', () => {
     },
   );
 
+  it('accepts a summary referring to the previous definition without another writer call', async () => {
+    const response = JSON.parse(reply('الحين نرجع لتعريف الميل.'));
+    const reference = { op: 'refer', ids: ['slope-definition'] };
+    response.program.steps[0].ops = [reference];
+    const call = vi.fn().mockResolvedValue(JSON.stringify({ ...response, checks: [] }));
+    const result = await generateClassroomWhiteboardEpisode(
+      { ...math, teachingRole: 'summary' },
+      call,
+      { ...config, predecessorBoard: [{ id: 'slope-definition', episodeId: 'previous' }] },
+    );
+    expect(call).toHaveBeenCalledOnce();
+    expect(call.mock.calls[0]![1]).toContain('This counts as gathering it.');
+    expect(result.content.program.steps[0]!.ops).toContainEqual(expect.objectContaining(reference));
+  });
+
+  it('resumes the exact R3 math writer input without spending another call', async () => {
+    const raw = JSON.stringify({ ...JSON.parse(reply('الحين نرسم الخط.', 'الميل')), checks: [] });
+    const reuse = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(raw);
+    const call = vi.fn();
+    const record = vi.fn();
+    const result = await generateClassroomWhiteboardEpisode(math, call, {
+      ...config,
+      recoveryScene: { reuse, record, commit: vi.fn(), replayQuizCall: vi.fn() },
+    });
+    expect(call).not.toHaveBeenCalled();
+    expect(reuse).toHaveBeenCalledTimes(2);
+    const [current, prior] = reuse.mock.calls.map(([input]) => input as [string, string]);
+    expect(current![0]).toContain('## Mathematics method');
+    expect(prior![0]).toContain('## 8. By scene role');
+    expect(prior![1]).toBe(current![1]);
+    expect(result.content.program.episodeId).toBe('episode');
+    expect(record.mock.calls[0]![0]).toEqual(prior);
+  });
+
   it('protects the attempt and keeps the continuity, framing and decision map rules consistent', async () => {
-    const { system } = await capture(math, config);
+    const reuse = vi.fn().mockResolvedValue(null);
+    const { system } = await capture(math, {
+      ...config,
+      recoveryScene: { reuse, record: vi.fn(), commit: vi.fn(), replayQuizCall: vi.fn() },
+    });
+    const [r3] = reuse.mock.calls[1]![0] as [string, string];
     expect(system).toContain('do not name the method or the result before the attempt.');
     expect(system).toContain('Build only on what the live board and any earlier narration');
     expect(system).not.toMatch(/^- First episode:|^### Transforms and erasing/m);
     expect(system).toContain('- Opening episode: greet once');
-    expect(system).toContain("in the book's names. A map never replaces");
-    expect(system).toMatch(
-      /## 8\. By scene role[\s\S]+## Before returning[\s\S]+Mathematics: check/,
-    );
+    expect(system).toContain('A map never replaces required summary content.');
+    expect(system).toMatch(/### Role[\s\S]+## Before returning[\s\S]+Mathematics: check/);
+    expect(r3).toContain("in the book's names. A map never replaces");
+    expect(r3).toMatch(/## 8\. By scene role[\s\S]+## Before returning[\s\S]+Mathematics: check/);
     expect(system).toMatch(
       /### Imagined Framing and Real-World Context\n\n[^\n]+\n\n### Additional Textbook Requirements/,
     );
@@ -284,7 +323,7 @@ describe('whiteboard episode system prompt', () => {
         ],
       },
     );
-    const beforeRole = (text: string) => text.split('## 8. By scene role')[0];
+    const beforeRole = (text: string) => text.split('### Role')[0];
     expect(beforeRole(other.system)).toBe(beforeRole(system));
     expect(other.system).toContain('On a worked example:');
     expect(other.system).not.toMatch(/HISTORY_NOTE|REAL_WORLD_LINK/);

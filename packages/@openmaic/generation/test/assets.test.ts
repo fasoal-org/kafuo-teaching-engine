@@ -88,6 +88,7 @@ function listFiles(directory: string): string[] {
 
 describe('packaged prompt assets', () => {
   const expectedTemplateFiles = [
+    'templates/whiteboard-episode/mathematics-v6.md',
     'templates/whiteboard-episode/recovery-v1.md',
     'templates/whiteboard-episode/recovery-v2.md',
     ...PROMPT_IDS.flatMap((promptId) => [
