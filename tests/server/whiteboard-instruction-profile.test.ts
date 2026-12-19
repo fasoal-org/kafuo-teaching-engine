@@ -556,21 +556,8 @@ const plainSentences = [
   'الميل يقول لنا وش مقدار ميلان المستقيم.',
   'نشوف الارتفاع ونقسمه على المسافة الأفقية، وكذا يطلع معنا الميل.',
 ];
-async function writeOnce(
-  profile: string,
-  ops: Record<string, unknown>[],
-  scene: Partial<SceneOutline> = {},
-  extra: Partial<ClassroomWhiteboardWriterOptions> = {},
-) {
-  const sentences = plainSentences;
-  const [skillId, version] = subjects.MATH;
-  const primary = { skillId, version };
-  const policy = resolveSpeechRegisterPolicy({
-    language: 'ar',
-    subjectCode: 'MATH',
-    teachingModelVersion: 'g5.v16',
-  })!;
-  const answer = JSON.stringify({
+const plainAnswer = (ops: Record<string, unknown>[]) =>
+  JSON.stringify({
     type: 'whiteboard-episode',
     formatVersion: 1,
     program: {
@@ -580,16 +567,31 @@ async function writeOnce(
       steps: [
         {
           title: 'معنى الميل',
-          say: sentences.join(' '),
-          sentences: sentences.map((text, i) => ({ id: 's' + i, text })),
+          say: plainSentences.join(' '),
+          sentences: plainSentences.map((text, i) => ({ id: 's' + i, text })),
           ops,
         },
       ],
     },
   });
+async function writeOnce(
+  profile: string | undefined,
+  ops: Record<string, unknown>[],
+  scene: Partial<SceneOutline> = {},
+  extra: Partial<ClassroomWhiteboardWriterOptions> = {},
+  /** How many times the stubbed model is expected to be called. */
+  calls = 1,
+) {
+  const [skillId, version] = subjects.MATH;
+  const primary = { skillId, version };
+  const policy = resolveSpeechRegisterPolicy({
+    language: 'ar',
+    subjectCode: 'MATH',
+    teachingModelVersion: 'g5.v16',
+  })!;
   const call = vi
     .fn<Parameters<typeof generateClassroomWhiteboardEpisode>[1]>()
-    .mockResolvedValue(answer);
+    .mockResolvedValue(plainAnswer(ops));
   const onAttemptIssues = vi.fn();
   const episode = await generateClassroomWhiteboardEpisode(
     {
@@ -633,10 +635,49 @@ async function writeOnce(
       ...extra,
     },
   );
-  expect(call).toHaveBeenCalledTimes(1);
+  expect(call).toHaveBeenCalledTimes(calls);
   expect(onAttemptIssues).not.toHaveBeenCalled();
   return episode.content.program.steps[0]!;
 }
+
+// Plan group D and negative test N10. A reply saved under a profile's own instructions is
+// found again by an attempt on that profile, so nothing is paid twice. The same store
+// never serves it to a baseline attempt, nor a baseline reply to a labelled one.
+it.each(teachingProfiles)(
+  'resumes a %s episode from its own saved reply and from no other',
+  async (profile) => {
+    const ops = [{ op: 'write', x: 20, y: 40, text: 'ميل المستقيم' }];
+    const key = (input: unknown) => hash(JSON.stringify(input));
+    const scene = (store: Map<string, string>) => {
+      const reuse = vi.fn(async (input: unknown) => store.get(key(input)) ?? null);
+      return {
+        reuse,
+        recoveryScene: { reuse, record: vi.fn(), commit: vi.fn(), replayQuizCall: vi.fn() },
+      };
+    };
+    // First run of each kind: nothing saved, one call, and the first lookup is the live pair.
+    const first = scene(new Map());
+    await writeOnce(profile, ops, {}, { recoveryScene: first.recoveryScene });
+    const labelledKey = key(first.reuse.mock.calls[0]![0]);
+    const plain = scene(new Map());
+    await writeOnce(undefined, ops, {}, { recoveryScene: plain.recoveryScene });
+    const baselineKey = key(plain.reuse.mock.calls[0]![0]);
+    expect(labelledKey).not.toBe(baselineKey);
+
+    // The labelled reply is saved: the same attempt resumes with no call at all.
+    const saved = new Map([[labelledKey, plainAnswer(ops)]]);
+    const resumed = scene(saved);
+    const step = await writeOnce(profile, ops, {}, { recoveryScene: resumed.recoveryScene }, 0);
+    expect(step.sentences.map((s) => s.text)).toEqual(plainSentences);
+    expect(resumed.reuse).toHaveBeenCalledTimes(1);
+    // A baseline attempt never finds it, and a labelled attempt never finds a baseline one.
+    await writeOnce(undefined, ops, {}, { recoveryScene: scene(saved).recoveryScene }, 1);
+    const baselineOnly = new Map([[baselineKey, plainAnswer(ops)]]);
+    await writeOnce(profile, ops, {}, { recoveryScene: scene(baselineOnly).recoveryScene }, 1);
+    // And the baseline still resumes from its own reply, exactly as before any profile.
+    await writeOnce(undefined, ops, {}, { recoveryScene: scene(baselineOnly).recoveryScene }, 0);
+  },
+);
 
 // Negative test N3: nothing checks for a playful line. An episode with none is accepted
 // on the first answer, with no retry and no issue.
