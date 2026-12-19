@@ -1,0 +1,567 @@
+{
+  "book": {
+    "rules": [
+      {
+        "kind": "LEARNING_GOALS",
+        "element": "objective_source",
+        "required": false
+      },
+      {
+        "kind": "KEY_CONCEPT",
+        "element": "key_concept",
+        "required": true
+      },
+      {
+        "kind": "WORKED_EXAMPLE",
+        "element": "worked_example",
+        "required": true
+      },
+      {
+        "kind": "UNDERSTANDING_CHECK",
+        "element": "try_it",
+        "required": true
+      },
+      {
+        "kind": "THEOREM",
+        "element": "supporting",
+        "required": false
+      },
+      {
+        "kind": "CONSTRUCTION",
+        "element": "supporting",
+        "required": false
+      },
+      {
+        "kind": "CONCEPT_DEVELOPMENT",
+        "element": "supporting",
+        "required": false
+      },
+      {
+        "kind": "VOCABULARY",
+        "element": "supporting",
+        "required": false
+      },
+      {
+        "kind": "REAL_WORLD_LINK",
+        "element": "supporting",
+        "required": false
+      },
+      {
+        "kind": "LESSON_OPENER",
+        "element": "supporting",
+        "required": false
+      },
+      {
+        "kind": "LESSON_TITLE",
+        "element": "ignore",
+        "required": false
+      },
+      {
+        "kind": "PRIOR_KNOWLEDGE",
+        "element": "prior_knowledge",
+        "required": false
+      },
+      {
+        "kind": "MATH_READING",
+        "element": "supporting",
+        "required": false
+      },
+      {
+        "kind": "HISTORY_NOTE",
+        "element": "supporting",
+        "required": false
+      },
+      {
+        "kind": "VOCABULARY_LINK",
+        "element": "supporting",
+        "required": false
+      },
+      {
+        "kind": "GUIDED_PRACTICE",
+        "element": "exercise",
+        "required": false
+      },
+      {
+        "kind": "PRACTICE",
+        "element": "exercise",
+        "required": false
+      },
+      {
+        "kind": "HIGHER_ORDER_THINKING",
+        "element": "ignore",
+        "required": false
+      },
+      {
+        "kind": "TEST_PREP",
+        "element": "ignore",
+        "required": false
+      },
+      {
+        "kind": "CUMULATIVE_REVIEW",
+        "element": "ignore",
+        "required": false
+      },
+      {
+        "kind": "NEXT_LESSON_PREP",
+        "element": "ignore",
+        "required": false
+      },
+      {
+        "kind": "VOCABULARY_REVIEW",
+        "element": "ignore",
+        "required": false
+      },
+      {
+        "kind": "STUDY_GUIDANCE",
+        "element": "supporting",
+        "required": false
+      }
+    ],
+    "units": [
+      {
+        "kind": "LESSON_TITLE",
+        "element": "ignore",
+        "required": false,
+        "contentUnitId": "6707"
+      },
+      {
+        "kind": "CONCEPT_DEVELOPMENT",
+        "element": "supporting",
+        "required": false,
+        "partIndex": 1,
+        "contentUnitId": "6708",
+        "attachesToUnitId": "6713"
+      },
+      {
+        "kind": "LESSON_OPENER",
+        "element": "supporting",
+        "required": false,
+        "partIndex": 1,
+        "contentUnitId": "6709",
+        "attachesToUnitId": "6713"
+      },
+      {
+        "kind": "KEY_CONCEPT",
+        "element": "key_concept",
+        "required": true,
+        "partIndex": 1,
+        "contentUnitId": "6713"
+      },
+      {
+        "kind": "KEY_CONCEPT",
+        "element": "key_concept",
+        "required": true,
+        "partIndex": 1,
+        "contentUnitId": "6714"
+      },
+      {
+        "kind": null,
+        "element": null,
+        "required": false,
+        "partIndex": 1,
+        "contentUnitId": "6715"
+      },
+      {
+        "kind": "WORKED_EXAMPLE",
+        "element": "worked_example",
+        "required": true,
+        "partIndex": 1,
+        "contentUnitId": "6716"
+      },
+      {
+        "kind": "UNDERSTANDING_CHECK",
+        "element": "try_it",
+        "required": true,
+        "partIndex": 1,
+        "contentUnitId": "6717",
+        "pairedExampleUnitId": "6716"
+      },
+      {
+        "kind": "STUDY_GUIDANCE",
+        "element": "supporting",
+        "required": false,
+        "partIndex": 1,
+        "contentUnitId": "6718",
+        "attachesToUnitId": "6722"
+      },
+      {
+        "kind": null,
+        "element": null,
+        "required": false,
+        "partIndex": 1,
+        "contentUnitId": "6719"
+      },
+      {
+        "kind": "STUDY_GUIDANCE",
+        "element": "supporting",
+        "required": false,
+        "partIndex": 1,
+        "contentUnitId": "6720",
+        "attachesToUnitId": "6722"
+      },
+      {
+        "kind": "THEOREM",
+        "element": "supporting",
+        "required": false,
+        "partIndex": 1,
+        "contentUnitId": "6721",
+        "attachesToUnitId": "6722"
+      },
+      {
+        "kind": "WORKED_EXAMPLE",
+        "element": "worked_example",
+        "required": true,
+        "partIndex": 1,
+        "contentUnitId": "6722"
+      },
+      {
+        "kind": "UNDERSTANDING_CHECK",
+        "element": "try_it",
+        "required": true,
+        "partIndex": 1,
+        "contentUnitId": "6723",
+        "pairedExampleUnitId": "6722"
+      },
+      {
+        "kind": "WORKED_EXAMPLE",
+        "element": "worked_example",
+        "required": true,
+        "partIndex": 1,
+        "contentUnitId": "6724"
+      },
+      {
+        "kind": "UNDERSTANDING_CHECK",
+        "element": "try_it",
+        "required": true,
+        "partIndex": 1,
+        "contentUnitId": "6725",
+        "pairedExampleUnitId": "6724"
+      },
+      {
+        "kind": "WORKED_EXAMPLE",
+        "element": "worked_example",
+        "required": true,
+        "partIndex": 1,
+        "contentUnitId": "6726"
+      },
+      {
+        "kind": "UNDERSTANDING_CHECK",
+        "element": "try_it",
+        "required": true,
+        "partIndex": 1,
+        "contentUnitId": "6727",
+        "pairedExampleUnitId": "6726"
+      },
+      {
+        "kind": "REAL_WORLD_LINK",
+        "element": "supporting",
+        "required": false,
+        "partIndex": 1,
+        "contentUnitId": "6728",
+        "attachesToUnitId": "6726"
+      },
+      {
+        "kind": "REAL_WORLD_LINK",
+        "element": "supporting",
+        "required": false,
+        "partIndex": 1,
+        "contentUnitId": "6729",
+        "attachesToUnitId": "6726"
+      },
+      {
+        "kind": null,
+        "element": null,
+        "required": false,
+        "partIndex": 1,
+        "contentUnitId": "6730"
+      },
+      {
+        "kind": null,
+        "element": null,
+        "required": false,
+        "partIndex": 1,
+        "contentUnitId": "6731"
+      },
+      {
+        "kind": null,
+        "element": null,
+        "required": false,
+        "partIndex": 1,
+        "contentUnitId": "6732"
+      },
+      {
+        "kind": "PRACTICE",
+        "element": "exercise",
+        "required": false,
+        "partIndex": 1,
+        "contentUnitId": "6733",
+        "pairedExampleUnitId": "6716"
+      },
+      {
+        "kind": "PRACTICE",
+        "element": "exercise",
+        "required": false,
+        "partIndex": 1,
+        "contentUnitId": "6734",
+        "exerciseUsable": false,
+        "pairedExampleUnitId": "6722",
+        "exerciseUnusableReason": "instructions_only"
+      },
+      {
+        "kind": "PRACTICE",
+        "element": "exercise",
+        "required": false,
+        "partIndex": 1,
+        "contentUnitId": "6735",
+        "pairedExampleUnitId": "6726"
+      },
+      {
+        "kind": "REAL_WORLD_LINK",
+        "element": "supporting",
+        "required": false,
+        "partIndex": 1,
+        "contentUnitId": "6736",
+        "attachesToUnitId": "6726"
+      },
+      {
+        "kind": "HIGHER_ORDER_THINKING",
+        "element": "ignore",
+        "required": false,
+        "contentUnitId": "6737"
+      },
+      {
+        "kind": "TEST_PREP",
+        "element": "ignore",
+        "required": false,
+        "contentUnitId": "6738"
+      },
+      {
+        "kind": "CUMULATIVE_REVIEW",
+        "element": "ignore",
+        "required": false,
+        "contentUnitId": "6739"
+      },
+      {
+        "kind": "NEXT_LESSON_PREP",
+        "element": "ignore",
+        "required": false,
+        "contentUnitId": "6740"
+      }
+    ],
+    "templateVersionId": "3"
+  },
+  "note": "Lesson 225 coverage fixture (plan P0-T04): the book map and the plan as stored. Ids, kinds and roles only, no book text.",
+  "outlines": [
+    {
+      "id": "opener",
+      "type": "whiteboard-episode",
+      "order": 1,
+      "teachingRole": "orientation",
+      "sourceContentUnitIds": ["6708", "6709"]
+    },
+    {
+      "id": "book-context",
+      "type": "whiteboard-episode",
+      "order": 2,
+      "teachingRole": "explanation",
+      "sourceContentUnitIds": ["6708", "6709"]
+    },
+    {
+      "id": "inequality-definition",
+      "type": "whiteboard-episode",
+      "order": 3,
+      "teachingRole": "explanation",
+      "sourceContentUnitIds": ["6713"]
+    },
+    {
+      "id": "inequality-properties",
+      "type": "whiteboard-episode",
+      "order": 4,
+      "teachingRole": "explanation",
+      "sourceContentUnitIds": ["6714"]
+    },
+    {
+      "id": "property-choice",
+      "type": "whiteboard-episode",
+      "order": 5,
+      "teachingRole": "procedure",
+      "sourceContentUnitIds": ["6714"]
+    },
+    {
+      "id": "exterior-angle",
+      "type": "whiteboard-episode",
+      "order": 6,
+      "teachingRole": "explanation",
+      "sourceContentUnitIds": ["6715"]
+    },
+    {
+      "id": "example-exterior",
+      "type": "whiteboard-episode",
+      "order": 7,
+      "teachingRole": "worked_example",
+      "sourceContentUnitIds": ["6716"]
+    },
+    {
+      "id": "check-exterior",
+      "type": "whiteboard-episode",
+      "order": 8,
+      "teachingRole": "worked_example",
+      "sourceContentUnitIds": ["6717"]
+    },
+    {
+      "id": "opposite-parts",
+      "type": "whiteboard-episode",
+      "order": 9,
+      "teachingRole": "explanation",
+      "sourceContentUnitIds": ["6717", "6718", "6719", "6720"]
+    },
+    {
+      "id": "opposite-parts-book-missing_teaching-6719-r1",
+      "type": "whiteboard-episode",
+      "order": 10,
+      "teachingRole": "explanation",
+      "sourceContentUnitIds": ["6719"]
+    },
+    {
+      "id": "side-angle-theorems",
+      "type": "whiteboard-episode",
+      "order": 11,
+      "teachingRole": "explanation",
+      "sourceContentUnitIds": ["6721"]
+    },
+    {
+      "id": "theorem-choice",
+      "type": "whiteboard-episode",
+      "order": 12,
+      "teachingRole": "procedure",
+      "sourceContentUnitIds": ["6721"]
+    },
+    {
+      "id": "theorem-proof",
+      "type": "whiteboard-episode",
+      "order": 13,
+      "teachingRole": "explanation",
+      "sourceContentUnitIds": ["6721"]
+    },
+    {
+      "id": "example-order-angles",
+      "type": "whiteboard-episode",
+      "order": 14,
+      "teachingRole": "worked_example",
+      "sourceContentUnitIds": ["6722"]
+    },
+    {
+      "id": "check-order-angles",
+      "type": "whiteboard-episode",
+      "order": 15,
+      "teachingRole": "worked_example",
+      "sourceContentUnitIds": ["6723"]
+    },
+    {
+      "id": "example-order-sides",
+      "type": "whiteboard-episode",
+      "order": 16,
+      "teachingRole": "worked_example",
+      "sourceContentUnitIds": ["6724"]
+    },
+    {
+      "id": "check-order-both",
+      "type": "whiteboard-episode",
+      "order": 17,
+      "teachingRole": "worked_example",
+      "sourceContentUnitIds": ["6725"]
+    },
+    {
+      "id": "example-design",
+      "type": "whiteboard-episode",
+      "order": 18,
+      "teachingRole": "worked_example",
+      "sourceContentUnitIds": ["6726"]
+    },
+    {
+      "id": "check-rescue",
+      "type": "whiteboard-episode",
+      "order": 19,
+      "teachingRole": "worked_example",
+      "sourceContentUnitIds": ["6727", "6728"]
+    },
+    {
+      "id": "glider",
+      "type": "whiteboard-episode",
+      "order": 20,
+      "teachingRole": "worked_example",
+      "sourceContentUnitIds": ["6729", "6732", "6736"]
+    },
+    {
+      "id": "exercises-1-attempt",
+      "type": "quiz",
+      "order": 21,
+      "teachingRole": null,
+      "sourceContentUnitIds": ["6730", "6731"]
+    },
+    {
+      "id": "exercises-1",
+      "type": "whiteboard-episode",
+      "order": 22,
+      "teachingRole": "worked_example",
+      "sourceContentUnitIds": ["6730", "6731"]
+    },
+    {
+      "id": "exercises-2-attempt",
+      "type": "quiz",
+      "order": 23,
+      "teachingRole": null,
+      "sourceContentUnitIds": ["6733", "6735"]
+    },
+    {
+      "id": "exercises-2",
+      "type": "whiteboard-episode",
+      "order": 24,
+      "teachingRole": "worked_example",
+      "sourceContentUnitIds": ["6733", "6735"]
+    },
+    {
+      "id": "summary",
+      "type": "whiteboard-episode",
+      "order": 25,
+      "teachingRole": "summary",
+      "sourceContentUnitIds": ["6713", "6714", "6715", "6721"]
+    },
+    {
+      "id": "objective-269-quiz",
+      "type": "quiz",
+      "order": 26,
+      "teachingRole": null,
+      "sourceContentUnitIds": ["6723", "6725", "6735"]
+    }
+  ],
+  "taughtContentUnitIds": [
+    "6708",
+    "6709",
+    "6713",
+    "6714",
+    "6715",
+    "6716",
+    "6717",
+    "6718",
+    "6719",
+    "6720",
+    "6721",
+    "6722",
+    "6723",
+    "6724",
+    "6725",
+    "6726",
+    "6727",
+    "6728",
+    "6729",
+    "6730",
+    "6731",
+    "6732",
+    "6733",
+    "6734",
+    "6735",
+    "6736"
+  ],
+  "taughtNote": "Every unit the book map places in a part: the set the runner lists and marks required (requireTaughtUnits). All 27 have text in the stored units."
+}
