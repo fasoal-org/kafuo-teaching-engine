@@ -1,0 +1,186 @@
+// Mathematics teaching experience plan (20 Dec 2026): the board text of each
+// instruction profile. Each revision is a separate approved file with its own digest.
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { noopGenerationLogger } from '../src/logger.js';
+import * as loader from '../src/prompts/loader.js';
+import {
+  whiteboardInstructionFeatures,
+  whiteboardInstructionProfiles,
+} from '../src/whiteboard-instruction-profile.js';
+import { boardMathematicsMethod } from '../src/whiteboard-rule-projection.js';
+import { whiteboardTeaching } from '../src/whiteboard-teaching.js';
+
+const primary = { skillId: 'mathematics-academic-teaching', version: 'v6' };
+const definition = readFileSync(
+  new URL(
+    '../../../../skills/agent-runtime/mathematics-academic-teaching/versions/v6/SKILL.md',
+    import.meta.url,
+  ),
+  'utf8',
+);
+const asset = (name: string) =>
+  readFileSync(new URL('../templates/whiteboard-episode/' + name, import.meta.url), 'utf8')
+    .replace(/\r\n/g, '\n')
+    .trim();
+const baseline = asset('mathematics-v6.md');
+const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
+
+// The approved digest of each profile's board text, over the bytes the loader ships.
+const approved: Record<string, string> = {
+  'mathematics-v6-math-board-1.md':
+    '08280bf3d3be9e039d95a53d1fa3bdafd69e24ceb7ae9d9cf3e97d66dc3a111d',
+};
+
+const profilesWithText = whiteboardInstructionProfiles().flatMap((profile) => {
+  const file = whiteboardInstructionFeatures(profile)!.boardMethod;
+  return file ? [[profile, file] as const] : [];
+});
+
+afterEach(() => vi.restoreAllMocks());
+
+function teach(options: {
+  profile?: string;
+  recovery?: 'v2' | 'r2' | 'r3';
+  role?: 'explanation' | 'worked_example' | 'check_understanding' | 'summary';
+  warn?: (message: string, ...meta: unknown[]) => void;
+}) {
+  return whiteboardTeaching(
+    {
+      id: 'outline',
+      title: 'المتباينات في المثلث',
+      order: 2,
+      description: 'Explains the idea',
+      keyPoints: [],
+      type: 'whiteboard-episode',
+      teachingRole: options.role ?? 'explanation',
+      teachingSkills: { classification: 'instructional', primary },
+    },
+    {
+      episodeId: 'episode',
+      language: 'ar-SA',
+      subjectCode: 'MATH',
+      logger: { ...noopGenerationLogger, ...(options.warn ? { warn: options.warn } : {}) },
+      resolvedSkills: [{ ...primary, definition }],
+      whiteboardInstructionProfile: options.profile,
+      flowContext: {
+        teachingModelKey: 'g5',
+        teachingModelVersion: 'g5.v16',
+        stageKey: 'outcome_visual_explanations',
+        flowIndex: 1,
+        instructions: 'Teach the concept.',
+      },
+    },
+    options.recovery,
+  );
+}
+
+describe('the baseline board method', () => {
+  it('is untouched and is what an attempt without a profile receives', () => {
+    expect(sha256(baseline)).toBe(
+      'ed15da4fac39987a5806835597bc3ec5e066b5e80093bee76cf52df9dfe48e7e',
+    );
+    expect(teach({}).boardMathMethod).toBe(
+      boardMathematicsMethod({ ...primary, definition }, { teachingRole: 'explanation' } as never),
+    );
+    expect(teach({ profile: 'math-board-0' }).boardMathMethod).toBe(teach({}).boardMathMethod);
+    expect(teach({ profile: 'math-board-999' }).boardMathMethod).toBe(teach({}).boardMathMethod);
+  });
+});
+
+describe.each(profilesWithText)('the board text of %s (%s)', (profile, file) => {
+  const text = asset(file);
+
+  it('is exactly the approved bytes', () => {
+    expect(sha256(text)).toBe(approved[file]);
+  });
+
+  it('keeps the structure role selection relies on', () => {
+    const rows = text.split('\n');
+    expect(rows[0]).toBe('## Mathematics method — HOW this episode teaches');
+    expect(rows.filter((row) => row === '### Role')).toHaveLength(1);
+    const role = rows.slice(rows.indexOf('### Role') + 1);
+    expect(role.every((row) => !row.startsWith('## '))).toBe(true);
+    expect(role.flatMap((row) => row.match(/^- \*\*(.+?):\*\*/)?.[1] ?? [])).toEqual([
+      'Explanation',
+      'Worked example',
+      'Check understanding / practice',
+      'Summary',
+      'Transition',
+    ]);
+  });
+
+  // Plan rule L34: the approved teaching behaviour is carried word for word.
+  it('carries the written plan, justified transformations, proof order and the summary verbatim', () => {
+    const lines = baseline.split('\n');
+    const verbatim = [
+      ...lines.filter((line) => line.startsWith('For independent attempts even inside examples')),
+      ...lines.filter((line) => line.startsWith('- State the givens and the goal exactly')),
+      ...lines.filter((line) => line.startsWith('- Before solving a new type')),
+      ...lines.filter((line) => line.startsWith('- When using a formula, show it symbolically')),
+      ...lines.filter((line) => line.startsWith('- Write each meaningful transformation')),
+      ...lines.filter((line) => line.startsWith('- Align and visually link successive lines')),
+      ...lines.filter((line) => line.startsWith('- Keep variables for a requested equation')),
+      ...lines.filter((line) => line.startsWith('- Check the requested result')),
+      ...lines.filter((line) => line.startsWith('- Proof and classification.')),
+      ...lines.filter((line) => line.startsWith('- **Explanation:**')),
+      ...lines.filter((line) => line.startsWith('- **Worked example:**')),
+      ...lines.filter((line) => line.startsWith('- **Check understanding / practice:**')),
+      ...lines.filter((line) => line.startsWith('- **Summary:**')),
+    ];
+    expect(verbatim).toHaveLength(13);
+    for (const line of verbatim) expect(text.split('\n'), line.slice(0, 40)).toContain(line);
+  });
+
+  it('keeps the protections of the baseline method', () => {
+    for (const phrase of [
+      'withhold all solution guidance until the authorized reveal after all required stops',
+      'Never invent misconceptions, claim frequency or attribute a mistake or reply to the learner.',
+      'A worked example never replaces a definition.',
+      'Respect definition-first order.',
+      'Never attribute',
+      'Keep all hypotheses, domain and equivalence conditions and special cases.',
+    ])
+      expect(text, phrase).toContain(phrase);
+  });
+
+  it('reaches the Writer for its own profile only, and never a recovery input', () => {
+    const added = text.split('\n').filter((line) => !baseline.split('\n').includes(line));
+    expect(added.length).toBeGreaterThan(0);
+    const own = teach({ profile }).boardMathMethod;
+    const marker = added.find((line) => own.includes(line));
+    expect(marker).toBeDefined();
+    for (const recovery of ['v2', 'r2', 'r3'] as const)
+      expect(teach({ profile, recovery }).boardMathMethod).not.toContain(marker);
+    expect(teach({}).boardMathMethod).not.toContain(marker);
+  });
+
+  it('selects one role bullet, as the baseline method does', () => {
+    const own = teach({ profile, role: 'worked_example' }).boardMathMethod;
+    expect(own).toContain('**Worked example:**');
+    expect(own).not.toContain('**Explanation:**');
+    expect(own).not.toContain('**Summary:**');
+  });
+
+  it.each(['missing', 'damaged'])(
+    'falls back to the approved baseline method when its file is %s',
+    (problem) => {
+      const warn = vi.fn();
+      const real = loader.loadPromptAsset;
+      vi.spyOn(loader, 'loadPromptAsset').mockImplementation((path, ...rest) => {
+        if (!path.endsWith(file)) return real(path, ...rest);
+        if (problem === 'missing') throw new Error('ENOENT');
+        return text + '\nAn unapproved line.';
+      });
+      const result = teach({ profile, warn });
+      expect(warn).toHaveBeenCalledOnce();
+      expect(warn).toHaveBeenCalledWith('WB_MATH_METHOD_UNAVAILABLE', {
+        reason: problem === 'missing' ? 'missing' : 'digest_mismatch',
+        asset: file,
+      });
+      expect(result.boardMathMethod).toBe(teach({}).boardMathMethod);
+      expect(result.boardMathMethod).not.toContain('An unapproved line.');
+    },
+  );
+});

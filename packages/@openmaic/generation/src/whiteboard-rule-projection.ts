@@ -66,11 +66,21 @@ function pinnedBody(skill: ResolvedSkillDefinition) {
 // ships with generation. Never pass it through v6's line-based projection.
 const approvedMathDigest = 'ed15da4fac39987a5806835597bc3ec5e066b5e80093bee76cf52df9dfe48e7e';
 
+// The owner-approved board text of each instruction profile revision, by asset file. Each
+// has its own digest over the same trimmed, LF-normalised bytes the loader ships. A text
+// that is missing or differs is never sent: the caller falls back to the method above.
+const approvedProfileMethods: Readonly<Record<string, string>> = {
+  'mathematics-v6-math-board-1.md':
+    '08280bf3d3be9e039d95a53d1fa3bdafd69e24ceb7ae9d9cf3e97d66dc3a111d',
+};
+
 export class MathMethodDigestMismatch extends Error {}
 
 export function boardMathematicsMethod(
   primary: ResolvedSkillDefinition,
   scene?: SceneOutline,
+  /** A profile's own board text asset. Absent → the approved baseline method. */
+  profileAsset?: string,
 ): string {
   if (
     primary.skillId !== 'mathematics-academic-teaching' ||
@@ -78,11 +88,15 @@ export function boardMathematicsMethod(
     !pinnedBody(primary)
   )
     return '';
-  const text = loadPromptAsset('templates/whiteboard-episode/mathematics-v6.md').replace(
-    /\r\n/g,
-    '\n',
-  );
-  if (createHash('sha256').update(text).digest('hex') !== approvedMathDigest)
+  const text = loadPromptAsset(
+    'templates/whiteboard-episode/' + (profileAsset ?? 'mathematics-v6.md'),
+  ).replace(/\r\n/g, '\n');
+  const approved = profileAsset
+    ? Object.hasOwn(approvedProfileMethods, profileAsset)
+      ? approvedProfileMethods[profileAsset]
+      : undefined
+    : approvedMathDigest;
+  if (!approved || createHash('sha256').update(text).digest('hex') !== approved)
     throw new MathMethodDigestMismatch();
   const rows = text.split('\n');
   if (scene) selectRole(rows, scene);

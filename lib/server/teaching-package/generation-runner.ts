@@ -26,6 +26,7 @@ import {
 } from './whiteboard-episode/pending-reason';
 import { failedBoardWindow, withBoardJob } from './whiteboard-episode/job-budget';
 import { effectiveWhiteboardProfile } from './whiteboard-instruction-profile';
+import { whiteboardProfileCoverage } from './whiteboard-profile-coverage';
 import { WriterLimit } from '../teaching-model/whiteboard-dispatch';
 import {
   openRecovery,
@@ -1113,10 +1114,37 @@ async function runKafuoAttempt(
   const listedUnitsWithoutText = unitsWithText
     ? listedUnitIds.filter((id) => !unitsWithText.has(id))
     : [];
+  // Mathematics whiteboard instruction profile only (D08, D09): ONE classification of
+  // label-only units and optional side notes, read by the planner's unit list, the
+  // required set below, repair and the pinned checkpoint set. Empty for every other
+  // attempt, and on a resume the pinned set is what a correction re-checks.
+  const profileCoverage = whiteboardProfileCoverage({
+    profile: instructionProfile,
+    book: kafuo.bookStructure,
+    units: normalizedSource
+      ? retainableContentUnits({ contentUnits: normalizedSource.manifest.contentUnits }).map(
+          (unit) => ({
+            id: unit.unitId,
+            role: unit.role,
+            subtype: unit.subtype,
+            text: unit.normalizedText,
+          }),
+        )
+      : [],
+    essentialUnitIds,
+  });
+  if (bookPartMap) {
+    for (const id of profileCoverage.labelOnlyIds) {
+      const placed = bookPartMap.units.get(id);
+      if (placed) placed.labelOnly = true;
+    }
+  }
   const taughtUnitIds = bookPartMap
     ? [
         ...new Set([
-          ...listedUnitIds.filter((id) => !listedUnitsWithoutText.includes(id)),
+          ...listedUnitIds.filter(
+            (id) => !listedUnitsWithoutText.includes(id) && !profileCoverage.notRequiredIds.has(id),
+          ),
           ...(essentialUnitIds ?? []),
         ]),
       ]
@@ -1126,7 +1154,7 @@ async function runKafuoAttempt(
       `Teaching package attempt ${attemptId}: ${listedUnitsWithoutText.length} listed unit(s) of the lesson's parts have no text a slide could teach, so none is required: ${listedUnitsWithoutText.join(', ')}`,
     );
   }
-  const coverageBook = teacherParityBook(
+  const parityBook = teacherParityBook(
     taughtUnitIds
       ? requireTaughtUnits(
           requireEssentialUntypedUnits(kafuo.bookStructure, essentialUnitIds),
@@ -1140,6 +1168,11 @@ async function runKafuoAttempt(
     // g5.v13 MATH only (C1/C2): one-slide checks.
     kafuo.subjectCode,
   );
+  // Profile only: an explanation episode that also cites a check keeps its ideas' credit.
+  const coverageBook =
+    parityBook && profileCoverage.explanationKeepsIdeaCredit
+      ? { ...parityBook, explanationKeepsIdeaCredit: true as const }
+      : parityBook;
   // g5.v11 only (an explicit Teaching Model check): the approved guide answers, resolved
   // against OUR book items. Null for every other model, and without a book map or guide.
   const guideModel =
@@ -1279,6 +1312,9 @@ async function runKafuoAttempt(
     coverageGapUnitIds: [...coverageGaps],
     // g5.v12 only: the exact set the run required taught, for a correction's re-check.
     ...(taughtUnitIds ? { taughtContentUnitIds: taughtUnitIds } : {}),
+    ...(profileCoverage.explanationKeepsIdeaCredit
+      ? { explanationKeepsIdeaCredit: true as const }
+      : {}),
     ...(bookFacts ? { bookUnitFacts: bookFacts } : {}),
     contentUnits: normalizedSource
       ? normalizedSource.manifest.contentUnits.map((unit) => ({
@@ -1576,12 +1612,8 @@ async function runKafuoAttempt(
         )
       : 0;
   const lessonParts = bookPartMap
-    ? bookPartsRequirement(
-        bookPartMap,
-        kafuo.teachingFlow,
-        unitsWithText,
-        unitParagraphs,
-        isLessonBudget
+    ? bookPartsRequirement(bookPartMap, kafuo.teachingFlow, unitsWithText, unitParagraphs, {
+        ...(isLessonBudget
           ? {
               lessonBudget: true,
               ...(isMathLessonBudget ? { oneSlideChecks: true } : {}),
@@ -1589,8 +1621,15 @@ async function runKafuoAttempt(
               reservedAttemptQuizzes,
               maxScenes: lessonBudgetCaps.maxScenes,
             }
-          : {},
-      )
+          : {}),
+        // Profile only: the planner sees which listed units are optional.
+        ...(profileCoverage.notRequiredIds.size > 0
+          ? {
+              labelOnlyUnitIds: profileCoverage.labelOnlyIds,
+              optionalSideNoteUnitIds: profileCoverage.optionalSideNoteIds,
+            }
+          : {}),
+      })
     : '';
   // g5.v12 (fact coverage): the retained units' approved text, read once, for the facts
   // the plan's slides must carry.

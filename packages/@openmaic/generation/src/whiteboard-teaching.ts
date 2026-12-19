@@ -194,6 +194,21 @@ function sceneRules(
   };
 }
 
+// Profile only (decision D07): the limit of an analogy is said where a real
+// misunderstanding is likely, and an exact representation is not an analogy. One exact
+// literal. If the shared rule no longer holds it exactly once, the rule stays as it is.
+const ANALOGY_LIMIT = 'said as an analogy, with the point where it stops being true,';
+function analogyLimitWhenNeeded(text: string, logger: WhiteboardWriterOptions['logger']) {
+  const parts = text.split(ANALOGY_LIMIT);
+  if (parts.length !== 2) {
+    if (text.includes('analogy')) logger?.warn('WB_PROFILE_LITERAL_SKIPPED', { rule: 'analogy' });
+    return text;
+  }
+  return parts.join(
+    'said as an analogy, with the point where it stops being true when a real misunderstanding is likely,',
+  );
+}
+
 export function whiteboardTeaching(
   outline: SceneOutline,
   options: WhiteboardWriterOptions,
@@ -227,17 +242,23 @@ export function whiteboardTeaching(
     (math || subject === 'MATH')
       ? whiteboardInstructionFeatures(options.whiteboardInstructionProfile)
       : undefined;
+  const teaching = profile?.teaching === true;
   const roleOutline = selected && !options.independentAttempt ? outline : undefined;
   const canonical =
     reviewedBoardRules && compactMathFlow ? resolvedSkills?.find(mathV6) : undefined;
   let boardMathMethod = '';
   if (canonical) {
-    try {
-      boardMathMethod = boardMathematicsMethod(canonical, roleOutline);
-    } catch (error) {
-      // Never log the underlying error: file paths and prompt contents are private.
-      const reason = error instanceof MathMethodDigestMismatch ? 'digest_mismatch' : 'missing';
-      options.logger?.warn('WB_MATH_METHOD_UNAVAILABLE', { reason });
+    // A profile's own board text comes first. When it is missing or is not the approved
+    // bytes, fall back to the last approved method, never to unapproved text.
+    for (const asset of profile?.boardMethod ? [profile.boardMethod, undefined] : [undefined]) {
+      try {
+        boardMathMethod = boardMathematicsMethod(canonical, roleOutline, asset);
+        break;
+      } catch (error) {
+        // Never log the underlying error: file paths and prompt contents are private.
+        const reason = error instanceof MathMethodDigestMismatch ? 'digest_mismatch' : 'missing';
+        options.logger?.warn('WB_MATH_METHOD_UNAVAILABLE', asset ? { reason, asset } : { reason });
+      }
     }
   }
   if (boardMathMethod && outline.teachingSkills?.supporting?.length) {
@@ -314,7 +335,9 @@ export function whiteboardTeaching(
     mathRoleRequirements: compactMathFlow
       ? mathRoleRequirements(flow.instructions, outline.teachingRole)
       : '',
-    v16ContextBoundariesText: episodeContextBoundaries(role, math, legacy),
+    v16ContextBoundariesText: teaching
+      ? analogyLimitWhenNeeded(episodeContextBoundaries(role, math, legacy), options.logger)
+      : episodeContextBoundaries(role, math, legacy),
     mathReadingNotes: needs(
       'MATH_READING',
       'VOCABULARY_LINK',
@@ -322,10 +345,17 @@ export function whiteboardTeaching(
       'CAUTION',
       'WARNING',
     ),
-    mathRealWorldNotes: needs('REAL_WORLD_LINK'),
     mathHistoryNotes: needs('HISTORY_NOTE', 'REAL_WORLD_LINK'),
     mathOpener: needs('LESSON_OPENER'),
-    // Paired flat conditionals: the loader cannot nest and has no else.
-    ...(profile?.teaching && { mathBoardTeaching: true, mathBoardStandard: false }),
+    // Paired flat conditionals: the loader cannot nest and has no else, so each changed
+    // sentence is two adjacent blocks. Exactly one of a pair is true wherever its parent
+    // block renders. Without a profile, and for every recovery input, it is the standard one.
+    ...(teaching && { mathBoardTeaching: true, mathBoardStandard: false, listRealLifeLink: false }),
+    reviewedBoardStandard: reviewedBoardRules && !teaching,
+    reviewedBoardTeaching: reviewedBoardRules && teaching,
+    compactMathStandard: compactMathFlow && !teaching,
+    compactMathTeaching: compactMathFlow && teaching,
+    mathRealWorldNotes: needs('REAL_WORLD_LINK') && !teaching,
+    mathRealWorldOptional: needs('REAL_WORLD_LINK') && teaching,
   };
 }

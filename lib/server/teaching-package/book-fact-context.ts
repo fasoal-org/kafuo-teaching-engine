@@ -26,6 +26,7 @@ import {
   listedPartUnitIds,
 } from '@/lib/server/teaching-package/book-part-placement';
 import { correctionCoverageBook } from '@/lib/server/teaching-package/outline-correction';
+import { versionProfileCoverage } from '@/lib/server/teaching-package/whiteboard-profile-coverage';
 import { readSectionCoverageForVersion } from '@/lib/server/teaching-package/successor-model';
 import type { GenerationInputSnapshot, TeachingModelLineage } from '@/lib/types/teaching-package';
 
@@ -74,10 +75,21 @@ export async function versionCoverageBook(
       : null;
   // The run's rule: a listed unit is required taught only when it has retainable text.
   const retainedIds = new Set(retainedUnits.map((unit) => String(unit.unitId)));
+  // The run's own rule for a package made on a mathematics whiteboard instruction profile
+  // (`whiteboard-profile-coverage.ts`). Empty for every other package.
+  const profile = versionProfileCoverage({
+    snapshot,
+    teachingModel: version.teachingModel,
+    book,
+    units: retainedUnits,
+    essentialUnitIds: coverage?.essentialContentUnitIds,
+  });
   const taughtContentUnitIds = parts
     ? [
         ...new Set([
-          ...listedPartUnitIds(parts).filter((id) => retainedIds.has(id)),
+          ...listedPartUnitIds(parts).filter(
+            (id) => retainedIds.has(id) && !profile.notRequiredIds.has(id),
+          ),
           ...(coverage?.essentialContentUnitIds ?? []).map(String),
         ]),
       ]
@@ -88,6 +100,7 @@ export async function versionCoverageBook(
         essentialContentUnitIds: coverage?.essentialContentUnitIds,
         bookUnitFacts: undefined,
         ...(taughtContentUnitIds ? { taughtContentUnitIds } : {}),
+        ...(profile.explanationKeepsIdeaCredit ? { explanationKeepsIdeaCredit: true } : {}),
       },
       book,
       version.teachingModel,

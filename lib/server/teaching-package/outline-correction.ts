@@ -500,7 +500,12 @@ function episodeDependencyDiagnostics(outlines: readonly SceneOutline[]): Outlin
  */
 export function correctionCoverageBook(
   sourceRefs: Pick<GenerationCheckpointSourceRefs, 'essentialContentUnitIds' | 'bookUnitFacts'> &
-    Partial<Pick<GenerationCheckpointSourceRefs, 'contentUnits' | 'taughtContentUnitIds'>>,
+    Partial<
+      Pick<
+        GenerationCheckpointSourceRefs,
+        'contentUnits' | 'taughtContentUnitIds' | 'explanationKeepsIdeaCredit'
+      >
+    >,
   bookStructure: KafuoBookStructure | undefined,
   teachingModel: { key: string; version: string } | undefined,
   /** g5.v11: the attempt's pinned guide items, so the re-check selects the run's set. */
@@ -535,13 +540,17 @@ export function correctionCoverageBook(
         ],
       )
     : requireEssentialUntypedUnits(book, essential);
-  return teacherParityBook(
+  const coverage = teacherParityBook(
     required,
     teachingModel,
     sourceRefs.bookUnitFacts,
     teacherGuide,
     subjectCode,
   );
+  // The run's own eligibility rule, pinned by a mathematics whiteboard profile attempt.
+  return coverage && sourceRefs.explanationKeepsIdeaCredit === true
+    ? { ...coverage, explanationKeepsIdeaCredit: true }
+    : coverage;
 }
 
 /**

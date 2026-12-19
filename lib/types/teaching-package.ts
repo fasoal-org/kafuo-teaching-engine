@@ -758,6 +758,12 @@ export interface GenerationCheckpointSourceRefs {
    */
   taughtContentUnitIds?: string[];
   /**
+   * Mathematics whiteboard instruction profile only: the run counted an explanation
+   * episode's cited ideas as taught even beside a check citation, so a correction
+   * re-checks the plan by the same rule. Absent → the rule of every other attempt.
+   */
+  explanationKeepsIdeaCredit?: true;
+  /**
    * g5.v8 only: per check / exercise unit, its labelled items and detectable
    * hidden-step types (no text), so a correction re-check reads the same facts
    * as the run. Absent on every earlier version.

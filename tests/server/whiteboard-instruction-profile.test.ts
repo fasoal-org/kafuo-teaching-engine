@@ -4,7 +4,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { expect, it, vi } from 'vitest';
-import { whiteboardInstructionProfiles } from '@openmaic/generation';
+import { whiteboardInstructionFeatures, whiteboardInstructionProfiles } from '@openmaic/generation';
 import {
   generateClassroomWhiteboardEpisode,
   type ClassroomWhiteboardWriterOptions,
@@ -189,5 +189,244 @@ it('leaves every historical mathematics lookup candidate in place under any prof
       expect(labelled.keys.at(-6)).toEqual(plain.keys.at(-6));
       expect(labelled.keys.at(-7)).toEqual(plain.keys.at(-7));
     }
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Profiles that change the instruction text. Each has its OWN pins. The baseline
+// pins above, and every pin in `whiteboard-instructions.test.ts`, never move.
+// ---------------------------------------------------------------------------
+
+const teachingProfiles = whiteboardInstructionProfiles().filter(
+  (profile) => whiteboardInstructionFeatures(profile)?.teaching,
+);
+
+// Per profile and format: system code points, SHA-256 of the system string and of the
+// user string. A released profile's row never changes: a correction is a new profile.
+const profilePins: Record<
+  string,
+  Record<(typeof formats)[number], readonly [number, string, string]>
+> = {
+  'math-board-1': {
+    episode: [
+      41649,
+      '95575c3a52fd8069ba5c343ce5fdef465c76283e479b13aac17d2c78162a8d02',
+      'd07b1b2ad887082f68d684898d955baab3ecca6c7089dadc00393b0c0523310c',
+    ],
+    episode_checks: [
+      41938,
+      'd574896f1b7dce78d97a54a71ab629222eb65d27b973097297dfe3965ba35e5e',
+      '226a0200e54993e0ab7c09f9327293a10b188d355c8a1068cbc9833d2d822ec4',
+    ],
+    episode_reports: [
+      42246,
+      'a6cb7eb1bfda8fff075ed2a12af74452d008b4bd3ac8d98150cf59d960c7d285',
+      'd07b1b2ad887082f68d684898d955baab3ecca6c7089dadc00393b0c0523310c',
+    ],
+    episode_checks_reports: [
+      42535,
+      'cb134ec81db53dbfb8f58da24af4618f13c08de7808f859d48eaed047381526d',
+      '226a0200e54993e0ab7c09f9327293a10b188d355c8a1068cbc9833d2d822ec4',
+    ],
+  },
+};
+
+// The baseline's system sizes for the same four captures, so a profile's growth can be
+// read straight from the two tables.
+const baselineSizes = {
+  episode: 40212,
+  episode_checks: 40501,
+  episode_reports: 40809,
+  episode_checks_reports: 41098,
+};
+
+it('records the baseline sizes the profiles are compared with', async () => {
+  const seen: Record<string, number> = {};
+  for (const format of formats)
+    seen[format] = Array.from((await capture('MATH', format)).system).length;
+  expect(seen).toEqual(baselineSizes);
+});
+
+it.each(teachingProfiles)('pins the %s instructions in every format', async (profile) => {
+  const seen: Record<string, readonly [number, string, string]> = {};
+  for (const format of formats) {
+    const { system, user, keys } = await capture(
+      'MATH',
+      format,
+      {},
+      { whiteboardInstructionProfile: profile },
+    );
+    // A labelled attempt looks its own text up first.
+    expect(keys[0]).toEqual([system, user]);
+    expect(system).not.toMatch(/\{\{|\{\{\/if/);
+    seen[format] = [Array.from(system).length, hash(system), hash(user)];
+  }
+  expect(seen).toEqual(profilePins[profile]);
+});
+
+// Negative test N7: a reply saved under one set of instructions is never replayed for
+// another. Neither side's live pair is among the other's lookup candidates.
+it.each(teachingProfiles)(
+  'never shares a saved reply between %s and the baseline',
+  async (profile) => {
+    const same = (a: readonly string[], b: readonly string[]) => a[0] === b[0] && a[1] === b[1];
+    for (const format of formats) {
+      const plain = await capture('MATH', format);
+      const labelled = await capture('MATH', format, {}, { whiteboardInstructionProfile: profile });
+      expect(labelled.keys.some((key) => same(key, plain.keys[0]!))).toBe(false);
+      expect(plain.keys.some((key) => same(key, labelled.keys[0]!))).toBe(false);
+      for (const other of teachingProfiles.filter((name) => name !== profile)) {
+        const sibling = await capture('MATH', format, {}, { whiteboardInstructionProfile: other });
+        expect(labelled.keys.some((key) => same(key, sibling.keys[0]!))).toBe(false);
+      }
+    }
+  },
+);
+
+it.each(teachingProfiles)(
+  'teaches the %s concept order and keeps every protection',
+  async (profile) => {
+    const plain = await capture('MATH', 'episode_checks');
+    const { system, user } = await capture(
+      'MATH',
+      'episode_checks',
+      {},
+      { whiteboardInstructionProfile: profile },
+    );
+    // The user message of an explanation episode is unchanged by the teaching rules.
+    if (!whiteboardInstructionFeatures(profile)!.thinkingStops) expect(user).toBe(plain.user);
+
+    const replaced: [baseline: string, revised: string][] = [
+      [
+        'Introduce an idea with at most two short, source-grounded sentences in total',
+        'Prepare a new idea briefly from the source: what is coming, why it is useful and the one prerequisite it needs. Give none of its meaning and no dependent example before its statement.',
+      ],
+      [
+        'Within the first minute state the new concept, rule or law as printed.',
+        'State the new concept, rule or law as printed at its assigned point, right after the brief preparation.',
+      ],
+      [
+        'Explaining what its content means is not an addition. Apply a subject method',
+        'Explaining what its content means is not an addition, nor is a calculation from its own numbers said as an illustration.',
+      ],
+      [
+        'Teach every assigned caution, study tip, real-life link, main idea,',
+        'Teach every assigned caution, study tip, main idea,',
+      ],
+      [
+        'said as an analogy, with the point where it stops being true, and one qualitative',
+        'said as an analogy, with the point where it stops being true when a real misunderstanding is likely, and one qualitative',
+      ],
+    ];
+    for (const [baseline, revised] of replaced) {
+      expect(plain.system.split(baseline), baseline).toHaveLength(2);
+      expect(plain.system, revised).not.toContain(revised);
+      expect(system.split(revised), revised).toHaveLength(2);
+      expect(system, baseline).not.toContain(baseline);
+    }
+    for (const added of [
+      'Use a real-life link only when it supports the mathematics it is printed beside. Otherwise omit it.',
+      'For a new concept: a brief preparation, the official statement complete and boxed',
+      'The preparation recalls the prerequisite only, never the new idea in other words.',
+      'said as trying it with numbers and never as printed',
+      "never from a learner task's data, never before an attempt, omitted when unsure",
+      'When a task asks for all items that meet a condition, give at the authorized reveal every item you can justify',
+      'A number line or a fraction bar is an exact representation, not an analogy.',
+    ]) {
+      expect(system.split(added), added).toHaveLength(2);
+      expect(plain.system, added).not.toContain(added);
+    }
+    // Every protection the profile must not touch is still there, exactly once.
+    for (const kept of [
+      'Teacher monologue only.',
+      'Never praise an unseen answer',
+      'Omit general information from speech and ink',
+      'box the term and complete formal definition',
+      "book's exact wording, including every qualifier, both in the box",
+      'Do not advance a later formal definition',
+      "At the book's assigned point, before dependent examples, analogies or applications",
+      'attach a check to the question step',
+      'do not name the method or the result before the attempt',
+      'Never steer, hint or show solution steps',
+      'Only after the stop and when the plan authorizes it',
+      'Never fabricate facts, names, dates, measurements, results',
+      'Use them with verified geometry only, and never guess bounds.',
+      'Before solving a new type or a multi-stage problem, write a short plan',
+      'Write each meaningful transformation on its own line even on repeats.',
+      'withhold all solution guidance until the authorized reveal after all required stops',
+      'Never invent misconceptions, claim frequency or attribute a mistake or reply to the learner.',
+      'Recheck the corrections and their dependencies against the available evidence.',
+    ])
+      expect(system.split(kept), kept).toHaveLength(2);
+  },
+);
+
+it.each(teachingProfiles)(
+  'renders every role of %s and keeps the role selection',
+  async (profile) => {
+    for (const teachingRole of ['explanation', 'worked_example', 'practice', 'summary'] as const) {
+      const { system } = await capture(
+        'MATH',
+        'episode_checks_reports',
+        { teachingRole },
+        { whiteboardInstructionProfile: profile },
+      );
+      expect(system).not.toMatch(/\{\{|\{\{\/if/);
+      expect(system).toContain('## Mathematics method — HOW this episode teaches');
+      const role = system.split('### Role')[1]!.split('\n## ')[0]!;
+      expect([...role.matchAll(/^- \*\*(.+?):\*\*/gm)].map((match) => match[1])).toEqual([
+        {
+          explanation: 'Explanation',
+          worked_example: 'Worked example',
+          practice: 'Check understanding / practice',
+          summary: 'Summary',
+        }[teachingRole],
+      ]);
+    }
+  },
+);
+
+it.each(teachingProfiles)(
+  'presents a real-life link under %s only when it supports the mathematics',
+  async (profile) => {
+    const cited = {
+      readingSources: [{ id: 'line', subtype: 'REAL_WORLD_LINK', text: 'ملاحظة من واقع الحياة.' }],
+    };
+    const plain = await capture(
+      'MATH',
+      'episode_checks',
+      { teachingRole: 'worked_example' },
+      cited,
+    );
+    const { system } = await capture(
+      'MATH',
+      'episode_checks',
+      { teachingRole: 'worked_example' },
+      { ...cited, whiteboardInstructionProfile: profile },
+    );
+    const standard =
+      "- Present «الربط مع الحياة» (REAL_WORLD_LINK) alongside its exercise or idea in one or two lines using the book's numbers, respecting Learner tasks.\n";
+    expect(plain.system).toContain(standard);
+    expect(system).not.toContain(standard);
+    expect(system).toContain(
+      'respecting Learner tasks, only when it supports the mathematics of that element. Otherwise leave it out of speech and ink.',
+    );
+  },
+);
+
+it('measures what each profile adds to the mathematics writer prompt', async () => {
+  const plain = await capture('MATH', 'episode_checks');
+  const base = Array.from(plain.system).length;
+  for (const profile of teachingProfiles) {
+    const { system } = await capture(
+      'MATH',
+      'episode_checks',
+      {},
+      { whiteboardInstructionProfile: profile },
+    );
+    const growth = (Array.from(system).length - base) / base;
+    // A design budget for review, never a runtime check: each revision stays modest.
+    expect(growth, profile).toBeGreaterThan(0);
+    expect(growth, profile).toBeLessThan(0.08);
   }
 });

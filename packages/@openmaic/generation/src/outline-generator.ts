@@ -83,6 +83,8 @@ export interface OutlinePromptContext {
    * unknown → the prompt is byte-identical.
    */
   whiteboardInstructionProfile?: string;
+  /** Receives the note when a planner-view clause is left as dispatched. */
+  logger?: GenerationLogger;
   /**
    * Which runtime scene families this generation can deliver. The planner is
    * told up front, so it does not plan an unavailable runtime; a plan that
@@ -815,6 +817,53 @@ export function sharedFlowBodies(
   return { lines, bodies };
 }
 
+/**
+ * The Planner's view of the g5.v16 mathematics Flow under a whiteboard instruction
+ * profile (teaching experience plan §15.4). Exact literals of the dispatched text, each
+ * narrowed only when it occurs exactly once. A literal that is not found, or is found
+ * more than once, leaves its clause as dispatched and is logged: the plan is then made
+ * with the unprojected wording, never refused.
+ */
+const PLANNER_FLOW_VIEW: readonly (readonly [rule: string, from: string, to: string])[] = [
+  [
+    // L03: the statement follows a short preparation instead of a fixed first minute.
+    'statement_after_preparation',
+    'state the idea, rule or law as the book does within the first minute of narration,',
+    'state the idea, rule or law as the book does at its assigned point, right after the brief preparation,',
+  ],
+  [
+    // L14: a separate map only for rules that are new here and a real choice.
+    'map_for_real_choices',
+    "When the box teaches more than one rule, one short slide after them says when to use which, in at most two steps; it cites only the last of those rules' unit.",
+    "When the box teaches more than one rule that is new in this lesson and choosing between them is a real decision, one short slide after them says when to use which, in at most two steps; it cites only the last of those rules' unit. When the rules are review material or the choice is plain, say when to use each inside the rule's own slide and plan no separate slide.",
+  ],
+  [
+    // L19: a real-life link is no longer among the notes that are never skipped.
+    'real_life_link_not_mandatory',
+    'for example a caution, a study tip, a real-life link, a main idea,',
+    'for example a caution, a study tip, a main idea,',
+  ],
+  [
+    // L19, the subject's own clause: the link is used only when it supports the mathematics.
+    'real_life_link_when_relevant',
+    "«الربط مع الحياة» (REAL_WORLD_LINK) is such a printed sidebar too: one or two lines, with the book's own numbers, on the slide of the exercise or idea it sits beside (cite its unit there); it never gets a slide of its own.",
+    "«الربط مع الحياة» (REAL_WORLD_LINK) is an optional side note: only when it supports the mathematics of the exercise or idea it sits beside, one or two lines with the book's own numbers on that slide (cite its unit there); otherwise leave it out. It never gets a slide of its own.",
+  ],
+];
+
+export function plannerFlowView(text: string, logger?: GenerationLogger): string {
+  let view = text;
+  for (const [rule, from, to] of PLANNER_FLOW_VIEW) {
+    const parts = view.split(from);
+    if (parts.length !== 2) {
+      logger?.warn('WB_PLANNER_FLOW_VIEW_SKIPPED', { rule, found: parts.length - 1 });
+      continue;
+    }
+    view = parts.join(to);
+  }
+  return view;
+}
+
 /** Build the byte-stable system and user prompts for outline generation. */
 export function buildOutlinePrompt(
   requirements: UserRequirements,
@@ -847,7 +896,7 @@ export function buildOutlinePrompt(
     hasTeachingFlow && context.bookPartPlacement === true
       ? sharedFlowBodies(teachingFlow!.map((entry) => entry.instructions))
       : null;
-  const teachingFlowText = hasTeachingFlow
+  const dispatchedFlowText = hasTeachingFlow
     ? [
         ...teachingFlow!.map((entry, index) => {
           const policy = whiteboardPlanner ? scenePolicyFor(entry) : entry.scenePolicy;
@@ -858,6 +907,16 @@ export function buildOutlinePrompt(
         ...(shared?.bodies ?? []),
       ].join('\n')
     : '';
+  // The mathematics whiteboard instruction profile reaches the whiteboard section only.
+  // Without it both variables stay absent and the loader's default renders today's text.
+  const mathBoardPlanner =
+    whiteboardPlanner &&
+    whiteboardInstructionFeatures(context.whiteboardInstructionProfile)?.teaching === true;
+  // Only the text this Planner reads is narrowed. `context.teachingFlow` itself, its
+  // digest, validation, skill stamping and the Writer's own Flow all keep the original.
+  const teachingFlowText = mathBoardPlanner
+    ? plannerFlowView(dispatchedFlowText, context.logger)
+    : dispatchedFlowText;
   const hasScenePolicies = hasTeachingFlow && flowHasScenePolicies(teachingFlow);
   // The governance mode is an explicit declaration, never inferred from the
   // entries: a governed run whose flow lost its policies renders the block (and
@@ -929,12 +988,6 @@ export function buildOutlinePrompt(
 
   const unavailableRuntimesText = describeUnavailableRuntimes(context.availableRuntimes);
   const prohibitedWidgetTypesText = describeProhibitedWidgetTypes(context.prohibitedWidgetTypes);
-
-  // The mathematics whiteboard instruction profile reaches the whiteboard section only.
-  // Without it both variables stay absent and the loader's default renders today's text.
-  const mathBoardPlanner =
-    whiteboardPlanner &&
-    whiteboardInstructionFeatures(context.whiteboardInstructionProfile)?.teaching === true;
 
   const prompts = buildPrompt(PROMPT_IDS.REQUIREMENTS_TO_OUTLINES, {
     whiteboardPlanner,

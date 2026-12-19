@@ -45,6 +45,7 @@ import {
   taughtAloneUnits,
 } from '@/lib/server/teaching-package/book-part-placement';
 import { correctionCoverageBook } from '@/lib/server/teaching-package/outline-correction';
+import { versionProfileCoverage } from '@/lib/server/teaching-package/whiteboard-profile-coverage';
 import {
   citedContentUnitIds,
   orderedScenes,
@@ -147,10 +148,26 @@ export async function checkSubmitBookRules(
   // The run's rule (wave 1 review, H1): a listed unit is required taught only when it has
   // retainable text — a retained row, the same rule and the same source the run read.
   const retainedIds = new Set(retained.units.map((unit) => String(unit.unitId)));
+  // A package made on a mathematics whiteboard instruction profile was planned without
+  // requiring its label-only units and optional side notes, and with an explanation's
+  // ideas counted beside a check citation. Re-check it by that same rule. Nothing changes
+  // for any other package.
+  const profile = versionProfileCoverage({
+    snapshot,
+    teachingModel: version.teachingModel,
+    teachingMode: scenes.some((scene) => scene.type === 'whiteboard-episode')
+      ? 'whiteboard'
+      : undefined,
+    book,
+    units: retained.units,
+    essentialUnitIds: coverage?.essentialContentUnitIds,
+  });
   const taughtContentUnitIds = parts
     ? [
         ...new Set([
-          ...listedPartUnitIds(parts).filter((id) => retainedIds.has(id)),
+          ...listedPartUnitIds(parts).filter(
+            (id) => retainedIds.has(id) && !profile.notRequiredIds.has(id),
+          ),
           ...(coverage?.essentialContentUnitIds ?? []).map(String),
         ]),
       ]
@@ -160,6 +177,7 @@ export async function checkSubmitBookRules(
       essentialContentUnitIds: coverage?.essentialContentUnitIds,
       bookUnitFacts: undefined,
       ...(taughtContentUnitIds ? { taughtContentUnitIds } : {}),
+      ...(profile.explanationKeepsIdeaCredit ? { explanationKeepsIdeaCredit: true } : {}),
     },
     book,
     version.teachingModel,

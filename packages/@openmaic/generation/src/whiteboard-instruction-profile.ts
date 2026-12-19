@@ -18,11 +18,24 @@ export interface WhiteboardInstructionFeatures {
   readonly drawing: boolean;
   /** Optional learner thinking stops inside an explanation. */
   readonly thinkingStops: boolean;
+  /**
+   * The profile's own approved mathematics board text, a file beside the baseline method.
+   * Absent → the baseline method. A revised text is a new file with its own digest.
+   */
+  readonly boardMethod?: string;
 }
 
 const profiles: Readonly<Record<string, WhiteboardInstructionFeatures>> = {
   // Mechanism rehearsal: a labelled attempt that renders the baseline bytes.
   'math-board-0': { teaching: false, drawing: false, thinkingStops: false },
+  // Concept preparation before the statement, grounded illustrations, complete answers
+  // and relevant side notes (teaching experience plan, Phase 3).
+  'math-board-1': {
+    teaching: true,
+    drawing: false,
+    thinkingStops: false,
+    boardMethod: 'mathematics-v6-math-board-1.md',
+  },
 };
 
 /** The features of a known profile. Undefined for no label and for an unknown one. */

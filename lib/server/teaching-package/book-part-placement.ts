@@ -391,6 +391,14 @@ export interface BookPartsRequirementOptions {
    * and the "aim for 10–15" target is not given (`isMathV5Path`).
    */
   mathV5Depth?: boolean;
+  /**
+   * Mathematics whiteboard instruction profile only (`whiteboard-profile-coverage.ts`): the
+   * listed units that are bare labels, and the side notes that are optional. Each is
+   * marked in the parts list and explained in one line. Absent → the text of every other
+   * attempt, byte for byte.
+   */
+  labelOnlyUnitIds?: ReadonlySet<string>;
+  optionalSideNoteUnitIds?: ReadonlySet<string>;
 }
 
 /**
@@ -416,7 +424,12 @@ export function bookPartsRequirement(
       unitIds: withText ? part.unitIds.filter((id) => withText.has(id)) : part.unitIds,
     }))
     .filter(({ unitIds }) => unitIds.length > 0);
+  const labels = options.labelOnlyUnitIds;
+  const notes = options.optionalSideNoteUnitIds;
+  const marked = (labels?.size ?? 0) + (notes?.size ?? 0) > 0;
   const shown = (id: string): string => {
+    if (labels?.has(id)) return `${id} (label only)`;
+    if (notes?.has(id)) return `${id} (optional side note)`;
     const count = paragraphs?.get(id);
     if (count === undefined || count < 2) return id;
     return lessonBudget
@@ -446,6 +459,11 @@ export function bookPartsRequirement(
       ({ part, unitIds }) =>
         `- Part ${part.partIndex} → teachingStage { "key": "${flow[part.flowIndex]!.stage}", "flowIndex": ${part.flowIndex} } (objective [${part.objectiveRef}]): units ${unitIds.map(shown).join(', ')}`,
     ),
+    ...(marked
+      ? [
+          'A unit marked "label only" is a bare reference to an example: plan no episode for it. A unit marked "optional side note" is a real-life link with no task of its own: cite it on the episode of the element it is printed beside only when it supports that mathematics, and otherwise leave it out. Neither needs an episode of its own, and leaving one out is never an omission. Every other listed unit is taught as the rules below say.',
+        ]
+      : []),
     ...budgetLines,
     ...(lessonBudget
       ? options.oneSlideChecks === true
