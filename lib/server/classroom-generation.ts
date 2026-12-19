@@ -1303,8 +1303,18 @@ async function runBoardWriter(
         subjectCode?.toUpperCase() !== 'CHEMISTRY' &&
         (originalPolicy === policy.directive ||
           originalPolicy?.startsWith(policy.directive + '\n') === true);
+      // A profile with thinking stops changes one sentence of the check instructions the
+      // model reads. Every reconstructed old input below keeps the original sentence.
+      const storedQuestions = options.questions && questionInstructions(options.questions);
+      const liveQuestions =
+        options.questions &&
+        subjectCode?.toUpperCase() === 'MATH' &&
+        options.flowContext?.teachingModelKey === 'g5' &&
+        options.flowContext.teachingModelVersion === 'g5.v16'
+          ? questionInstructions(options.questions, false, options.whiteboardInstructionProfile)
+          : storedQuestions;
       const instructions = [
-        options.questions && questionInstructions(options.questions),
+        storedQuestions,
         subjectCode?.toUpperCase() === 'MATH' && options.approvedSourceAssets?.length
           ? diagramEvidenceRule
           : '',
@@ -1335,7 +1345,9 @@ async function runBoardWriter(
         approvedSourceAssets: options.approvedSourceAssets?.map(({ ref, alt }) =>
           currencyConflict(reference, alt ?? '') ? { ref } : { ref, alt },
         ),
-        episodeInstructions: [episodeContext, ...instructions].filter(Boolean).join('\n\n'),
+        episodeInstructions: [episodeContext, liveQuestions, ...instructions.slice(1)]
+          .filter(Boolean)
+          .join('\n\n'),
         correctiveContext,
         normalizeText: (text) => normalizeDigits(text, options.digitStyle),
         normalizeLatex: (latex) =>
@@ -1370,10 +1382,20 @@ async function runBoardWriter(
               .filter(Boolean)
               .join('\n\n'),
           });
+          // The stored inputs were written with the original check instructions.
+          const storedOptions: WhiteboardWriterOptions =
+            liveQuestions === storedQuestions
+              ? writerOptions
+              : {
+                  ...writerOptions,
+                  episodeInstructions: [episodeContext, ...instructions]
+                    .filter(Boolean)
+                    .join('\n\n'),
+                };
           const previousInputs = legacyEpisodeInputs(
             episode,
             {
-              ...writerOptions,
+              ...storedOptions,
               languageDirective: options.languageDirective,
               spokenLanguagePolicy: saudi ? saudiPolicy : options.spokenLanguagePolicy,
               correctiveContext: episodeContext,
@@ -1386,9 +1408,9 @@ async function runBoardWriter(
           if (compact !== prior.system) previousInputs.unshift([compact, prior.user]);
           previousInputs.unshift([prior.system, prior.user]);
           if (strict !== prior.system) previousInputs.unshift([strict, prior.user]);
-          const unselected = buildUnselectedRecoveryPrompt(episode, writerOptions);
+          const unselected = buildUnselectedRecoveryPrompt(episode, storedOptions);
           const r2 = strictEpisodeSystem(unselected.system, format);
-          const selected = buildR3RecoveryPrompt(episode, writerOptions);
+          const selected = buildR3RecoveryPrompt(episode, storedOptions);
           const r3 = strictEpisodeSystem(selected.system, format);
           if (r2 !== r3 || unselected.user !== selected.user)
             previousInputs.unshift([r2, unselected.user]);

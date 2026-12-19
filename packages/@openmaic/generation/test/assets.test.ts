@@ -90,6 +90,7 @@ describe('packaged prompt assets', () => {
   const expectedTemplateFiles = [
     'templates/whiteboard-episode/mathematics-v6-math-board-1.md',
     'templates/whiteboard-episode/mathematics-v6-math-board-2.md',
+    'templates/whiteboard-episode/mathematics-v6-math-board-3.md',
     'templates/whiteboard-episode/mathematics-v6.md',
     'templates/whiteboard-episode/recovery-v1.md',
     'templates/whiteboard-episode/recovery-v2.md',

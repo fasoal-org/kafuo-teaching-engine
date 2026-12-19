@@ -26,8 +26,12 @@ export const WHITEBOARD_INSTRUCTION_PROFILE_KEY = 'whiteboardInstructionProfile'
 /** The operational switch. `baseline` or a profile this build knows. */
 export const WHITEBOARD_INSTRUCTION_PROFILE_ENV = 'WHITEBOARD_INSTRUCTION_PROFILE';
 
-/** New attempts take this profile when the switch is not set. Null is the baseline. */
-const ADMISSION_DEFAULT: string | null = null;
+/**
+ * New attempts take this profile when the switch is not set. Null is the baseline.
+ * Set the switch to `baseline`, or to an earlier profile, to admit new attempts on
+ * that one instead. An attempt already admitted keeps its own label either way.
+ */
+const ADMISSION_DEFAULT: string | null = 'math-board-3';
 
 /**
  * The profile a NEW attempt is admitted on. The switch can select the baseline

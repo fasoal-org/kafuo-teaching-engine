@@ -33,6 +33,8 @@ const approved: Record<string, string> = {
     '681f6cfaca5d21e8573c9a93666522acaa58cd596b4065eb5a3791c1264316e1',
   'mathematics-v6-math-board-2.md':
     '9b35575a675e013e5e109576fd28fb3d922a2b037c2c3fd32f958839fa812b8a',
+  'mathematics-v6-math-board-3.md':
+    '0ac1fb25bca9b3db2476360b7f3e78aa23b3c71fd3d20574b50688751af67271',
 };
 
 const profilesWithText = whiteboardInstructionProfiles().flatMap((profile) => {
@@ -193,6 +195,27 @@ describe.each(profilesWithText)('the board text of %s (%s)', (profile, file) => 
     // Only the five existing colours, and no count of drawings.
     expect(text).not.toMatch(/\b(?:orange|purple)\b/i);
     expect(text).not.toMatch(/at least (?:one|two|\d+) (?:drawing|figure|diagram)/i);
+  });
+
+  // Phase 6 (plan rule L20): only the sentence about extra stops is narrowed, and only
+  // for a profile with thinking stops. The check role keeps its own prohibition.
+  it('allows one optional thinking stop only when the profile has thinking stops', () => {
+    const original = 'Add no extra quiz, stop or unvalidated guided practice.';
+    const narrowed =
+      'Add no extra quiz or unvalidated guided practice, and no stop except one optional thinking stop in an explanation where a prediction helps: the question ends its step, its result is neither said nor drawn before the stop, and on a protected item nothing goes beyond the book task.';
+    expect(baseline.split(original)).toHaveLength(2);
+    if (whiteboardInstructionFeatures(profile)!.thinkingStops) {
+      expect(text.split(narrowed)).toHaveLength(2);
+      expect(text).not.toContain(original);
+    } else {
+      expect(text.split(original)).toHaveLength(2);
+      expect(text).not.toContain('optional thinking stop');
+    }
+    expect(text).toContain(
+      'Where permitted, you may invite non-quiz participation, ask for a rhetorical prediction or phrase one natural pause before a reveal.',
+    );
+    expect(text).toContain('Add no extra question, pause or activity.');
+    expect(text).not.toMatch(/at least (?:one|two|\d+) (?:stop|prediction)/i);
   });
 
   it('reaches the Writer for its own profile only, and never a recovery input', () => {

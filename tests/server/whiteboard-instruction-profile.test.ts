@@ -252,6 +252,30 @@ const profilePins: Record<
       '226a0200e54993e0ab7c09f9327293a10b188d355c8a1068cbc9833d2d822ec4',
     ],
   },
+  // The first profile whose user string differs from the baseline, in the two formats
+  // that carry check instructions.
+  'math-board-3': {
+    episode: [
+      43752,
+      '3a62c66a0a6c4e075ede600219603e976f18bafc6aa43a608bfc25c9c6c89caa',
+      'd07b1b2ad887082f68d684898d955baab3ecca6c7089dadc00393b0c0523310c',
+    ],
+    episode_checks: [
+      44041,
+      'c52fb3a2730e49dd0379feaa154ebdd985e822753d1e83bda5e06d4ea401b6c3',
+      '1a4ac13d47511d108b50257ed3c05e8ef2e240a3d4f325b956fa805e0eca18fb',
+    ],
+    episode_reports: [
+      44349,
+      '5f3c591672bf67232788aa493cf194cfb99ad997eb5b532f7bcfccc139dbe949',
+      'd07b1b2ad887082f68d684898d955baab3ecca6c7089dadc00393b0c0523310c',
+    ],
+    episode_checks_reports: [
+      44638,
+      'dcc24f70e1eb376ea65e0f1d0128181eeb9e18092f873844ef0b56508145ce7a',
+      '1a4ac13d47511d108b50257ed3c05e8ef2e240a3d4f325b956fa805e0eca18fb',
+    ],
+  },
 };
 
 // The baseline's system sizes for the same four captures, so a profile's growth can be
@@ -678,6 +702,41 @@ it.each(teachingProfiles)(
     ])
       expect(system.split(kept), kept).toHaveLength(2);
     expect(system).not.toMatch(/\b(?:orange|purple)\b/i);
+  },
+);
+
+// Phase 6 (plan rule L20). Only a profile with thinking stops changes the check
+// instructions, by one sentence. Every older input is still looked up under the
+// original sentence, so no saved reply becomes unreachable.
+it.each(teachingProfiles)(
+  'changes the check instructions of %s only when it has thinking stops',
+  async (profile) => {
+    const original =
+      'No manual pause instructions. No check on pure exposition. One stop per step.';
+    const optional =
+      'No manual pause instructions. On pure exposition one optional {"afterStepId":"...","think":true} is allowed at a genuine decision: the question ends its own step, and its answer is said and drawn only in later steps. Never a graded check, an added quiz or guided practice there. A lesson may have none. One stop per step.';
+    const plain = await capture('MATH', 'episode_checks');
+    const labelled = await capture(
+      'MATH',
+      'episode_checks',
+      {},
+      { whiteboardInstructionProfile: profile },
+    );
+    expect(plain.user.split(original)).toHaveLength(2);
+    if (!whiteboardInstructionFeatures(profile)!.thinkingStops) {
+      expect(labelled.user).toBe(plain.user);
+      return;
+    }
+    expect(labelled.user).toBe(plain.user.replace(original, optional));
+    expect(labelled.system).toContain(
+      'and no stop except one optional thinking stop in an explanation where a prediction helps',
+    );
+    // The reconstructed older inputs never carry the new sentence.
+    expect(labelled.keys.length).toBeGreaterThan(1);
+    for (const [, user] of labelled.keys.slice(1)) expect(user).not.toContain('one optional');
+    // An episode with no check scope has no check instructions to change.
+    const bare = await capture('MATH', 'episode', {}, { whiteboardInstructionProfile: profile });
+    expect(bare.user).toBe((await capture('MATH', 'episode')).user);
   },
 );
 

@@ -3,7 +3,7 @@ import type { SceneOutline } from '@/lib/types/generation';
 import { WHITEBOARD_UNGRADED_CHECK, type SceneGenerationIssue } from '@/lib/types/stage';
 import type { GuideAnswerGuard } from '../guide-answer-guard';
 import type { Action, ActivityAction, WhiteboardProgram } from '@openmaic/dsl';
-import type { ParsedWhiteboardEpisode } from '@openmaic/generation';
+import { whiteboardInstructionFeatures, type ParsedWhiteboardEpisode } from '@openmaic/generation';
 import { academicActivityFindings, activityStructureProblems } from '@/lib/interaction/activity';
 import { equal, normalizeDigits, normalizeText, readExactNumber } from '@/lib/math-evaluator';
 import type { TimingReview } from './timing-repair';
@@ -110,7 +110,23 @@ function needsCalculation(scope: QuestionScope) {
   );
 }
 
-export function questionInstructions(scope: QuestionScope, legacy = false) {
+// A profile with thinking stops allows one optional stop on pure exposition, in the
+// existing `think` form. Without one, and for every reconstructed old input, the sentence
+// is the original, so every saved reply stays reachable under its own text.
+const NO_EXPOSITION_CHECK = 'No check on pure exposition.';
+const OPTIONAL_EXPOSITION_STOP =
+  'On pure exposition one optional {"afterStepId":"...","think":true} is allowed at a genuine decision: the question ends its own step, and its answer is said and drawn only in later steps. Never a graded check, an added quiz or guided practice there. A lesson may have none.';
+
+export function questionInstructions(
+  scope: QuestionScope,
+  legacy = false,
+  /** The attempt's whiteboard instruction profile, already checked for its lesson. */
+  profile?: string,
+) {
+  const exposition =
+    !legacy && whiteboardInstructionFeatures(profile)?.thinkingStops
+      ? OPTIONAL_EXPOSITION_STOP
+      : NO_EXPOSITION_CHECK;
   const guideNumber =
     !legacy && scope.requireAnswer && scope.items.length === 1 && numericGuide(scope.items[0]!);
   const calculation = !legacy && needsCalculation(scope);
@@ -125,7 +141,7 @@ export function questionInstructions(scope: QuestionScope, legacy = false) {
         : scope.required && scope.requireAnswer === false && !scope.items.length
           ? 'For this open textbook task there is no verified key. Use only {"afterStepId":"<actual question step id>","think":true}. Ask the academic question directly, then let the player stop. Never ask the learner to stop playback. Do not invent a calculation, choice or key.'
           : 'For each learner attempt use {"afterStepId":"...", "seconds":45, "prompt":"...", "labels":["...","..."], "answer":0, "item":0}. Choose 15–300 whole seconds for difficulty. labels are distinct choices, answer is the zero-based correct index. For numeric input omit labels and supply answer as a numeric string. item is the zero-based index in the trusted list. Ask that exact book task with its number, without disclosing the answer. Without an item use numeric input ONLY (no labels), with a closed arithmetic step of the current task, e.g. {"afterStepId":"ask","seconds":30,"prompt":"احسب 12 + 7","answer":"19"}. Use an explicit calculation cue in the lesson language (احسب or Calculate). Never invent an answer or unrelated exercise.',
-    'For an open proof or drawing without a verifiable key use {"afterStepId":"...", "think":true} for a learner-controlled stop. No manual pause instructions. No check on pure exposition. One stop per step.',
+    `For an open proof or drawing without a verifiable key use {"afterStepId":"...", "think":true} for a learner-controlled stop. No manual pause instructions. ${exposition} One stop per step.`,
     guideNumber || calculation
       ? 'A timed numeric check is required. For multiple unknowns or a requested justification, FIRST ask for every value and reason on paper, with {"afterStepId":"full-task-step-id","think":true} before any hint. In a separate next step explain which single number is graded and attach the numeric check there. After both stops, work through every part and have learners compare their reasoning. Only for one number without justification attach the timed check directly to the question.'
       : scope.requireAnswer

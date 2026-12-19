@@ -44,6 +44,14 @@ const profiles: Readonly<Record<string, WhiteboardInstructionFeatures>> = {
     thinkingStops: false,
     boardMethod: 'mathematics-v6-math-board-2.md',
   },
+  // Adds one optional thinking stop inside an explanation, in the existing `think` form
+  // of the existing checks contract (Phase 6).
+  'math-board-3': {
+    teaching: true,
+    drawing: true,
+    thinkingStops: true,
+    boardMethod: 'mathematics-v6-math-board-3.md',
+  },
 };
 
 /** The features of a known profile. Undefined for no label and for an unknown one. */

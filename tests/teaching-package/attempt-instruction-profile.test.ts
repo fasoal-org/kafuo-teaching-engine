@@ -123,14 +123,26 @@ describe('attempt snapshot: an optional key', () => {
       );
       return stored(attempt.id);
     };
-    // No switch: the baseline, so nothing is written (rows 1 to 5).
-    expect(KEY in (await start('li-default'))).toBe(false);
+    // No switch: the admission default, the newest profile of this build. Never on a
+    // slide lesson or a pinned model, where nothing is written.
+    vi.stubEnv('WHITEBOARD_INSTRUCTION_PROFILE', '');
+    expect((await start('li-default'))[KEY]).toBe('math-board-3');
+    expect(KEY in (await start('li-default-slide', { resolvedTeachingMode: 'slide' }))).toBe(false);
+    expect(
+      KEY in
+        (await start('li-default-pinned', { teachingModel: { key: 'g5', version: 'g5.v15' } })),
+    ).toBe(false);
     vi.stubEnv('WHITEBOARD_INSTRUCTION_PROFILE', 'math-board-0');
     expect((await start('li-switched'))[KEY]).toBe('math-board-0');
     expect(KEY in (await start('li-slide', { resolvedTeachingMode: 'slide' }))).toBe(false);
     expect(
       KEY in (await start('li-pinned', { teachingModel: { key: 'g5', version: 'g5.v15' } })),
     ).toBe(false);
+    // Stepping back one profile at a time.
+    vi.stubEnv('WHITEBOARD_INSTRUCTION_PROFILE', 'math-board-2');
+    expect((await start('li-step-back-2'))[KEY]).toBe('math-board-2');
+    vi.stubEnv('WHITEBOARD_INSTRUCTION_PROFILE', 'math-board-1');
+    expect((await start('li-step-back-1'))[KEY]).toBe('math-board-1');
     // The rollback lever: baseline, and anything the build does not know.
     vi.stubEnv('WHITEBOARD_INSTRUCTION_PROFILE', 'baseline');
     expect(KEY in (await start('li-rollback'))).toBe(false);
@@ -138,12 +150,46 @@ describe('attempt snapshot: an optional key', () => {
     expect(KEY in (await start('li-unknown'))).toBe(false);
   });
 
+  it('keeps a labelled attempt on its own profile after the switch goes back to the baseline', async () => {
+    const generation = await import('@/lib/server/teaching-package/generation');
+    const persistence = await import('@/lib/persistence/teaching-package');
+    const { openRecovery } =
+      await import('@/lib/server/teaching-package/whiteboard-episode/recovery');
+    vi.stubEnv('WHITEBOARD_INSTRUCTION_PROFILE', '');
+    const { attempt: first } = await generation.startGenerationAttempt(tx(), request());
+    expect((await stored(first.id))[KEY]).toBe('math-board-3');
+    await db.query(
+      "UPDATE teaching_package_generation_attempts SET status = 'running' WHERE id = $1",
+      [first.id],
+    );
+    const running = await persistence.readAttemptById(tx(), first.id);
+    const opened = await openRecovery(pool as never, running!, 'source');
+    await opened.recovery.save('plan', JSON.stringify({ outlines: [{ id: 'axis' }] }));
+    await generation.failGenerationAttempt(tx(), first.id, 'worker stopped');
+    // The owner switches back to the baseline while the lesson is unfinished.
+    vi.stubEnv('WHITEBOARD_INSTRUCTION_PROFILE', 'baseline');
+    const { attempt: resumed } = await generation.startGenerationAttempt(
+      tx(),
+      request({ resumeFailedAttemptId: first.id }),
+    );
+    expect((await stored(resumed.id))[KEY]).toBe('math-board-3');
+    // A lesson started after the switch gets today's instructions.
+    const { attempt: fresh } = await generation.startGenerationAttempt(
+      tx(),
+      request({ learningItem: { type: 'lesson' as const, id: 'li-after-rollback' } }),
+    );
+    expect(KEY in (await stored(fresh.id))).toBe(false);
+  });
+
   it('keeps an unlabelled attempt unlabelled on resume after the switch moves', async () => {
     const generation = await import('@/lib/server/teaching-package/generation');
     const persistence = await import('@/lib/persistence/teaching-package');
     const { openRecovery } =
       await import('@/lib/server/teaching-package/whiteboard-episode/recovery');
+    // An attempt admitted on the baseline carries no label.
+    vi.stubEnv('WHITEBOARD_INSTRUCTION_PROFILE', 'baseline');
     const { attempt: first } = await generation.startGenerationAttempt(tx(), request());
+    expect(KEY in (await stored(first.id))).toBe(false);
     await db.query(
       "UPDATE teaching_package_generation_attempts SET status = 'running' WHERE id = $1",
       [first.id],
@@ -188,10 +234,23 @@ describe('the instruction profile in effect', () => {
       expect(effectiveWhiteboardProfile('math-board-0', scope)).toBeUndefined();
   });
 
-  it('admits on the baseline unless the switch names a known profile', async () => {
+  it('admits on the newest profile, and on the baseline or an earlier one by the switch', async () => {
     const { admissionWhiteboardProfile, WHITEBOARD_INSTRUCTION_PROFILE_ENV } =
       await import('@/lib/server/teaching-package/whiteboard-instruction-profile');
+    const { whiteboardInstructionFeatures, whiteboardInstructionProfiles } =
+      await import('@openmaic/generation');
     const env = (value?: string) => ({ [WHITEBOARD_INSTRUCTION_PROFILE_ENV]: value });
+    // No switch, or an empty one: the default, which is the last profile of the table.
+    for (const unset of [env(), env(''), env('  ')])
+      expect(admissionWhiteboardProfile(unset)).toBe('math-board-3');
+    expect(whiteboardInstructionProfiles().at(-1)).toBe('math-board-3');
+    expect(whiteboardInstructionFeatures('math-board-3')).toMatchObject({
+      teaching: true,
+      drawing: true,
+      thinkingStops: true,
+    });
+    for (const earlier of ['math-board-2', 'math-board-1'])
+      expect(admissionWhiteboardProfile(env(earlier))).toBe(earlier);
     expect(admissionWhiteboardProfile(env('math-board-0'))).toBe('math-board-0');
     expect(admissionWhiteboardProfile(env(' math-board-0 '))).toBe('math-board-0');
     expect(admissionWhiteboardProfile(env('baseline'))).toBeNull();

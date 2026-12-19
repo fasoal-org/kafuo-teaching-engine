@@ -74,6 +74,8 @@ const approvedProfileMethods: Readonly<Record<string, string>> = {
     '681f6cfaca5d21e8573c9a93666522acaa58cd596b4065eb5a3791c1264316e1',
   'mathematics-v6-math-board-2.md':
     '9b35575a675e013e5e109576fd28fb3d922a2b037c2c3fd32f958839fa812b8a',
+  'mathematics-v6-math-board-3.md':
+    '0ac1fb25bca9b3db2476360b7f3e78aa23b3c71fd3d20574b50688751af67271',
 };
 
 export class MathMethodDigestMismatch extends Error {}
