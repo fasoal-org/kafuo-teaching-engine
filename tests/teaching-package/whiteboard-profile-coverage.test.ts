@@ -3,6 +3,7 @@
 // roles only, so the unit texts below are placeholders with the stored units' shape.
 import { readFileSync } from 'node:fs';
 
+import { whiteboardInstructionFeatures, whiteboardInstructionProfiles } from '@openmaic/generation';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -85,6 +86,27 @@ const untaught = (book: KafuoBookStructure, outlines: readonly SceneOutline[] = 
   findBookCoverageGaps(outlines, book)
     .filter((gap) => gap.kind === 'missing_teaching')
     .map((gap) => gap.unit.contentUnitId);
+
+// A later profile adds drawing or thinking stops. Its coverage is the same as the first
+// teaching profile's: the required set never depends on which later feature is on.
+describe('coverage under every later teaching profile', () => {
+  const later = whiteboardInstructionProfiles().filter(
+    (profile) => profile !== 'math-board-1' && whiteboardInstructionFeatures(profile)?.teaching,
+  );
+  it.each(later)('is the same under %s as under math-board-1', (profile) => {
+    const first = coverageBook('math-board-1');
+    const own = coverageBook(profile);
+    expect([...own.coverage.notRequiredIds].sort()).toEqual(
+      [...first.coverage.notRequiredIds].sort(),
+    );
+    expect([...own.coverage.labelOnlyIds]).toEqual([...first.coverage.labelOnlyIds]);
+    expect([...own.coverage.optionalSideNoteIds].sort()).toEqual(
+      [...first.coverage.optionalSideNoteIds].sort(),
+    );
+    expect(own.coverage.explanationKeepsIdeaCredit).toBe(true);
+    expect(untaught(own.book)).toEqual(untaught(first.book));
+  });
+});
 
 describe('lesson 225 under math-board-1', () => {
   const { coverage, book } = coverageBook('math-board-1');

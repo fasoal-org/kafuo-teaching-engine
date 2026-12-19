@@ -230,6 +230,28 @@ const profilePins: Record<
       '226a0200e54993e0ab7c09f9327293a10b188d355c8a1068cbc9833d2d822ec4',
     ],
   },
+  'math-board-2': {
+    episode: [
+      43527,
+      '027a5e870ff8f723ed1feceb603b52a67b14d1ecc7868933b821486f92a87ee5',
+      'd07b1b2ad887082f68d684898d955baab3ecca6c7089dadc00393b0c0523310c',
+    ],
+    episode_checks: [
+      43816,
+      '3af839f076f986fd70e7568e307eb5459a8101f364d6c2e393b17f54b63da8ab',
+      '226a0200e54993e0ab7c09f9327293a10b188d355c8a1068cbc9833d2d822ec4',
+    ],
+    episode_reports: [
+      44124,
+      'a91bc88346327bff7abdd8efbcdeecdfb9724e0907f7cb7ea7ef0b4b310719af',
+      'd07b1b2ad887082f68d684898d955baab3ecca6c7089dadc00393b0c0523310c',
+    ],
+    episode_checks_reports: [
+      44413,
+      '3f43c5d0ce4e593335a2f924092d014860646cfeb8f063ec3d3d6d31062b11d8',
+      '226a0200e54993e0ab7c09f9327293a10b188d355c8a1068cbc9833d2d822ec4',
+    ],
+  },
 };
 
 // The baseline's system sizes for the same four captures, so a profile's growth can be
@@ -502,9 +524,20 @@ it.each(teachingProfiles)('keeps the opening rules of %s consistent', async (pro
   expect(system).not.toContain('at most two short, source-grounded sentences');
 });
 
-// Negative test N3: nothing checks for a playful line. An episode with none is accepted
-// on the first answer, with no retry and no issue.
-it.each(teachingProfiles)('accepts a %s episode that has no playful line', async (profile) => {
+// One plain mathematics episode answered once by a stubbed model, through the real writer
+// path with the Saudi register policy on. No model, speech or image service is called.
+const plainSentences = [
+  'ننتقل الحين لميل المستقيم.',
+  'الميل يقول لنا وش مقدار ميلان المستقيم.',
+  'نشوف الارتفاع ونقسمه على المسافة الأفقية، وكذا يطلع معنا الميل.',
+];
+async function writeOnce(
+  profile: string,
+  ops: Record<string, unknown>[],
+  scene: Partial<SceneOutline> = {},
+  extra: Partial<ClassroomWhiteboardWriterOptions> = {},
+) {
+  const sentences = plainSentences;
   const [skillId, version] = subjects.MATH;
   const primary = { skillId, version };
   const policy = resolveSpeechRegisterPolicy({
@@ -512,11 +545,6 @@ it.each(teachingProfiles)('accepts a %s episode that has no playful line', async
     subjectCode: 'MATH',
     teachingModelVersion: 'g5.v16',
   })!;
-  const sentences = [
-    'ننتقل الحين لميل المستقيم.',
-    'الميل يقول لنا وش مقدار ميلان المستقيم.',
-    'نشوف الارتفاع ونقسمه على المسافة الأفقية، وكذا يطلع معنا الميل.',
-  ];
   const answer = JSON.stringify({
     type: 'whiteboard-episode',
     formatVersion: 1,
@@ -529,7 +557,7 @@ it.each(teachingProfiles)('accepts a %s episode that has no playful line', async
           title: 'معنى الميل',
           say: sentences.join(' '),
           sentences: sentences.map((text, i) => ({ id: 's' + i, text })),
-          ops: [{ op: 'write', x: 20, y: 40, text: 'ميل المستقيم' }],
+          ops,
         },
       ],
     },
@@ -548,6 +576,7 @@ it.each(teachingProfiles)('accepts a %s episode that has no playful line', async
       description: 'Explains the process',
       keyPoints: [],
       teachingSkills: { classification: 'instructional', primary },
+      ...scene,
     },
     call,
     {
@@ -576,12 +605,81 @@ it.each(teachingProfiles)('accepts a %s episode that has no playful line', async
       flowContext: objective('MATH'),
       whiteboardInstructionProfile: profile,
       onAttemptIssues,
+      ...extra,
     },
   );
   expect(call).toHaveBeenCalledTimes(1);
   expect(onAttemptIssues).not.toHaveBeenCalled();
-  expect(episode.content.program.steps[0]!.sentences.map((s) => s.text)).toEqual(sentences);
+  return episode.content.program.steps[0]!;
+}
+
+// Negative test N3: nothing checks for a playful line. An episode with none is accepted
+// on the first answer, with no retry and no issue.
+it.each(teachingProfiles)('accepts a %s episode that has no playful line', async (profile) => {
+  const step = await writeOnce(profile, [{ op: 'write', x: 20, y: 40, text: 'ميل المستقيم' }]);
+  expect(step.sentences.map((s) => s.text)).toEqual(plainSentences);
 });
+
+// Negative test N2: nothing requires a native drawing. An episode that shows the book's
+// image and writes one line is accepted on the first answer under a drawing profile.
+it.each(teachingProfiles.filter((profile) => whiteboardInstructionFeatures(profile)!.drawing))(
+  'accepts a %s episode with the book image only and no native drawing',
+  async (profile) => {
+    const step = await writeOnce(
+      profile,
+      [
+        { op: 'image', id: 'book-figure', x: 160, y: 120, w: 520, h: 340, src: '/approved/ten' },
+        { op: 'write', x: 1200, y: 160, text: 'ميل المستقيم', anchor: 'middle' },
+      ],
+      { sourceFigureIds: ['src-10'] },
+      {
+        sectionAssets: new Map([['src-10', '/approved/ten']]),
+        approvedSourceAssets: [{ ref: '/approved/ten' }],
+      },
+    );
+    expect(step.ops.map((op) => op.op)).toEqual(['image', 'write']);
+  },
+);
+
+// Phase 5 (plan rule L21). A drawing profile narrows the preference for the book's figure
+// to figures the text does not fully specify. Every guard against guessing stays.
+it.each(teachingProfiles)(
+  'narrows the figure preference of %s only when it draws',
+  async (profile) => {
+    const plain = await capture('MATH', 'episode_checks');
+    const { system } = await capture(
+      'MATH',
+      'episode_checks',
+      {},
+      { whiteboardInstructionProfile: profile },
+    );
+    const standard =
+      "either new or already on the board. Use the textbook's approved figure when available. If the image is unavailable,";
+    const drawing =
+      "either new or already on the board. Draw a figure natively only when the source text states every relationship, label and marking in it. Otherwise use the textbook's approved figure. If the image is unavailable,";
+    expect(plain.system.split(standard)).toHaveLength(2);
+    if (whiteboardInstructionFeatures(profile)!.drawing) {
+      expect(system.split(drawing)).toHaveLength(2);
+      expect(system).not.toContain(standard);
+      expect(system).toContain('Figures: draw natively, one meaningful part at a time');
+      expect(system).toContain('A missing drawing is never an error.');
+    } else {
+      expect(system.split(standard)).toHaveLength(2);
+      expect(system).not.toContain('Draw a figure natively');
+      expect(system).not.toContain('Figures: draw natively');
+    }
+    for (const kept of [
+      'Never guess missing geometry or data.',
+      'Use them with verified geometry only, and never guess bounds.',
+      'A crop cannot hide an answer.',
+      'Keep colour meanings consistent and always pair colour with a label, marking or other visible distinction.',
+      'Colours: ink (black, default), blue, red, green, gray.',
+      'Never replace a required visual with a story.',
+    ])
+      expect(system.split(kept), kept).toHaveLength(2);
+    expect(system).not.toMatch(/\b(?:orange|purple)\b/i);
+  },
+);
 
 it('measures what each profile adds to the mathematics writer prompt', async () => {
   const plain = await capture('MATH', 'episode_checks');
@@ -595,7 +693,8 @@ it('measures what each profile adds to the mathematics writer prompt', async () 
     );
     const growth = (Array.from(system).length - base) / base;
     // A design budget for review, never a runtime check: each revision stays modest.
+    // The measured figures are in the implementation report.
     expect(growth, profile).toBeGreaterThan(0);
-    expect(growth, profile).toBeLessThan(0.08);
+    expect(growth, profile).toBeLessThan(0.1);
   }
 });

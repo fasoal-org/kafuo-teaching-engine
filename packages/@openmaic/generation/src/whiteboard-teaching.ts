@@ -243,6 +243,7 @@ export function whiteboardTeaching(
       ? whiteboardInstructionFeatures(options.whiteboardInstructionProfile)
       : undefined;
   const teaching = profile?.teaching === true;
+  const drawing = profile?.drawing === true;
   const roleOutline = selected && !options.independentAttempt ? outline : undefined;
   const canonical =
     reviewedBoardRules && compactMathFlow ? resolvedSkills?.find(mathV6) : undefined;
@@ -358,6 +359,9 @@ export function whiteboardTeaching(
     reviewedBoardTeaching: reviewedBoardRules && teaching,
     compactMathStandard: compactMathFlow && !teaching,
     compactMathTeaching: compactMathFlow && teaching,
+    // The preference for the book's figure, and its narrower form for a drawing profile.
+    compactMathFigureStandard: compactMathFlow && !drawing,
+    compactMathFigureDrawing: compactMathFlow && drawing,
     mathRealWorldNotes: needs('REAL_WORLD_LINK') && !teaching,
     mathRealWorldOptional: needs('REAL_WORLD_LINK') && teaching,
   };

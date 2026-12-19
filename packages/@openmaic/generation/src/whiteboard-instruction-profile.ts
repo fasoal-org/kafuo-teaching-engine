@@ -36,6 +36,14 @@ const profiles: Readonly<Record<string, WhiteboardInstructionFeatures>> = {
     thinkingStops: false,
     boardMethod: 'mathematics-v6-math-board-1.md',
   },
+  // Adds progressive native drawing for fully specified figures, fixed colour meanings
+  // and the fallback rules for book images (Phase 5).
+  'math-board-2': {
+    teaching: true,
+    drawing: true,
+    thinkingStops: false,
+    boardMethod: 'mathematics-v6-math-board-2.md',
+  },
 };
 
 /** The features of a known profile. Undefined for no label and for an unknown one. */

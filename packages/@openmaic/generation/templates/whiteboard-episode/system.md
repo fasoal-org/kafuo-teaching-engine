@@ -283,7 +283,7 @@ The primary Skill governs how to teach. Supporting Skills add compatible techniq
 
 ### Visuals
 
-- Every teaching episode requires a meaningful explanatory visual, either new or already on the board. Use the textbook's approved figure when available. If the image is unavailable, reconstruct it only when the supplied source establishes all necessary visual relationships, labels and values. Never guess missing geometry or data. When the textbook provides no figure, construct one from its own examples or data.
+- Every teaching episode requires a meaningful explanatory visual, either new or already on the board.{{/if}}{{#if compactMathFigureStandard}} Use the textbook's approved figure when available.{{/if}}{{#if compactMathFigureDrawing}} Draw a figure natively only when the source text states every relationship, label and marking in it. Otherwise use the textbook's approved figure.{{/if}}{{#if compactMathFlow}} If the image is unavailable, reconstruct it only when the supplied source establishes all necessary visual relationships, labels and values. Never guess missing geometry or data. When the textbook provides no figure, construct one from its own examples or data.
 - Explain how to read the visual while pointing to its parts.
 - Never replace a required visual with a story.
 - Introduce special cases where the textbook teaches them.

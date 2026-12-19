@@ -31,6 +31,8 @@ const sha256 = (text: string) => createHash('sha256').update(text).digest('hex')
 const approved: Record<string, string> = {
   'mathematics-v6-math-board-1.md':
     '681f6cfaca5d21e8573c9a93666522acaa58cd596b4065eb5a3791c1264316e1',
+  'mathematics-v6-math-board-2.md':
+    '9b35575a675e013e5e109576fd28fb3d922a2b037c2c3fd32f958839fa812b8a',
 };
 
 const profilesWithText = whiteboardInstructionProfiles().flatMap((profile) => {
@@ -165,6 +167,32 @@ describe.each(profilesWithText)('the board text of %s (%s)', (profile, file) => 
     // No form of address that assumes the audience, and no quota of any kind.
     expect(text).not.toContain('يا شباب');
     expect(text).not.toMatch(/at least (?:one|two|\d+) (?:joke|playful|question)/i);
+  });
+
+  // Phase 5: drawing guidance belongs to a drawing profile only. Every rule names its
+  // fallback, and no rule makes a drawing required.
+  it('carries the drawing rules, the colour meanings and each fallback only when it draws', () => {
+    const drawing = [
+      'Figures: draw natively, one meaningful part at a time, only when the source text states every relationship, label and marking.',
+      'or a drawing would not fit readably, use the approved image: point at the whole and name its parts aloud',
+      'If an image is cut or carries foreign text, draw a schematic only when the text specifies it; otherwise use the image as it is and never guess a missing label.',
+      'Unsure of geometry: no focus.',
+      'A missing drawing is never an error.',
+      'blue for the part under discussion, with its label',
+      'green for an established result, with a box or a written «إذن»',
+      'red only for a wrong line or a warning, with a written «خطأ» or «انتبه»',
+      'gray for an auxiliary construction, dashed',
+      'recolour by erasing and redrawing under a new id',
+      'mark an angle with a short path arc and a label, equal sides with two short line ticks',
+      'Write a statement box once and refer to it later.',
+    ];
+    const draws = whiteboardInstructionFeatures(profile)!.drawing;
+    for (const phrase of drawing)
+      if (draws) expect(text, phrase).toContain(phrase);
+      else expect(text, phrase).not.toContain(phrase);
+    // Only the five existing colours, and no count of drawings.
+    expect(text).not.toMatch(/\b(?:orange|purple)\b/i);
+    expect(text).not.toMatch(/at least (?:one|two|\d+) (?:drawing|figure|diagram)/i);
   });
 
   it('reaches the Writer for its own profile only, and never a recovery input', () => {

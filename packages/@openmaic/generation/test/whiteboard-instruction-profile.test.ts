@@ -114,6 +114,17 @@ describe.each(teachingProfiles)('the whiteboard Planner under %s', (profile) => 
     expect(baseline.system).not.toContain('An optional teaching move');
   });
 
+  // Phase 5 (P5-T01): board needs say the build order in the existing field. Only a
+  // drawing profile is asked, and no board need can require a drawing.
+  test('asks for the build order in board needs only when the profile draws', () => {
+    const sentence =
+      "Write each board need as what is built, in what order, and what the learner should notice. Ask for a figure to be drawn only when the source text states every relationship, label and marking in it; otherwise name the book's figure. A board need never requires a drawing.";
+    expect(baseline.system).not.toContain(sentence);
+    if (whiteboardInstructionFeatures(profile)!.drawing)
+      expect(prompt.system.split(sentence)).toHaveLength(2);
+    else expect(prompt.system).not.toContain(sentence);
+  });
+
   // Rule L40: a beat that starts «اعرض …» or «قدّم … محاولة» would change how an
   // exercise outline is split into sections, and with it the saved section keys.
   test('never asks for beats that begin with a section-split marker', () => {

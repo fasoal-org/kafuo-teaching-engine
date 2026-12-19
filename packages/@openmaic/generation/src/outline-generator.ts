@@ -992,6 +992,9 @@ export function buildOutlinePrompt(
   const prompts = buildPrompt(PROMPT_IDS.REQUIREMENTS_TO_OUTLINES, {
     whiteboardPlanner,
     ...(mathBoardPlanner ? { mathBoardPlanner: true, standardBoardPlanner: false } : {}),
+    mathBoardDrawPlanner:
+      mathBoardPlanner &&
+      whiteboardInstructionFeatures(context.whiteboardInstructionProfile)?.drawing === true,
     inferWhiteboardLanguage: !hasDirective,
     oneEpisodeMathChecks: whiteboardPlanner && context.oneEpisodeMathChecks === true,
     episodeTeachingRoles: SLIDE_CONTENT_ROLES.join(', '),
