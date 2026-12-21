@@ -8,6 +8,7 @@ import {
 
 import { sha256Hex } from '@/lib/server/speech/delivery-instructions';
 import { episodeSentenceTimeMap } from '@/lib/server/speech/episode-alignment';
+import { optionalThinkingMs } from '@/lib/choreography/pause';
 import { boardSpeechCue } from './participation-speech';
 import { releaseEventsFor } from '@/lib/server/teaching-package/attempt-release';
 import { canonicalJson } from '@/lib/server/teaching-package/package-review-input';
@@ -267,12 +268,17 @@ function sentenceProgress(
       if (!action || !boundedId(action.id)) return undefined;
       const afterSentenceId = ordered[boundary - 1]?.id ?? null;
       if (action.type === 'pause') {
+        const optional = optionalThinkingMs(action) > 0;
         sentenceHolds.push({
           actionId: action.id,
           afterSentenceId,
           kind: 'pause',
-          resume: action.resume,
-          ...(action.durationMs !== undefined ? { durationMs: action.durationMs } : {}),
+          // An optional countdown allows the same learner release on click or timeout.
+          // A mandatory auto pause still uses the server-enforced minimum duration.
+          resume: optional ? 'learner' : action.resume,
+          ...(action.durationMs !== undefined && !optional
+            ? { durationMs: action.durationMs }
+            : {}),
         });
       } else if (
         action.type === 'activity' &&

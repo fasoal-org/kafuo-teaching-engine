@@ -14,6 +14,8 @@ import { citedReadings, teacherSpeech, type ReadingSource } from './speech/book-
 import { boardVoiceEnabled, BOARD_VOICE } from './speech/board-performance';
 import {
   SAUDI_BOARD_GUIDANCE,
+  currentBoardRegister,
+  boardPlannerDirective,
   formalPassages,
   whiteboardRegisterDrift,
 } from '@/lib/server/speech/whiteboard-saudi';
@@ -42,6 +44,7 @@ import {
   buildR3RecoveryPrompt,
   buildUnselectedRecoveryPrompt,
   writeWhiteboardEpisode,
+  whiteboardInstructionFeatures,
   WhiteboardWriterError,
   NATIVE_VISUAL_DIRECTIVE,
   OUTLINE_TEACHING_FLOW_ERROR,
@@ -124,6 +127,7 @@ import {
   type QuestionScope,
   type InteractiveEpisode,
 } from './teaching-package/whiteboard-episode/questions';
+import { episodeWhiteboardProfile } from './teaching-package/whiteboard-instruction-profile';
 import type { Action, SpeechAction } from '@/lib/types/action';
 import {
   isWhiteboardEpisodeContent,
@@ -325,6 +329,22 @@ import {
   type BoardAICall,
 } from './teaching-package/whiteboard-episode/writer-output';
 import {
+  resolveBoardPlacement,
+  type BoardPlacementContext,
+} from './teaching-package/whiteboard-episode/layout-engine';
+import {
+  approvedMarkInstructions,
+  scopeMarkApprovals,
+  type MarkApprovalContext,
+} from './teaching-package/whiteboard-episode/mark-approvals';
+import { loadReviewedMarkApprovals } from './teaching-package/whiteboard-episode/reviewed-mark-approvals';
+import {
+  compileGuidedBoardAuthoring,
+  normalizeGuidedWriteText,
+  isGuidedAuthoringRejection,
+} from './teaching-package/whiteboard-episode/guided-board-authoring';
+
+import {
   type TimingReview,
   timingWarning,
   isTimingError,
@@ -338,6 +358,8 @@ import {
 import { legacyEpisodeInputs } from './teaching-package/whiteboard-episode/spoken-ink';
 import {
   bindEpisodeAnchors,
+  isPenRejection,
+  hasPenOperations,
   describeRejection,
   rejectionPolicy,
   correctionDetail,
@@ -479,6 +501,8 @@ export async function generateRegisterCompliantActions<T extends { type: string;
     outlineId: string;
     readingSources?: readonly ReadingSource[];
     whiteboard?: boolean;
+    /** The Najdi brief has no vocabulary quota or automatic dialect edit. */
+    najdiWhiteboard?: boolean;
     dialectReview?: (issue: SpeechRegisterIssue) => void;
     canRepairDialect?: () => boolean;
     /** A local provisional board gets the final checks, never a paid retry. */
@@ -527,12 +551,14 @@ export async function generateRegisterCompliantActions<T extends { type: string;
     const registerIssues = policy
       ? validateSpeechRegister(texts, policy, {
           readingSources: scene.readingSources,
+          skipDialectCheck: scene.najdiWhiteboard,
           v13ChemicalSymbolCheck: !!v13ChemicalSymbolCheck,
           canvasText: v13ChemicalSymbolCheck?.canvasText,
         })
       : [];
     if (
       scene.whiteboard &&
+      !scene.najdiWhiteboard &&
       policy?.register === 'saudi-white-spoken' &&
       !registerIssues.some((issue) => issue.code === 'FORMAL_NARRATION')
     ) {
@@ -863,6 +889,14 @@ export function boardSpeechReviews(readingSources?: readonly ReadingSource[]) {
 }
 
 export interface ClassroomWhiteboardWriterOptions extends WhiteboardWriterOptions {
+  /** Source dimensions stay server-side. Only the approved ref and alt reach the Writer. */
+  readonly approvedSourceAssets?: BoardPlacementContext['approvedSourceAssets'];
+  /** Server-only reviewed mark evidence. Never accept from a Writer or request payload. */
+  readonly markApprovals?: MarkApprovalContext;
+  readonly reviewedMarkSource?: {
+    sourceUnits?: readonly SourceUnitText[];
+    visuals: readonly SourceVisualManifestEntry[];
+  };
   readonly reserveWriter?: SaveDispatch;
   readonly checkWriter?: () => void;
   readonly allowance?: ReturnType<typeof writerAllowance>;
@@ -907,8 +941,16 @@ export function preservesWhiteboardPrefix(
       // A later sibling must not accidentally resolve a reference against ink
       // that was absent from the snapshot used to write it.
       if (op.op === 'refer' && op.ids.some(missingFromSnapshot)) return false;
-      if ((op.op === 'laser' || op.op === 'spotlight') && missingFromSnapshot(op.target))
-        return false;
+      if (op.op === 'laser' || op.op === 'spotlight') {
+        const ids = op.op === 'laser' && op.part ? (op.part.members ?? [op.part.id]) : [op.target];
+        if (ids.some(missingFromSnapshot)) return false;
+      }
+      if (op.op === 'mark') {
+        const ids = [op.target, op.to].flatMap((target) =>
+          target ? (target.members ?? [target.id]) : [],
+        );
+        if (ids.some(missingFromSnapshot)) return false;
+      }
       if (op.op === 'connector' && (missingFromSnapshot(op.from) || missingFromSnapshot(op.to)))
         return false;
       if (op.op === 'erase') {
@@ -1120,7 +1162,17 @@ export async function generateClassroomWhiteboardEpisode(
       retained = base;
     });
   } catch (error) {
-    if (!retained) throw error;
+    if (
+      !retained ||
+      (whiteboardInstructionFeatures(options.whiteboardInstructionProfile)?.guidedBoard &&
+        isGuidedAuthoringRejection(error)) ||
+      (whiteboardInstructionFeatures(options.whiteboardInstructionProfile)?.semanticMarks &&
+        (isPenRejection(error) ||
+          (error instanceof WhiteboardWriterError &&
+            isTimingError(error) &&
+            hasPenOperations(retained))))
+    )
+      throw error;
     // Do not swallow a run-wide stop, an ownership change or a service outage.
     const cause = failedRewriteCause(error);
     if (!cause) throw error;
@@ -1253,11 +1305,50 @@ async function runBoardWriter(
   // Only the fully parsed candidate may replace this closure.
   let speechRetry: ReturnType<typeof saudiSpeechPatch>;
   let speechBase = '';
-  const saudi = options.registerPolicy?.register === 'saudi-white-spoken';
+  const policy = options.registerPolicy;
+  const subjectCode = options.questions?.subject ?? options.subjectCode ?? policy?.notationSubject;
+  const episodeProfile = episodeWhiteboardProfile(options.whiteboardInstructionProfile, {
+    teachingModelKey: options.flowContext?.teachingModelKey,
+    teachingModelVersion: options.flowContext?.teachingModelVersion,
+    subjectCode,
+    resolvedSkills: options.resolvedSkills,
+  });
+  const saudi = policy?.register === 'saudi-white-spoken';
+  const whiteboardRegister = currentBoardRegister(policy, episodeProfile);
+  const najdiWhiteboard = whiteboardRegister === 'saudi-white-spoken';
   let wasPatch = false;
   let raw = '';
   let lastResponse = '';
-  const format = episodeFormat(!!options.questions, options.scientificIssueReporting === true);
+  const features = whiteboardInstructionFeatures(episodeProfile);
+  const placed = features?.relationalLayout === true;
+  const blockLayout = features?.blockLayout === true;
+  const semanticFigures = features?.semanticFigures === true;
+  const semanticMarks = features?.semanticMarks === true;
+  const guidedBoard = features?.guidedBoard === true;
+  const guidedFailure = (error: unknown) => guidedBoard && isGuidedAuthoringRejection(error);
+  const markApprovals = semanticMarks
+    ? scopeMarkApprovals(
+        options.markApprovals ??
+          (options.reviewedMarkSource &&
+            loadReviewedMarkApprovals(
+              options.reviewedMarkSource.sourceUnits,
+              options.reviewedMarkSource.visuals,
+              outline.sourceContentUnitIds,
+            )),
+        new Set(options.approvedSourceAssets?.map(({ ref }) => ref)),
+        new Set(outline.sourceContentUnitIds),
+      )
+    : undefined;
+  const format = episodeFormat(
+    !!options.questions,
+    options.scientificIssueReporting === true,
+    placed,
+    blockLayout,
+    semanticFigures,
+    semanticMarks,
+    guidedBoard,
+    features?.timedThinkingStops === true,
+  );
   const request: BoardWriterCall = async (stage, system, user, responseFormat) => {
     lastResponse = await allowance(options.sectionIndex ?? 0, responseFormat, system, user, () =>
       call(stage, system, user, responseFormat),
@@ -1281,6 +1372,8 @@ async function runBoardWriter(
       raw = '';
       lastResponse = '';
       let replayedRaw: string | undefined;
+      let currentCheckpoint = false;
+      let mergedSections = false;
       let timingReview: TimingReview[] = [];
       const restoreReview = (review: TimingReview[]) => {
         timingReview = review;
@@ -1289,9 +1382,6 @@ async function runBoardWriter(
         options.questions?.required ? nativeHoldOutline(outline) : outline,
         options.sectionAssets ?? new Map(),
       );
-      const policy = options.registerPolicy;
-      const subjectCode =
-        options.questions?.subject ?? options.subjectCode ?? policy?.notationSubject;
       const originalPolicy = options.spokenLanguagePolicy || policy?.directive;
       const saudiPolicy = saudi
         ? [originalPolicy, SAUDI_BOARD_GUIDANCE].join('\n')
@@ -1306,12 +1396,15 @@ async function runBoardWriter(
       // A profile with thinking stops changes one sentence of the check instructions the
       // model reads. Every reconstructed old input below keeps the original sentence.
       const storedQuestions = options.questions && questionInstructions(options.questions);
+      // ONE decision for this call (code review fix CR-05): the check instructions and the
+      // label handed to the generation package read the same result, from the Flow
+      // position's model, the subject and the lesson's resolved Skills. Not eligible →
+      // the baseline in both.
+      if (options.whiteboardInstructionProfile && !episodeProfile && attempt === 1)
+        log.warn('WB_INSTRUCTION_PROFILE_INELIGIBLE', { reason: 'lesson_skill' });
       const liveQuestions =
-        options.questions &&
-        subjectCode?.toUpperCase() === 'MATH' &&
-        options.flowContext?.teachingModelKey === 'g5' &&
-        options.flowContext.teachingModelVersion === 'g5.v16'
-          ? questionInstructions(options.questions, false, options.whiteboardInstructionProfile)
+        options.questions && episodeProfile
+          ? questionInstructions(options.questions, false, episodeProfile)
           : storedQuestions;
       const instructions = [
         storedQuestions,
@@ -1331,12 +1424,18 @@ async function runBoardWriter(
       const writerOptions: WhiteboardWriterOptions = {
         ...options,
         subjectCode,
+        whiteboardInstructionProfile: episodeProfile,
+        penGestures: semanticMarks,
+        guidedBoard,
+        approvedMarkInstructions: approvedMarkInstructions(markApprovals),
         learnerChecks: !!options.questions,
         independentAttempt: options.questions?.required,
         whiteboardSaudiPolicy: useSaudi,
-        voiceGuidance: useSaudi
-          ? originalPolicy?.slice(policy!.directive.length).trim()
-          : undefined,
+        whiteboardRegister,
+        voiceGuidance:
+          (useSaudi || whiteboardRegister) && policy && originalPolicy?.startsWith(policy.directive)
+            ? originalPolicy.slice(policy.directive.length).trim()
+            : undefined,
         spokenLanguagePolicy: useSaudi ? originalPolicy : saudiPolicy,
         languageDirective:
           useSaudi && options.languageDirective === policy?.directive
@@ -1348,8 +1447,25 @@ async function runBoardWriter(
         episodeInstructions: [episodeContext, liveQuestions, ...instructions.slice(1)]
           .filter(Boolean)
           .join('\n\n'),
+        episodeContract: {
+          // The system already defines empty checks, including optional thinking stops.
+          rules: [
+            liveQuestions?.replace('\nUse [] if no learner attempt.\n', '\n'),
+            instructions[1],
+          ]
+            .filter(Boolean)
+            .join('\n\n'),
+          context: episodeContext,
+        },
         correctiveContext,
-        normalizeText: (text) => normalizeDigits(text, options.digitStyle),
+        normalizeText: (text) =>
+          guidedBoard && (replayedRaw === undefined || currentCheckpoint)
+            ? normalizeGuidedWriteText(
+                text,
+                (prose) => normalizeDigits(prose, options.digitStyle),
+                (latex) => normalizeDigitsInLatex(normalizeBoardLatex(latex), options.digitStyle),
+              )
+            : normalizeDigits(text, options.digitStyle),
         normalizeLatex: (latex) =>
           normalizeDigitsInLatex(normalizeBoardLatex(latex), options.digitStyle),
         hasDeliveryLeak: (text) => findDeliveryCueLeaks(text).length > 0,
@@ -1366,6 +1482,7 @@ async function runBoardWriter(
           retain?.(beforeTimingRepair);
         let replay =
           attempt === 1 ? await options.recoveryScene?.reuse(firstPrompt, restoreReview) : null;
+        currentCheckpoint = replay != null;
         // Old checkpoints are reusable only against their own complete, exact inputs.
         if (attempt === 1 && replay == null && options.recoveryScene) {
           const priorInstructions = [...instructions];
@@ -1403,15 +1520,20 @@ async function runBoardWriter(
             priorInstructions,
             options.questions,
           );
-          const compact = legacyCompactEpisodeSystem(prior.system, format);
-          const strict = strictEpisodeSystem(prior.system, format);
+          // Every stored input predates the relational board: read it in its own format.
+          const stored = episodeFormat(
+            !!options.questions,
+            options.scientificIssueReporting === true,
+          );
+          const compact = legacyCompactEpisodeSystem(prior.system, stored);
+          const strict = strictEpisodeSystem(prior.system, stored);
           if (compact !== prior.system) previousInputs.unshift([compact, prior.user]);
           previousInputs.unshift([prior.system, prior.user]);
           if (strict !== prior.system) previousInputs.unshift([strict, prior.user]);
           const unselected = buildUnselectedRecoveryPrompt(episode, storedOptions);
-          const r2 = strictEpisodeSystem(unselected.system, format);
+          const r2 = strictEpisodeSystem(unselected.system, stored);
           const selected = buildR3RecoveryPrompt(episode, storedOptions);
-          const r3 = strictEpisodeSystem(selected.system, format);
+          const r3 = strictEpisodeSystem(selected.system, stored);
           if (r2 !== r3 || unselected.user !== selected.user)
             previousInputs.unshift([r2, unselected.user]);
           if (r3 !== system || selected.user !== user) previousInputs.unshift([r3, selected.user]);
@@ -1437,6 +1559,9 @@ async function runBoardWriter(
               ...options,
               allowance,
             }));
+            // Each section passed placement before merging. Revalidate the assembled
+            // coordinates with the parser without treating them as a new model reply.
+            mergedSections = true;
           } catch (error) {
             if (
               error instanceof WhiteboardWriterError &&
@@ -1465,21 +1590,54 @@ async function runBoardWriter(
                   attempt,
                   reports: options.scientificIssueReporting === true,
                   logger: options.logger,
+                  placed,
+                  blockLayout,
+                  semanticMarks,
+                  guidedBoard,
                 },
           );
         else replayedRaw = raw;
         return raw;
       };
       let sidecar: unknown;
+      // A relational reply is resolved into coordinates on its way into the parser only.
+      // `raw` stays the reply as written: recovery records, patches and replays use it.
+      // A replayed checkpoint was accepted before: it keeps the form it was accepted in.
+      const placeBoard = (body: string) => {
+        // Section checkpoints store the merged coordinate program, not individual replies.
+        if (!placed || mergedSections || (parts.length && currentCheckpoint)) return body;
+        const authored =
+          guidedBoard && (replayedRaw === undefined || currentCheckpoint)
+            ? compileGuidedBoardAuthoring(
+                body,
+                options.predecessorBoard,
+                writerOptions.normalizeLatex,
+              )
+            : body;
+        return resolveBoardPlacement(authored, {
+          episodeId: options.episodeId,
+          sectionIndex: options.sectionIndex,
+          predecessorBoard: options.predecessorBoard,
+          normalizeText: writerOptions.normalizeText,
+          normalizeLatex: writerOptions.normalizeLatex,
+          replay: currentCheckpoint ? 'current' : replayedRaw !== undefined,
+          blockLayout,
+          semanticFigures,
+          semanticMarks,
+          guidedBoard,
+          markApprovals,
+          approvedSourceAssets: options.approvedSourceAssets,
+        });
+      };
       const write = (model: WhiteboardWriterModelCall) =>
         writeWhiteboardEpisode(
           episode,
           async (stage, system, user) => {
-            if (!options.questions) return model(stage, system, user);
+            if (!options.questions) return placeBoard(await model(stage, system, user));
             raw = cleanHoldSpeech(await model(stage, system, user));
             const split = splitQuestions(raw);
             sidecar = split.checks;
-            return split.body;
+            return placeBoard(split.body);
           },
           writerOptions,
         );
@@ -1505,6 +1663,9 @@ async function runBoardWriter(
             assembled ||
             wasPatch ||
             !(error instanceof WhiteboardWriterError) ||
+            guidedFailure(error) ||
+            (semanticMarks &&
+              (isPenRejection(error) || (isTimingError(error) && hasPenOperations(raw)))) ||
             (!error.path.endsWith('/cue/text') &&
               (error.code !== 'WHITEBOARD_NARRATION_ORDER' || orderPatchUsed))
           )
@@ -1548,6 +1709,8 @@ async function runBoardWriter(
           assembled ||
           speechRetry ||
           !(issue instanceof WhiteboardWriterError) ||
+          (semanticMarks &&
+            (isPenRejection(issue) || (isTimingError(issue) && hasPenOperations(raw)))) ||
           !(isTimingError(issue) || (timingBase && issue.message === 'Invalid field correction'))
         )
           throw error;
@@ -1580,6 +1743,8 @@ async function runBoardWriter(
           sidecar,
           options.questions,
           !!options.sectionReports,
+          // The same decision the instructions above were written under.
+          episodeProfile,
         );
         result.checks = questions.checks;
         result.initialPause = questions.initialPause;
@@ -1620,8 +1785,15 @@ async function runBoardWriter(
       if (options.recoveryScene || options.sectionReports) acceptedRaw.set(result, raw);
       return actions;
     },
-    options.registerPolicy,
+    // A notation/script retry must not append the shared slide dialect directive.
+    whiteboardRegister && policy
+      ? {
+          ...policy,
+          directive: 'Follow the language and pronunciation rules in the system message.',
+        }
+      : policy,
     {
+      najdiWhiteboard,
       title: outline.title,
       outlineId: outline.id,
       whiteboard: true,
@@ -1655,7 +1827,7 @@ async function runBoardWriter(
     learnerFirst,
     async (codes) => {
       const dialect = codes.find((c) => c === 'FORMAL_NARRATION' || c === 'MSA_ONLY_NARRATION');
-      if (!diagnostic && saudi && dialect && raw) {
+      if (!diagnostic && saudi && !najdiWhiteboard && dialect && raw) {
         speechBase = raw;
         speechRetry =
           attempt < BOARD_ATTEMPTS &&
@@ -1708,6 +1880,15 @@ async function runBoardWriter(
     (error) => {
       if (error instanceof ExhaustedBoardOutput)
         return { code: error.code, correction: '', stop: true };
+      if (error instanceof TimingRepairUnavailable && semanticMarks && hasPenOperations(raw)) {
+        diagnostic = {
+          ...describeRejection(error.original),
+          attempt,
+          mode: 'patch',
+          next: 'review',
+        };
+        return { code: error.original.code, correction: '', stop: true };
+      }
       if (error instanceof TimingRepairUnavailable) {
         const code = 'WHITEBOARD_TIMING_REWRITE_REQUESTED';
         diagnostic = {
@@ -1731,6 +1912,17 @@ async function runBoardWriter(
       }
       const issue = rejectionPolicy(error);
       const detail = describeRejection(error);
+      if (guidedFailure(error)) {
+        diagnostic = { ...detail, attempt, mode: wasPatch ? 'patch' : 'episode', next: 'review' };
+        return { code: error.code, correction: '', stop: true };
+      }
+      if (
+        semanticMarks &&
+        (isPenRejection(error) || (isTimingError(error) && hasPenOperations(raw)))
+      ) {
+        diagnostic = { ...detail, attempt, mode: wasPatch ? 'patch' : 'episode', next: 'review' };
+        return { code: error.code, correction: '', stop: true };
+      }
       if (speechRetry) {
         const stop = attempt >= BOARD_ATTEMPTS;
         const code = 'WHITEBOARD_SPEECH_EDIT_REJECTED';
@@ -2361,10 +2553,12 @@ export interface GenerateClassroomInput {
   subjectCode?: string | null;
   /**
    * The attempt's mathematics whiteboard instruction profile, already checked for
-   * eligibility by the caller (`effectiveWhiteboardProfile`). Read by the whiteboard
-   * Planner and Writer only. Absent → every prompt is byte-identical.
+   * retained eligibility. Planner and Writer check their own governed definitions.
    */
   whiteboardInstructionProfile?: string;
+  learnerLevel?: string;
+  /** The same requirement with optional-unit marks, only for an eligible planner. */
+  whiteboardProfileRequirement?: string;
   /**
    * The superadmin-configured narration route for the subject, already
    * validated by the caller (Kafuo: `narration.ttsRoute` resolved against the
@@ -2833,6 +3027,10 @@ export async function generateClassroom(
 ): Promise<GenerateClassroomResult> {
   const { requirement, pdfContent } = input;
   const whiteboardOnly = input.teachingMode === 'whiteboard';
+  // Do not discard the retained label on a speculative registry read. In
+  // particular, a resume skips the planner and goes straight to the governed writer.
+  const retainedProfile =
+    whiteboardOnly && input.governed ? input.whiteboardInstructionProfile : undefined;
   const recovery = whiteboardOnly ? options.recovery : undefined;
   const allowPartial = !!(recovery && options.retainPartialWhiteboard && options.correction);
   const quizRecovery = new Map<string, SceneRecovery>();
@@ -3491,7 +3689,7 @@ export async function generateClassroom(
     return result.text;
   };
 
-  const requirements: UserRequirements = {
+  const requirementsFor = (requirement: string): UserRequirements => ({
     requirement: whiteboardOnly
       ? requirement
           .replace(
@@ -3503,7 +3701,8 @@ export async function generateClassroom(
             'ends the question step for a native hold without spoken pause instructions',
           )
       : requirement,
-  };
+  });
+  const requirements = requirementsFor(requirement);
   const vocationalActive = resolveVocationalActive(requirements);
   const pdfText = pdfContent?.text || undefined;
 
@@ -3695,6 +3894,7 @@ export async function generateClassroom(
     // g5.v13 only (experiment C5.5): the same explicit Teaching Model check, never a flag.
     const lessonBudgetPlanner =
       input.governed !== undefined && isLessonBudgetModel(input.governed.teachingModel);
+    let plannerProfile: string | undefined;
     const subjectSkillText = (() => {
       if (!bookPartPlanner || !input.governed) return undefined;
       // Decision X2 (owner, 3 Dec 2026): the Skill the lesson's Teaching Model version pins.
@@ -3704,7 +3904,14 @@ export async function generateClassroom(
       );
       if (!subjectSkill) return undefined;
       try {
-        return [...resolveFlowSkillPolicies(input.governed.flow).values()].find(
+        const definitions = [...resolveFlowSkillPolicies(input.governed.flow).values()];
+        plannerProfile = episodeWhiteboardProfile(retainedProfile, {
+          teachingModelKey: input.governed.teachingModel.key,
+          teachingModelVersion: input.governed.teachingModel.version,
+          subjectCode: input.subjectCode,
+          resolvedSkills: definitions,
+        });
+        return definitions.find(
           (definition) =>
             definition.skillId === subjectSkill.skillId &&
             definition.version === subjectSkill.version,
@@ -3714,6 +3921,12 @@ export async function generateClassroom(
         return undefined;
       }
     })();
+    if (retainedProfile && !plannerProfile)
+      log.warn('WB_INSTRUCTION_PROFILE_INELIGIBLE', { reason: 'lesson_skill' });
+    const plannerRequirements =
+      plannerProfile && input.whiteboardProfileRequirement
+        ? requirementsFor(input.whiteboardProfileRequirement)
+        : requirements;
     let badAnswerRerollUsed = false;
     // The empty-plan re-plan below is one extra outline call too (g5.v12 EN-4 bound).
     let emptyPlanReplanned = false;
@@ -3750,7 +3963,7 @@ export async function generateClassroom(
         : sourceImages;
     const callOutlines = (aiCallForOutline: AICallFn, rejectMalformedAnswer: boolean) =>
       generateSceneOutlinesFromRequirements(
-        requirements,
+        plannerRequirements,
         pdfText,
         hasSourceVisuals ? plannerImages : undefined,
         aiCallForOutline,
@@ -3758,9 +3971,7 @@ export async function generateClassroom(
           logger: log,
           ...(whiteboardOnly ? { teachingMode: 'whiteboard' } : {}),
           ...(mathBoard ? { oneEpisodeMathChecks: true } : {}),
-          ...(whiteboardOnly && input.whiteboardInstructionProfile
-            ? { whiteboardInstructionProfile: input.whiteboardInstructionProfile }
-            : {}),
+          ...(plannerProfile ? { whiteboardInstructionProfile: plannerProfile } : {}),
           ...(rejectMalformedAnswer ? { rejectMalformedAnswer: true } : {}),
           ...(rejectMalformedAnswer && correction?.requiredBookUnitIds?.length
             ? { requiredSourceUnitIds: correction.requiredBookUnitIds }
@@ -3807,7 +4018,13 @@ export async function generateClassroom(
           // images (RTL lessons get text-free images with native labels).
           ...(outlineLanguage ? { language: outlineLanguage } : {}),
           ...(outlineTextDirection ? { textDirection: outlineTextDirection } : {}),
-          ...(registerPolicy ? { authoritativeLanguageDirective: registerPolicy.directive } : {}),
+          ...(registerPolicy
+            ? {
+                authoritativeLanguageDirective: whiteboardOnly
+                  ? boardPlannerDirective(registerPolicy, plannerProfile)
+                  : registerPolicy.directive,
+              }
+            : {}),
           ...(sacredPrompt ? { sacredText: sacredPrompt } : {}),
           // A run that can pause for a person receives admin-correctable
           // findings as diagnostics instead of a failed answer.
@@ -5664,7 +5881,8 @@ export async function generateClassroom(
               input.subjectCode,
             ),
             sourceNotes: notes,
-            whiteboardInstructionProfile: input.whiteboardInstructionProfile,
+            whiteboardInstructionProfile: retainedProfile,
+            learnerLevel: input.learnerLevel,
             episodeId: safeOutline.id,
             language: input.language!.trim(),
             languageDirective,
@@ -5699,9 +5917,12 @@ export async function generateClassroom(
             ]
               .filter(Boolean)
               .join('\n\n'),
+            reviewedMarkSource: { sourceUnits: input.sourceUnits, visuals: allowedFigures },
             approvedSourceAssets: allowedFigures.map((figure) => ({
               ref: figure.servingPath,
               alt: figure.caption ?? figure.description,
+              width: figure.width,
+              height: figure.height,
             })),
             digitStyle: detectLessonDigitStyle(
               (input.sourceUnits ?? []).map((unit) => unit.text),

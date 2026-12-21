@@ -62,6 +62,11 @@ function pinnedBody(skill: ResolvedSkillDefinition) {
     : undefined;
 }
 
+/** Whether a resolved Skill is one of the pinned versions with its approved body. */
+export function hasApprovedBody(skill: ResolvedSkillDefinition): boolean {
+  return pinnedBody(skill) !== undefined;
+}
+
 // The review document is not a registry entry. Only its approved board body
 // ships with generation. Never pass it through v6's line-based projection.
 const approvedMathDigest = 'ed15da4fac39987a5806835597bc3ec5e066b5e80093bee76cf52df9dfe48e7e';
@@ -75,7 +80,9 @@ const approvedProfileMethods: Readonly<Record<string, string>> = {
   'mathematics-v6-math-board-2.md':
     '53e61cbeab63eeb62ca9d883eb93441ef6433c8a28ee8bab561e0fcd4dc93b78',
   'mathematics-v6-math-board-3.md':
-    'eb2d6a140dfe28070f8887378b8725373d4d6055362d76326b5dccd1526cc9f2',
+    'b858691aff8c996010224ec0cbbf8c7c12dcac97831622ee4252dcdfa9bec1cb',
+  'mathematics-v6-math-board-4.md':
+    'b8e73947bf4ff992a3bca454a6c3538b32facc1308d831cab165e2de135889eb',
 };
 
 export class MathMethodDigestMismatch extends Error {}

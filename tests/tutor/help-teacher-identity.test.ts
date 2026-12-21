@@ -71,10 +71,8 @@ describe('GT-12: Stage Help identity from the server-resolved version', () => {
     const today = assemble(true);
     const v16 = assemble(true, identity);
     expect(v16).toHaveLength(today.length + 1);
-    expect(JSON.stringify(v16)).toContain(identity.livePersona);
-    expect(
-      v16.filter((message) => !JSON.stringify(message).includes(identity.livePersona)),
-    ).toEqual(today);
+    expect(v16[1]).toEqual({ role: 'system', content: identity.livePersona });
+    expect([v16[0], ...v16.slice(2)]).toEqual(today);
   });
 
   it('Free Chat (DEC-13) never takes the identity', () => {

@@ -17,7 +17,8 @@ export type WhiteboardEpisodeFailureCode =
   | 'state_failed'
   | 'state_invalid'
   | 'unknown_episode'
-  | 'runtime_error';
+  | 'runtime_error'
+  | 'semantic_target_failed';
 
 export interface WhiteboardEpisodeFailureScope {
   readonly stageId: string;

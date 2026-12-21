@@ -15,6 +15,9 @@ import { MIN_OVERLAP_AREA_PX } from '@/lib/server/teaching-package/agent-read/la
 import { MATERIAL_OVERLAP_PX } from '@/lib/server/teaching-package/visual-validation/board-layout';
 import { strictTexError } from '@/lib/server/teaching-package/visual-validation/tex-check';
 import { WHITEBOARD_CHECKER_CODES as CODE, type WhiteboardCheckerCode } from './checker-codes';
+import { createFrameMoveTracker } from './frame-moves';
+import { gestureIds } from './pen-members';
+import { GUIDED_PAGE_HEIGHT } from './guided-page-layout';
 
 const BOARD_WIDTH = 1600;
 const PATH_COMMANDS = new Set(['M', 'L', 'H', 'V', 'C', 'Q', 'A', 'Z']);
@@ -40,7 +43,8 @@ type Report = (
   severity?: WhiteboardCheckerFinding['severity'],
 ) => void;
 
-type Drawing = Extract<WhiteboardOp, { id: string }>;
+type Drawing = Exclude<Extract<WhiteboardOp, { id: string }>, { op: 'mark' }>;
+const attachedMarks = new WeakMap<Map<string, LiveObject>, Map<string, string[]>>();
 type TextDrawing = Extract<Drawing, { op: 'write' | 'equation' | 'table' }>;
 
 interface Footprint {
@@ -138,6 +142,8 @@ function textWidth(text: string, size: number): number {
 type Metrics = {
   width: number;
   height: number;
+  /** Logical (source-order) column widths for a table at its final font size. */
+  columnWidths?: readonly number[];
   // Measured relative to x=0. Reflow can change the anchor without changing the glyphs.
   spans?: Record<'start' | 'middle' | 'end', { left: number; right: number }>;
 };
@@ -162,6 +168,20 @@ export function registerBoardMeasurement(op: TextDrawing, size: Metrics) {
 export function boardMeasurement(op: TextDrawing) {
   const cached = measuredText.get(op);
   return cached && cached.key === measurementKey(op) ? cached.size : undefined;
+}
+
+type Replacement = Extract<WhiteboardOp, { op: 'transform' }>;
+const measuredReplacements = new WeakMap<Replacement, { key: string; size: Metrics }>();
+
+/** Measurement of a guided semantic replacement, made with its actual target size. */
+export function registerBoardReplacementMeasurement(op: Replacement, replacement: TextDrawing) {
+  const size = boardMeasurement(replacement);
+  if (size) measuredReplacements.set(op, { key: measurementKey(replacement), size });
+}
+
+export function boardReplacementMeasurement(op: Replacement, replacement: TextDrawing) {
+  const cached = measuredReplacements.get(op);
+  return cached && cached.key === measurementKey(replacement) ? cached.size : undefined;
 }
 
 function textFootprint(op: TextDrawing): BoardBox {
@@ -420,7 +440,10 @@ function erase(
   const removed = new Set<string>();
   const uncertain = new Set<string>();
   if ('ids' in op) {
-    for (const id of new Set(op.ids)) if (liveReference(id, live, report)) removed.add(id);
+    for (const id of new Set(op.ids)) {
+      if (attachedMarks.get(live)?.delete(id)) continue;
+      if (liveReference(id, live, report)) removed.add(id);
+    }
   } else {
     eraseRegion(op.region, live, removed, uncertain, report);
   }
@@ -432,6 +455,11 @@ function erase(
     if (removed.has(drawing.from) || removed.has(drawing.to)) removed.add(id);
     else if (uncertain.has(drawing.from) || uncertain.has(drawing.to)) uncertain.add(id);
   }
+  for (const [mark, ids] of attachedMarks.get(live) ?? [])
+    if (ids.some((id) => removed.has(id)))
+      report(CODE.REFERENCE_UNVERIFIABLE, 'Erase a persistent mark before erasing its target', [
+        mark,
+      ]);
   for (const id of removed) live.delete(id);
   for (const id of uncertain) {
     const object = live.get(id);
@@ -478,6 +506,8 @@ function transform(
     op.latex !== undefined
       ? { ...position, op: 'equation', latex: op.latex }
       : { ...position, op: 'write', text: op.text! };
+  const measurement = boardReplacementMeasurement(op, replacement);
+  if (measurement) registerBoardMeasurement(replacement, measurement);
   const updated = {
     op: replacement,
     ...('x' in target.op || target.footprint
@@ -494,6 +524,19 @@ function applyOp(
   widgets: Map<string, WhiteboardWidgetOp>,
   report: Report,
 ): void {
+  if (op.op === 'mark' || (op.op === 'laser' && op.part)) {
+    const ids = gestureIds(op);
+    for (const id of ids) liveReference(id, live, report);
+    if (op.op === 'mark') {
+      const marks = attachedMarks.get(live) ?? new Map<string, string[]>();
+      if (live.has(op.id) || marks.has(op.id))
+        report(CODE.DUPLICATE_OBJECT_ID, 'A mark needs a unique id', [op.id]);
+      if (op.persistence === 'persistent') marks.set(op.id, ids);
+      attachedMarks.set(live, marks);
+    }
+    return;
+  }
+  if (op.op === 'erase' && 'all' in op) attachedMarks.delete(live);
   if (op.op === 'refer') {
     for (const id of new Set(op.ids)) liveReference(id, live, report);
     return;
@@ -710,7 +753,7 @@ function placementPrefix(episodes: readonly WhiteboardEpisodeContent[], replay: 
     if (valid) return [...live.values()];
   }
   return ops.flatMap((op) =>
-    'id' in op ? [{ op, footprint: declaredFootprint(op, () => {}) }] : [],
+    'id' in op && op.op !== 'mark' ? [{ op, footprint: declaredFootprint(op, () => {}) }] : [],
   );
 }
 
@@ -736,6 +779,10 @@ export function placeIndependentEpisode(
   let collision = false;
   for (const { ops } of content.program.steps) {
     for (const op of ops) {
+      if (op.op === 'mark') {
+        if (gestureIds(op).some((id) => !local.has(id) && !known.has(id))) return content;
+        continue;
+      }
       if (op.op === 'refer') {
         if (op.ids.some((id) => !local.has(id) && !known.has(id))) return content;
       } else if (op.op === 'spotlight' || op.op === 'laser') {
@@ -759,7 +806,8 @@ export function placeIndependentEpisode(
   return translateEpisode(content, dy);
 }
 
-export function layoutBox(op: Drawing) {
+export function layoutBox(op: Extract<WhiteboardOp, { id: string }>) {
+  if (op.op === 'mark') return undefined;
   return declaredFootprint(op, () => {})?.box;
 }
 
@@ -868,7 +916,7 @@ export function fitMeasuredFigure(
 ) {
   const ops = content.program.steps.flatMap((step) => step.ops);
   const first = ops[0];
-  if (!first || !('id' in first) || !first.groupId) return content;
+  if (!first || !('id' in first) || first.op === 'mark' || !first.groupId) return content;
   const local = new Map<string, FigurePart>();
   let left = Infinity,
     right = -Infinity,
@@ -916,7 +964,7 @@ export function fitMeasuredFigure(
     for (const step of earlier.program.steps) {
       for (const op of step.ops) {
         if (op.op === 'transform' || op.op === 'erase') return content;
-        if (!('id' in op)) continue;
+        if (!('id' in op) || op.op === 'mark') continue;
         if (op.groupId === first.groupId || local.has(op.id)) return content;
         if (op.op === 'path' || op.op === 'widget' || op.op === 'connector') return content;
         if (op.op === 'table' && !boardMeasurement(op)) return content;
@@ -998,14 +1046,16 @@ export function fitMeasuredFigure(
 
 export function translateEpisode(content: WhiteboardEpisodeContent, dy: number) {
   const placed = structuredClone(content);
+  if (placed.program.guidedViewTops)
+    placed.program.guidedViewTops = placed.program.guidedViewTops.map((top) => top + dy);
   for (const [stepIndex, { ops }] of placed.program.steps.entries()) {
     const original = content.program.steps[stepIndex]!.ops;
     for (const [index, op] of ops.entries()) {
       // Translation preserves glyph sizes. Carry only live, server-measured
       // dimensions across the clone so the next placement sees the same ink.
-      if ('id' in op && isTextDrawing(op)) {
+      if ('id' in op && op.op !== 'mark' && isTextDrawing(op)) {
         const source = original[index]!;
-        if ('id' in source && isTextDrawing(source)) {
+        if ('id' in source && source.op !== 'mark' && isTextDrawing(source)) {
           const size = boardMeasurement(source);
           if (size) registerBoardMeasurement(op, size);
         }
@@ -1035,8 +1085,21 @@ export function flowWhiteboardEpisode(
 ): WhiteboardEpisodeContent {
   const result = structuredClone(content);
   const ops = result.program.steps.flatMap((step) => step.ops);
+  // Move the complete page grid together, including its margins. Representation
+  // changes and marks reference the same IDs and need no coordinate rewrite.
+  if (content.program.guidedViewTops?.length) {
+    let start = 0;
+    for (const previous of predecessors) {
+      const last = previous.program.guidedViewTops?.at(-1);
+      if (last !== undefined) start = Math.max(start, last + GUIDED_PAGE_HEIGHT);
+    }
+    for (const { footprint } of placementPrefix(predecessors, true))
+      if (footprint) start = Math.max(start, footprint.box.y + footprint.box.height);
+    const dy = Math.ceil(start - content.program.guidedViewTops[0]!);
+    return dy > 0 ? translateEpisode(content, dy) : result;
+  }
   if (ops.some((op) => ['erase', 'widget', 'transform'].includes(op.op))) return content;
-  const drawings = ops.filter((op): op is Drawing => 'id' in op);
+  const drawings = ops.filter((op): op is Drawing => 'id' in op && op.op !== 'mark');
   const ids = new Set(drawings.map((op) => op.id));
   if (drawings.some((op) => op.op === 'connector' && (!ids.has(op.from) || !ids.has(op.to))))
     return content;
@@ -1284,12 +1347,23 @@ export function checkWhiteboardEpisode(
     }
     seenEpisodes.add(program.episodeId);
 
+    const frameMoves = createFrameMoveTracker();
     for (const [stepIndex, step] of program.steps.entries()) {
+      const followers = frameMoves(step);
+      const pending = new Set<string>();
       const backwards = whiteboardCueOrderViolations(step);
       for (const [opIndex, op] of step.ops.entries()) {
+        for (const index of followers.get(opIndex) ?? []) {
+          const member = step.ops[index]!;
+          if (member.op === 'transform') pending.add(member.target);
+        }
+        if (op.op === 'transform') pending.delete(op.target);
         const path = `/program/steps/${stepIndex}/ops/${opIndex}`;
         const report: Report = (code, message, objectIds, severity = 'error') => {
           if (severity === 'warning' && candidate !== content) return;
+          // A member still at its old position will be checked against the
+          // moved ink at its final position in this same frame.
+          if (code === CODE.LAYOUT_OVERLAP && objectIds?.some((id) => pending.has(id))) return;
           findings.push({
             code,
             severity,

@@ -160,7 +160,8 @@ export type WhiteboardExtensionOpKind =
   | 'image'
   | 'refer'
   | 'spotlight'
-  | 'laser';
+  | 'laser'
+  | 'mark';
 
 /** Every {@link WhiteboardExtensionOpKind}. */
 export const WHITEBOARD_EXTENSION_OP_KINDS = [
@@ -172,6 +173,7 @@ export const WHITEBOARD_EXTENSION_OP_KINDS = [
   'refer',
   'spotlight',
   'laser',
+  'mark',
 ] as const satisfies readonly WhiteboardExtensionOpKind[];
 
 type _ExtensionOpKindsExhaustive = [WhiteboardExtensionOpKind] extends [
@@ -253,8 +255,37 @@ export interface WhiteboardProgram {
    * Upstream lists `en` and `zh` only; that list is not a Kafuo limit.
    */
   lang: string;
+  /** The saved program supports semantic teacher-pen gestures. */
+  penGestures?: true;
+  /** The saved program supports progressive equations and explicit inline math. */
+  guidedBoard?: true;
+  /** Trusted page origins for a measured, fixed-scale guided layout. */
+  guidedViewTops?: number[];
   /** The ordered steps. At least one; no upper limit. */
   steps: WhiteboardProgramStep[];
+}
+
+/** Split explicit inline math without changing the authored Arabic or LaTeX. */
+export function whiteboardInlineMathRuns(
+  text: string,
+): { kind: 'text' | 'math'; value: string }[] | null {
+  const runs: { kind: 'text' | 'math'; value: string }[] = [];
+  let start = 0;
+  let inMath = false;
+  for (const match of text.matchAll(/\\[()]/g)) {
+    const at = match.index!;
+    if (at > 0 && text[at - 1] === '\\') return null;
+    const opening = match[0] === '\\(';
+    if (opening === inMath) return null;
+    const value = text.slice(start, at);
+    if (inMath && !value.trim()) return null;
+    if (value) runs.push({ kind: inMath ? 'math' : 'text', value });
+    inMath = opening;
+    start = at + 2;
+  }
+  if (inMath) return null;
+  if (start < text.length) runs.push({ kind: 'text', value: text.slice(start) });
+  return runs;
 }
 
 /** One step: one idea, its narration and its ops, in order. */
@@ -497,13 +528,48 @@ export interface WhiteboardReferOp extends WhiteboardOpBase {
   ids: string[];
 }
 
+/** A logical selector on a live element, with optional engine-resolved geometry. */
+export interface WhiteboardMarkTarget {
+  id: string;
+  text?: string;
+  math?: string;
+  occurrence?: number;
+  row?: number;
+  column?: number;
+  region?: string;
+  members?: string[];
+  area?: WhiteboardRegion;
+  path?: { x: number; y: number }[];
+}
+
+export const WHITEBOARD_MARK_STYLES = [
+  'circle',
+  'underline',
+  'double_underline',
+  'arrow',
+  'box',
+  'trace',
+  'cancel',
+] as const;
+export type WhiteboardMarkStyle = (typeof WHITEBOARD_MARK_STYLES)[number];
+export interface WhiteboardMarkOp {
+  op: 'mark';
+  id: string;
+  style: WhiteboardMarkStyle;
+  target: WhiteboardMarkTarget;
+  to?: WhiteboardMarkTarget;
+  persistence: 'temporary' | 'persistent';
+  sourceStep?: string;
+  cue: WhiteboardCue;
+}
+
 /** A transient effect on an object already visible on the board. */
 export type WhiteboardNativeEffectOp = {
   /** Normalized rectangle in the measured target box. */
   focus?: WhiteboardRegion;
   target: string;
   cue: WhiteboardCue;
-} & ({ op: 'spotlight' } | { op: 'laser' });
+} & ({ op: 'spotlight' } | { op: 'laser'; part?: WhiteboardMarkTarget });
 
 /** Every op of a board program. */
 export type WhiteboardOp =
@@ -520,7 +586,8 @@ export type WhiteboardOp =
   | WhiteboardTransformOp
   | WhiteboardImageOp
   | WhiteboardReferOp
-  | WhiteboardNativeEffectOp;
+  | WhiteboardNativeEffectOp
+  | WhiteboardMarkOp;
 
 type _OpUnionExhaustive = [WhiteboardOp['op']] extends [WhiteboardOpKind]
   ? [WhiteboardOpKind] extends [WhiteboardOp['op']]
@@ -798,9 +865,134 @@ function areaError(value: unknown, field: 'crop' | 'focus'): OpError | null {
       );
 }
 
+/** Validates saved mark selectors, including geometry resolved by the engine. */
+export function whiteboardMarkTargetError(value: unknown): string | null {
+  if (!isPlainObject(value) || !nonEmptyText(value.id)) return 'mark target needs a live object id';
+  const allowed = [
+    'id',
+    'text',
+    'math',
+    'occurrence',
+    'row',
+    'column',
+    'region',
+    'members',
+    'area',
+    'path',
+  ];
+  if (Object.keys(value).some((key) => !allowed.includes(key)))
+    return 'unexpected mark target field';
+  const { text, math, occurrence, row, column, region, members, area, path } = value;
+  for (const field of [text, math, region]) {
+    if (field !== undefined && !nonEmptyText(field))
+      return 'mark target selector must be non-empty';
+  }
+  if (text !== undefined && math !== undefined)
+    return 'mark target text and math are mutually exclusive';
+  if (
+    region !== undefined &&
+    [text, math, row, column, occurrence].some((field) => field !== undefined)
+  )
+    return 'image region cannot be combined with another selector';
+  if (
+    occurrence !== undefined &&
+    (!Number.isSafeInteger(occurrence) ||
+      (occurrence as number) < 1 ||
+      (text === undefined && math === undefined))
+  )
+    return 'mark occurrence requires a text or math selector and a positive integer';
+  if (region !== undefined && area === undefined)
+    return 'saved image region requires resolved area';
+  if (path !== undefined && (region === undefined || area === undefined))
+    return 'saved image trace requires resolved region and area';
+  for (const index of [row, column]) {
+    if (index !== undefined && (!Number.isSafeInteger(index) || (index as number) < 0))
+      return 'mark table indices are non-negative integers';
+  }
+  if (
+    members !== undefined &&
+    (!Array.isArray(members) ||
+      !members.length ||
+      !members.every(nonEmptyText) ||
+      new Set(members).size !== members.length)
+  )
+    return 'mark members must be unique non-empty ids';
+  if (
+    area !== undefined &&
+    (!isPlainObject(area) ||
+      Object.keys(area).length !== 4 ||
+      !isNum(area.x) ||
+      !isNum(area.y) ||
+      !isNum(area.w) ||
+      !isNum(area.h) ||
+      area.x < 0 ||
+      area.y < 0 ||
+      area.w <= 0 ||
+      area.h <= 0 ||
+      area.x + area.w > 1 ||
+      area.y + area.h > 1)
+  )
+    return 'mark area must be normalized';
+  if (
+    path !== undefined &&
+    (!Array.isArray(path) ||
+      path.length < 2 ||
+      path.length > 512 ||
+      path.some(
+        (point) =>
+          !isPlainObject(point) ||
+          Object.keys(point).length !== 2 ||
+          !isNum(point.x) ||
+          !isNum(point.y) ||
+          point.x < 0 ||
+          point.x > 1 ||
+          point.y < 0 ||
+          point.y > 1,
+      ))
+  )
+    return 'mark path must be normalized points';
+  return null;
+}
+
+function markOpError(op: Fields): string | null {
+  if (
+    Object.keys(op).some(
+      (key) =>
+        !['op', 'id', 'style', 'target', 'to', 'persistence', 'sourceStep', 'cue'].includes(key),
+    )
+  )
+    return 'unexpected mark field';
+  if (!nonEmptyText(op.id) || op.cue === undefined) return 'mark needs an id and narration cue';
+  if (!(WHITEBOARD_MARK_STYLES as readonly unknown[]).includes(op.style))
+    return 'unknown mark style';
+  if (op.persistence !== 'temporary' && op.persistence !== 'persistent')
+    return 'unknown mark persistence';
+  const target = whiteboardMarkTargetError(op.target);
+  if (target) return target;
+  if (op.style === 'arrow') {
+    const to = whiteboardMarkTargetError(op.to);
+    if (to) return to;
+  } else if (op.to !== undefined) return 'only an arrow mark can have a second target';
+  if (
+    op.style === 'trace' &&
+    (op.target as WhiteboardMarkTarget).region !== undefined &&
+    !(op.target as WhiteboardMarkTarget).path
+  )
+    return 'image trace needs an approved resolved path';
+  if (op.style === 'cancel') {
+    if (!nonEmptyText(op.sourceStep) || !nonEmptyText((op.target as WhiteboardMarkTarget).math))
+      return 'cancel mark needs an approved source step and exact math term';
+  } else if (op.sourceStep !== undefined) return 'only cancel marks can name a source step';
+  return null;
+}
+
 function extensionOpError(op: Fields, kind: WhiteboardExtensionOpKind): OpError | null {
+  if (kind === 'mark') return markOpError(op);
   if (kind === 'spotlight' || kind === 'laser') {
-    const extras = Object.keys(op).filter((key) => !['op', 'target', 'cue', 'focus'].includes(key));
+    const extras = Object.keys(op).filter(
+      (key) =>
+        !['op', 'target', 'cue', 'focus', ...(kind === 'laser' ? ['part'] : [])].includes(key),
+    );
     if (extras.length) {
       const message = 'an effect accepts only its target and narration cue';
       return extras.length === 1 && extras[0] === 'groupId'
@@ -812,6 +1004,12 @@ function extensionOpError(op: Fields, kind: WhiteboardExtensionOpKind): OpError 
       if (area) return area;
     }
     if (!nonEmptyText(op.target)) return 'an effect needs a live object target';
+    if (op.part !== undefined) {
+      const partError = whiteboardMarkTargetError(op.part);
+      if (partError) return partError;
+      if ((op.part as WhiteboardMarkTarget).id !== op.target || op.focus !== undefined)
+        return 'semantic laser selector must name its target and omit focus';
+    }
     if (op.cue === undefined) return 'an effect needs a narration cue';
     return null;
   }
@@ -1180,6 +1378,16 @@ export function diagnoseWhiteboardEpisode(content: unknown): WhiteboardEpisodeIs
   }
   requireText(program, 'episodeId', '/program', issues);
   requireText(program, 'title', '/program', issues);
+  if (program.penGestures !== undefined && program.penGestures !== true)
+    issues.push({ path: '/program/penGestures', message: 'penGestures must be true when present' });
+  if (
+    program.guidedBoard !== undefined &&
+    (program.guidedBoard !== true || program.penGestures !== true)
+  )
+    issues.push({
+      path: '/program/guidedBoard',
+      message: 'guidedBoard requires the saved penGestures capability',
+    });
   if (resolveTextDirection(program.lang) === undefined) {
     issues.push({ path: '/program/lang', message: '`lang` must be a BCP-47 language tag' });
   }
@@ -1193,9 +1401,70 @@ export function diagnoseWhiteboardEpisode(content: unknown): WhiteboardEpisodeIs
   }
   const stepIds = new Set<string>();
   const sentenceIds = new Set<string>();
-  steps.forEach((step: unknown, index: number) =>
-    checkStep(step, `/program/steps/${index}`, stepIds, sentenceIds, issues),
-  );
+  const tops = program.guidedViewTops;
+  if (tops !== undefined) {
+    const pages = new Set<number>();
+    if (Array.isArray(tops) && typeof tops[0] === 'number') {
+      for (const step of steps) {
+        if (!isPlainObject(step) || !Array.isArray(step.ops)) continue;
+        for (const op of step.ops) {
+          if (
+            isPlainObject(op) &&
+            (op.op === 'write' || op.op === 'equation') &&
+            typeof op.y === 'number'
+          )
+            pages.add(Math.floor((op.y - tops[0]) / 900));
+        }
+      }
+    }
+    if (
+      program.guidedBoard !== true ||
+      !Array.isArray(tops) ||
+      !tops.length ||
+      tops.length !== pages.size ||
+      !Array.from(tops).every(
+        (top, i) =>
+          Number.isFinite(top) &&
+          top >= 0 &&
+          Math.abs(top - tops[0] - i * 900) < 1e-6 &&
+          pages.has(i),
+      )
+    )
+      issues.push({
+        path: '/program/guidedViewTops',
+        message: 'Expected consecutive, occupied guided pages',
+      });
+  }
+  steps.forEach((step: unknown, index: number) => {
+    checkStep(step, `/program/steps/${index}`, stepIds, sentenceIds, issues);
+    if (program.guidedBoard === true && isPlainObject(step) && Array.isArray(step.ops)) {
+      step.ops.forEach((op, oi) => {
+        if (
+          isPlainObject(op) &&
+          (op.op === 'write' || op.op === 'transform') &&
+          typeof op.text === 'string' &&
+          whiteboardInlineMathRuns(op.text) === null
+        )
+          issues.push({
+            path: `/program/steps/${index}/ops/${oi}/text`,
+            message: 'inline math delimiters must be balanced and nonempty',
+          });
+      });
+    }
+    if (
+      program.penGestures !== true &&
+      isPlainObject(step) &&
+      Array.isArray(step.ops) &&
+      step.ops.some(
+        (op) =>
+          isPlainObject(op) && (op.op === 'mark' || (op.op === 'laser' && op.part !== undefined)),
+      )
+    )
+      issues.push({
+        path: `/program/steps/${index}/ops`,
+        message: 'semantic marks require the saved penGestures capability',
+      });
+  });
   return issues;
 }
 

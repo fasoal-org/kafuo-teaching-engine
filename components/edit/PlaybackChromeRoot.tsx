@@ -35,13 +35,14 @@ import type { WhiteboardWidgetTransport } from '@/components/scene-renderers/Whi
 import { authoredRecheckIdOf } from '@/lib/interaction/activity';
 import {
   AuthoredPausePanel,
+  BoardThinkingCountdown,
   type HoldCardView,
 } from '@/components/scene-renderers/authored-pause-panel';
-import { authoredPauseMs } from '@/lib/choreography/pause';
+import { authoredPauseMs, optionalThinkingMs } from '@/lib/choreography/pause';
 import {
-  describeWhiteboardHold,
+  authorPreviewHold,
   signedWhiteboardHoldCard,
-  whiteboardHoldStep,
+  type WhiteboardHoldDock,
 } from '@/lib/playback/whiteboard-hold-card';
 import { WHITEBOARD_UNGRADED_CHECK } from '@/lib/types/stage';
 import { HeldScenePanel } from '@/components/scene-renderers/held-scene-panel';
@@ -345,6 +346,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
     const [previewHold, setPreviewHold] = useState<{
       id: string;
       card: HoldCardView;
+      thinkingMs: number;
       stepId?: string;
     } | null>(null);
     const holdPresentations = useRef(0);
@@ -483,10 +485,13 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
           ? previewHold
           : null;
     const holdCardElement = useRef<HTMLDivElement | null>(null);
+    // Which side the card sits on. The board asks for the top only when it cannot scroll
+    // far enough to lift the hold's ink above a card docked below (review fix CR-06).
+    const [holdDock, setHoldDock] = useState<WhiteboardHoldDock>('bottom');
     const shownHoldStep = shownPause?.resume === 'learner' ? shownHold?.stepId : undefined;
     const shownHoldKey = shownPause?.resume === 'learner' ? shownHold?.card.timerKey : undefined;
-    // D14: the board camera frames the hold's own step above the card. A hold whose
-    // step is unknown leaves the camera as it is.
+    // D14: the board camera frames the hold's own step in the band the card leaves free.
+    // A hold whose step is unknown leaves the camera as it is.
     const boardHold = useMemo(
       () =>
         shownHoldKey && shownHoldStep
@@ -494,11 +499,14 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
               key: shownHoldKey,
               stepId: shownHoldStep,
               overlay: () => holdCardElement.current?.getBoundingClientRect() ?? null,
+              element: () => holdCardElement.current,
+              onDock: setHoldDock,
             }
           : undefined,
       [shownHoldKey, shownHoldStep],
     );
     const automaticPause = visibleSignedPause?.action.resume === 'auto' ? visibleSignedPause : null;
+    const optionalMs = automaticPause ? optionalThinkingMs(automaticPause.action) : 0;
     const automaticPauseKey =
       automaticPause &&
       stageLearnerKeyNow &&
@@ -551,6 +559,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
               };
             void recheckSignedStep();
           },
+          () => void advanceSignedBoard(),
         );
     }, [automaticPauseKey]);
     const nativeHold = useRef<{
@@ -719,16 +728,20 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
           };
           if (action.type === 'pause') {
             const event = { ...action, sceneId };
-            // Only the hold's own step is read. A new presentation restarts the time.
-            const step = whiteboardHoldStep(program, at?.lastSentenceId);
-            const described = describeWhiteboardHold({ sceneTitle: scene.title, step });
-            const marks =
-              scene.generationIssues?.find(({ code }) => code === WHITEBOARD_UNGRADED_CHECK)
-                ?.boardTargets ?? [];
-            const mark = step ? marks.findIndex(({ stepId }) => stepId === step.id) : -1;
+            // Only what was heard before the hold is read: the hold's own step when the
+            // boundary is a verified end of step, else the generic card with no target
+            // and no reviewer mark. A new presentation restarts the time.
+            const { card: described, staff } = authorPreviewHold({
+              program,
+              sceneTitle: scene.title,
+              released: at,
+              marks: scene.generationIssues?.find(({ code }) => code === WHITEBOARD_UNGRADED_CHECK)
+                ?.boardTargets,
+            });
             const view = {
               id: action.id,
               stepId: described.stepId,
+              thinkingMs: optionalThinkingMs(action),
               card: {
                 heading: described.heading,
                 generic: described.generic,
@@ -739,7 +752,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
                   versionId ?? null,
                   (holdPresentations.current += 1),
                 ]),
-                ...(mark >= 0 ? { staff: { position: mark + 1, total: marks.length } } : {}),
+                ...(staff ? { staff } : {}),
               },
             };
             setAuthoredPause(event);
@@ -2615,6 +2628,28 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
       if (next) moveLesson(next.id, true);
       else handleNextScene();
     };
+    const previewPause = previewHold && previewHold.id === shownPause?.id ? previewHold : null;
+    const thinkingMs = visibleSignedPause ? optionalMs : previewPause?.thinkingMs;
+    const pausePresentation = automaticPauseKey || previewPause?.card.timerKey;
+    const continuePause = () => {
+      if (!shownPause) return;
+      if (visibleSignedPause) {
+        void advanceSignedBoard();
+        return;
+      }
+      const hold = nativeHold.current;
+      if (hold?.actionId === shownPause.id) hold.resume();
+      else engineRef.current?.continueAfterPause();
+    };
+    const thinkingOverlay =
+      mode === 'playback' && !activeActivity && nativeRun && thinkingMs && pausePresentation ? (
+        <BoardThinkingCountdown
+          key={pausePresentation}
+          presentation={pausePresentation}
+          durationMs={thinkingMs}
+          onContinue={continuePause}
+        />
+      ) : null;
     const playbackChrome = (
       <div
         ref={stageRef}
@@ -2942,31 +2977,22 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
                   : {})}
               />
             )}
-            {mode === 'playback' && !activeActivity && shownPause && (
+            {mode === 'playback' && !activeActivity && shownPause && !thinkingOverlay && (
               <AuthoredPausePanel
                 pause={shownPause}
                 card={shownHold?.card}
                 cardRef={holdCardElement}
+                dock={boardHold ? holdDock : 'bottom'}
+                // The displayed time belongs to this presentation, not to the pause id.
+                presentationKey={pausePresentation}
                 remainingMs={
                   automaticPause
-                    ? automaticPause.autoPauseRemainingMs
-                    : previewHold?.id === shownPause.id
+                    ? optionalMs || automaticPause.autoPauseRemainingMs
+                    : previewPause
                       ? authoredPauseMs(shownPause)
                       : undefined
                 }
-                onContinue={
-                  automaticPause
-                    ? undefined
-                    : () => {
-                        if (visibleSignedPause) {
-                          void advanceSignedBoard();
-                          return;
-                        }
-                        const hold = nativeHold.current;
-                        if (hold?.actionId === shownPause.id) hold.resume();
-                        else engineRef.current?.continueAfterPause();
-                      }
-                }
+                onContinue={automaticPause && !optionalMs ? undefined : continuePause}
               />
             )}
             {mode === 'playback' && !activeActivity && !shownPause && attemptRelease.held && (
@@ -3318,6 +3344,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
           onRetryEvidence: isOwner && authorPreview ? retryPreview : undefined,
           authorPlayback,
           hold: boardHold,
+          thinkingOverlay,
           run: nativeRun,
           rasters: signedBoard ? signedBoard.rasters : staffPreview?.rasters,
           predecessors:

@@ -576,6 +576,8 @@ For each teaching episode return:
 
 {{/if}}{{#if mathBoardDrawPlanner}}Write each board need as what is built, in what order, and what the learner should notice. Ask for a figure to be drawn only when the source text states every relationship, label and marking in it; otherwise name the book's figure. A board need never requires a drawing.
 
+{{/if}}{{#if mathBoardStopPlanner}}An optional prediction stop belongs only to an explanation episode that sets no learner task, and no episode needs one. An episode that sets or solves an assigned task plans that task's own attempt and no prediction beside it: the complete question, its givens and its figure come before the attempt, and every hint, method and solution after it.
+
 {{/if}}For each objective connect the spoken idea to what the student should see and when. For a comparison name both targets and the difference to notice. For a demonstration identify what changes and what stays fixed. Use earlier work only where it helps reasoning.
 
 At the first meaningful choice or change of idea, consider a prediction within an allowed check before revealing the result. Preserve complete proofs and the required Flow. Repeating a worked task checks recall. To assess transfer choose a different approved task with new givens when available. Never invent a task or claim transfer from repetition. Keep the book method when comparing approaches.

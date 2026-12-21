@@ -838,16 +838,19 @@ const PLANNER_FLOW_VIEW: readonly (readonly [rule: string, from: string, to: str
     "When the box teaches more than one rule that is new in this lesson and choosing between them is a real decision, one short slide after them says when to use which, in at most two steps; it cites only the last of those rules' unit. When the rules are review material or the choice is plain, say when to use each inside the rule's own slide and plan no separate slide.",
   ],
   [
-    // L19: a real-life link is no longer among the notes that are never skipped.
+    // L19: only a real-life link the engine classified as optional may be skipped (code
+    // review fix CR-04). The parts list marks exactly those units; every other link,
+    // also one that sets a task or prints teaching content, stays in the never-skip list.
     'real_life_link_not_mandatory',
     'for example a caution, a study tip, a real-life link, a main idea,',
-    'for example a caution, a study tip, a main idea,',
+    'for example a caution, a study tip, a real-life link unless the lesson parts list marks it "optional side note", a main idea,',
   ],
   [
-    // L19, the subject's own clause: the link is used only when it supports the mathematics.
+    // L19, the subject's own clause: the dispatched rule stays whole, and the exception
+    // names only the marked units.
     'real_life_link_when_relevant',
     "«الربط مع الحياة» (REAL_WORLD_LINK) is such a printed sidebar too: one or two lines, with the book's own numbers, on the slide of the exercise or idea it sits beside (cite its unit there); it never gets a slide of its own.",
-    "«الربط مع الحياة» (REAL_WORLD_LINK) is an optional side note: only when it supports the mathematics of the exercise or idea it sits beside, one or two lines with the book's own numbers on that slide (cite its unit there); otherwise leave it out. It never gets a slide of its own.",
+    '«الربط مع الحياة» (REAL_WORLD_LINK) is such a printed sidebar too: one or two lines, with the book\'s own numbers, on the slide of the exercise or idea it sits beside (cite its unit there); it never gets a slide of its own. Only a unit the lesson parts list marks "optional side note" may be left out, when it does not support that mathematics. A real-life link that sets a task, or that prints a definition, a summary, a caution or a study tip, is never left out.',
   ],
 ];
 
@@ -909,9 +912,11 @@ export function buildOutlinePrompt(
     : '';
   // The mathematics whiteboard instruction profile reaches the whiteboard section only.
   // Without it both variables stay absent and the loader's default renders today's text.
-  const mathBoardPlanner =
-    whiteboardPlanner &&
-    whiteboardInstructionFeatures(context.whiteboardInstructionProfile)?.teaching === true;
+  const plannerProfile = whiteboardInstructionFeatures(context.whiteboardInstructionProfile);
+  // A label this build does not know plans with the baseline text, and says so.
+  if (context.whiteboardInstructionProfile && !plannerProfile)
+    context.logger?.warn('WB_INSTRUCTION_PROFILE_UNKNOWN', {});
+  const mathBoardPlanner = whiteboardPlanner && plannerProfile?.teaching === true;
   // Only the text this Planner reads is narrowed. `context.teachingFlow` itself, its
   // digest, validation, skill stamping and the Writer's own Flow all keep the original.
   const teachingFlowText = mathBoardPlanner
@@ -995,6 +1000,10 @@ export function buildOutlinePrompt(
     mathBoardDrawPlanner:
       mathBoardPlanner &&
       whiteboardInstructionFeatures(context.whiteboardInstructionProfile)?.drawing === true,
+    // Optional prediction stops stay apart from assigned learner tasks (code review CR-02).
+    mathBoardStopPlanner:
+      mathBoardPlanner &&
+      whiteboardInstructionFeatures(context.whiteboardInstructionProfile)?.thinkingStops === true,
     inferWhiteboardLanguage: !hasDirective,
     oneEpisodeMathChecks: whiteboardPlanner && context.oneEpisodeMathChecks === true,
     episodeTeachingRoles: SLIDE_CONTENT_ROLES.join(', '),

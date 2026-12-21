@@ -76,6 +76,7 @@ const PROMPT_VARIABLE_DEFAULTS = {
   },
   'whiteboard-episode': {
     teachingSurface: 'whiteboard',
+    historicalNarrator: true,
     teachingUnit: 'episode',
     teachingContinuityUnit: 'episode',
     teachingFocusCheck: 'refers to the board object it is speaking about',
@@ -85,6 +86,17 @@ const PROMPT_VARIABLE_DEFAULTS = {
     // The standard wording renders unless a mathematics whiteboard instruction
     // profile replaces it (`whiteboardTeaching`). Recovery inputs never set it.
     mathBoardStandard: true,
+    originalBoardActions: true,
+    // Writes and equations take coordinates unless a relational profile places them.
+    coordinateBoard: true,
+    legacyEffects: true,
+    legacyFormulaParts: true,
+    boardImagePointing:
+      'Point to the whole image and name its parts aloud. Never use focus if the geometry is uncertain.',
+    placedSampleEffect: '{"op":"spotlight","target":"slope_title"}',
+    coordinateBlocks: true,
+    episodeContextLocation: 'the user message',
+    includeGuideSupport: true,
   },
   'pbl-actions': {
     projectSummary:
@@ -245,8 +257,8 @@ function applyPromptVariableDefaults(
       resolved['sample' + name] ??= variables.saudiExamples;
     }
     resolved.postExamples ??= variables.saudiExamples;
-    // A caller that sets only the Saudi policy keeps its humor paragraph and examples.
-    resolved.saudiClassroomStandard ??= variables.whiteboardSaudiPolicy;
+    // Only explicit historical inputs reconstruct the register-specific humor.
+    resolved.saudiClassroomStandard ??= variables.historicalSaudiPolicy;
   }
   for (const [key, value] of Object.entries(defaults)) {
     if (resolved[key] === undefined) resolved[key] = value;

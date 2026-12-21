@@ -1784,7 +1784,14 @@ async function staffPreviewWhiteboardDelivery(
         const { id, purpose, resume, durationMs } = holdAction;
         activeHold = {
           kind: 'pause',
-          action: { id, type: 'pause', purpose, resume, durationMs },
+          action: {
+            id,
+            type: 'pause',
+            purpose,
+            resume,
+            durationMs,
+            ...(holdAction.allowContinue === true && { allowContinue: true }),
+          },
           ...(resume === 'auto' && {
             autoPauseRemainingMs: currentProof.autoPauseRemainingMs ?? null,
           }),

@@ -1,0 +1,358 @@
+--- a/player/index.html
++++ b/player/index.html
+@@ -178,7 +178,7 @@
+   if(!op||typeof op!=='object')return 'not an object';
+   const k=op.op;
+   // The C3 bridge validates all extension fields before supplying a program.
+-  if(EXT&&['equation','table','connector','transform','image','refer','spotlight','laser'].includes(k))return null;
++  if(EXT&&['equation','table','connector','transform','image','refer','spotlight','laser','mark'].includes(k))return null;
+   if(k==='widget')return widgetCheck(op);
+   if(!['write','line','rect','ellipse','path','erase'].includes(k))return `unknown op ${k}`;
+   if(k==='erase'){
+@@ -276,7 +276,7 @@
+ }
+ function build(op,parent,step,hide,boardObjects=objs){
+   const g=mk('g',{'data-id':op.id},parent);
+-  const o={id:op.id,op:op.op,spec:op,step,g,texts:[],strokes:[]};
++  const o={id:op.id,op:op.op,spec:op,step,g,texts:[],strokes:[],ready:!hide};
+   const col=COLORS[op.color||'ink'];
+   if(EXT?.builders[op.op]){
+     o.extension=true;
+@@ -356,7 +356,7 @@
+ }
+ function strokeRevealMs(s){return s.dash?450:Math.min(2200,Math.max(260,s.len*1.7));}
+ async function reveal(o,tok,timing){
+-  if(INSTANT)return;
++  if(INSTANT){o.ready=true;return;}
+   if(timing&&o.extension){
+     const textMs=o.texts.reduce((sum,t)=>sum+textRevealMs(t),0);
+     const strokeMs=o.strokes.reduce((sum,s)=>s.len<=0?sum:sum+strokeRevealMs(s)+(s.fillEl?300:0),0);
+@@ -387,7 +387,7 @@
+     s.heads.forEach(h=>h.setAttribute('opacity',1));
+     if(s.fillEl)await anim(300,k=>s.fillEl.setAttribute('fill-opacity',0.2*k),tok,timing);
+   }
+-  hidePen();
++  o.ready=true;hidePen();
+ }
+
+ /* ───────── board state ───────── */
+@@ -424,11 +424,15 @@
+   const time=clock?.nowMs()??0;
+   for(const kind of ['spotlight','laser']){
+     const node=$('#native-'+kind), effect=nativeEffects.get(kind);
+-    const box=effect && state?.episodeId===effect.episodeId &&
+-      time>=effect.startMs && time<effect.endMs && effectBox(effect.target,effect.focus);
++    let box=null;
++    if(effect&&state?.episodeId===effect.episodeId&&time>=effect.startMs&&time<effect.endMs){
++      try{if(effect.part){const b=semanticBounds(semanticGeometry({op:'laser',part:effect.part}).boxes);box={left:b.x,right:b.x+b.w,top:b.y,bottom:b.y+b.h};}
++      else box=effectBox(effect.target,effect.focus);}
++      catch(error){nativeEffects.delete(kind);semanticReport(error);}
++    }
+     if(!box){
+       node.setAttribute('visibility','hidden');
+-      if(effect && (time>=effect.endMs || state?.episodeId!==effect.episodeId || !effectBox(effect.target,effect.focus)))
++      if(effect && (time>=effect.endMs || state?.episodeId!==effect.episodeId || !effect.part&&!effectBox(effect.target,effect.focus)))
+         nativeEffects.delete(kind);
+       continue;
+     }
+@@ -455,7 +459,7 @@
+   paintNativeEffects();
+ }
+ function resetBoard(){
+-  clearNativeEffects();
++  clearNativeEffects();semanticClear();
+   TOKEN++;runningFlag=false;inStep=false;finished=false;stepOnce=false;
+   HOST_CLOCK?.clock.notify();
+   layer.innerHTML='';defs.innerHTML='';objs.clear();hidePen();resetWidgets();
+@@ -497,6 +501,7 @@
+     current.g.setAttribute('transform',`translate(${current.dx} ${current.dy})`);
+     if(parent===layer&&typeof growBoard==='function'&&isExpandableBoard())growBoard(current);
+     refreshConnectors(map,current.id,parent);
++    if(map===objs)semanticRefresh(new Set([current.id]));
+     return null;
+   }
+   const replacement=EXT.replacement(op,{
+@@ -505,12 +510,14 @@
+   });
+   const next=build(replacement,parent,current.step,hide,map);
+   next.extension=true;
++  if(map===objs){try{semanticValidateMutation(current.id,next);}catch(error){next.g.remove();if(INSTANT)throw error;semanticReport(error);return null;}}
+   current.g.replaceWith(next.g);map.set(next.id,next);
+   refreshConnectors(map,next.id,parent);
++  if(map===objs)semanticRefresh(new Set([next.id]));
+   return next;
+ }
+ async function doErase(op,tok,timing){
+-  const tg=eraseWithConnectors(op,objs);
++  const tg=eraseWithConnectors(op,objs);try{semanticErase(op,tg);}catch(error){if(INSTANT)throw error;semanticReport(error);return;}
+   let flash=null;
+   if(op.region&&!INSTANT)flash=mk('rect',{x:op.region.x,y:op.region.y,width:op.region.w,height:op.region.h,fill:'#7aa7ff','fill-opacity':.15,stroke:'#7aa7ff','stroke-dasharray':'8 6','stroke-width':3},layer);
+   await anim(500,k=>tg.forEach(o=>{o.g.style.opacity=1-k;}),tok,timing);
+@@ -520,13 +527,14 @@
+ }
+ async function doOp(op,step,tok,timing){
+   if(tok!==TOKEN)throw CANCEL;
++  if(isSemanticOp(op)){if(INSTANT){const st=S.steps[step-1];semanticReplay(op,step,st.ops.indexOf(op),null);return;}throw new Error('Semantic mark requires an exact media cue');}
+   if(isNativeEffect(op))return;
+   const err=validateOp(op);
+   if(err){console.warn('skipping invalid op:',err,op);return;}
+   if(op.op==='erase'){await doErase(op,tok,timing);return;}
+   if(op.op==='refer'||op.op==='transform'){
+     const o=applyExtensionMutation(op,layer,objs,!INSTANT);
+-    if(o)await reveal(o,tok,timing);
++    if(o){await reveal(o,tok,timing);semanticRefresh(new Set([o.id]));}
+     return;
+   }
+   if(op.op==='widget'){
+@@ -550,7 +558,7 @@
+       if(o.spec.text)r.text=o.spec.text;
+       if(o.spec.groupId)r.groupId=o.spec.groupId;
+       return r;
+-    }),
++    }).concat(semanticState()),
+     ...widgetState()
+   };
+ }
+@@ -685,7 +693,7 @@
+ /* ───────── linter (deterministic rules, no model self-assessment) ───────── */
+ function lintSim(steps,expandable=false){
+   const hold=$('#meas');hold.innerHTML='';
+-  const present=new Map(),out={hard:[],soft:[]},seen=new Set();
++  const present=new Map(),out={hard:[],soft:[]},seen=new Set(),simMarks=new Map();
+   const add=(lvl,code,si,msg,ids,src)=>{if(src==='base')return;out[lvl].push({code,step:si+1,msg,ids:(ids||[]).filter(Boolean)});};
+   const ink=t=>{const b=t._bb;return {x:b.x+3,y:b.y+b.height*0.2,w:Math.max(0,b.width-6),h:b.height*0.62};};
+   const inBox=(p,b)=>p.x>=b.x&&p.x<=b.x+b.w&&p.y>=b.y&&p.y<=b.y+b.h;
+@@ -699,17 +707,23 @@
+     ops.forEach((op,oi)=>{
+       const err=validateOp(op);
+       if(err){add('hard','SCHEMA',si,`op ${oi+1}: ${err}`,[op&&op.id],src);return;}
++      if(isSemanticOp(op)){
++        try{const geometry=semanticGeometry(op,present,hold.ownerSVGElement??hold,false);if(op.op==='mark'){EXT.semantic.paths(op,geometry.target,geometry.to??undefined);if(op.persistence==='persistent')simMarks.set(op.id,op);}}
++        catch(err){add('hard','EXACT_MARK_TARGET',si,err.message,[op.id??op.target],src);}return;
++      }
+       if(isNativeEffect(op))return;
+       if(op.op==='widget')return;   // widget geometry is computed by code; nothing to lint here
+       if(op.op==='erase'){
+         const tg=eraseWithConnectors(op,present);
+-        if(op.ids)op.ids.forEach(id=>{if(!present.has(id))add('hard','ERASE_MISSING',si,`erase target ${id} does not exist (or was already erased)`,[id],src);});
++        if(op.ids)op.ids.forEach(id=>{if(!present.has(id)&&!simMarks.has(id))add('hard','ERASE_MISSING',si,`erase target ${id} does not exist (or was already erased)`,[id],src);});
+         else if(!tg.length)add('soft','ERASE_EMPTY',si,'nothing inside the erase region',[],src);
++        if(op.all)simMarks.clear();else for(const id of op.ids??[])simMarks.delete(id);
+         tg.forEach(o=>{o.g.remove();present.delete(o.id);});
++        for(const [id,mark] of simMarks){try{semanticGeometry(mark,present,hold.ownerSVGElement??hold,false);}catch(err){add('hard','EXACT_MARK_TARGET',si,err.message,[id],src);}}
+         return;
+       }
+       if(op.op==='refer'||op.op==='transform'){
+-        try{applyExtensionMutation(op,hold,present,false);}
++        try{applyExtensionMutation(op,hold,present,false);for(const [id,mark] of simMarks){try{semanticGeometry(mark,present,hold.ownerSVGElement??hold,false);}catch(err){add('hard','EXACT_MARK_TARGET',si,err.message,[id],src);}}}
+         catch(err){add('hard','EXTENSION',si,err.message,[],src);}
+         return;
+       }
+@@ -924,7 +938,7 @@
+ async function loadEpisodes(episodes){
+   HOST_RASTER=NEXT_RASTER;NEXT_RASTER=null;
+   if(EXT)await EXT.fontReady;
+-  HOST_EPISODES=episodes.slice();
++  HOST_EPISODES=episodes.slice();prepareSemanticWindows();
+   HOST_CLOCK?.clock.setTimelines(HOST_EPISODES);
+   HOST_CLOCK?.clock.reset();
+   HOST_SCRIPTS.clear();
+@@ -952,7 +966,7 @@
+ }
+ // Stage in attached hidden SVG groups, since text and path measurement need a live SVG.
+ // A seek keeps the previous frame visible. A replacement delivery hides it immediately.
+-async function reconstructPrefix(boundary,keepPrevious){
++async function reconstructPrefix(boundary,keepPrevious,preciseAt=null){
+   if(RECONSTRUCTING)throw new Error('Board reconstruction is already running');
+   const previousLayer=layer,previousDefs=defs,previousObjects=objs,hit=$('#hit');
+   const hitVisibility=hit.getAttribute('visibility');
+@@ -975,13 +989,13 @@
+   INSTANT=true;
+   let committed=false;
+   try{
+-    for(let i=0;i<boundary.stepIndex;i++)for(const op of S.steps[i].ops||[])await doOp(op,i+1,tok);
++    for(let i=0;i<boundary.stepIndex;i++)for(const [index,op] of (S.steps[i].ops||[]).entries()){if(isSemanticOp(op))semanticReplay(op,i+1,index,preciseAt);else await doOp(op,i+1,tok);}
+     cursor=boundary.stepIndex;
+     if(boundary.prefixOpIndices.length){
+       DRAWN_STEP=boundary.stepIndex;
+       const ops=S.steps[boundary.stepIndex].ops;
+       for(const index of boundary.prefixOpIndices){
+-        await doOp(ops[index],boundary.stepIndex+1,tok);
++        if(isSemanticOp(ops[index]))semanticReplay(ops[index],boundary.stepIndex+1,index,preciseAt);else await doOp(ops[index],boundary.stepIndex+1,tok);
+         DRAWN_OPS.add(index);
+       }
+     }
+@@ -1006,20 +1020,33 @@
+   }
+   renderChips();syncBtn();
+ }
+-async function seekTo(episodeId,sentenceId){
++async function seekTo(episodeId,sentenceId,episodeTimeMs){
+   if(!S)throw new Error('No episodes loaded');
+   const boundary=locateSentence(episodeId,sentenceId);
+   HOST_CLOCK?.clock.reset(episodeId);
+-  await reconstructPrefix(boundary,true);
++  const preciseAt=semanticEnabled(episodeId)&&Number.isFinite(episodeTimeMs)?{episodeId,time:episodeTimeMs}:null;
++  if(preciseAt&&sentenceId!==null){
++    const step=S.steps[boundary.stepIndex];
++    const indices=new Set(boundary.prefixOpIndices);
++    for(const [index,op] of step.ops.entries()){
++      if(HOST_STATE.whiteboardOpSentenceId(step,index,boundary.episode.timeline)!==sentenceId)continue;
++      const window=HOST_CLOCK?.clock.getOpWindow(episodeId,step.id,index);
++      if(window&&((isSemanticOp(op)&&window.startMs<=episodeTimeMs)||window.endMs<=episodeTimeMs))indices.add(index);
++    }
++    boundary.prefixOpIndices=[...indices].sort((a,b)=>a-b);
++  }
++  if(preciseAt)HOST_CLOCK?.clock.sync(episodeId,episodeTimeMs);
++  await reconstructPrefix(boundary,true,preciseAt);
++  if(preciseAt){HOST_CLOCK?.clock.sync(episodeId,episodeTimeMs);semanticPrepareResume(boundary,sentenceId);semanticTick();}
+   return {height:BOARD_HEIGHT};
+ }
+ let CAMERA_CUE_LISTENER=null,CAMERA_VIEW_GENERATION=0;
+ const CAMERA_MOVE_MS=120;
+ function setCameraView(top,height,reduced,painted){
+-  const generation=++CAMERA_VIEW_GENERATION;
++  const generation=++CAMERA_VIEW_GENERATION;semanticCameraSettled=false;
+   const from=VIEW_BAND.top;
+   if(reduced||paused||height!==VIEW_BAND.height||top===from){
+-    setView(top,height);painted();return;
++    setView(top,height);semanticCameraSettled=true;painted();return;
+   }
+   const started=performance.now();
+   const move=(now)=>{
+@@ -1027,7 +1054,7 @@
+     const progress=Math.min(1,Math.max(0,(now-started)/CAMERA_MOVE_MS));
+     const eased=progress*progress*(3-2*progress);
+     setView(progress===1?top:from+(top-from)*eased,height);
+-    if(progress===1)painted();else requestAnimationFrame(move);
++    if(progress===1){semanticCameraSettled=true;painted();}else requestAnimationFrame(move);
+   };
+   requestAnimationFrame(move);
+ }
+@@ -1060,6 +1087,8 @@
+   return boxes;
+ }
+ function playCameraOp(op,loc,st,sentenceId,opIndex,tok,timing){
++  if(isSemanticOp(op)){if(tok!==TOKEN)throw CANCEL;try{semanticStart(op,loc,st,opIndex);}catch(error){semanticReport(error);}return Promise.resolve();}
++  if(semanticEnabled(loc.episode.episodeId)&&op.op==='spotlight'){semanticReport(new Error('New semantic board does not authorize a dimming spotlight'));return Promise.resolve();}
+   if(isNativeEffect(op)){
+     if(tok!==TOKEN)throw CANCEL;
+     if(!CAP)startNativeEffect(op,loc.episode.episodeId,st.id,opIndex);
+@@ -1072,7 +1101,7 @@
+     if(tok!==TOKEN||port!==CAMERA_CUE_LISTENER)return;
+     const boxes=cameraBoxes(op,port.maxBoxes);
+     if(boxes.length)port.listener({
+-      episodeId:loc.episode.episodeId,stepId:st.id,opIndex,height:BOARD_HEIGHT,boxes
++      episodeId:loc.episode.episodeId,stepId:st.id,opIndex,height:BOARD_HEIGHT,boxes,...(semanticEnabled(loc.episode.episodeId)?{phase:'after'}:{})
+     });
+   };
+   if(op.op==='refer'||op.op==='erase'){
+@@ -1091,7 +1120,7 @@
+   feedback.textContent='';
+   feedback.className='';
+ }
+-async function playSentence(episodeId,sentenceId,reducedMotion){
++async function runSentence(episodeId,sentenceId,reducedMotion){
+   if(!S)throw new Error('No episodes loaded');
+   const loc=locateSentence(episodeId,sentenceId);
+   dismissWidgetFeedback();
+@@ -1107,6 +1136,7 @@
+         const window=!CAP&&HOST_CLOCK?.clock.getOpWindow(episodeId,st.id,oi);
+         if(window&&window.sentenceId===sentenceId){
+           const op=ops[oi];
++          if(isSemanticOp(op)){await HOST_CLOCK.clock.waitUntil(Math.max(0,window.startMs-SEMANTIC_LEAD_MS),()=>tok!==TOKEN,CANCEL,frame);semanticSchedule();}
+           await HOST_CLOCK.clock.waitUntil(window.startMs,()=>tok!==TOKEN,CANCEL,frame);
+           DRAWN_OPS.add(oi);
+           if(INSTANT){
+@@ -1144,7 +1174,7 @@
+   const tok=TOKEN;
+   INSTANT=true;
+   try{
+-    for(let i=0;i<target;i++)for(const op of S.steps[i].ops||[])await doOp(op,i+1,tok);
++    for(let i=0;i<target;i++)for(const [index,op] of (S.steps[i].ops||[]).entries()){if(isSemanticOp(op))semanticReplay(op,i+1,index,null);else await doOp(op,i+1,tok);}
+     cursor=target;
+   }finally{INSTANT=false;}
+   renderChips();syncBtn();
+@@ -1162,18 +1192,24 @@
+   }
+   const lint=lintSim(allSteps,true);
+   const hold=$('#meas');hold.innerHTML='';
+-  const present=new Map(),simWidgets=new Map(),snapshots=[];
++  const present=new Map(),simWidgets=new Map(),snapshots=[],simMarks=new Map();
+   try{
+     allSteps.forEach((st,si)=>{
+       for(const op of st.ops||[]){
+-        if(validateOp(op)||isNativeEffect(op))continue;
++        if(validateOp(op))continue;
++        if(isSemanticOp(op)){
++          if(op.op==='mark'&&op.persistence==='persistent'){const geometry=semanticGeometry(op,present,hold.ownerSVGElement??hold,false);simMarks.set(op.id,{op,id:op.id,box:semanticPreviewBox(op,geometry,hold),step:si+1});}continue;
++        }
++        if(isNativeEffect(op))continue;
+         if(op.op==='erase'){
+           const tg=eraseWithConnectors(op,present);
++          if(op.all)simMarks.clear();else for(const id of op.ids??[])simMarks.delete(id);
+           tg.forEach(o=>{o.g.remove();present.delete(o.id);});
+           continue;
+         }
+         if(op.op==='refer'||op.op==='transform'){
+           applyExtensionMutation(op,hold,present,false);
++          for(const mark of simMarks.values())mark.box=semanticPreviewBox(mark.op,semanticGeometry(mark.op,present,hold.ownerSVGElement??hold,false),hold);
+           continue;
+         }
+         if(op.op==='widget'&&typeof WIDGETS!=='undefined'&&WIDGETS[op.kind]){
+@@ -1210,7 +1246,7 @@
+               if(o.spec.text)r.text=o.spec.text;
+               if(o.spec.groupId)r.groupId=o.spec.groupId;
+               return r;
+-            }),
++            }).concat([...simMarks.values()].map(mark=>({id:mark.id,type:'mark',bbox:[mark.box.x,mark.box.y,mark.box.w,mark.box.h].map(Math.round),color:'red',step:mark.step}))),
+             widgets:[...simWidgets.values()].map(w=>{
+               const def=WIDGETS[w.kind];
+               const summary=def&&def.summary?def.summary(w.params):undefined;
+@@ -1223,7 +1259,7 @@
+         });
+       }
+     });
+-    const boxes=[...present.values()].map(o=>({id:o.id,x:o.bb.x,y:o.bb.y,w:Math.max(0,o.bb.w),h:Math.max(0,o.bb.h)}));
++    const boxes=[...present.values()].map(o=>({id:o.id,x:o.bb.x,y:o.bb.y,w:Math.max(0,o.bb.w),h:Math.max(0,o.bb.h)})).concat([...simMarks.values()].map(mark=>({id:mark.id,...mark.box})));
+     return {boxes,lint,snapshots};
+   }finally{hold.innerHTML='';}
+ }
+@@ -1232,21 +1268,22 @@
+ document.body.classList.add('boardonly');$('#wrap').style.padding='0 28px 36px';
+ setLoading(false);
+ window.__ready=true;
+-window.__wb={loadEntry,lintAll,loadSteps,prepareBoard,lintSim,loadEpisodes,seekTo,playSentence,stepTo,collectEvidence,
++window.__wb={loadEntry,lintAll,loadSteps,prepareBoard,lintSim,loadEpisodes,seekTo,playSentence:(...args)=>semanticPlaySentence(...args),stepTo,collectEvidence,
+   getState:()=>RECONSTRUCTING?RECONSTRUCTING.state:getState(),
+   boardSVG:(cap)=>RECONSTRUCTING?RECONSTRUCTING.svg:boardSVG(cap),
+   setStateDriver:(driver)=>{HOST_STATE=driver;},
+   setExtensionDriver:(driver)=>{EXT=driver;},
+   setRasterResolver:(resolve)=>{NEXT_RASTER=typeof resolve==='function'?resolve:null;},
+   setClockDriver:(clock,scale,estimate)=>{HOST_CLOCK={clock,scale,estimate};},
+-  syncClock:(episodeId,episodeTimeMs)=>{HOST_CLOCK?.clock.sync(episodeId,episodeTimeMs);paintNativeEffects();},
+-  cancelPlayback:()=>{TOKEN++;CAMERA_VIEW_GENERATION++;HOST_CLOCK?.clock.reset();clearNativeEffects();dismissWidgetFeedback();},
+-  setPaused:(flag)=>{paused=!!flag;HOST_CLOCK?.clock.setPaused(paused);paintNativeEffects();syncBtn();},
+-  setSpeed:(rate)=>{speed=rate;HOST_CLOCK?.clock.setRate(rate);paintNativeEffects();},
+-  setReducedMotion:(flag)=>{REDUCED_MOTION=!!flag;},
++  syncClock:(episodeId,episodeTimeMs)=>{HOST_CLOCK?.clock.sync(episodeId,episodeTimeMs);paintNativeEffects();semanticTick();semanticResumeAfterSeek();},
++  cancelPlayback:()=>{TOKEN++;CAMERA_VIEW_GENERATION++;semanticCameraSettled=true;semanticCancelContinuation();semanticPreflights.clear();if(semanticFrame)cancelAnimationFrame(semanticFrame);semanticFrame=0;HOST_CLOCK?.clock.reset();clearNativeEffects();dismissWidgetFeedback();},
++  setPaused:(flag)=>{paused=!!flag;HOST_CLOCK?.clock.setPaused(paused);paintNativeEffects();semanticTick();if(!paused)semanticResumeAfterSeek();syncBtn();},
++  setSpeed:(rate)=>{speed=rate;HOST_CLOCK?.clock.setRate(rate);paintNativeEffects();semanticTick();},
++  setReducedMotion:(flag)=>{REDUCED_MOTION=!!flag;semanticTick();},
+   setView,setCameraView,
+   getBoardHeight:()=>BOARD_HEIGHT,
+-  setCameraCueListener:(listener,maxBoxes)=>{CAMERA_CUE_LISTENER=listener?{listener,maxBoxes}:null;},
++  setCameraCueListener:(listener,maxBoxes)=>{CAMERA_CUE_LISTENER=listener?{listener,maxBoxes}:null;if(listener)semanticSchedule();},
++  setSemanticErrorListener:(listener)=>{semanticErrorListener=listener;},
+   onWidgetEvent:(cb)=>{_widgetEventListener=cb;},
+   get S(){return S;},get objs(){return RECONSTRUCTING?RECONSTRUCTING.objs:objs;},finishNow:()=>$('#finish').click(),
+   lintRuns,renderRuns,renderFromFile,lintToFile,loadRun,finishBoard,saveFile,captureRun,lessonSnapshots,
+@@ -1258,6 +1295,7 @@
+ <link rel="stylesheet" href="kafuo-arabic-font.css">
+ <script src="kafuo-katex.js"></script>
+ <script src="kafuo-extensions.js"></script>
++<script src="kafuo-semantic-marks.js"></script>
+ <script src="kafuo-bridge.js"></script>
+ </body>
+ </html>

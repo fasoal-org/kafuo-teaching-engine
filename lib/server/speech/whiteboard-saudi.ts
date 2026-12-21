@@ -1,5 +1,26 @@
-import type { SpeechRegisterIssue } from './register-policy';
+import { whiteboardInstructionFeatures, whiteboardLanguagePolicy } from '@openmaic/generation';
+import {
+  SPEECH_REGISTER_POLICY_VERSION_V4,
+  type SpeechRegisterIssue,
+  type SpeechRegisterPolicy,
+} from './register-policy';
 
+/** Keep the legacy directive exclusively on pinned writers and lookup keys. */
+export function currentBoardRegister(policy: SpeechRegisterPolicy | null, profile?: string) {
+  if (policy?.version !== SPEECH_REGISTER_POLICY_VERSION_V4) return undefined;
+  const prior = whiteboardInstructionFeatures(profile);
+  return prior?.teaching && !prior.naturalHumor ? undefined : policy.register;
+}
+
+export function boardPlannerDirective(policy: SpeechRegisterPolicy, profile?: string) {
+  // The native Planner supplies its own terminal period.
+  return (
+    whiteboardLanguagePolicy(currentBoardRegister(policy, profile)).replace(/\.$/, '') ||
+    policy.directive
+  );
+}
+
+// Historical prompt reconstruction only.
 export const SAUDI_BOARD_GUIDANCE = [
   'Saudi whiteboard classroom speech — sustain natural spoken Saudi phrasing through the reasoning, the worked example and the conclusion. A colloquial opener alone is insufficient.',
   'Speak directly to the class in short connected thoughts. Ask what changes, point to the ink, then explain why in everyday syntax. Vary the wording. Do not pad sentences with stock connectors.',

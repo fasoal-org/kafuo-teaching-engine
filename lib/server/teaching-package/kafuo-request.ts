@@ -1690,6 +1690,8 @@ export interface KafuoGenerationContext {
    * `textDirection` resolved from it.
    */
   language: string;
+  /** Display level for the teacher, kept out of the package identity. */
+  learnerLevel?: string;
   contentResource: KafuoContentResource;
   normalizedContentResource?: KafuoNormalizedContentResource;
   generation: KafuoGenerationRequest['generation'];
@@ -1825,6 +1827,7 @@ export function buildKafuoStartRequest(
       learningObjectives: request.learningObjectives,
       requirement,
       language: request.learningItem.language,
+      ...(request.learningItem.level?.name && { learnerLevel: request.learningItem.level.name }),
       contentResource: request.contentResource,
       ...(request.normalizedContentResource
         ? { normalizedContentResource: request.normalizedContentResource }

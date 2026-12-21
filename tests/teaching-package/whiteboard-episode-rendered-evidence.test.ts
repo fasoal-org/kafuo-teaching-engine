@@ -292,6 +292,26 @@ describe('native authoring rendered evidence and freshness', () => {
     ).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
   });
 
+  it('verifies persistent pen ink against the actual rendered prefix, excluding temporary ink',async()=>{
+    const content = structuredClone(target.content) as WhiteboardEpisodeContent;
+    content.program.penGestures=true;
+    const step=content.program.steps[0]!;
+    const cue={sentenceId:step.sentences[0]!.id,text:'marked'};
+    step.ops=[
+      {op:'equation',id:'eq',latex:'f(6)=(6)^2',x:120,y:200},
+      {op:'mark',id:'highlight',target:{id:'eq',math:'6',occurrence:2},style:'circle',persistence:'temporary',cue},
+      {op:'mark',id:'result',target:{id:'eq'},style:'double_underline',persistence:'persistent',cue:{...cue,text:'line'}},
+    ];
+    await store.putScene(stageId,{...target,content} as AppScene);
+    const proof=await browserEvidence();
+    expect(proof.lint.hard).toEqual([]);
+    const ink=proof.snapshots[0]!.state.objects;
+    expect(ink.some(o=>o.id==='highlight')).toBe(false);
+    expect(ink.find(o=>o.id==='result')).toMatchObject({type:'mark'});
+    await saveWhiteboardRenderedEvidence(pool,grant,target.id,await capture(proof));
+    expect((await fresh())?.lint.hard).toEqual([]);
+  });
+
   it('verifies stationary text even without transforms or widgets', async () => {
     const content = structuredClone(target.content) as WhiteboardEpisodeContent;
     content.program.steps[0]!.ops = [

@@ -43,7 +43,68 @@ export function whiteboardHoldStep(
   lastSentenceId: string | null | undefined,
 ): WhiteboardProgramStep | undefined {
   if (!lastSentenceId) return undefined;
-  return program.steps.find((step) => step.sentences.at(-1)?.id === lastSentenceId);
+  // The first step that holds the sentence decides: no step after it is read.
+  for (const step of program.steps) {
+    const { sentences } = step;
+    if (!sentences.some(({ id }) => id === lastSentenceId)) continue;
+    return sentences.at(-1)?.id === lastSentenceId ? step : undefined;
+  }
+  return undefined;
+}
+
+/** What has been heard when a hold opens, from the hold's own run boundary. */
+export interface WhiteboardReleasedPrefix {
+  /** How many sentences the runs before the hold spoke, in program order. */
+  sentenceCount: number;
+  /** The last of them. */
+  lastSentenceId?: string;
+}
+
+/**
+ * The step a hold follows in a program that also holds later steps (the staff preview),
+ * found by counting only the sentences already heard. The walk ends at the step that
+ * holds the boundary: no property of a later step is read, whatever the boundary is.
+ *
+ * A hold in the middle of a step, a leading hold, a count the program does not reach and
+ * a last sentence that is not that step's last one all have no step: the card is generic.
+ */
+export function releasedHoldStep(
+  program: Pick<WhiteboardProgram, 'steps'>,
+  released: WhiteboardReleasedPrefix | null | undefined,
+): WhiteboardProgramStep | undefined {
+  const count = released?.sentenceCount;
+  const lastSentenceId = released?.lastSentenceId;
+  if (!lastSentenceId || !Number.isSafeInteger(count) || !(count! > 0)) return undefined;
+  let heard = 0;
+  for (const step of program.steps) {
+    const { sentences } = step;
+    heard += sentences.length;
+    if (heard < count!) continue;
+    return heard === count && sentences.at(-1)?.id === lastSentenceId ? step : undefined;
+  }
+  return undefined;
+}
+
+/**
+ * The staff preview's card for one hold: the hold's own step when the boundary is a
+ * verified end of step, and the reviewer's mark of that step only. With no such step the
+ * card is generic, nothing is targeted and no mark is looked up.
+ */
+export function authorPreviewHold(input: {
+  program: Pick<WhiteboardProgram, 'steps'>;
+  sceneTitle: string | null | undefined;
+  released: WhiteboardReleasedPrefix | null | undefined;
+  /** The scene's ungraded-check marks, by step. Staff only. */
+  marks?: readonly { stepId: string }[];
+}): { card: WhiteboardHoldCard; staff?: { position: number; total: number } } {
+  const step = releasedHoldStep(input.program, input.released);
+  const card = describeWhiteboardHold({ sceneTitle: input.sceneTitle, step });
+  const marks = input.marks ?? [];
+  const mark = step ? marks.findIndex(({ stepId }) => stepId === step.id) : -1;
+  return {
+    card,
+    ...(mark >= 0 ? { staff: { position: mark + 1, total: marks.length } } : {}),
+  };
 }
 
 /** Describe the card from the hold's own step. Pass no step for the generic card. */
@@ -137,22 +198,122 @@ export function whiteboardHoldTarget(
   return own ? { span: own, scope: 'question' } : null;
 }
 
+/** The side of the board window a hold card docks on. */
+export type WhiteboardHoldDock = 'bottom' | 'top';
+
 /**
- * The part of the board window a docked card covers, in board units. The overlap is
- * measured in CSS pixels on the real elements and converted with the window's own
- * scale, so it is subtracted once. A card outside the board covers nothing.
+ * The band of the board window a docked card takes away, in board units: from the card's
+ * inner edge to the window's edge on the side it docks, so the gap between the card and
+ * that edge counts too (ink there is not above the card). Measured in CSS pixels on the
+ * real elements and converted with the window's own scale, so it is subtracted once. A
+ * card outside the board covers nothing.
  */
 export function holdOverlayUnits(
   board: { top: number; bottom: number } | null | undefined,
   card: { top: number; bottom: number } | null | undefined,
   windowUnits: number,
+  dock: WhiteboardHoldDock = 'bottom',
 ): number {
   if (!board || !card) return 0;
   const height = board.bottom - board.top;
   if (!(height > 0) || !(windowUnits > 0)) return 0;
   const overlap = Math.min(board.bottom, card.bottom) - Math.max(board.top, card.top);
   if (!(overlap > 0)) return 0;
-  return Math.min(windowUnits, (overlap / height) * windowUnits);
+  const band =
+    dock === 'top'
+      ? Math.min(board.bottom, card.bottom) - board.top
+      : board.bottom - Math.max(board.top, card.top);
+  return Math.min(windowUnits, (band / height) * windowUnits);
+}
+
+/** What the host of a hold card needs from the board camera. */
+export interface WhiteboardHoldCamera {
+  hold(stepId: string | null | undefined, covered?: number, coveredAbove?: number): boolean;
+  readonly holdDock: WhiteboardHoldDock;
+  readonly viewHeight: number;
+  watchHold(watcher: (() => void) | undefined): void;
+  release(): void;
+}
+
+/**
+ * Keep one hold's card and the board camera agreed on which side the card sits (review
+ * fix CR-06; second review R2-08). The camera decides the side from what it has measured;
+ * this tells the host, and measures the card again where it then is:
+ * - `frame()` is for the host's own events (the hold opened, a resize, a rotation);
+ * - when the camera frames the hold again by itself, on ink measured after the hold
+ *   opened, the host is told at once, with no resize needed;
+ * - after the card changes side it is measured there once more, after the next paint,
+ *   and that second reading is not followed by a third.
+ * `dispose()` ends it: nothing queued runs later, the camera's hold is released and the
+ * card goes back below. It reads no step, no key and no timer, and resumes nothing.
+ */
+export function followWhiteboardHold(input: {
+  camera: WhiteboardHoldCamera;
+  stepId: string;
+  /** The board window and the card, as laid out now. */
+  board: () => { top: number; bottom: number } | null | undefined;
+  card: () => { top: number; bottom: number } | null | undefined;
+  /** Positioning parent. The panel has the same CSS inset on either edge. */
+  container?: () => { top: number; bottom: number } | null | undefined;
+  onDock?: (dock: WhiteboardHoldDock) => void;
+  /** Run once after the next paint. Returns its cancel. */
+  afterPaint: (run: () => void) => () => void;
+}): { frame(): void; dispose(): void } {
+  const { camera } = input;
+  let live = true;
+  // The side the host was last told, which is where the card is (or is moving to).
+  let told: WhiteboardHoldDock = 'bottom';
+  let cancelSettle: (() => void) | undefined;
+  // A header or footer can sit outside the board. Keep each side's actual band
+  // for this hold only. Until the first move use the same estimate on either side.
+  let below: number | undefined;
+  let above: number | undefined;
+  const measure = () => {
+    const board = input.board();
+    const card = input.card();
+    const parent = input.container?.();
+    if (parent && card) {
+      // Reflect the measured card in its own positioning parent, not in the
+      // board. Recompute on resize so a previous orientation never sets the band.
+      const sum = parent.top + parent.bottom;
+      const opposite = { top: sum - card.bottom, bottom: sum - card.top };
+      if (told === 'bottom') above = holdOverlayUnits(board, opposite, camera.viewHeight, 'top');
+      else below = holdOverlayUnits(board, opposite, camera.viewHeight, 'bottom');
+    }
+    const band = holdOverlayUnits(board, card, camera.viewHeight, told);
+    if (told === 'bottom') below = band;
+    else above = band;
+    return camera.hold(input.stepId, below ?? band, above ?? band) ? camera.holdDock : 'bottom';
+  };
+  const tell = (dock: WhiteboardHoldDock, settle: boolean) => {
+    if (dock === told) return;
+    told = dock;
+    input.onDock?.(dock);
+    cancelSettle?.();
+    cancelSettle = undefined;
+    if (!settle) return;
+    cancelSettle = input.afterPaint(() => {
+      cancelSettle = undefined;
+      if (live) tell(measure(), false);
+    });
+  };
+  camera.watchHold(() => {
+    if (live) tell(camera.holdDock, true);
+  });
+  return {
+    frame() {
+      if (live) tell(measure(), true);
+    },
+    dispose() {
+      if (!live) return;
+      live = false;
+      cancelSettle?.();
+      cancelSettle = undefined;
+      camera.release();
+      if (told !== 'bottom') input.onDock?.('bottom');
+      told = 'bottom';
+    },
+  };
 }
 
 /**
@@ -174,6 +335,29 @@ export function createHoldElapsedClock(now: () => number) {
     resume() {
       if (startedAt === null) startedAt = now();
     },
+  };
+}
+
+/**
+ * A display-only reading of the time an automatic pause has left (review fix CR-10). The
+ * pause's owner ends it; this never does. The deadline is taken from what the owner says
+ * is left, and is moved only when the owner says something new: another value for the
+ * same presentation (a corrected time) or another presentation (a new cursor that
+ * reuses the pause's id, a remount). A late or missing tick never changes the reading,
+ * because it is always computed from the clock.
+ */
+export function createHoldRemainingClock(now: () => number) {
+  let presentation: string | undefined;
+  let given: number | undefined;
+  let endsAt = now();
+  return {
+    set(nextPresentation: string, remainingMs: number) {
+      if (nextPresentation === presentation && remainingMs === given) return;
+      presentation = nextPresentation;
+      given = remainingMs;
+      endsAt = now() + (Number.isFinite(remainingMs) ? Math.max(0, remainingMs) : 0);
+    },
+    seconds: () => Math.max(0, Math.ceil((endsAt - now()) / 1000)),
   };
 }
 

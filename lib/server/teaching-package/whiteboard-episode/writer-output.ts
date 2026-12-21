@@ -3,6 +3,10 @@ import { SCIENTIFIC_ISSUE_CATEGORIES, type AICallFn } from '@openmaic/generation
 import { jsonSchema, Output, type JSONSchema7 } from 'ai';
 import { z } from 'zod';
 import { createLogger } from '@/lib/logger';
+import { thinkingTimeMs } from './thinking-time';
+import { geometrySpec } from './geometry-engine';
+import { graphSpec } from './graph-engine';
+import { scientificSpec } from './scientific-diagrams';
 
 const transportLog = createLogger('WhiteboardWriter');
 
@@ -171,20 +175,187 @@ const program = object({
   steps: z.array(z.union([narrated, silent])).min(1),
 });
 
+// Relational board (math-board-8, Phase 1). A written element names its relation to an
+// earlier element and its visual role. The layout engine owns its coordinates, size,
+// spacing and alignment. The coordinate forms stay available only for figure labels.
+export const PLACE_RELATIONS = ['next', 'below', 'beside', 'label', 'inside'] as const;
+export const PLACE_ROLES = ['title', 'body', 'step', 'result', 'note'] as const;
+const placement = {
+  place: object({ relation: z.enum(PLACE_RELATIONS), target: text.nullable() }),
+  role: z.enum(PLACE_ROLES),
+};
+// A figure label keeps the coordinate keys in their order, with a required label size
+// (28 to 34, never below 24) and a required anchor. Every other drawing stays as is.
+const [coordinateWrite, coordinateEquation, ...coordinateShapes] = drawing;
+const label = { size: z.number().min(24).max(34), anchor: z.enum(['start', 'middle']) };
+const placedDrawing = [
+  object({
+    op: z.literal('write'),
+    id: text,
+    text,
+    color,
+    underline: optional(z.boolean()),
+    ...placement,
+  }),
+  object({ op: z.literal('equation'), id: text, latex: text, color, ...placement }),
+  object({ ...coordinateWrite.shape, ...label }),
+  object({ ...coordinateEquation.shape, ...label }),
+  ...coordinateShapes,
+] as const;
+const placedOperations = [...placedDrawing, effect] as const;
+
+const placedPart = object({ text, ops: z.array(z.union(placedOperations)) });
+const placedSentence = object({ id: text, parts: z.array(placedPart).min(1) });
+const placedProgram = object({
+  episodeId: text,
+  title: text,
+  lang: text,
+  steps: z
+    .array(
+      z.union([
+        object({ id: text, title: text, sentences: z.array(placedSentence).min(1) }),
+        object({
+          ops: z.array(z.union(placedDrawing)).min(1),
+          id: text,
+          title: text,
+          sentences: z.array(placedSentence).max(0),
+        }),
+      ]),
+    )
+    .min(1),
+});
+
+// Phase 2 places tables and images, and fills individual cells at teaching cues.
+const blockPlace = {
+  place: object({ relation: z.enum([...PLACE_RELATIONS, 'column']), target: text.nullable() }),
+};
+const blockDrawing = [
+  object({ ...placedDrawing[0].shape, ...blockPlace }),
+  object({ ...placedDrawing[1].shape, ...blockPlace }),
+  ...placedDrawing
+    .slice(2)
+    .filter(
+      ({ shape }) =>
+        !shape.op.values.has('table' as never) && !shape.op.values.has('image' as never),
+    ),
+  object({
+    op: z.literal('table'),
+    id: text,
+    rows: z.array(z.array(z.string()).min(1)).min(1),
+    color,
+    ...blockPlace,
+  }),
+  object({
+    op: z.literal('image'),
+    id: text,
+    src: text,
+    alt: optional(text),
+    crop: focus,
+    ...blockPlace,
+  }),
+  object({ op: z.literal('cell'), target: text, row: index, column: index, text }),
+] as const;
+// A figure only exists on the wire. Layout expands its reveals into existing
+// drawing operations before validation, storage or learner playback.
+const figureDrawing = [
+  ...blockDrawing,
+  object({
+    op: z.literal('figure'),
+    id: text,
+    ...blockPlace,
+    spec: z.union([geometrySpec, graphSpec, scientificSpec]),
+  }),
+  object({ op: z.literal('reveal'), target: text }),
+  object({
+    op: z.literal('recolor'),
+    target: text,
+    color: z.enum(['ink', 'blue', 'red', 'green', 'gray']),
+  }),
+] as const;
+// Author selectors carry names only. Members, areas and paths are reserved for
+// the trusted compiler. Strict output uses null for the unused selector keys.
+const markTarget = object({
+  id: text,
+  text: optional(text),
+  math: optional(text),
+  occurrence: optional(z.int().min(1)),
+  row: optional(index),
+  column: optional(index),
+  region: optional(text),
+});
+const markBase = {
+  op: z.literal('mark'),
+  id: text,
+  target: markTarget,
+  persistence: z.enum(['temporary', 'persistent']),
+};
+const marks = [
+  object({
+    ...markBase,
+    style: z.enum(['circle', 'underline', 'double_underline', 'box', 'trace']),
+  }),
+  object({ ...markBase, style: z.literal('arrow'), to: markTarget }),
+  object({ ...markBase, style: z.literal('cancel'), sourceStep: text }),
+  object({ op: z.literal('laser'), target: text, part: optional(markTarget) }),
+] as const;
+
+const extend = object({ op: z.literal('extend'), target: text, latex: text });
+function programWithBlocks(
+  ink: typeof blockDrawing | typeof figureDrawing,
+  semanticMarks = false,
+  guidedBoard = false,
+) {
+  const effects = guidedBoard
+    ? ([...marks, extend] as const)
+    : semanticMarks
+      ? marks
+      : ([effect] as const);
+  const blockPart = object({ text, ops: z.array(z.union([...ink, ...effects])) });
+  const blockSentence = object({ id: text, parts: z.array(blockPart).min(1) });
+  return object({
+    episodeId: text,
+    title: text,
+    lang: text,
+    steps: z
+      .array(
+        z.union([
+          object({ id: text, title: text, sentences: z.array(blockSentence).min(1) }),
+          object({
+            ops: z.array(z.union(ink)).min(1),
+            id: text,
+            title: text,
+            sentences: z.array(blockSentence).max(0),
+          }),
+        ]),
+      )
+      .min(1),
+  });
+}
+const blockProgram = programWithBlocks(blockDrawing);
 const timed = { afterStepId: text, seconds: z.int().min(15).max(300) };
+const gradedChecks = [
+  object({ equationId: text, ...timed }),
+  object({ item: index, ...timed }),
+  object({ prompt: text, ...timed, answer: text, item: optional(index) }),
+  object({
+    labels: z.array(text).min(2).max(6),
+    ...timed,
+    prompt: text,
+    answer: index,
+    item: index,
+  }),
+] as const;
+// Older profiles use the original boolean-only thinking stop on the wire.
 const checks = z.array(
+  z.union([object({ think: z.literal(true), afterStepId: text }), ...gradedChecks]),
+);
+const timedChecks = z.array(
   z.union([
-    object({ think: z.literal(true), afterStepId: text }),
-    object({ equationId: text, ...timed }),
-    object({ item: index, ...timed }),
-    object({ prompt: text, ...timed, answer: text, item: optional(index) }),
     object({
-      labels: z.array(text).min(2).max(6),
-      ...timed,
-      prompt: text,
-      answer: index,
-      item: index,
+      think: z.union([z.literal(true), z.enum(Object.keys(thinkingTimeMs))]),
+      afterStepId: text,
     }),
+    ...gradedChecks,
   ]),
 );
 const reports = optional(
@@ -204,11 +375,76 @@ const reports = optional(
     .max(10),
 );
 const envelope = { type: z.literal('whiteboard-episode'), formatVersion: z.literal(1), program };
+const placedEnvelope = { ...envelope, program: placedProgram };
+const blockEnvelope = { ...envelope, program: blockProgram };
+const figureEnvelope = { ...envelope, program: programWithBlocks(figureDrawing) };
+const markEnvelope = { ...envelope, program: programWithBlocks(figureDrawing, true) };
+const guidedEnvelope = { ...envelope, program: programWithBlocks(figureDrawing, true, true) };
 const schemas = {
   episode: object(envelope),
   episode_checks: object({ ...envelope, checks }),
   episode_reports: object({ ...envelope, scientificIssueReports: reports }),
   episode_checks_reports: object({ ...envelope, checks, scientificIssueReports: reports }),
+  episode_timed_checks: object({ ...envelope, checks: timedChecks }),
+  episode_timed_checks_reports: object({
+    ...envelope,
+    checks: timedChecks,
+    scientificIssueReports: reports,
+  }),
+  // The placed names keep the "episode" prefix and the "checks"/"reports" words that
+  // dispatch accounting, normalization and the strict instructions read.
+  episode_placed: object(placedEnvelope),
+  episode_placed_checks: object({ ...placedEnvelope, checks: timedChecks }),
+  episode_placed_reports: object({ ...placedEnvelope, scientificIssueReports: reports }),
+  episode_placed_checks_reports: object({
+    ...placedEnvelope,
+    checks: timedChecks,
+    scientificIssueReports: reports,
+  }),
+  episode_placed_blocks: object(blockEnvelope),
+  episode_placed_blocks_checks: object({ ...blockEnvelope, checks: timedChecks }),
+  episode_placed_blocks_reports: object({ ...blockEnvelope, scientificIssueReports: reports }),
+  episode_placed_blocks_checks_reports: object({
+    ...blockEnvelope,
+    checks: timedChecks,
+    scientificIssueReports: reports,
+  }),
+  episode_placed_blocks_figures: object(figureEnvelope),
+  episode_placed_blocks_figures_checks: object({ ...figureEnvelope, checks: timedChecks }),
+  episode_placed_blocks_figures_reports: object({
+    ...figureEnvelope,
+    scientificIssueReports: reports,
+  }),
+  episode_placed_blocks_figures_checks_reports: object({
+    ...figureEnvelope,
+    checks: timedChecks,
+    scientificIssueReports: reports,
+  }),
+  episode_placed_blocks_figures_marks: object(markEnvelope),
+  episode_placed_blocks_figures_marks_checks: object({ ...markEnvelope, checks: timedChecks }),
+  episode_placed_blocks_figures_marks_reports: object({
+    ...markEnvelope,
+    scientificIssueReports: reports,
+  }),
+  episode_placed_blocks_figures_marks_checks_reports: object({
+    ...markEnvelope,
+    checks: timedChecks,
+    scientificIssueReports: reports,
+  }),
+  episode_placed_blocks_figures_marks_guided: object(guidedEnvelope),
+  episode_placed_blocks_figures_marks_guided_checks: object({
+    ...guidedEnvelope,
+    checks: timedChecks,
+  }),
+  episode_placed_blocks_figures_marks_guided_reports: object({
+    ...guidedEnvelope,
+    scientificIssueReports: reports,
+  }),
+  episode_placed_blocks_figures_marks_guided_checks_reports: object({
+    ...guidedEnvelope,
+    checks: timedChecks,
+    scientificIssueReports: reports,
+  }),
   checks: object({ checks }),
   coordinate: object({ value: number }),
   cue: object({ cue: object({ sentenceId: text, text, occurrence: z.int().min(1) }) }),
@@ -222,10 +458,61 @@ export type BoardAICall = (
   ...args: [...Parameters<AICallFn>, format?: BoardFormat]
 ) => Promise<string>;
 
-export function episodeFormat(checks: boolean, reports: boolean): BoardFormat {
+export function episodeFormat(
+  checks: boolean,
+  reports: boolean,
+  placed = false,
+  blockLayout = false,
+  semanticFigures = false,
+  semanticMarks = false,
+  guidedBoard = false,
+  timedThinkingStops = false,
+): BoardFormat {
+  if (guidedBoard) {
+    if (checks)
+      return reports
+        ? 'episode_placed_blocks_figures_marks_guided_checks_reports'
+        : 'episode_placed_blocks_figures_marks_guided_checks';
+    return reports
+      ? 'episode_placed_blocks_figures_marks_guided_reports'
+      : 'episode_placed_blocks_figures_marks_guided';
+  }
+  if (semanticMarks) {
+    if (checks)
+      return reports
+        ? 'episode_placed_blocks_figures_marks_checks_reports'
+        : 'episode_placed_blocks_figures_marks_checks';
+    return reports
+      ? 'episode_placed_blocks_figures_marks_reports'
+      : 'episode_placed_blocks_figures_marks';
+  }
+  if (semanticFigures) {
+    if (checks)
+      return reports
+        ? 'episode_placed_blocks_figures_checks_reports'
+        : 'episode_placed_blocks_figures_checks';
+    return reports ? 'episode_placed_blocks_figures_reports' : 'episode_placed_blocks_figures';
+  }
+  if (blockLayout) {
+    if (checks)
+      return reports ? 'episode_placed_blocks_checks_reports' : 'episode_placed_blocks_checks';
+    return reports ? 'episode_placed_blocks_reports' : 'episode_placed_blocks';
+  }
+  if (placed) {
+    if (checks) return reports ? 'episode_placed_checks_reports' : 'episode_placed_checks';
+    return reports ? 'episode_placed_reports' : 'episode_placed';
+  }
+  if (checks && timedThinkingStops)
+    return reports ? 'episode_timed_checks_reports' : 'episode_timed_checks';
   if (checks) return reports ? 'episode_checks_reports' : 'episode_checks';
   return reports ? 'episode_reports' : 'episode';
 }
+
+/** The strict schema of one Writer format, as the contract sends it. */
+export const boardSchema = (format: BoardFormat): z.ZodType => schemas[format];
+
+/** Whether a Writer format carries relational placement for written elements. */
+export const isPlacedFormat = (format: BoardFormat) => format.startsWith('episode_placed');
 
 // Read the declared fields from the same schemas used on the wire. A transform
 // or widget has several variants, so keep the union of their field names.
@@ -245,6 +532,32 @@ for (const { shape } of operations) {
   }
 }
 export const operationFields: ReadonlyMap<string, ReadonlySet<string>> = fields;
+
+// A relational reply may also carry place and role on a write or an equation. Only the
+// placed transport reads this table, so every other reply keeps its field cleaning.
+const placedFields = new Map<string, Set<string>>();
+for (const [name, keys] of fields) placedFields.set(name, new Set(keys));
+for (const { shape } of placedDrawing.slice(0, 2)) {
+  for (const name of shape.op.values) {
+    const keys = placedFields.get(name)!;
+    for (const key of Object.keys(shape)) keys.add(key);
+  }
+}
+export const placedOperationFields: ReadonlyMap<string, ReadonlySet<string>> = placedFields;
+
+const blockFields = new Map<string, Set<string>>();
+for (const { shape } of [...blockDrawing, effect]) {
+  const kinds = shape.op instanceof z.ZodEnum ? shape.op.options : shape.op.values;
+  for (const name of kinds) {
+    const keys = blockFields.get(name) ?? new Set<string>();
+    for (const key of Object.keys(shape)) keys.add(key);
+    blockFields.set(name, keys);
+  }
+}
+export const blockOperationFields: ReadonlyMap<string, ReadonlySet<string>> = blockFields;
+export const isMarkFormat = (format: BoardFormat) =>
+  format.startsWith('episode_placed_blocks_figures_marks');
+export const isBlockFormat = (format: BoardFormat) => format.startsWith('episode_placed_blocks');
 
 export type EpisodeRowKind =
   | 'envelope'
@@ -268,6 +581,7 @@ export function normalizeEpisodePlaceholders(
   value: unknown,
   visit?: (row: Row, kind: EpisodeRowKind, path: string) => void,
   reports = true,
+  semanticMarks = false,
 ): unknown {
   let removedNulls = 0;
   function omitNull(row: Row, key: string) {
@@ -315,6 +629,16 @@ export function normalizeEpisodePlaceholders(
       case 'op':
         if (typeof row.op !== 'string') break;
         for (const key of placeholders.get(row.op) ?? []) omitNull(row, key);
+        if (semanticMarks && (row.op === 'mark' || row.op === 'laser')) {
+          if (row.op === 'laser') omitNull(row, 'part');
+          for (const field of row.op === 'mark' ? ['target', 'to'] : ['part']) {
+            if (!isRow(row[field])) continue;
+            const selector = { ...row[field] };
+            for (const key of ['text', 'math', 'occurrence', 'row', 'column', 'region'])
+              omitNull(selector, key);
+            row[field] = selector;
+          }
+        }
         if (row.op === 'widget' && isRow(row.params)) {
           const params = { ...row.params };
           // Only a genuine null is a reset. An overflowing number must still fail validation.
@@ -356,7 +680,10 @@ function createContract(format: BoardFormat) {
   const schema = z.toJSONSchema(spec, { io: 'input', reused: 'ref' });
   delete schema.$schema;
   const output = Output.object({
-    name: 'kafuo_whiteboard_' + format,
+    name: format.startsWith('episode_placed_blocks_figures_marks_guided')
+      ? 'kafuo_whiteboard_guided' +
+        format.slice('episode_placed_blocks_figures_marks_guided'.length)
+      : 'kafuo_whiteboard_' + format.replace(/^episode_timed_checks/, 'episode_checks'),
     description: format.startsWith('episode')
       ? 'Use [] for text-only part ops, zero for an unchanged translation axis, and null for unused optional fields, including absent scientific reports when enabled.'
       : 'Return only the requested correction. Use null for unused optional fields.',
@@ -375,7 +702,12 @@ function createContract(format: BoardFormat) {
     // error into a provider failure (which would spend a fallback request).
     normalize(value: unknown): unknown {
       if (format.startsWith('episode'))
-        return normalizeEpisodePlaceholders(value, undefined, format.endsWith('_reports'));
+        return normalizeEpisodePlaceholders(
+          value,
+          undefined,
+          format.endsWith('_reports'),
+          isMarkFormat(format),
+        );
       const result = spec.safeParse(value);
       return result.success ? result.data : value;
     },

@@ -266,6 +266,75 @@ export function bookPartMapFor(
 }
 
 /**
+ * Mark the units that can be cited but cannot place a slide (a printed section number, a
+ * bare example reference). The run, a correction, a resume and Submit each rebuild the
+ * parts map from the book, so each applies the SAME ids before it reads an anchor or a
+ * back-reference; otherwise one plan passes the order gate in one path and fails it in
+ * another. Ids the map does not place are ignored. No ids → the map as built.
+ */
+export function markPlacementOnlyUnits<T extends BookPartMap | null>(
+  map: T,
+  unitIds: Iterable<string | number> | null | undefined,
+): T {
+  if (!map || !unitIds) return map;
+  for (const id of unitIds) {
+    const placed = map.units.get(String(id));
+    if (placed) placed.labelOnly = true;
+  }
+  return map;
+}
+
+/**
+ * The order findings a correction and Submit report for a run that marked placement-only
+ * units (second review R2-04; owner decision: Option B).
+ *
+ * `runMap` is the run's reading (the units marked); `printedMap` is the same book with no
+ * unit marked, the reading both stages used before the marks existed. The two differ only
+ * by those bare labels. The causes are compared before one finding per slide is chosen.
+ * Otherwise a label-dependent late slide can hide an early check. The cause of an order
+ * conflict is the PAIR of slides a reading holds in the wrong order, never the code or
+ * the slide it names (Round 4 F4-08): a label can change a slide's anchor, and with it
+ * whether the same reversed pair reads as a late slide or as a check asked too early.
+ * - a pair only the printed reading reverses (a label, printed first, became the anchor)
+ *   is no longer refused;
+ * - a pair only the run's reading reverses was accepted by these stages before and stays
+ *   accepted: marking a unit never adds a refusal here;
+ * - a pair reversed in both readings is out of the book's order whatever the label says.
+ *   It is reported once, as the run's reading names it (the finding the run itself raises
+ *   for the same plan), also when the printed reading named the other slide of the pair.
+ * A slide outside its block is read alike by both readings and is reported as ever. The
+ * run itself keeps its own reading and its own protection. No `printedMap` (no unit
+ * marked) → the one reading there is.
+ */
+export function bookOrderFindingsOfBothReadings(
+  outlines: readonly SceneOutline[],
+  runMap: BookPartMap,
+  printedMap: BookPartMap | null | undefined,
+  flow: readonly TeachingFlowEntry[],
+): OutlineDiagnostic[] {
+  const common = new Set<string>();
+  if (printedMap) {
+    collectOrderDiagnostics(
+      outlines,
+      printedMap,
+      flow,
+      taughtAloneUnits(outlines, printedMap),
+      (cause) => {
+        common.add(cause);
+        return false;
+      },
+    );
+  }
+  return collectOrderDiagnostics(
+    outlines,
+    runMap,
+    flow,
+    taughtAloneUnits(outlines, runMap),
+    (cause) => !printedMap || common.has(cause),
+  );
+}
+
+/**
  * Every unit the parts list names, in book order (D-4): the units the plan must teach on
  * a slide of their own part, a kind-less one too.
  */
@@ -461,7 +530,7 @@ export function bookPartsRequirement(
     ),
     ...(marked
       ? [
-          'A unit marked "label only" is a bare reference to an example: plan no episode for it. A unit marked "optional side note" is a real-life link with no task of its own: cite it on the episode of the element it is printed beside only when it supports that mathematics, and otherwise leave it out. Neither needs an episode of its own, and leaving one out is never an omission. Every other listed unit is taught as the rules below say.',
+          'A unit marked "label only" is a bare reference to an example: plan no episode for it. A unit marked "optional side note" is a real-life link with no task and no teaching content of its own: cite it on the episode of the element it is printed beside only when it supports that mathematics, and otherwise leave it out. Neither needs an episode of its own, and leaving one out is never an omission. Every other listed unit is taught as the rules below say.',
         ]
       : []),
     ...budgetLines,
@@ -715,6 +784,16 @@ export function findBookOrderDiagnostics(
   flow: readonly TeachingFlowEntry[],
   taughtAlone?: ReadonlySet<string>,
 ): OutlineDiagnostic[] {
+  return collectOrderDiagnostics(outlines, map, flow, taughtAlone);
+}
+
+function collectOrderDiagnostics(
+  outlines: readonly SceneOutline[],
+  map: BookPartMap,
+  flow: readonly TeachingFlowEntry[],
+  taughtAlone?: ReadonlySet<string>,
+  accept?: (cause: string) => boolean,
+): OutlineDiagnostic[] {
   const diagnostics: OutlineDiagnostic[] = [];
   const reported = new Set<number>();
   const label = (outline: SceneOutline, index: number) =>
@@ -725,7 +804,16 @@ export function findBookOrderDiagnostics(
     field: string,
     message: string,
     extra: Pick<OutlineDiagnostic, 'flowIndex' | 'stage' | 'allowedValues'> = {},
+    otherIndex?: number,
   ): void => {
+    // What two readings of one plan are compared by. An order conflict is the pair of
+    // slides in the wrong order: the same pair, whichever slide and code this reading
+    // names for it. A slide outside its block has no other slide: itself and its reason.
+    const cause =
+      otherIndex === undefined
+        ? JSON.stringify([index, code, field, extra.flowIndex])
+        : JSON.stringify([Math.min(index, otherIndex), Math.max(index, otherIndex)]);
+    if (accept && !accept(cause)) return;
     if (reported.has(index)) return;
     reported.add(index);
     const outline = outlines[index]!;
@@ -792,6 +880,8 @@ export function findBookOrderDiagnostics(
               CHECK_BEFORE_ITS_PART,
               'order',
               `${label(outlines[before.index]!, before.index)} asks ${unitLabel(early)} before ${label(outline, index)}, which teaches ${unitLabel(anchor)}: the book prints that unit first. Move the check after every slide that teaches a unit printed before it in part ${early.partIndex}`,
+              {},
+              index,
             );
           } else {
             report(
@@ -801,6 +891,8 @@ export function findBookOrderDiagnostics(
               outline.type === 'whiteboard-episode'
                 ? `حسب ترتيب المصدر، ضع مشهد «${outline.title}» قبل «${outlines[before.index]!.title}» (الموضع ${before.index + 1}) مع الحفاظ على ترتيب المشاهد التي يعتمد عليها. [${anchor.id}، ${before.place.anchor.id}]`
                 : `${label(outline, index)} teaches ${unitLabel(anchor)} after ${label(outlines[before.index]!, before.index)}, which teaches ${unitLabel(before.place.anchor)}: the book prints it first. Move it before that slide`,
+              {},
+              before.index,
             );
           }
         }

@@ -25,8 +25,8 @@ import {
   triedInstruction,
 } from './whiteboard-episode/pending-reason';
 import { failedBoardWindow, withBoardJob } from './whiteboard-episode/job-budget';
-import { effectiveWhiteboardProfile } from './whiteboard-instruction-profile';
-import { whiteboardProfileCoverage } from './whiteboard-profile-coverage';
+import { retainedWhiteboardProfile } from './whiteboard-instruction-profile';
+import { placementOnlyUnitIds, whiteboardProfileCoverage } from './whiteboard-profile-coverage';
 import { WriterLimit } from '../teaching-model/whiteboard-dispatch';
 import {
   openRecovery,
@@ -163,6 +163,7 @@ import {
   bookPartMapFor,
   CHECK_BEFORE_ITS_PART,
   listedPartUnitIds,
+  markPlacementOnlyUnits,
   personPlacedOutlines,
   placeCandidate,
   placeWithGuard,
@@ -865,10 +866,23 @@ async function runKafuoAttempt(
   const previous = attemptRow?.inputSnapshot.resumeFailedAttemptId;
   // The label admission stored. Every run of this attempt, a correction resume
   // included, reads the same one: a release never changes a lesson midway.
-  const instructionProfile = effectiveWhiteboardProfile(
+  const profileScope = {
+    teachingModel: kafuo.teachingModel,
+    subjectCode: kafuo.subjectCode,
+    teachingMode,
+    teachingFlow: kafuo.teachingFlow,
+  };
+  // Second review R2-05. What the lesson is required to teach and how its plan's order is
+  // read follow the attempt's retained data only, so a first run, a resume, a correction
+  // and Submit read one rule at any time. The instructions handed to the planner and the
+  // writer also need the approved Skill body to resolve now; when it does not they read
+  // the baseline (logged), and the required set is unchanged.
+  const coverageProfile = retainedWhiteboardProfile(
     attemptRow?.inputSnapshot.whiteboardInstructionProfile,
-    { teachingModel: kafuo.teachingModel, subjectCode: kafuo.subjectCode, teachingMode },
+    profileScope,
   );
+  // Carry eligibility, not a second registry observation. Each consumer checks
+  // its governed definitions before emitting any profile text.
   // Recovered admin-corrected plans must keep the exact selection facts
   // used before the scene failure. Never reapply an older outline revision.
   const priorCheckpoint =
@@ -1084,18 +1098,6 @@ async function runKafuoAttempt(
     kafuo.learningObjectives,
     kafuo.teachingFlow,
   );
-  if (teachingMode === 'whiteboard' && bookPartMap && normalizedSource) {
-    for (const unit of normalizedSource.manifest.contentUnits) {
-      const placed = bookPartMap.units.get(String(unit.id));
-      if (
-        placed &&
-        unit.subtype === 'CORE_CONCEPT' &&
-        /^\s*\p{N}+\s*[-–−]\s*\p{N}+\s*$/u.test(unit.normalizedText ?? '')
-      ) {
-        placed.labelOnly = true;
-      }
-    }
-  }
   // g5.v12 (W1.6): every listed part unit and every essential section is required at
   // planning too (F10: 6752, F11: 6763, 6765 and 6770), so each gets a slide before any
   // Scene is paid for, or is named in what blocks the plan. Only a listed unit with
@@ -1119,7 +1121,7 @@ async function runKafuoAttempt(
   // required set below, repair and the pinned checkpoint set. Empty for every other
   // attempt, and on a resume the pinned set is what a correction re-checks.
   const profileCoverage = whiteboardProfileCoverage({
-    profile: instructionProfile,
+    profile: coverageProfile,
     book: kafuo.bookStructure,
     units: normalizedSource
       ? retainableContentUnits({ contentUnits: normalizedSource.manifest.contentUnits }).map(
@@ -1133,12 +1135,22 @@ async function runKafuoAttempt(
       : [],
     essentialUnitIds,
   });
-  if (bookPartMap) {
-    for (const id of profileCoverage.labelOnlyIds) {
-      const placed = bookPartMap.units.get(id);
-      if (placed) placed.labelOnly = true;
-    }
-  }
+  // The units that are cited but never place an episode: a printed section number on any
+  // whiteboard attempt, and under a profile the bare example references. Marked here and
+  // pinned on the checkpoint, so a correction judges the plan's order on the same map;
+  // Submit recomputes the same list from the retained units.
+  const placementOnlyIds = bookPartMap
+    ? placementOnlyUnitIds({
+        whiteboard: teachingMode === 'whiteboard',
+        units: (normalizedSource?.manifest.contentUnits ?? []).map((unit) => ({
+          id: String(unit.id),
+          subtype: unit.subtype,
+          text: unit.normalizedText,
+        })),
+        coverage: profileCoverage,
+      }).filter((id) => bookPartMap.units.has(id))
+    : [];
+  markPlacementOnlyUnits(bookPartMap, placementOnlyIds);
   const taughtUnitIds = bookPartMap
     ? [
         ...new Set([
@@ -1315,6 +1327,8 @@ async function runKafuoAttempt(
     ...(profileCoverage.explanationKeepsIdeaCredit
       ? { explanationKeepsIdeaCredit: true as const }
       : {}),
+    // The run's placement-only units, so a correction's order re-check reads the run's map.
+    ...(placementOnlyIds.length > 0 ? { placementOnlyUnitIds: placementOnlyIds } : {}),
     ...(bookFacts ? { bookUnitFacts: bookFacts } : {}),
     contentUnits: normalizedSource
       ? normalizedSource.manifest.contentUnits.map((unit) => ({
@@ -1611,26 +1625,28 @@ async function runKafuoAttempt(
           },
         )
       : 0;
-  const lessonParts = bookPartMap
-    ? bookPartsRequirement(bookPartMap, kafuo.teachingFlow, unitsWithText, unitParagraphs, {
-        ...(isLessonBudget
-          ? {
-              lessonBudget: true,
-              ...(isMathLessonBudget ? { oneSlideChecks: true } : {}),
-              ...(isMathV5Depth ? { mathV5Depth: true } : {}),
-              reservedAttemptQuizzes,
-              maxScenes: lessonBudgetCaps.maxScenes,
-            }
-          : {}),
-        // Profile only: the planner sees which listed units are optional.
-        ...(profileCoverage.notRequiredIds.size > 0
-          ? {
-              labelOnlyUnitIds: profileCoverage.labelOnlyIds,
-              optionalSideNoteUnitIds: profileCoverage.optionalSideNoteIds,
-            }
-          : {}),
-      })
-    : '';
+  const lessonParts = (profiled: boolean) =>
+    bookPartMap
+      ? bookPartsRequirement(bookPartMap, kafuo.teachingFlow, unitsWithText, unitParagraphs, {
+          ...(isLessonBudget
+            ? {
+                lessonBudget: true,
+                ...(isMathLessonBudget ? { oneSlideChecks: true } : {}),
+                ...(isMathV5Depth ? { mathV5Depth: true } : {}),
+                reservedAttemptQuizzes,
+                maxScenes: lessonBudgetCaps.maxScenes,
+              }
+            : {}),
+          // Profile only: the planner sees which listed units are optional. This is text
+          // the planner reads, so it follows the instructions actually in effect.
+          ...(profiled && profileCoverage.notRequiredIds.size > 0
+            ? {
+                labelOnlyUnitIds: profileCoverage.labelOnlyIds,
+                optionalSideNoteUnitIds: profileCoverage.optionalSideNoteIds,
+              }
+            : {}),
+        })
+      : '';
   // g5.v12 (fact coverage): the retained units' approved text, read once, for the facts
   // the plan's slides must carry.
   let factTexts: Map<string, string> | null = null;
@@ -1688,10 +1704,15 @@ async function runKafuoAttempt(
   }
   // Whiteboard Teaching Mode plan v1.2 S1 (WB-C01): the mode used, when admission knows it.
   // No mode, or an `automatic` not yet resolved (PPD-08), gives none.
+  const requirementFor = (parts: string) =>
+    kafuo.normalizedContentResource
+      ? `${requirement}${parts}${exerciseBlock}\n\nFor every outline, return a non-empty machine-readable sourceContentUnitIds array copied exactly from the [[CONTENT_UNIT]] identifiers in the authoritative normalized source.${withheldVisualsNote}`
+      : `${requirement}${parts}${exerciseBlock}${withheldVisualsNote}`;
   const execution: GenerationExecutionInput = {
-    requirement: kafuo.normalizedContentResource
-      ? `${requirement}${lessonParts}${exerciseBlock}\n\nFor every outline, return a non-empty machine-readable sourceContentUnitIds array copied exactly from the [[CONTENT_UNIT]] identifiers in the authoritative normalized source.${withheldVisualsNote}`
-      : `${requirement}${lessonParts}${exerciseBlock}${withheldVisualsNote}`,
+    requirement: requirementFor(lessonParts(false)),
+    ...(coverageProfile && profileCoverage.notRequiredIds.size > 0
+      ? { whiteboardProfileRequirement: requirementFor(lessonParts(true)) }
+      : {}),
     pdfContent: {
       // g5.v7: markers carry each unit's book kind and part; unchanged otherwise.
       // g5.v10 (D-6 A): the parser's figure descriptions are left out first.
@@ -1728,12 +1749,15 @@ async function runKafuoAttempt(
     // stamps it on the Stage when it is a known code, so narration can later
     // pick subject-aware pronunciation without guessing from text.
     subjectCode: kafuo.subjectCode,
+    learnerLevel: kafuo.learnerLevel,
     // The superadmin-configured narration route (validated at acceptance):
     // generation freezes it on the Stage so the lesson keeps one voice.
     ...(kafuo.ttsRoute ? { ttsRoute: kafuo.ttsRoute } : {}),
     // The mode used (WB-C01): generation stamps it on the Stage, as it does the route above.
     ...(teachingMode ? { teachingMode } : {}),
-    ...(instructionProfile ? { whiteboardInstructionProfile: instructionProfile } : {}),
+    ...(coverageProfile && governedByTeachingSkills
+      ? { whiteboardInstructionProfile: coverageProfile }
+      : {}),
     // The prompt contract itself, not just prose on the requirement: this is
     // what makes the outline templates render `sourceContentUnitIds` into the
     // scene schema, the field table, and the closing reminders.

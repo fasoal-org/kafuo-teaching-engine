@@ -12,11 +12,17 @@
  * - An unknown label reads as no label. It is logged and never an error.
  * - A label only has an effect on a mathematics, g5.v16, whiteboard attempt.
  */
+import { createHash } from 'node:crypto';
+
 import { whiteboardInstructionFeatures } from '@openmaic/generation';
 
 import type { Queryable } from '@openmaic/storage/document/pg';
 
 import { createLogger } from '@/lib/logger';
+import { resolveCanonicalSkillVersion } from '@/lib/server/agent-runtime/canonical-skills';
+import { skillsDir } from '@/lib/server/agent-runtime/skills';
+import { skillRefsInPolicy } from '@/lib/server/teaching-package/skill-policy';
+import type { TeachingFlowEntry } from '@/lib/types/teaching-package';
 
 const log = createLogger('WhiteboardInstructionProfile');
 
@@ -31,7 +37,7 @@ export const WHITEBOARD_INSTRUCTION_PROFILE_ENV = 'WHITEBOARD_INSTRUCTION_PROFIL
  * Set the switch to `baseline`, or to an earlier profile, to admit new attempts on
  * that one instead. An attempt already admitted keeps its own label either way.
  */
-const ADMISSION_DEFAULT: string | null = 'math-board-3';
+const ADMISSION_DEFAULT: string | null = 'math-board-12';
 
 /**
  * The profile a NEW attempt is admitted on. The switch can select the baseline
@@ -78,27 +84,150 @@ export async function admittedWhiteboardProfile(
   return admissionWhiteboardProfile();
 }
 
+/** The one subject, model and Skill a profile can apply to. */
+const PROFILE_SUBJECT = 'MATH';
+const PROFILE_MODEL = { key: 'g5', version: 'g5.v16' } as const;
+const PROFILE_SKILL = { skillId: 'mathematics-academic-teaching', version: 'v6' } as const;
 /**
- * The profile in effect for one attempt or package, from its stored label.
- * Undefined means the baseline instructions.
+ * SHA-256 of the pinned mathematics Skill v6 body (front matter removed, trimmed), the
+ * same register the generation package holds (`whiteboard-rule-projection.ts`). A test
+ * keeps the two equal. The package sends its board method only for this exact body, so
+ * a profile is in effect only for it too.
  */
-export function effectiveWhiteboardProfile(
+const PROFILE_SKILL_BODY = '589ba071ccab9d66dd8306b3d8362d663768e9d25111a80c1a9c818e8f886281';
+
+type SkillLike = { skillId: string; version: string; definition?: string; content?: string };
+
+const isProfileSkill = (skill: { skillId?: string; version?: string } | null | undefined) =>
+  skill?.skillId === PROFILE_SKILL.skillId && skill.version === PROFILE_SKILL.version;
+
+function hasPinnedBody(skill: SkillLike): boolean {
+  const text = skill.definition ?? skill.content;
+  if (typeof text !== 'string') return false;
+  const body = text
+    .replace(/\r\n/g, '\n')
+    .replace(/^---\n[\s\S]*?\n---\n/, '')
+    .trim();
+  return createHash('sha256').update(body).digest('hex') === PROFILE_SKILL_BODY;
+}
+
+/** Whether the attempt's own Flow pins the mathematics Skill v6. Retained data only. */
+function flowNamesProfileSkill(flow: readonly TeachingFlowEntry[] | null | undefined): boolean {
+  return (flow ?? []).some(
+    (entry) => entry.skillPolicy && skillRefsInPolicy(entry.skillPolicy).some(isProfileSkill),
+  );
+}
+
+/**
+ * Whether the registry resolves that exact version with the approved body, now. Read at
+ * every call and never remembered (second review R2-05): a remembered answer outlived a
+ * changed body in one process and a passing failure in another, so two readers of one
+ * lesson could disagree. A changed body under the same id and version is not the approved
+ * Skill, whatever the registry's own manifest says.
+ */
+function approvedSkillResolves(dir: string): boolean {
+  try {
+    return hasPinnedBody(
+      resolveCanonicalSkillVersion(PROFILE_SKILL.skillId, PROFILE_SKILL.version, dir),
+    );
+  } catch {
+    // Never log the underlying error: registry paths are private.
+    return false;
+  }
+}
+
+/** What decides whether a stored label applies to an attempt or a stored package. */
+export interface WhiteboardProfileScope {
+  teachingModel: { key?: string | null; version?: string | null } | null | undefined;
+  /** The routing subject code as stored (normalised by `subjectCodeOf`). */
+  subjectCode: string | null | undefined;
+  /** The resolved board mode. */
+  teachingMode: string | null | undefined;
+  /** The attempt's own Flow: it must pin the mathematics Skill v6. */
+  teachingFlow: readonly TeachingFlowEntry[] | null | undefined;
+  /** Test seam for the canonical Skill registry directory. */
+  skillsDir?: string;
+}
+
+/**
+ * The profile an attempt or a stored package belongs to, from what its producing attempt
+ * retained and from nothing else (second review R2-05): the stored label, the model, the
+ * subject in its stored normalised form, the board mode and the attempt's own Flow, which
+ * must pin the mathematics Skill v6. Undefined means the baseline.
+ *
+ * None of these can change after admission, so every reader gets the same answer in
+ * every process and at every later time. This is what decides what the lesson was
+ * REQUIRED to teach and how its plan's order is read (coverage, the placement-only units,
+ * the fact context, a correction, Submit): a unit the run was allowed to leave out is
+ * never turned into a required one by something that happened to the registry later.
+ *
+ * A scene with no Skill of its own (an opener, a transition) is still part of such a
+ * lesson. A lesson whose Flow pins no such Skill is not: it is logged and reads the
+ * baseline everywhere. Never an error and never a refusal.
+ */
+export function retainedWhiteboardProfile(
   label: unknown,
-  scope: {
-    teachingModel: { key?: string | null; version?: string | null } | null | undefined;
-    subjectCode: string | null | undefined;
-    teachingMode: string | null | undefined;
-  },
+  scope: Omit<WhiteboardProfileScope, 'skillsDir'>,
 ): string | undefined {
   if (typeof label !== 'string' || !label) return undefined;
   if (!whiteboardInstructionFeatures(label)) {
     log.warn('WB_INSTRUCTION_PROFILE_UNKNOWN', { source: 'attempt' });
     return undefined;
   }
-  return scope.teachingModel?.key === 'g5' &&
-    scope.teachingModel.version === 'g5.v16' &&
-    scope.subjectCode?.trim().toUpperCase() === 'MATH' &&
-    scope.teachingMode === 'whiteboard'
+  if (
+    scope.teachingModel?.key !== PROFILE_MODEL.key ||
+    scope.teachingModel.version !== PROFILE_MODEL.version ||
+    scope.subjectCode !== PROFILE_SUBJECT ||
+    scope.teachingMode !== 'whiteboard'
+  )
+    return undefined;
+  if (!flowNamesProfileSkill(scope.teachingFlow)) {
+    // A mathematics whiteboard lesson of this model without its pinned Skill is not a
+    // healthy inapplicable case: say so, with no lesson data.
+    log.warn('WB_INSTRUCTION_PROFILE_INELIGIBLE', { reason: 'lesson_skill' });
+    return undefined;
+  }
+  return label;
+}
+
+/**
+ * Standalone registry check for callers that have no governed definitions. Never
+ * pre-filter a retained label this way before a governed call: the planner and
+ * writer check the definitions actually used via episodeWhiteboardProfile.
+ */
+export function effectiveWhiteboardProfile(
+  label: unknown,
+  scope: WhiteboardProfileScope,
+): string | undefined {
+  const retained = retainedWhiteboardProfile(label, scope);
+  if (!retained) return undefined;
+  if (!approvedSkillResolves(scope.skillsDir ?? skillsDir)) {
+    log.warn('WB_INSTRUCTION_PROFILE_INELIGIBLE', { reason: 'lesson_skill' });
+    return undefined;
+  }
+  return retained;
+}
+
+/**
+ * The same decision at one Writer call, from what the call itself carries: the Flow
+ * position's model, the subject and the lesson's resolved Skills. The check instructions
+ * and the label handed to the generation package both read this, so they never differ.
+ * A structural scene of an eligible lesson has no primary Skill and is still eligible.
+ */
+export function episodeWhiteboardProfile(
+  label: string | null | undefined,
+  call: {
+    teachingModelKey?: string | null;
+    teachingModelVersion?: string | null;
+    subjectCode?: string | null;
+    resolvedSkills?: readonly SkillLike[] | null;
+  },
+): string | undefined {
+  if (typeof label !== 'string' || !whiteboardInstructionFeatures(label)) return undefined;
+  return call.teachingModelKey === PROFILE_MODEL.key &&
+    call.teachingModelVersion === PROFILE_MODEL.version &&
+    call.subjectCode === PROFILE_SUBJECT &&
+    (call.resolvedSkills ?? []).some((skill) => isProfileSkill(skill) && hasPinnedBody(skill))
     ? label
     : undefined;
 }

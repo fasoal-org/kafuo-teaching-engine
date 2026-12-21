@@ -16,6 +16,11 @@ import {
 } from '@openmaic/generation';
 import { isRenderableText } from '@/lib/server/teaching-model/renderability';
 import { boardContract, type BoardFormat } from './writer-output';
+import { PLACEMENT_REASONS } from './layout-engine';
+import { PROGRESSIVE_TABLE_REASONS } from './progressive-table';
+import { FIGURE_REASONS } from './figure-engine';
+import { PEN_REASONS } from './pen-targets';
+import { GUIDED_REASONS } from './guided-board-authoring';
 import { cleanWriterFields } from './writer-fields';
 import { createLogger } from '@/lib/logger';
 
@@ -51,7 +56,17 @@ const writerLog = createLogger('WhiteboardWriter');
 export function bindEpisodeAnchors(
   raw: string,
   context?:
-    | { scene: number; attempt: number; reports: boolean; logger?: Pick<GenerationLogger, 'warn'> }
+    | {
+        scene: number;
+        attempt: number;
+        reports: boolean;
+        logger?: Pick<GenerationLogger, 'warn'>;
+        /** A relational reply keeps place and role for the layout engine. */
+        placed?: boolean;
+        blockLayout?: boolean;
+        semanticMarks?: boolean;
+        guidedBoard?: boolean;
+      }
     | 'patch',
 ) {
   let root: Record<string, unknown>;
@@ -63,16 +78,24 @@ export function bindEpisodeAnchors(
   // An applied patch already passed the narrower correction contract. Never
   // turn a malformed patch into a valid one by dropping its extra fields.
   if (context !== 'patch') {
-    const cleaned = cleanWriterFields(root, context?.reports === true, (summary) => {
-      (context?.logger ?? writerLog).warn(
-        JSON.stringify({
-          event: 'whiteboard.writer.ignored_fields',
-          scene: context?.scene,
-          attempt: context?.attempt,
-          ...summary,
-        }),
-      );
-    });
+    const cleaned = cleanWriterFields(
+      root,
+      context?.reports === true,
+      (summary) => {
+        (context?.logger ?? writerLog).warn(
+          JSON.stringify({
+            event: 'whiteboard.writer.ignored_fields',
+            scene: context?.scene,
+            attempt: context?.attempt,
+            ...summary,
+          }),
+        );
+      },
+      context?.placed === true,
+      context?.blockLayout === true,
+      context?.semanticMarks === true,
+      context?.guidedBoard === true,
+    );
     if (!record(cleaned)) return raw;
     root = cleaned;
   }
@@ -149,7 +172,39 @@ const knownReasons = new Set([
   'a transform result is one text or one latex',
   'step must be an object',
   'sentence must be an object',
+  // The relational layout engine's fixed reasons (math-board-8).
+  ...Object.values(PLACEMENT_REASONS),
+  ...Object.values(PROGRESSIVE_TABLE_REASONS),
+  ...Object.values(FIGURE_REASONS),
+  ...Object.values(PEN_REASONS),
+  ...Object.values(GUIDED_REASONS),
 ]);
+
+/** Gesture errors never consume another paid Writer request. */
+export function isPenRejection(error: unknown): boolean {
+  return (
+    error instanceof WhiteboardWriterError &&
+    ((Object.values(PEN_REASONS) as string[]).includes(error.message) ||
+      error.path === '/program/penGestures' ||
+      (!!error.failure &&
+        'operation' in error.failure &&
+        (error.failure.operation === 'mark' || error.failure.operation === 'laser')))
+  );
+}
+export function hasPenOperations(raw: string): boolean {
+  try {
+    const contains = (value: unknown): boolean => {
+      if (Array.isArray(value)) return value.some(contains);
+      return (
+        record(value) &&
+        (value.op === 'mark' || value.op === 'laser' || Object.values(value).some(contains))
+      );
+    };
+    return contains(decode(raw));
+  } catch {
+    return false;
+  }
+}
 
 function rejectionReason(error: WhiteboardWriterError, path: string) {
   const message = error.message;

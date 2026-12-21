@@ -39,13 +39,16 @@ import {
   withTypedPracticeUnits,
 } from '@/lib/server/teaching-package/book-coverage';
 import {
+  bookOrderFindingsOfBothReadings,
   bookPartMapFor,
-  findBookOrderDiagnostics,
   listedPartUnitIds,
-  taughtAloneUnits,
+  markPlacementOnlyUnits,
 } from '@/lib/server/teaching-package/book-part-placement';
 import { correctionCoverageBook } from '@/lib/server/teaching-package/outline-correction';
-import { versionProfileCoverage } from '@/lib/server/teaching-package/whiteboard-profile-coverage';
+import {
+  versionPlacementOnlyUnitIds,
+  versionProfileCoverage,
+} from '@/lib/server/teaching-package/whiteboard-profile-coverage';
 import {
   citedContentUnitIds,
   orderedScenes,
@@ -152,12 +155,11 @@ export async function checkSubmitBookRules(
   // requiring its label-only units and optional side notes, and with an explanation's
   // ideas counted beside a check citation. Re-check it by that same rule. Nothing changes
   // for any other package.
+  const whiteboardStage = scenes.some((scene) => scene.type === 'whiteboard-episode');
   const profile = versionProfileCoverage({
     snapshot,
     teachingModel: version.teachingModel,
-    teachingMode: scenes.some((scene) => scene.type === 'whiteboard-episode')
-      ? 'whiteboard'
-      : undefined,
+    teachingMode: whiteboardStage ? 'whiteboard' : undefined,
     book,
     units: retained.units,
     essentialUnitIds: coverage?.essentialContentUnitIds,
@@ -233,16 +235,38 @@ export async function checkSubmitBookRules(
       .join(', ')} on one slide; one try-it slide and one solution slide per check`,
   }));
   // Experiment C5.4: the live Stage as the plan, with the run's own back-reference rule.
-  const order = parts
-    ? findBookOrderDiagnostics(asPlanned, parts, flow, taughtAloneUnits(asPlanned, parts)).map(
-        (diagnostic) => ({
-          sceneId: sceneAt(diagnostic.outlineIndex),
-          unitId: null,
-          code: diagnostic.code,
-          message: diagnostic.message,
-        }),
-      )
+  // The order is read on the run's map too: the same placement-only units (a printed
+  // section number, a bare example reference), recomputed from the retained rows by the
+  // run's rule. Without them a plan the run placed correctly was refused here (its label,
+  // printed first, became the episode's anchor).
+  // Second review R2-04 (Option B): slide by slide, a slide is reported only when both
+  // readings hold THAT slide out of place. So marking a unit can remove a false refusal,
+  // can never add one to an order this gate accepted before, and never hides a slide that
+  // is out of place whatever the labels say.
+  const placementOnly = parts
+    ? versionPlacementOnlyUnitIds({
+        snapshot,
+        teachingMode: whiteboardStage ? 'whiteboard' : undefined,
+        units: retained.units,
+        coverage: profile,
+      }).filter((id) => parts.units.has(id))
     : [];
+  const runMap =
+    parts && placementOnly.length > 0
+      ? markPlacementOnlyUnits(
+          bookPartMapFor(version.teachingModel, book, snapshot.learningObjectives, flow),
+          placementOnly,
+        )
+      : null;
+  const found = parts
+    ? bookOrderFindingsOfBothReadings(asPlanned, runMap ?? parts, runMap ? parts : null, flow)
+    : [];
+  const order = found.map((diagnostic) => ({
+    sceneId: sceneAt(diagnostic.outlineIndex),
+    unitId: null,
+    code: diagnostic.code,
+    message: diagnostic.message,
+  }));
   return { uncovered: [...gaps, ...merged], outOfOrder: order };
 }
 

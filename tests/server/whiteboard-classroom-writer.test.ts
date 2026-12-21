@@ -1,5 +1,6 @@
 import { recordNarrationRejectionCodes } from '@/lib/persistence/teaching-model-attempts';
-import { WhiteboardWriterError } from '@openmaic/generation';
+import { boardPlannerDirective } from '@/lib/server/speech/whiteboard-saudi';
+import { buildOutlinePrompt, WhiteboardWriterError } from '@openmaic/generation';
 import { z } from 'zod';
 import { createHash } from 'node:crypto';
 import fs, { readFileSync } from 'node:fs';
@@ -116,9 +117,11 @@ describe('whiteboard episode system prompt', () => {
   };
 
   async function capture(episode: SceneOutline, options: ClassroomWhiteboardWriterOptions) {
+    const fixture = JSON.parse(reply('الحين نرسم الخط.', 'الميل'));
+    fixture.program.lang = options.language;
     const call = vi.fn().mockResolvedValue(
       JSON.stringify({
-        ...JSON.parse(reply('الحين نرسم الخط.', 'الميل')),
+        ...fixture,
         ...(options.questions && { checks: [] }),
       }),
     );
@@ -126,6 +129,89 @@ describe('whiteboard episode system prompt', () => {
     const [, system, user, format] = call.mock.calls[0]! as [string, string, string, string];
     return { system, user, format };
   }
+
+  it('uses the exact Najdi brief once and keeps persona, humor, voice and notation separate', async () => {
+    const brief = `Speak naturally throughout the lesson in modern Najdi Saudi Arabic (اللهجة النجدية المعاصرة). Use authentic Najdi grammar, vocabulary and sentence structure, even in technical explanations. Adding Saudi words to formal Arabic is insufficient. Speak directly to students in clear, conversational language understood across Saudi Arabia. Avoid heavy regional slang. Preserve scientific terminology, mathematical expressions and units. Read official textbook definitions and authorized quotations verbatim, then immediately resume Najdi.
+
+Use formal academic Arabic for all written whiteboard content.`;
+    const guidance = 'Use natural punctuation to invite a prediction.';
+    const { system, user } = await capture(math, {
+      ...config,
+      whiteboardInstructionProfile: 'math-board-4',
+      spokenLanguagePolicy: registerPolicy.directive + '\n' + guidance,
+    });
+    expect(
+      system.split('Use formal academic Arabic for all written whiteboard content.'),
+    ).toHaveLength(2);
+    expect(system.split(brief)).toHaveLength(2);
+    expect(system.indexOf('## Teacher Persona')).toBeLessThan(
+      system.indexOf('## Teacher Behavior and Humor'),
+    );
+    expect(system.indexOf('## Teacher Behavior and Humor')).toBeLessThan(system.indexOf(brief));
+    expect(system).toContain('Actively notice and create funny moments in what you teach');
+    expect(system).toContain('عطوني فرصة أدخل أول!');
+    const review = system.split('## Before returning')[1]!;
+    expect(review).toContain('Revise flat delivery');
+    expect(review).toContain('Rewrite any unintended formal phrasing in natural Najdi');
+    expect(system.split(guidance)).toHaveLength(2);
+    expect(system.indexOf(guidance)).toBeGreaterThan(system.indexOf('## Spoken Script'));
+    const planner = buildOutlinePrompt(
+      { requirement: 'Plan an explanation.' },
+      {
+        teachingMode: 'whiteboard',
+        lessonBudget: true,
+        whiteboardInstructionProfile: 'math-board-4',
+        authoritativeLanguageDirective: boardPlannerDirective(registerPolicy, 'math-board-4'),
+      },
+    );
+    expect(planner.system.split(brief)).toHaveLength(2);
+    expect(planner.system + planner.user).not.toMatch(
+      /white.? Saudi|Teacher Behavior and Humor|units\.\./i,
+    );
+    expect(boardPlannerDirective(registerPolicy, 'math-board-3')).toBe(registerPolicy.directive);
+    expect(system).toContain('x² → «إكس تربيع»');
+    expect(system).toContain('except for required definitions and authorized quotations');
+    expect(system + user).not.toMatch(
+      /white.? Saudi|spoken expressions such as|textbook expressions|نقوم بطرح ثلاثة|A phrase like|A lesson may have none/i,
+    );
+    expect(user).not.toContain(registerPolicy.directive);
+  });
+
+  it('keeps English teaching words when the Saudi policy permits Latin content', async () => {
+    const english = resolveSpeechRegisterPolicy({
+      language: 'ar',
+      subjectCode: 'ENGLISH',
+      teachingModelVersion: 'g5.v16',
+    })!;
+    const { system, user } = await capture(outline, {
+      ...config,
+      subjectCode: 'ENGLISH',
+      questions: undefined,
+      registerPolicy: english,
+      spokenLanguagePolicy: english.directive,
+      languageDirective: english.directive,
+    });
+    expect(system).toContain('اللهجة النجدية المعاصرة');
+    expect(system).toContain('English words being taught may appear in Latin script.');
+    expect(system + user).not.toContain(english.directive);
+  });
+
+  it('uses one teacher and localized delivery without a Saudi register on English lessons', async () => {
+    const { system, user } = await capture(outline, {
+      ...opts,
+      subjectCode: 'ENGLISH',
+      language: 'en-US',
+      flowContext: config.flowContext,
+      spokenScript: { language: 'other' },
+      languageDirective: 'Teach in English.',
+    });
+    expect(system.split('## Teacher Behavior and Humor')).toHaveLength(2);
+    expect(system).toContain('Let me get inside first!');
+    expect(system).not.toContain('natural Najdi');
+    expect(system).toContain('You specialize in English and English Language Education,');
+    expect(system).not.toMatch(/عطوني فرصة أدخل أول|اللهجة النجدية|white.? Saudi/i);
+    expect(user).toContain('Teach in English.');
+  });
 
   it('retains exact Saudi control and compact instructions for recovery', async () => {
     const reuse = vi.fn().mockResolvedValue(null);
@@ -470,6 +556,8 @@ describe('whiteboard episode system prompt', () => {
       languageDirective: chemistry.directive,
       flowContext: { ...config.flowContext!, instructions },
     });
+    expect(system).toContain('اللهجة النجدية المعاصرة');
+    expect(system).not.toContain(chemistry.directive);
     expect(system).toContain('Chemical formulas and symbols');
     expect(system).toContain('explain the chemical reaction.');
     expect(system).not.toMatch(/20 scenes|pause and try|One-slide check narration/);
@@ -491,7 +579,12 @@ describe('whiteboard episode system prompt', () => {
       flowContext: { ...config.flowContext!, instructions: 'Use the supplied grammar passage.' },
       sacredText: { mode: 'full', quotes: [] },
     });
-    expect(system).toContain(msa.directive);
+    expect(system).toContain('Use clear Modern Standard Arabic');
+    expect(system).not.toContain('Najdi');
+    expect(system).toContain('never write new example sentences for the grammar point');
+    expect(system).not.toContain('Delivery examples only');
+    expect(system).not.toContain(msa.directive);
+    expect(system).not.toContain('اللهجة النجدية المعاصرة');
     expect(system).toContain('## Quran and hadith');
     expect(system.split(sacredLine)).toHaveLength(2);
     expect(system.indexOf(sacredLine)).toBeLessThan(system.indexOf('## Spoken Language'));
@@ -910,6 +1003,44 @@ describe('Saudi whiteboard explanations', () => {
     return JSON.stringify(result);
   }
   const saudi = resolveSpeechRegisterPolicy({ language: 'ar', subjectCode: 'MATH' });
+  const development = resolveSpeechRegisterPolicy({
+    language: 'ar',
+    subjectCode: 'MATH',
+    teachingModelVersion: 'g5.v16',
+  })!;
+  it('does not rewrite Najdi board speech to satisfy legacy vocabulary counts', async () => {
+    expect(whiteboardRegisterDrift(passage)?.code).toBe('FORMAL_NARRATION');
+    const call = vi.fn().mockResolvedValue(multi());
+    const onDialectReview = vi.fn();
+    const result = await generateClassroomWhiteboardEpisode(outline, call, {
+      ...opts,
+      registerPolicy: development,
+      onDialectReview,
+    });
+    expect(call).toHaveBeenCalledTimes(1);
+    expect(onDialectReview).not.toHaveBeenCalled();
+    expect(result.content.program.steps[0]?.sentences.map((s) => s.text)).toEqual(passage);
+  });
+
+  it('corrects unsafe notation without appending the old dialect on retry', async () => {
+    const call = vi
+      .fn()
+      .mockResolvedValueOnce(reply('قيمة المتغيّر x² + 5 = 14.'))
+      .mockResolvedValueOnce(reply('إكس تربيع زائد خمسة يساوي أربعة عشر.'));
+    const onAttemptIssues = vi.fn();
+    await generateClassroomWhiteboardEpisode(outline, call, {
+      ...opts,
+      registerPolicy: development,
+      onAttemptIssues,
+    });
+    expect(onAttemptIssues.mock.calls[0]?.[0]).toContain('RAW_SPOKEN_NOTATION');
+    expect(call).toHaveBeenCalledTimes(2);
+    const [, system, user] = call.mock.calls[1]!;
+    expect(system).toContain('اللهجة النجدية المعاصرة');
+    expect(system + user).not.toMatch(/white.? Saudi|Saudi whiteboard classroom speech/i);
+    expect(user).toContain('raw notation');
+  });
+
   const good =
     'يعني العدد بي وش يمثّل؟ هو قيمة واي عند تقاطع المستقيم مع محور واي، وشوفوا كيف قيمة واي ثابتة على المستقيم حتى لو تغيّرت إكس.';
   const repaired = JSON.stringify({ edits: [{ index: 2, text: good }] });

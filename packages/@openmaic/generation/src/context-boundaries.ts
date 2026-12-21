@@ -52,6 +52,8 @@ export function episodeContextBoundaries(
   role: string | undefined,
   math: boolean,
   legacy = false,
+  // Natural humor has its own guidance, separate from academic illustrations.
+  separateHumor = false,
 ): string {
   const [history, otherSubjects, humor] = EVERY_ROLE;
   const context =
@@ -63,8 +65,10 @@ export function episodeContextBoundaries(
     : [
         context,
         math ? '' : otherSubjects,
-        humor,
-        'Never invent dialogue with a real scientist. Nothing playful or imagined beside a Quran verse or hadith.',
+        separateHumor ? '' : humor,
+        separateHumor
+          ? 'Never invent dialogue with a real scientist.'
+          : 'Never invent dialogue with a real scientist. Nothing playful or imagined beside a Quran verse or hadith.',
       ];
   return rules
     .filter(Boolean)

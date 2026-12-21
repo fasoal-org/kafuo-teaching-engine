@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 import {
   normalizeEpisodePlaceholders,
   operationFields,
+  blockOperationFields,
+  placedOperationFields,
   type EpisodeRowKind,
 } from './writer-output';
 
@@ -56,21 +58,39 @@ export function cleanWriterFields(
   value: unknown,
   reports: boolean,
   report: (summary: IgnoredWriterFields) => void,
+  /** A relational (placed) reply: a write or an equation may also carry place and role. */
+  placed = false,
+  blockLayout = false,
+  semanticMarks = false,
+  guidedBoard = false,
 ) {
   const summary: IgnoredWriterFields = { count: 0, fields: [] };
   const seen = new Set<string>();
+  const vocabulary = blockLayout
+    ? blockOperationFields
+    : placed
+      ? placedOperationFields
+      : operationFields;
   const cleaned = normalizeEpisodePlaceholders(
     value,
     (row, kind, path) => {
       if (kind === 'check' || kind === 'report') return;
       const op = kind === 'op' && typeof row.op === 'string' ? row.op : undefined;
-      const allowed = op ? operationFields.get(op) : undefined;
+      if (semanticMarks && (op === 'mark' || op === 'laser')) return; // Preserve invalid fields for semantic validation.
+      const allowed = op ? vocabulary.get(op) : undefined;
       if (kind === 'op' && !allowed) return; // Never infer the vocabulary of an unknown operation.
       for (const key of Object.keys(row)) {
         if (kind === 'op' ? allowed?.has(key) : fields[kind].includes(key)) continue;
         const emptyOps =
           kind === 'sentence' && key === 'ops' && Array.isArray(row.ops) && !row.ops.length;
-        if (protectedFields.has(key) && !emptyOps) continue;
+        if (
+          (protectedFields.has(key) ||
+            (blockLayout && ['place', 'role', 'row', 'column'].includes(key)) ||
+            (semanticMarks && key === 'penGestures') ||
+            (guidedBoard && (key === 'guidedBoard' || key === 'guidedViewTops'))) &&
+          !emptyOps
+        )
+          continue;
         // Unknown containers can hold operations or answers. Do not discard them.
         if (!emptyOps && row[key] !== null && typeof row[key] === 'object') continue;
         delete row[key];
@@ -87,6 +107,7 @@ export function cleanWriterFields(
       }
     },
     reports,
+    semanticMarks,
   );
   if (summary.count) report(summary);
   return cleaned;

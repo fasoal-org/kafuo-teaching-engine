@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import {
   boardContract,
+  boardSchema,
   episodeFormat,
   normalizeEpisodePlaceholders,
   type BoardFormat,
@@ -105,6 +106,8 @@ describe('Whiteboard strict output', () => {
       'episode_checks',
       'episode_reports',
       'episode_checks_reports',
+      'episode_timed_checks',
+      'episode_timed_checks_reports',
       'checks',
       'coordinate',
       'cue',
@@ -141,8 +144,64 @@ describe('Whiteboard strict output', () => {
     const contract = z.fromJSONSchema(await wire('episode_checks'));
     const valid = { ...episode, checks: [{ think: true, afterStepId: 'step' }] };
     expect(contract.safeParse(valid).success).toBe(true);
+    for (const think of [false, 5, 'rhetorical', '5s'])
+      expect(
+        contract.safeParse({ ...episode, checks: [{ afterStepId: 'step', think }] }).success,
+      ).toBe(false);
     for (const steps of [[{ ...step, checks: [] }], [step, 'checks'], [], [{ ...step, ops: [] }]]) {
       expect(contract.safeParse({ ...valid, program: { ...program, steps } }).success).toBe(false);
+    }
+  });
+  it.each([
+    ['episode_checks', false],
+    ['episode_checks_reports', false],
+    ['episode_timed_checks', true],
+    ['episode_timed_checks_reports', true],
+    ['episode_placed_checks', true],
+    ['episode_placed_checks_reports', true],
+    ['episode_placed_blocks_checks', true],
+    ['episode_placed_blocks_checks_reports', true],
+    ['episode_placed_blocks_figures_checks', true],
+    ['episode_placed_blocks_figures_checks_reports', true],
+    ['episode_placed_blocks_figures_marks_checks', true],
+    ['episode_placed_blocks_figures_marks_checks_reports', true],
+    ['episode_placed_blocks_figures_marks_guided_checks', true],
+    ['episode_placed_blocks_figures_marks_guided_checks_reports', true],
+  ] as const)('checks the typed thinking contract for %s', async (format, acceptsTyped) => {
+    const contract = z.fromJSONSchema(await wire(format));
+    const brief = {
+      ...episode,
+      program: {
+        ...program,
+        steps: [{ ...step, sentences: [{ id: 's', parts: [{ text: 'الميل', ops: [] }] }] }],
+      },
+      ...(format.endsWith('reports') && { scientificIssueReports: null }),
+    };
+    for (const think of [
+      true,
+      'recall',
+      'prediction',
+      'relationship',
+      'simpleCalculation',
+      'deeperReasoning',
+    ]) {
+      const reply = { ...brief, checks: [{ afterStepId: 'step', think }] };
+      expect(contract.safeParse(reply).success).toBe(think === true || acceptsTyped);
+    }
+    for (const think of [false, 5, 'rhetorical', '5s']) {
+      const reply = { ...brief, checks: [{ afterStepId: 'step', think }] };
+      expect(contract.safeParse(reply).success).toBe(false);
+    }
+  });
+  it('keeps the provider names of timed coordinate contracts stable', async () => {
+    for (const [legacy, current] of [
+      ['episode_checks', 'episode_timed_checks'],
+      ['episode_checks_reports', 'episode_timed_checks_reports'],
+    ] as const) {
+      const before = await boardContract(legacy).output.responseFormat;
+      const after = await boardContract(current).output.responseFormat;
+      expect(before).toMatchObject({ name: 'kafuo_whiteboard_' + legacy });
+      expect(after).toMatchObject({ name: 'kafuo_whiteboard_' + legacy });
     }
   });
   it.each([{ cue: { text: 'الميل' } }, { x: '20' }, { groupId: 'bad' }])(
@@ -308,6 +367,81 @@ describe('Whiteboard strict output', () => {
     expect(parse(build(write))).toBeDefined();
     expect(() => parse(build({ op: 'laser', target: 'label', focus: null }))).toThrow();
   });
+  // Relational board (math-board-8): the only coordinate write or equation is a figure
+  // label, with a required label size of 24 to 34 and a required anchor. The coordinate
+  // formats keep their original write and equation.
+  it('accepts only figure labels as coordinate writes and equations in the placed formats', async () => {
+    const reply = (op: unknown, format: BoardFormat, silent: boolean) => ({
+      ...episode,
+      program: {
+        ...program,
+        steps: [
+          silent
+            ? { id: 'silent', title: 'رسم', sentences: [], ops: [op] }
+            : { ...step, sentences: [{ id: 's', parts: [{ text: 'الميل', ops: [op] }] }] },
+        ],
+      },
+      ...(format.includes('checks') ? { checks: [] } : {}),
+      ...(format.endsWith('reports') ? { scientificIssueReports: null } : {}),
+    });
+    const label = { ...write, size: 30, anchor: 'middle', underline: null };
+    const equation = {
+      op: 'equation',
+      id: 'eq',
+      groupId: null,
+      x: 200,
+      y: 100,
+      latex: 'm',
+      size: 28,
+      color: null,
+      anchor: 'start',
+    };
+    const placed = {
+      op: 'write',
+      id: 'title',
+      text: 'الميل',
+      color: null,
+      underline: null,
+      place: { relation: 'next', target: null },
+      role: 'title',
+    };
+    const loose = [
+      { ...label, size: 40 },
+      { ...label, size: null },
+      { ...label, anchor: null },
+      { ...equation, size: 40 },
+      { ...equation, size: null },
+      { ...equation, anchor: null },
+    ];
+    const cases = {
+      episode_placed: {
+        accepted: [label, { ...label, size: 24 }, { ...label, size: 34 }, equation, placed],
+        rejected: [
+          ...loose,
+          { ...label, size: 20 },
+          { ...placed, x: 200 },
+          { ...label, place: placed.place, role: 'title' },
+        ],
+      },
+      episode: { accepted: [label, equation, ...loose], rejected: [placed] },
+    };
+    for (const [kind, { accepted, rejected }] of Object.entries(cases))
+      for (const checks of [false, true])
+        for (const reports of [false, true]) {
+          const format = episodeFormat(checks, reports, kind === 'episode_placed');
+          const strict = z.fromJSONSchema(await wire(format));
+          for (const silent of [false, true]) {
+            for (const op of accepted) {
+              expect(boardSchema(format).safeParse(reply(op, format, silent)).success).toBe(true);
+              expect(strict.safeParse(reply(op, format, silent)).success).toBe(true);
+            }
+            for (const op of rejected) {
+              expect(boardSchema(format).safeParse(reply(op, format, silent)).success).toBe(false);
+              expect(strict.safeParse(reply(op, format, silent)).success).toBe(false);
+            }
+          }
+        }
+  });
   it('keeps real reports and widget resets while removing only transport placeholders', async () => {
     const widget = {
       op: 'widget',
@@ -362,5 +496,12 @@ describe('Whiteboard strict output', () => {
     }
     expect(z.fromJSONSchema(await wire('speech')).safeParse(responses.timing).success).toBe(false);
     expect(z.fromJSONSchema(await wire('timing')).safeParse(responses.speech).success).toBe(false);
+    const historicalChecks = z.fromJSONSchema(await wire('checks'));
+    expect(
+      historicalChecks.safeParse({ checks: [{ think: true, afterStepId: 's' }] }).success,
+    ).toBe(true);
+    expect(
+      historicalChecks.safeParse({ checks: [{ think: 'prediction', afterStepId: 's' }] }).success,
+    ).toBe(false);
   });
 });

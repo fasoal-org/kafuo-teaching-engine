@@ -1,4 +1,5 @@
 import type { WhiteboardProgram } from '@openmaic/dsl';
+import { markIds } from './pen-members';
 import type { WhiteboardWriterBoardObject } from '@openmaic/generation';
 
 /** The Writer sees authored ink. Exact measured geometry remains the runtime's authority. */
@@ -24,9 +25,15 @@ export function foldWhiteboardWriterBoard(
 
   const remove = (ids: Set<string>) => {
     // Connectors can depend on other earlier connectors, so this pass is ordered.
-    for (const [id, { drawing }] of board) {
+    for (const [id, object] of board) {
+      const { drawing } = object;
       if (drawing.op === 'connector' && (ids.has(drawing.from) || ids.has(drawing.to))) ids.add(id);
       if (ids.has(id)) board.delete(id);
+      else if (object.marks?.some((mark) => ids.has(mark.id))) {
+        const { marks, ...rest } = object;
+        const retained = marks.filter((mark) => !ids.has(mark.id));
+        board.set(id, retained.length ? { ...rest, marks: retained } : rest);
+      }
     }
   };
 
@@ -56,12 +63,29 @@ export function foldWhiteboardWriterBoard(
           board.set(op.target, { ...object, offset });
         } else {
           const replacement = op.text === undefined ? { latex: op.latex! } : { text: op.text };
-          board.set(op.target, { ...object, replacement });
+          const { guidedBoard: _previousProfile, ...prior } = object;
+          board.set(op.target, {
+            ...prior,
+            replacement,
+            ...(program.guidedBoard && { guidedBoard: true as const }),
+          });
         }
+      } else if (op.op === 'mark') {
+        if (op.persistence === 'persistent')
+          for (const id of new Set(markIds(op))) {
+            const object = board.get(id);
+            if (object) board.set(id, { ...object, marks: [...(object.marks ?? []), op] });
+          }
       } else if ('id' in op) {
         const { cue: _cue, ...drawing } = op;
         const prior = board.get(op.id);
-        if (!prior) board.set(op.id, { id: op.id, episodeId: program.episodeId, drawing });
+        if (!prior)
+          board.set(op.id, {
+            id: op.id,
+            episodeId: program.episodeId,
+            drawing,
+            ...(program.guidedBoard && { guidedBoard: true as const }),
+          });
         else if (
           drawing.op === 'widget' &&
           prior.drawing.op === 'widget' &&

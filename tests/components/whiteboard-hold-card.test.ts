@@ -19,6 +19,7 @@ vi.mock('@/lib/hooks/use-i18n', () => ({
 
 import {
   AuthoredPausePanel,
+  BoardThinkingCountdown,
   type HoldCardView,
 } from '@/components/scene-renderers/authored-pause-panel';
 
@@ -149,6 +150,42 @@ describe('pauses that keep the compact panel', () => {
     expect(panel.textContent).toBe('activity.pause.thinkingactivity.continue');
   });
 
+  it('centers optional thinking time on the board and leaves release to the player', () => {
+    vi.useFakeTimers();
+    const onContinue = vi.fn();
+    const { host, rerender } = mount(
+      createElement(BoardThinkingCountdown, { presentation: 'a', durationMs: 5000, onContinue }),
+    );
+    const overlay = host.querySelector('[data-testid="board-thinking-countdown"]')!;
+    expect(overlay.className).toContain('absolute inset-0');
+    expect(overlay.className).toContain('place-items-center');
+    const seconds = () => host.querySelector('[role=timer]')!.textContent;
+    expect(seconds()).toBe((5).toLocaleString('ar-SA'));
+    act(() => vi.advanceTimersByTime(2000));
+    expect(seconds()).toBe((3).toLocaleString('ar-SA'));
+    const button = host.querySelector('button')!;
+    expect(button.textContent).toBe('generation.continue');
+    act(() => button.click());
+    expect(onContinue).toHaveBeenCalledTimes(1);
+    rerender(createElement('div'));
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('shows the countdown and allows early continuation of optional thinking time', () => {
+    vi.useFakeTimers();
+    const onContinue = vi.fn();
+    const pause = { ...learner, resume: 'auto' as const, durationMs: 5000 };
+    const { host } = mount(
+      createElement(AuthoredPausePanel, { pause, remainingMs: 5000, onContinue }),
+    );
+    act(() => vi.advanceTimersByTime(2000));
+    expect(host.textContent).toContain('activity.hold.remaining {"seconds":3}');
+    const button = host.querySelector('button')!;
+    expect(button.textContent).toBe('generation.continue');
+    act(() => button.click());
+    expect(onContinue).toHaveBeenCalledTimes(1);
+  });
+
   it('displays the remaining time of an automatic pause without owning its end', () => {
     vi.useFakeTimers();
     const onContinue = vi.fn();
@@ -166,5 +203,105 @@ describe('pauses that keep the compact panel', () => {
     act(() => vi.advanceTimersByTime(60_000));
     expect(remaining()).toBe('activity.hold.remaining {"seconds":0}');
     expect(onContinue).not.toHaveBeenCalled();
+  });
+
+  // Code review fix CR-10: the displayed time follows what its owner says and the whole
+  // presentation, not the pause id and not the number of ticks.
+  const auto = { ...learner, resume: 'auto' as const, durationMs: 10_000 };
+  const remainingOf = (host: HTMLElement) =>
+    host.querySelector('[data-testid="dg5-pause-remaining"]')!.textContent;
+  const automatic = (remainingMs: number, presentationKey?: string) =>
+    createElement(AuthoredPausePanel, { pause: auto, remainingMs, presentationKey });
+
+  it('moves the deadline when the owner corrects the time of the same presentation', () => {
+    vi.useFakeTimers();
+    const { host, rerender } = mount(automatic(10_000, 'cursor-4'));
+    act(() => vi.advanceTimersByTime(4_000));
+    expect(remainingOf(host)).toBe('activity.hold.remaining {"seconds":6}');
+    // The same value on a re-render is not a correction.
+    rerender(automatic(10_000, 'cursor-4'));
+    expect(remainingOf(host)).toBe('activity.hold.remaining {"seconds":6}');
+    // The owner says 20 seconds are left: before the fix the card kept its first deadline.
+    rerender(automatic(20_000, 'cursor-4'));
+    expect(remainingOf(host)).toBe('activity.hold.remaining {"seconds":20}');
+    act(() => vi.advanceTimersByTime(5_000));
+    expect(remainingOf(host)).toBe('activity.hold.remaining {"seconds":15}');
+  });
+
+  it('starts again for a new cursor that reuses the same pause id, and on a remount', () => {
+    vi.useFakeTimers();
+    const first = mount(automatic(8_000, 'cursor-4'));
+    act(() => vi.advanceTimersByTime(8_000));
+    expect(remainingOf(first.host)).toBe('activity.hold.remaining {"seconds":0}');
+    // The same pause id and the same number, under a new cursor.
+    first.rerender(automatic(8_000, 'cursor-9'));
+    expect(remainingOf(first.host)).toBe('activity.hold.remaining {"seconds":8}');
+    // A remount reads the owner's value at that moment and nothing of the old card.
+    const again = mount(automatic(3_000, 'cursor-9'));
+    expect(remainingOf(again.host)).toBe('activity.hold.remaining {"seconds":3}');
+  });
+
+  it('reads the clock, so a late tick shows the true remaining time', () => {
+    vi.useFakeTimers();
+    const { host } = mount(automatic(10_000, 'cursor-4'));
+    // The page was busy: the clock moved 7.3 s and only then a tick was delivered.
+    act(() => {
+      vi.setSystemTime(Date.now() + 6_800);
+      vi.advanceTimersByTime(500);
+    });
+    expect(remainingOf(host)).toBe('activity.hold.remaining {"seconds":3}');
+  });
+
+  it('never continues the lesson from a display clock, and leaves no timer behind', () => {
+    vi.useFakeTimers();
+    const onContinue = vi.fn();
+    const held = mount(createElement(AuthoredPausePanel, { pause: learner, card, onContinue }));
+    const timed = mount(
+      createElement(AuthoredPausePanel, { pause: auto, remainingMs: 2_000, onContinue }),
+    );
+    act(() => vi.advanceTimersByTime(24 * 60 * 60 * 1000));
+    expect(onContinue).not.toHaveBeenCalled();
+    held.rerender(createElement('div'));
+    timed.rerender(createElement('div'));
+    expect(vi.getTimerCount()).toBe(0);
+    act(() => vi.advanceTimersByTime(60_000));
+    expect(onContinue).not.toHaveBeenCalled();
+  });
+});
+
+// Code review fix CR-06: the card can dock above the board's ink instead of over it.
+describe('where the hold card docks', () => {
+  const dockOf = (host: HTMLElement) => host.querySelector('[data-testid="dg5-authored-pause"]')!;
+
+  it('docks below by default and above when the board asks for it', () => {
+    const below = mount(createElement(AuthoredPausePanel, { pause: learner, card }));
+    expect(dockOf(below.host).getAttribute('data-hold-dock')).toBe('bottom');
+    expect(dockOf(below.host).className).toContain('bottom-4');
+    expect(dockOf(below.host).className).not.toContain('top-4');
+    const above = mount(createElement(AuthoredPausePanel, { pause: learner, card, dock: 'top' }));
+    expect(dockOf(above.host).getAttribute('data-hold-dock')).toBe('top');
+    expect(dockOf(above.host).className).toContain('top-4');
+    expect(dockOf(above.host).className).not.toContain('bottom-4');
+  });
+
+  it('keeps the same card, time and button when it moves', () => {
+    vi.useFakeTimers();
+    const onContinue = vi.fn();
+    const view = (dock: 'top' | 'bottom') =>
+      createElement(AuthoredPausePanel, { pause: learner, card, onContinue, dock });
+    const { host, rerender } = mount(view('bottom'));
+    act(() => vi.advanceTimersByTime(12_000));
+    rerender(view('top'));
+    // Moving the card is not a new presentation: the time goes on.
+    expect(host.textContent).toContain('"time":"0:12"');
+    expect(host.querySelectorAll('button')).toHaveLength(1);
+    act(() => host.querySelector('button')!.click());
+    expect(onContinue).toHaveBeenCalledTimes(1);
+  });
+
+  it('never moves the compact panel of a slide lesson or an automatic pause', () => {
+    const slide = mount(createElement(AuthoredPausePanel, { pause: learner, dock: 'top' }));
+    expect(dockOf(slide.host).hasAttribute('data-hold-dock')).toBe(false);
+    expect(dockOf(slide.host).className).toContain('bottom-4');
   });
 });

@@ -17,8 +17,10 @@ import { useI18n } from '@/lib/hooks/use-i18n';
 import type { AuthoredPauseEvent } from '@/lib/playback/types';
 import {
   createHoldElapsedClock,
+  createHoldRemainingClock,
   formatHoldTime,
   holdTimeIsSessionOnly,
+  type WhiteboardHoldDock,
   type WhiteboardHoldHeading,
 } from '@/lib/playback/whiteboard-hold-card';
 
@@ -65,21 +67,76 @@ function useElapsedSeconds(): number {
   return seconds;
 }
 
-/** Seconds left of a time its owner already started. Reads only; the owner ends it. */
-function useRemainingSeconds(remainingMs: number): number {
-  const [endsAt] = useState(() => Date.now() + remainingMs);
-  const [seconds, setSeconds] = useState(() => Math.ceil(remainingMs / 1000));
+/**
+ * Seconds left of a time its owner already started. Reads only; the owner ends it. The
+ * deadline follows what the owner says: a corrected value for the same presentation and a
+ * new presentation both move it, and a late tick never does (review fix CR-10).
+ */
+function useRemainingSeconds(presentation: string, remainingMs: number): number {
+  const [clock] = useState(() => createHoldRemainingClock(() => Date.now()));
+  const [seconds, setSeconds] = useState(() => Math.max(0, Math.ceil(remainingMs / 1000)));
   useEffect(() => {
-    const read = () => setSeconds(Math.max(0, Math.ceil((endsAt - Date.now()) / 1000)));
+    clock.set(presentation, remainingMs);
+    const read = () => setSeconds(clock.seconds());
+    read();
     const timer = setInterval(read, 500);
     return () => clearInterval(timer);
-  }, [endsAt]);
+  }, [clock, presentation, remainingMs]);
   return seconds;
 }
 
-function RemainingTime({ remainingMs }: { remainingMs: number }) {
+/** The board viewport owns placement. Its playback controller owns the deadline. */
+export function BoardThinkingCountdown({
+  presentation,
+  durationMs,
+  onContinue,
+}: {
+  presentation: string;
+  durationMs: number;
+  onContinue: () => void;
+}) {
+  const { t, locale } = useI18n();
+  const seconds = useRemainingSeconds(presentation, durationMs);
+  const fraction = Math.min(1, (seconds * 1000) / durationMs);
+  return (
+    <div
+      className="pointer-events-none absolute inset-0 z-30 grid place-items-center [container-type:size]"
+      data-testid="board-thinking-countdown"
+    >
+      <div
+        className="relative grid size-[clamp(44px,min(10cqw,24cqh),80px)] place-items-center rounded-full shadow-lg ring-2 ring-white"
+        style={{ background: `conic-gradient(#087f71 ${fraction * 100}%, #e6edf0 0)` }}
+      >
+        <span
+          className="grid size-[84%] place-items-center rounded-full bg-white text-[clamp(22px,min(5cqw,12cqh),40px)] font-bold text-teal-900 tabular-nums"
+          role="timer"
+          aria-live="off"
+          aria-label={t('activity.hold.remaining', { seconds })}
+          data-testid="dg5-pause-remaining"
+        >
+          {seconds.toLocaleString(locale)}
+        </span>
+      </div>
+      <button
+        type="button"
+        onClick={onContinue}
+        className="pointer-events-auto absolute top-[calc(50%+clamp(22px,min(5cqw,12cqh),40px)+10px)] @max-[460px]:top-auto @max-[460px]:bottom-2 w-max rounded-full border-2 border-white bg-teal-700 px-4 py-2 text-sm font-semibold text-white shadow-md hover:bg-teal-800 focus-visible:ring-2 focus-visible:ring-teal-950"
+      >
+        {t('generation.continue')}
+      </button>
+    </div>
+  );
+}
+
+function RemainingTime({
+  presentation,
+  remainingMs,
+}: {
+  presentation: string;
+  remainingMs: number;
+}) {
   const { t } = useI18n();
-  const seconds = useRemainingSeconds(remainingMs);
+  const seconds = useRemainingSeconds(presentation, remainingMs);
   return (
     <span
       className="text-xs tabular-nums text-gray-500 dark:text-gray-400"
@@ -97,11 +154,13 @@ function HoldCard({
   card,
   onContinue,
   cardRef,
+  dock,
 }: {
   pause: AuthoredPauseEvent;
   card: HoldCardView;
   onContinue?: () => void;
   cardRef?: Ref<HTMLDivElement>;
+  dock: WhiteboardHoldDock;
 }) {
   const { t } = useI18n();
   const seconds = useElapsedSeconds();
@@ -113,10 +172,16 @@ function HoldCard({
   return (
     <div
       ref={cardRef}
-      className="absolute inset-x-0 bottom-4 z-30 mx-auto flex w-[min(92%,34rem)] flex-col gap-2 rounded-2xl border border-violet-200 bg-white/95 px-4 py-3 shadow-md backdrop-blur dark:border-violet-800 dark:bg-gray-900/95"
+      // Docked below by default. Above only when the board cannot scroll far enough to
+      // lift the question's ink over a card docked below: the same inset on either side.
+      className={
+        (dock === 'top' ? 'top-4' : 'bottom-4') +
+        ' absolute inset-x-0 z-30 mx-auto flex w-[min(92%,34rem)] flex-col gap-2 rounded-2xl border border-violet-200 bg-white/95 px-4 py-3 shadow-md backdrop-blur dark:border-violet-800 dark:bg-gray-900/95'
+      }
       role="status"
       data-testid="dg5-authored-pause"
       data-hold-card={card.heading}
+      data-hold-dock={dock}
       data-resume={pause.resume}
     >
       <div className="flex flex-wrap items-center gap-2">
@@ -171,7 +236,9 @@ export function AuthoredPausePanel({
   onContinue,
   card,
   remainingMs,
+  presentationKey,
   cardRef,
+  dock = 'bottom',
 }: {
   pause: AuthoredPauseEvent;
   onContinue?: () => void;
@@ -179,7 +246,14 @@ export function AuthoredPausePanel({
   card?: HoldCardView;
   /** An automatic pause: the time its owner has left, for display only. */
   remainingMs?: number | null;
+  /**
+   * This presentation's whole identity (learner, stage, scene, version, cursor, action).
+   * A new one starts the displayed time again even when the pause id is the same.
+   */
+  presentationKey?: string;
   cardRef?: Ref<HTMLDivElement>;
+  /** The side the hold card docks on. */
+  dock?: WhiteboardHoldDock;
 }) {
   const { t } = useI18n();
   if (card && pause.resume === 'learner') {
@@ -190,9 +264,11 @@ export function AuthoredPausePanel({
         card={card}
         onContinue={onContinue}
         cardRef={cardRef}
+        dock={dock}
       />
     );
   }
+  const presentation = presentationKey ?? pause.id;
   return (
     <div
       className="absolute inset-x-0 bottom-4 z-30 mx-auto flex w-fit items-center gap-3 rounded-full border border-violet-200 bg-white/95 px-4 py-2 shadow-md backdrop-blur dark:border-violet-800 dark:bg-gray-900/95"
@@ -205,7 +281,7 @@ export function AuthoredPausePanel({
         {t(`activity.pause.${pause.purpose}`)}
       </span>
       {pause.resume === 'auto' && typeof remainingMs === 'number' && remainingMs > 0 && (
-        <RemainingTime key={pause.id} remainingMs={remainingMs} />
+        <RemainingTime key={presentation} presentation={presentation} remainingMs={remainingMs} />
       )}
       {onContinue && (
         <button
@@ -213,7 +289,11 @@ export function AuthoredPausePanel({
           onClick={onContinue}
           className="rounded-full bg-violet-600 px-3 py-1 text-xs font-medium text-white hover:bg-violet-700"
         >
-          {t('activity.continue')}
+          {t(
+            pause.resume === 'auto' && pause.purpose === 'thinking'
+              ? 'generation.continue'
+              : 'activity.continue',
+          )}
         </button>
       )}
     </div>

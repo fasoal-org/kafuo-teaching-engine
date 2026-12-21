@@ -1,3 +1,4 @@
+import { createLogger } from '@/lib/logger';
 import { boardLayoutIssue } from '@/lib/whiteboard/review-details';
 import { timingWarning } from './timing-repair';
 import { attemptReviewContext } from '../attempt-quizzes';
@@ -75,6 +76,8 @@ import {
 } from '@/lib/types/stage';
 import type { SourceVisualManifestEntry, TeachingModelLineage } from '@/lib/types/teaching-package';
 import { retainsMeasuredObservationForLineColor } from './held-style-repair';
+
+const log = createLogger('WhiteboardEdit');
 
 interface NativeSceneWriterInput {
   outline: SceneOutline;
@@ -172,6 +175,10 @@ function referenceEvidence(id: string, board: WriterBoard, seen = new Set<string
 
 function operationEvidence(op: WhiteboardOp, board: WriterBoard, updated: WriterBoard): unknown {
   switch (op.op) {
+    case 'mark':
+      return [op.target, op.to].flatMap((t) =>
+        t ? (t.members ?? [t.id]).map((id) => referenceEvidence(id, board)) : [],
+      );
     case 'refer':
       return op.ids.map((id) => referenceEvidence(id, board));
     case 'connector':
@@ -359,6 +366,8 @@ export async function writeEditedWhiteboardEpisode(input: NativeSceneWriterInput
       {
         questions: nativeQuestionScope(safe, guide, sourceUnits, stage.subjectCode),
         whiteboardInstructionProfile: input.whiteboardInstructionProfile,
+        // A safe fallback on an edit or a repair is said in the log too (review fix CR-09).
+        logger: log,
         episodeId: safe.id,
         language: language!,
         languageDirective: stage.languageDirective ?? '',
@@ -389,9 +398,12 @@ export async function writeEditedWhiteboardEpisode(input: NativeSceneWriterInput
         predecessorBoard: prefix,
         correctiveContext,
         sectionAssets: new Map(visuals.map(({ id, servingPath }) => [id, servingPath])),
+        reviewedMarkSource: { sourceUnits, visuals },
         approvedSourceAssets: visuals.map((entry) => ({
           ref: entry.servingPath,
           alt: entry.caption ?? entry.description,
+          width: entry.width,
+          height: entry.height,
         })),
         digitStyle: detectLessonDigitStyle(sourceTexts, language),
         onAttemptIssues: input.onNarrationIssues,
@@ -402,6 +414,26 @@ export async function writeEditedWhiteboardEpisode(input: NativeSceneWriterInput
   } catch (error) {
     input.assertRouteAvailable?.();
     throw error;
+  }
+  // A static edit cannot silently remove the saved teacher-pen capability,
+  // even when changed skill bytes now select the historical writer.
+  if (
+    previous?.content.type === 'whiteboard-episode' &&
+    previous.content.program.penGestures &&
+    (!answer.content.program.penGestures ||
+      (previous.content.program.guidedBoard && !answer.content.program.guidedBoard))
+  ) {
+    answer = {
+      ...answer,
+      content: {
+        ...answer.content,
+        program: {
+          ...answer.content.program,
+          penGestures: true,
+          ...(previous.content.program.guidedBoard && { guidedBoard: true as const }),
+        },
+      },
+    };
   }
   // Exact replays and style-only updates to interactive scenes must keep their
   // coordinates. Fresh Arabic episodes use the full-generation layout path.

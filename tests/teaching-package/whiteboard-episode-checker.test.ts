@@ -8,6 +8,7 @@ import {
   placeIndependentEpisode,
 } from '@/lib/server/teaching-package/whiteboard-episode/checker';
 import { WHITEBOARD_CHECKER_CODES as CODE } from '@/lib/server/teaching-package/whiteboard-episode/checker-codes';
+import { mergeSections } from '@/lib/server/teaching-package/whiteboard-episode/sections';
 
 function episode(
   episodeId: string,
@@ -206,6 +207,37 @@ describe('whiteboard episode technical checker', () => {
     ]);
   });
 
+  it('checks grouped movement at its destination and still flags collisions with stationary ink', () => {
+    const label = (id: string, y: number): WhiteboardOp => ({
+      op: 'write',
+      id,
+      text: 'العنوان الأول',
+      x: 400,
+      y,
+      groupId: 'wbg_1',
+    });
+    const ops: WhiteboardOp[] = [
+      { ...rect('box', 100, 40), w: 600, h: 260, groupId: 'wbg_1' },
+      label('upper', 100),
+      label('lower', 200),
+      ...['box', 'upper', 'lower'].map(
+        (target): WhiteboardOp => ({
+          op: 'transform',
+          target,
+          kind: 'geometric',
+          dy: 100,
+        }),
+      ),
+    ];
+    const overlaps = () =>
+      checkWhiteboardEpisode(episode('movement', ops)).findings.filter(
+        (f) => f.code === CODE.LAYOUT_OVERLAP,
+      );
+    expect(overlaps()).toEqual([]);
+    ops.unshift({ op: 'write', id: 'outside', text: 'العنوان الأول', x: 400, y: 300 });
+    expect(overlaps()).toMatchObject([{ objectIds: ['outside', 'lower'] }]);
+  });
+
   it('finds invalid geometry, command syntax and off-board transforms without capping vertical growth', () => {
     const content = episode('geometry', [
       { op: 'rect', id: 'negative', x: 100, y: 120, w: -3, h: 12 },
@@ -306,6 +338,30 @@ describe('whiteboard episode technical checker', () => {
 });
 
 describe('independent episode placement', () => {
+  it('moves whole guided pages without compacting the margins or exposing stale section origins', () => {
+    const first = episode('first', [equation('a', '1', 160, 90)]);
+    const second = episode('second', [equation('b', '2', 160, 90), equation('c', '3', 160, 990)]);
+    Object.assign(first.program, { guidedBoard: true, penGestures: true, guidedViewTops: [0] });
+    Object.assign(second.program, {
+      guidedBoard: true,
+      penGestures: true,
+      guidedViewTops: [0, 900],
+    });
+    const moved = flowWhiteboardEpisode(second, [first], true);
+    expect(moved.program.guidedViewTops).toEqual([900, 1800]);
+    expect(moved.program.steps[0]!.ops).toMatchObject([{ y: 990 }, { y: 1890 }]);
+    expect(flowWhiteboardEpisode(moved, [first], true)).toEqual(moved);
+    const merge = () =>
+      JSON.parse(
+        mergeSections(
+          [first, second].map((content) => ({ content, reports: [] })),
+          'test',
+        ),
+      );
+    expect(merge().program.guidedViewTops).toEqual([0, 900, 1800]);
+    delete second.program.guidedViewTops;
+    expect(merge().program).not.toHaveProperty('guidedViewTops');
+  });
   const first = episode('a', [rect('original', 20, 30)]);
   it('uses live predecessor positions after an exact erase and geometric move on fresh and resumed placement', () => {
     const initial = episode('initial', [rect('old', 20, 3000), rect('box', 20, 40)]);

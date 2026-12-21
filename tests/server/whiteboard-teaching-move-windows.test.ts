@@ -163,6 +163,10 @@ const instructionExamples = [
   'التعريف شكله طويل شوي، بنقراه كامل وبعدين نفكّه حبة حبة.',
   'قبل ما أكتبها: أي واحد أكبر؟',
   'والثلاثة؟ ربطت بين الاثنين والخمسة وخلّصت شغلها.',
+  'المحيط هو المسافة حول الشكل. طيب، أنا لفيت حول الملعب وتعبت، وآخرتها تقولون لي احسب المساحة؟ عطوني فرصة أدخل أول! اللي مشيته وش يمثّل؟ المحيط.',
+  'وش يسوي العازل؟ يبطّئ انتقال الحرارة. لو يوقفها تمامًا، كان قهوتي من أمس للحين تحرق لساني! يعني بتبرد، بس على مهلها.',
+  'تعبنا ندور على إكس، ويوم لقيناه قلنا له ارجع مكانك! ليه؟ نبي نعوّض بالقيمة اللي طلعت لنا ونشوف، يطلع لنا نفس العدد في الطرفين؟',
+  'ليش نطرح ثلاثة من الطرفين؟ عشان تظل المعادلة متوازنة.',
 ];
 
 const flagged = (units: readonly string[]) => Array.from(formalPassages(units));
@@ -209,6 +213,10 @@ describe('teaching-move exemplars under the existing register meter', () => {
   });
 
   it('keeps the instruction examples of the profile unflagged', () => {
+    for (const line of instructionExamples) {
+      expect(boardSpeechCue(line)).toBeUndefined();
+      expect(flagged([...neutral, line, ...neutral])).toEqual([]);
+    }
     expect(flagged(instructionExamples)).toEqual([]);
     expect(flagged([...neutral, ...instructionExamples, ...neutral])).toEqual([]);
   });

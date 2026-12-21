@@ -125,6 +125,23 @@ describe.each(teachingProfiles)('the whiteboard Planner under %s', (profile) => 
     else expect(prompt.system).not.toContain(sentence);
   });
 
+  // Code review fix CR-02 (owner decision): optional prediction stops are planned apart
+  // from assigned learner tasks. Only a profile with thinking stops is told, in one
+  // added paragraph; the dispatched prediction line of every Planner stays as it is.
+  test('plans an optional prediction apart from an assigned task only when the profile has stops', () => {
+    const sentence =
+      "An optional prediction stop belongs only to an explanation episode that sets no learner task, and no episode needs one. An episode that sets or solves an assigned task plans that task's own attempt and no prediction beside it: the complete question, its givens and its figure come before the attempt, and every hint, method and solution after it.";
+    const dispatched =
+      'At the first meaningful choice or change of idea, consider a prediction within an allowed check before revealing the result.';
+    expect(baseline.system).not.toContain(sentence);
+    expect(baseline.system.split(dispatched)).toHaveLength(2);
+    expect(prompt.system.split(dispatched)).toHaveLength(2);
+    if (whiteboardInstructionFeatures(profile)!.thinkingStops)
+      expect(prompt.system.split(sentence)).toHaveLength(2);
+    else expect(prompt.system).not.toContain(sentence);
+    expect(prompt.system).not.toMatch(/at least (?:one|two|\d+) (?:stop|prediction)/i);
+  });
+
   // Rule L40: a beat that starts «اعرض …» or «قدّم … محاولة» would change how an
   // exercise outline is split into sections, and with it the saved section keys.
   test('never asks for beats that begin with a section-split marker', () => {
@@ -199,13 +216,21 @@ describe('the Planner’s view of the mathematics Flow', () => {
     );
     expect(view).toContain('plan no separate slide.');
     expect(view).not.toContain('a study tip, a real-life link, a main idea');
-    expect(view).toContain('for example a caution, a study tip, a main idea,');
-    expect(view).toContain('«الربط مع الحياة» (REAL_WORLD_LINK) is an optional side note');
+    // Code review fix CR-04: only the units the parts list marks may be left out. A link
+    // that sets a task or prints teaching content stays in the never-skip list.
+    expect(view).toContain(
+      'for example a caution, a study tip, a real-life link unless the lesson parts list marks it "optional side note", a main idea,',
+    );
+    expect(view).not.toContain('is an optional side note:');
+    // The dispatched rule of the link stays whole; the exception follows it.
+    expect(view).toContain(
+      '«الربط مع الحياة» (REAL_WORLD_LINK) is such a printed sidebar too: one or two lines, with the book\'s own numbers, on the slide of the exercise or idea it sits beside (cite its unit there); it never gets a slide of its own. Only a unit the lesson parts list marks "optional side note" may be left out, when it does not support that mathematics. A real-life link that sets a task, or that prints a definition, a summary, a caution or a study tip, is never left out.',
+    );
   });
 
   test('keeps every other duty of the supporting-unit clause', () => {
     for (const duty of [
-      'a caution, a study tip, a main idea, a lab, an experiment, a critical-thinking question or a challenge problem) is taught where the book prints it; never skip one.',
+      'a caution, a study tip, a real-life link unless the lesson parts list marks it "optional side note", a main idea, a lab, an experiment, a critical-thinking question or a challenge problem) is taught where the book prints it; never skip one.',
       'a supporting unit with its own task, questions or problem gets its own slide',
       'a rule or caution it states is taught there, never skipped.',
       'every worked example the book prints as its own still gets its own slide',
@@ -263,7 +288,7 @@ describe('the Planner’s view of the mathematics Flow', () => {
     (subject) => {
       const other = dispatchedFlow(subject);
       const narrowed = plannerFlowView(other);
-      expect(narrowed).not.toContain('REAL_WORLD_LINK) is an optional side note');
+      expect(narrowed).not.toContain('Only a unit the lesson parts list marks');
     },
   );
 });

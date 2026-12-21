@@ -71,6 +71,39 @@ function episode(ops: WhiteboardOp[] = []): WhiteboardEpisodeContent {
 }
 
 describe('native learner projection', () => {
+  it('only sends guided page origins with disclosed ink, including a sentence hold', () => {
+    const input = episode([{ op: 'write', id: 'visible', x: 40, y: 130, text: 'first' }]);
+    Object.assign(input.program, {
+      guidedBoard: true,
+      penGestures: true,
+      guidedViewTops: [80, 980],
+    });
+    Object.assign(input.program.steps[1]!.ops[0]!, { y: 1040 });
+    const project = (
+      pos: typeof options.position & {
+        sentenceBoundary?: {
+          lastVisibleSentenceId: string;
+          allowedOpIndices: Set<number>;
+        };
+      },
+    ) => projectWhiteboardEpisodeForLearner(input, { ...options, position: pos });
+    expect(project(position)).toMatchObject({
+      episode: { program: { guidedViewTops: [80, 980] } },
+    });
+    expect(project({ ...position, firstHeldStepId: 'answer' })).toMatchObject({
+      episode: { program: { guidedViewTops: [80] } },
+    });
+    expect(
+      project({
+        ...position,
+        lastVisibleStepId: 'answer',
+        sentenceBoundary: {
+          lastVisibleSentenceId: 'hidden-sentence',
+          allowedOpIndices: new Set(),
+        },
+      }),
+    ).toMatchObject({ episode: { program: { guidedViewTops: [80] } } });
+  });
   it('removes a pointing effect when its target was withheld or already erased', () => {
     const cue = { sentenceId: 'start', text: 'Draw' };
     const input = episode([

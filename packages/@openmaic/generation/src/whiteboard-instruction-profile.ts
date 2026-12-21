@@ -18,12 +18,56 @@ export interface WhiteboardInstructionFeatures {
   readonly drawing: boolean;
   /** Optional learner thinking stops inside an explanation. */
   readonly thinkingStops: boolean;
+  /** Timed, typed stops for optional thinking in an explanation. */
+  readonly timedThinkingStops?: boolean;
+  /** Keep each step visible with the information it uses. */
+  readonly stepContext?: boolean;
+  /** One board section governs placement, progressive writing and figure selection. */
+  readonly unifiedBoardRules?: boolean;
+  /** Use the approved short Najdi persona and the textbook-only user message. */
+  readonly minimalPersona?: boolean;
+  /** Let the shared teacher persona guide humor without a prescribed moment. */
+  readonly naturalHumor?: boolean;
+  /**
+   * Written Phase 1 elements (Arabic titles, text, equations, solution steps, their
+   * labels and results) carry a relative place and a visual role instead of
+   * coordinates. The server's layout engine owns their position, size and alignment.
+   */
+  readonly relationalLayout?: boolean;
+  /** Tables and images use relative placement, with progressive cell writes. */
+  readonly blockLayout?: boolean;
+  /** Construct measured figures from supplied mathematical and scientific data. */
+  readonly semanticFigures?: boolean;
+  /** Source-verified semantic teacher-pen marks and exact targeting. */
+  readonly semanticMarks?: boolean;
+  /** Guided equation reveals, inline math and precise teaching labels. */
+  readonly guidedBoard?: boolean;
   /**
    * The profile's own approved mathematics board text, a file beside the baseline method.
-   * Absent → the baseline method. A revised text is a new file with its own digest.
+   * Absent selects the baseline method. Null omits the subject skill from the
+   * episode Writer, including the full skill fallback.
    */
-  readonly boardMethod?: string;
+  readonly boardMethod?: string | null;
 }
+
+const mathBoard4 = {
+  teaching: true,
+  drawing: true,
+  thinkingStops: true,
+  timedThinkingStops: true,
+  naturalHumor: true,
+  boardMethod: 'mathematics-v6-math-board-4.md',
+} as const;
+
+const mathBoard5 = { ...mathBoard4, stepContext: true } as const;
+const mathBoard6 = { ...mathBoard5, unifiedBoardRules: true } as const;
+const mathBoard7 = { ...mathBoard6, boardMethod: null } as const;
+const mathBoard9 = {
+  ...mathBoard7,
+  minimalPersona: true,
+  relationalLayout: true,
+  blockLayout: true,
+} as const;
 
 const profiles: Readonly<Record<string, WhiteboardInstructionFeatures>> = {
   // Mechanism rehearsal: a labelled attempt that renders the baseline bytes.
@@ -52,6 +96,18 @@ const profiles: Readonly<Record<string, WhiteboardInstructionFeatures>> = {
     thinkingStops: true,
     boardMethod: 'mathematics-v6-math-board-3.md',
   },
+  'math-board-4': mathBoard4,
+  'math-board-5': mathBoard5,
+  'math-board-6': mathBoard6,
+  'math-board-7': mathBoard7,
+  'math-board-7-persona': { ...mathBoard7, minimalPersona: true },
+  // Phase 1 of the relational board: the teacher places written elements relative to
+  // one another; the engine measures, positions and aligns them.
+  'math-board-8': { ...mathBoard7, minimalPersona: true, relationalLayout: true },
+  'math-board-9': mathBoard9,
+  'math-board-10': { ...mathBoard9, semanticFigures: true },
+  'math-board-11': { ...mathBoard9, semanticFigures: true, semanticMarks: true },
+  'math-board-12': { ...mathBoard9, semanticFigures: true, semanticMarks: true, guidedBoard: true },
 };
 
 /** The features of a known profile. Undefined for no label and for an unknown one. */

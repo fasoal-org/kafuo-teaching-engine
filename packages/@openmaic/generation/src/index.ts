@@ -385,6 +385,7 @@ export {
   type WhiteboardWriterModelCall,
   type WhiteboardWriterOptions,
 } from './whiteboard-writer.js';
+export { whiteboardLanguagePolicy } from './whiteboard-language.js';
 export {
   whiteboardInstructionFeatures,
   whiteboardInstructionProfiles,

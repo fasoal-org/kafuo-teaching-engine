@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { it, expect, vi } from 'vitest';
 import { generateClassroomWhiteboardEpisode } from '@/lib/server/classroom-generation';
 import { exerciseSections } from '@/lib/server/teaching-package/whiteboard-episode/sections';
@@ -68,7 +69,7 @@ it('requires aligned independent tasks and unambiguous figure ownership', () => 
   ])
     expect(exerciseSections({ ...outline, ...extra })).toEqual([]);
 });
-it('checkpoints siblings, retries only the failed task, and reassembles in order', async () => {
+function sectionStore() {
   const rows = new Map<string, string>();
   const recovery = () =>
     sceneRecovery(
@@ -84,6 +85,87 @@ it('checkpoints siblings, retries only the failed task, and reassembles in order
       0,
       'stage',
     );
+  return { rows, recovery };
+}
+
+it.runIf(process.env.WHITEBOARD_RTL_BROWSER === '1')(
+  'places each math-board-8 exercise once across partial retry, assembly and replay',
+  async () => {
+    const { recovery } = sectionStore();
+    const primary = { skillId: 'mathematics-academic-teaching', version: 'v6' };
+    const calls: number[] = [];
+    let fail = true;
+    const run = async () => {
+      const recoveryScene = recovery();
+      const result = await generateClassroomWhiteboardEpisode(
+        { ...outline, teachingSkills: { classification: 'instructional', primary } },
+        async (_, system, user, format) => {
+          expect(format).toBe('episode_placed_checks');
+          const i = Number((system + user).match(/Independent exercise (\d+)/)?.[1]) - 1;
+          calls.push(i);
+          if (fail && i === 1) throw Error('interrupted');
+          const part = JSON.parse(reply(i));
+          part.program.steps = ['ask', 'solve'].map((id, j) => {
+            const text = part.program.steps[j].title;
+            const op = {
+              op: 'write',
+              id,
+              text,
+              role: 'body',
+              color: null,
+              underline: null,
+              place: j ? { relation: 'below', target: 'ask' } : { relation: 'next', target: null },
+            };
+            return { id, title: text, sentences: [{ id, parts: [{ text, ops: [op] }] }] };
+          });
+          return JSON.stringify(part);
+        },
+        {
+          ...options,
+          recoveryScene,
+          subjectCode: 'MATH',
+          questions: { ...options.questions, subject: 'MATH' },
+          whiteboardInstructionProfile: 'math-board-8',
+          resolvedSkills: [
+            {
+              ...primary,
+              definition: readFileSync(
+                'skills/agent-runtime/mathematics-academic-teaching/versions/v6/SKILL.md',
+                'utf8',
+              ),
+            },
+          ],
+          flowContext: {
+            teachingModelKey: 'g5',
+            teachingModelVersion: 'g5.v16',
+            stageKey: 'outcome_visual_explanations',
+            flowIndex: 1,
+            instructions: readFileSync('tests/fixtures/whiteboard-writer/g5-v16-math.txt', 'utf8'),
+          },
+        },
+      );
+      await recoveryScene.commit();
+      return result;
+    };
+    await expect(run()).rejects.toThrow('interrupted');
+    calls.length = 0;
+    fail = false;
+    const result = await run();
+    expect(calls).toEqual([1]);
+    expect(result.checks?.size).toBe(3);
+    const ink = result.content.program.steps.flatMap((step) => step.ops);
+    expect(ink.map((op) => op.op === 'write' && op.text)).toEqual(
+      keys.flatMap((k) => ['ما ' + k + '؟', 'نشرح ' + k + '.']),
+    );
+    expect(new Set(ink.map((op) => op.op === 'write' && op.y)).size).toBe(6);
+    calls.length = 0;
+    expect((await run()).content).toEqual(result.content);
+    expect(calls).toEqual([]);
+  },
+);
+
+it('checkpoints siblings, retries only the failed task, and reassembles in order', async () => {
+  const { rows, recovery } = sectionStore();
   let fail = true,
     active = 0,
     peak = 0;

@@ -79,6 +79,17 @@ describe('parseKafuoGenerationRequest', () => {
     expect(request.teachingModel.flow).toHaveLength(3);
   });
 
+  it('passes the lesson level to the teacher without changing the learning item reference', () => {
+    const { request, aggregate } = parseKafuoGenerationRequest(
+      body({
+        learningItem: { ...body().learningItem, level: { id: '12', name: 'Grade 12' } },
+      }),
+    );
+    const { start, kafuo } = buildKafuoStartRequest(request, aggregate);
+    expect(kafuo.learnerLevel).toBe('Grade 12');
+    expect(start.learningItem).toEqual({ type: 'lesson', id: '901' });
+  });
+
   it('requires tenantContext (TENANT_REQUIRED)', () => {
     const { tenantContext: _drop, ...withoutTenant } = body();
     expect(() => parseKafuoGenerationRequest(withoutTenant)).toThrowError(

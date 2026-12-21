@@ -23,6 +23,7 @@ vi.mock('@/lib/playback/whiteboard-preview-run-sequence', () => ({
 }));
 
 import { createWhiteboardAuthorPlayer } from '@/lib/playback/whiteboard-author-player';
+import { authorPreviewHold } from '@/lib/playback/whiteboard-hold-card';
 
 const content = {
   type: 'whiteboard-episode',
@@ -109,8 +110,81 @@ describe('the staff preview hold', () => {
     };
     const { presentHold, onHold } = player(action);
     onHold({ entry: { kind: 'pause', actionId: 'pause', runBoundary: 1 }, resume: () => true });
-    expect(presentHold.mock.calls[0]![2]).toEqual({ lastSentenceId: 'asked' });
+    expect(presentHold.mock.calls[0]![2]).toEqual({ lastSentenceId: 'asked', sentenceCount: 2 });
     onHold({ entry: { kind: 'pause', actionId: 'pause', runBoundary: 0 }, resume: () => true });
-    expect(presentHold.mock.calls[1]![2]).toEqual({ lastSentenceId: undefined });
+    expect(presentHold.mock.calls[1]![2]).toEqual({ lastSentenceId: undefined, sentenceCount: 0 });
+  });
+
+  // Code review fix CR-03, through the preview adapter: the runs of this plan end after
+  // «asked», which is the FIRST sentence of a two-sentence step. The card the staff
+  // preview builds from what the player hands over reads nothing of the next step.
+  it('hands over only what was heard, so a mid-step hold reads no later step', () => {
+    const action: PauseAction = {
+      id: 'pause',
+      type: 'pause',
+      purpose: 'thinking',
+      resume: 'learner',
+    };
+    const reads: string[] = [];
+    const poisoned = (index: number) =>
+      new Proxy(
+        {},
+        {
+          get(_target, key) {
+            reads.push(`${index}.${String(key)}`);
+            throw new Error('A step after the hold was read');
+          },
+        },
+      );
+    const program = {
+      steps: [
+        { id: 'intro', sentences: [{ id: 'first', text: 'first' }], ops: [] },
+        {
+          id: 'ask',
+          sentences: [
+            { id: 'asked', text: 'asked' },
+            { id: 'hint', text: 'hint' },
+          ],
+          ops: [{ op: 'write', id: 'ask-ink', text: 'q', x: 0, y: 0, size: 30 }],
+        },
+        poisoned(2),
+      ],
+    } as never;
+    const marks = [{ stepId: 'ask' }];
+    const cards: ReturnType<typeof authorPreviewHold>[] = [];
+    const presentHold = vi.fn((...hold: unknown[]) => {
+      cards.push(
+        authorPreviewHold({ program, sceneTitle: 'شرح', released: hold[2] as never, marks }),
+      );
+      return vi.fn();
+    });
+    const { onHold } = player(action, presentHold);
+    // After the first run: «first», «asked». The hold is in the middle of step «ask».
+    onHold({ entry: { kind: 'pause', actionId: 'pause', runBoundary: 1 }, resume: () => true });
+    // A repeated hold at the same boundary, then the leading boundary.
+    onHold({ entry: { kind: 'pause', actionId: 'pause', runBoundary: 1 }, resume: () => true });
+    onHold({ entry: { kind: 'pause', actionId: 'pause', runBoundary: 0 }, resume: () => true });
+    const generic = { heading: 'turn', hasInk: false, generic: true, inkIds: [], namedIds: [] };
+    expect(cards).toEqual([{ card: generic }, { card: generic }, { card: generic }]);
+    expect(reads).toEqual([]);
+    // A boundary whose last sentence is not the end of the step the count reaches (a stale
+    // or foreign cursor): generic again, and the walk still ends at that step.
+    onHold({ entry: { kind: 'pause', actionId: 'pause', runBoundary: 2 }, resume: () => true });
+    expect(cards.at(-1)).toEqual({ card: generic });
+    expect(reads).toEqual([]);
+  });
+
+  it('never counts a run after the hold, whatever the boundary says', () => {
+    const action: PauseAction = {
+      id: 'pause',
+      type: 'pause',
+      purpose: 'thinking',
+      resume: 'learner',
+    };
+    const { presentHold, onHold } = player(action);
+    onHold({ entry: { kind: 'pause', actionId: 'pause', runBoundary: -1 }, resume: () => true });
+    expect(presentHold.mock.calls[0]![2]).toEqual({ lastSentenceId: undefined, sentenceCount: 0 });
+    onHold({ entry: { kind: 'pause', actionId: 'pause', runBoundary: 9 }, resume: () => true });
+    expect(presentHold.mock.calls[1]![2]).toEqual({ lastSentenceId: 'solved', sentenceCount: 3 });
   });
 });

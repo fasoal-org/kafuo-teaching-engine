@@ -39,6 +39,9 @@ export interface WhiteboardRuntimeAdapter {
     episodes: WhiteboardBridgeEpisode[],
   ): Promise<{ episodeIds: string[]; height: number }>;
   seekTo(episodeId: string, sentenceId: string | null): Promise<{ height: number }>;
+  // semantic-marks:begin
+  seekTo(episodeId: string, sentenceId: string | null, episodeTimeMs: number): Promise<{ height: number }>;
+  // semantic-marks:end
   playSentence(
     episodeId: string,
     sentenceId: string,
@@ -59,6 +62,9 @@ export interface WhiteboardRuntimeAdapter {
   setCameraView?(top: number, height: number, reducedMotion: boolean, painted: () => void): void;
   getBoardHeight(): number;
   onWidgetEvent(listener: (rawEvent: Record<string, unknown>) => void): void;
+  // semantic-marks:begin
+  setSemanticErrorListener?(listener: (message:string)=>void): void;
+  // semantic-marks:end
   setCameraCueListener?(listener: ((cue: CameraCue) => void) | null, maxBoxes: number): void;
   // widget-input:begin
   restoreWidgetInput?(
@@ -175,6 +181,9 @@ export function createWhiteboardBridge(
     );
   };
 
+  // semantic-marks:begin
+  runtime.setSemanticErrorListener?.((message)=>emitError('semantic_target_failed',message));
+  // semantic-marks:end
   const emitSize = (height: number): void => {
     if (typeof height === 'number' && Number.isFinite(height) && height > 0) {
       emit(whiteboardRuntimeMessage('size', { height }));
@@ -277,6 +286,18 @@ export function createWhiteboardBridge(
           return;
         }
         try {
+          // semantic-marks:begin
+          const preciseSeek = 'episodeTimeMs' in msg ? () => runtime.seekTo(msg.episodeId, msg.sentenceId, msg.episodeTimeMs) : null;
+          if(preciseSeek){
+            const result=await preciseSeek();
+            if (generation !== playbackGeneration) return;
+            activeEpisodeId=msg.episodeId;
+            lastClock={episodeId:msg.episodeId,episodeTimeMs:(msg as Extract<WhiteboardHostMessage,{kind:'seek'}>&{episodeTimeMs:number}).episodeTimeMs};
+            emit(whiteboardRuntimeMessage('painted',{episodeId:msg.episodeId,sentenceId:msg.sentenceId}));
+            emitSize(result.height);
+            break;
+          }
+          // semantic-marks:end
           const result = await runtime.seekTo(msg.episodeId, msg.sentenceId);
           if (generation !== playbackGeneration) return;
           activeEpisodeId = msg.episodeId;

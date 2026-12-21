@@ -1,3 +1,4 @@
+import { beforeTeacherUpdate } from './whiteboard-teacher-fixture';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { getEncoding } from 'js-tiktoken';
@@ -213,32 +214,32 @@ const conditions = {
 const sentControls = {
   MATH: [
     [
-      40800,
-      '8582d1b2ebfe936fd0d45354c3c1ebf580af3edda4a0cf15bee066799e7aacfd',
+      38280,
+      '5074c887bba97b96c0baaf3007814833765bad2a20bd1194bdf2d4b611e795c0',
       39485,
       'bedd0fe6673eea32e5611e817c272e3660f42806e49d1880a63a2de2dacb1427',
       '9bf26392609fb3bfd05d735e87dba4589c4e8d575cb79977ae59747caf2937a2',
       '7281e5f5882d0e923086e24fb4d234d0e2541e000a50be7d182e6535e007b932',
     ],
     [
-      41089,
-      'b441deb6cd00b2edfd8516b9f78c4de3f425d18557517cf47084fcf2f066ff12',
+      38569,
+      'e04f8b4a9830b70340d9eb6850866258bddc582d8259fa8be2184df1f8201d51',
       39774,
       'e303ef52daf7e13e34d9016428a88d69ba4d261342c34316556bb0b1db2530f8',
       '3f5adc3e367e83327313c76adac3c904af4a77821086e9771b2cb0b78b5db34c',
       '400a08fd89753cd1eb88a741d18ba500b65692700f964899be8aa8ea7a8d3fd3',
     ],
     [
-      41397,
-      '80a46b86e6aecc7807e1632f045be42d341dea8da68d23d49d37da95779a098c',
+      38877,
+      '5cc0ef0d3690137799a915af88529c568e8f462cf5c57b99cbb21a5de5519f7d',
       40082,
       '8e06d6a977db694287a98aa3f8f70a7fa85efc1ae338eb9683d703de80069be2',
       'ddbcb332c559b9b779b975acb7d3bcd8b19a9c69f5025f4dd6c99f2b0963521b',
       '71bfef064b37e9899945d8988b48929131e6c587dca8b90ec8ec556a0cc5e05e',
     ],
     [
-      41686,
-      'f38636cdf42f9057df68b5e41e15fbbe056098e073c5ca83fbce70fdf20639ee',
+      39166,
+      '06ddbd30076840ad0f23b92e32c0cd2cc48f03b4cc5d05c260160e39db726151',
       40371,
       'ee04d1930fdf9bc16a286ec7b9066c26846e12262832c0b8cc6793f23f7e3e9c',
       '32f63f2d864f07da25e2e1d40f92d38f10639306a5e992fac4571e76477142e8',
@@ -247,32 +248,32 @@ const sentControls = {
   ],
   PHYSICS: [
     [
-      33351,
-      'c6221a1b553b5c01978df716a04ea37a265b482976a917da3ea1c7ff9c26a700',
+      30831,
+      '36ac0f230137d75c1f3d009e756bca0419eb5687bce56b36058c673f000b361a',
       32059,
       '89f7b97d16f5169b2c712707e52458bd9e5c7ec5f7d11da6269664f8949ce9aa',
       'c0ab2e6e62d3818f3e9af2d7d4439a5339fa0222bc6f8609bebe890c6a2cc041',
       '3fc4bf87fae9f69fad830f3e9058fafb6671e583ff1b99b96afa5c12fd128a5e',
     ],
     [
-      33640,
-      '610be269ffd2884de9150678a1ea8ffd3895c7b8ad6b4238874e4666e0539743',
+      31120,
+      'a5d3b9f1f7d080eac473a6839d2af73e010c63c6e879e3b641258dd36c9ffe7c',
       32348,
       '33b040883962b55f288f96d9cd2415e9915f1f845087bbae538390c93a8c8713',
       'a6021dfc240d7b1be2ccc087cadbb1a605c1acf731f46215abd1528e6708285c',
       '0c448dc1c97e336df387521f3cadf9e55464602e1155326a3a144e2cb5f90cf6',
     ],
     [
-      33948,
-      'fdea836f710d30bb5dc5b6b73839f3d204e9608afdf7ae20ed2ef5754935d10c',
+      31428,
+      '3990602837b3a0871e113bae6ed88279efeeef44a77918048e78c04f92bdb1a1',
       32656,
       '24cca204be6230ca8f0b9c6455529615694cd42b5420ab8dda6bd26770dc503d',
       '8e095f018f132858b2af69a761fecb3b60b5bc159dd3c18c0a2f43875484d0da',
       '6249975e45273bdf2e537c2cdf2ba5682050494af53c12bedb850ac0507a4e99',
     ],
     [
-      34237,
-      '5ed2e6f0f7ee6f0d65fd738b36a69cbe28e807abc96ad7263c2702a3a3d27ae5',
+      31717,
+      '4ca8952ded33d4a49f11204105c256e1a9b65aef7288289e69814773bf7093bd',
       32945,
       '06a14c2d9e1fe1b73337e458bc38d2db455adc4d133570cf0c9a4165d26aa4ee',
       'bd7f4f9f884b862a9d3937380a6ee1a741eb5a0dc853f414d8454a6e60cb5be0',
@@ -281,32 +282,32 @@ const sentControls = {
   ],
   CHEMISTRY: [
     [
-      33306,
-      'a0f6be6606cbd97a0d00c4ddb5cc8c42bc8284faa7e70bc1b5adf1bda90b6b47',
+      31167,
+      '647e41882d629c1cfee6d899e8593167a634d44135e9e798a413480c4c9e3556',
       31961,
       '4f1c261910ae77ef015331b56a511bec101d6b66329a5d6997637006d81bd3c0',
       'fab57c570f9ae5a15688b484c29ecb444626ffe2539b499cfdafe555e29bd28b',
       'b2bc22c274f011e5ec72ddaa9aef9f2e2ae5af2553313e838ede9e4652a42e20',
     ],
     [
-      33595,
-      '30c8870356ee7e0f65f70b56753985a618a5c59a7923819cf6b710f933cd873a',
+      31456,
+      '300a16eb8b92b2713097eec0cd191339cf519aaf45b5224c3ab6d9d55ec45dfa',
       32250,
       '4671a228aceda1fbd129c60e53c75f90096ecb5fe59c58101fd27a4b9e6f9e0f',
       'c889a266e9cc73c9815cae725344f21dc56ae324208878edcbcecda6c21bed32',
       '23b88714b22e554aeca40853c347e007ad524af83e7f67f627e95ab8d17280c2',
     ],
     [
-      33903,
-      '0f1edb140ad5b9ebe5b2ba8172e0ab4b4964a81886a526d801476eaec65b299a',
+      31764,
+      '3d997474a681958e821708af5b450d12e5a7a830a658d93863f6adb4de996e88',
       32558,
       'cd2242cf185a96bc3255da7d9239d62a131e7c4f406c69e5d034e8bf38f47dcb',
       '46a7fca6327f548fdf299938327350f9fd6b5383a634bf7fe60af6e2ab93fb90',
       '41ba2abc2c39cd5f39d576f35b001f0803b44cd886b9c6398015c877c77d170b',
     ],
     [
-      34192,
-      'bab8b21bc5d78f4cb3889ea374947dc191c2541d97c4254fc2db14bab82d5ba5',
+      32053,
+      'ce46c7ddf25a8ad841ce948c0cad0bc7de00202dcb5b1b8be01f0d73069b9a03',
       32847,
       '1ab4bfd88f7cbfa3c710411be232c06c78093e9ea0ef073ef119ee0bae9b7255',
       '174224745aa4b6da9cdf6a2bc60c51c3d1f70da7c300461e9238fe7c9378034c',
@@ -315,32 +316,32 @@ const sentControls = {
   ],
   ARABIC: [
     [
-      26964,
-      '66e893e90c15b1786a7a8f6df22e3dc63b5e870187f43aba0bd0f50dd6007611',
+      26872,
+      '60b497dd8df51e0613d062c3f53e070708d9a840afbcd4be92a375fd08007f11',
       25619,
       'f91091971338ea30c6337669292a2ee2819ee5cd242a8f4ce975e662385a7c27',
       '5f088b9e5c47c3677a68a8bca73e4671db8e6d0df906cfa45e7dc498f12bff73',
       '92af22cd9882df4a8ef8f009a3b194429903c8023e5b347441e3b6988daef13c',
     ],
     [
-      27253,
-      '74a99b6d8cfdb0bc4469f27f9760bc9783bbe4c22f60d6d47d8ff07c54f6ae34',
+      27161,
+      '482a018afc5553cfbb7ad91cc379ef710bad3cf13b7779bb093a53e15c34cac5',
       25908,
       '3f1874906099148295ff29be7063e6a046137a089a1b3f71e9fc4b2ba7a4fca6',
       '18487fbea12c4ecd3d525b700251a4d630a06b7705f177dbbe33257169cead88',
       'fd494d313a0e50e9c4a7ae46470cd880cfa21e342356d9bec91f6adcf2da0ed3',
     ],
     [
-      27561,
-      '38b48a1be363afdc92ca57a2083f22e6adaaefdc36419cbf3d4984018ed65b28',
+      27469,
+      'b34d58ba5e55373377bad2ca5c6b1c428eca17f1049c466c19fa9e38c8d754a0',
       26216,
       '7bed6ddfbc9a8b33f787cd46e0950a264d2f36ef977b1825949cf1e5e198d518',
       '71bdf7710b96177d64ac4d38227019466ed5a74304e49a89007d83bfca2edbfd',
       '93ef271f8d5325f3cb36a924d8aafa5f9e424758cc568c78014e6d035311bf46',
     ],
     [
-      27850,
-      '21c60c63aa83dd3cf1cceaec508b5cab942ed16461d4a4e7abc3e8b748b34a16',
+      27758,
+      '40f1fced491daa3651c876a5938ffb6b602fc6cd1571ccd3bde96b33211f0682',
       26505,
       '459448c42ffbb95303e45b7be660300f49a10b018fdbf4b1404a2737003842c1',
       '6cb9405070da9e597e1f09a887656a318bebf6a15e9f08195008dce6edf5c3b9',
@@ -349,32 +350,32 @@ const sentControls = {
   ],
   BIOLOGY: [
     [
-      29865,
-      'c49ee9233cecd2e728a063314d28a0a56ccdeb182945661018e93279a3a301c8',
+      27345,
+      'f979ffebb1b2a4b7787b921e9a50b6a77fa4d9c8291c914d7dafef2d66fefee8',
       28520,
       '58c48425d9657a0c88ca03211c6bff9fd569fb751981e1ab855c4ce58948dc26',
       '7385857eb5da2a9313e19e1c32270bf25104dae945037cb20034e0540b18aeb7',
       '148640d21cc4ce41368be983ea0b8e9b86ed79c391c03d594f9e5c0bb619901a',
     ],
     [
-      30154,
-      '4db848d3b38cc4f6674ab3608037a320a0c74cce9580bdbd729d51e5151c44cf',
+      27634,
+      '92294392812d1550a9d888da163bbac47fc9a2e78f14769ed39dd28a1eadd3af',
       28809,
       '78670ded4e49bff0cd48895f16b77325fe43cb09ea1edbf521ad91ad28c2c64a',
       '60f81419bd295a03513a8985502ea23a9d60417ecd0b6eeb7ddec48d6630e73d',
       '8f493c890a6dfcd07ca8fc34771d3ff9277add8900d3344222183c1a8590bfce',
     ],
     [
-      30462,
-      '25ade52ad95b48e731979b06dfc5c6d12442aa3e17ecb32319bed0e9e810e655',
+      27942,
+      '400150d105df3c0c46dcced1970124218536a1beef9b0b5eade4626bf622c8f6',
       29117,
       'e16a916b292040cee5ce1c34b86bf11d822c37f9d148d56fe2fb50e1bda363b9',
       '46bc4b9cffee8d720ce8216a9b0a88b357fad61e47f4428fe296f7198b8e5ba6',
       'cf61c07c337d605b146cd6edc9b81d43b691b354b98af1f448987215f3927003',
     ],
     [
-      30751,
-      '2edceb0fcc15003c385f848f2f4be1a1e6dabb5cd1dc517807be7869af769a08',
+      28231,
+      '9fd0fbe5153d89cb1da80cc0d9c35f9721d5eb44a9fa66ca675ee1af49039fc1',
       29406,
       'a4731a46af6d4abc8a555051e8a22b545d369221396eb86a549b874e17e6bbce',
       '80ac25fe438f61c924cc97b022420eecf7e0b37b6a57b56cb8b49ccdf5a06247',
@@ -395,28 +396,42 @@ const roles = [
   'summary',
 ] as const;
 
+// The old chemistry and Arabic input repeated the entire slide policy in the user message.
+// Compare the rest of that input byte for byte, including every recovery key.
+function currentUser(user: string, subject: string) {
+  if (subject !== 'CHEMISTRY' && subject !== 'ARABIC') return user;
+  const policy = resolveSpeechRegisterPolicy({
+    language: 'ar',
+    subjectCode: subject,
+    teachingModelVersion: 'g5.v16',
+  })!;
+  expect(user).toContain(policy.directive);
+  return user.replace(policy.directive, 'Follow the server language policy in the system message.');
+}
+
 it.each(Object.keys(subjects) as (keyof typeof subjects)[])(
   'pins %s wire, teaching and recovery controls',
   async (subject) => {
     const evidence = [];
     for (const format of formats) {
       const { system, user, keys } = await capture(subject, format);
+      const historical = beforeTeacherUpdate(system, subject);
       expect([
-        Array.from(system).length,
-        hash(system),
+        Array.from(historical).length,
+        hash(historical),
         Array.from(keys[1]![0]).length,
         hash(keys[1]![0]),
         hash(keys.at(-6)![0]),
         hash(keys.at(-7)![0]),
       ]).toEqual(sentControls[subject][formats.indexOf(format)]);
-      expect(keys[1]![1]).toBe(user);
+      expect(currentUser(keys[1]![1], subject)).toBe(user);
       expect(system).toContain('Recheck the corrections and their dependencies');
-      expect(keys.at(-6)![1]).toBe(user);
-      expect(keys.at(-7)![1]).toBe(user);
+      expect(currentUser(keys.at(-6)![1], subject)).toBe(user);
+      expect(currentUser(keys.at(-7)![1], subject)).toBe(user);
       const wire = await boardContract(format).output.responseFormat;
       if (wire?.type !== 'json' || !wire.schema) throw new Error('Missing episode schema');
       evidence.push([
-        hash(user),
+        hash(keys[1]![1]),
         hash(JSON.stringify(wire.schema)),
         keys.slice(-5).map((k) => hash(JSON.stringify(k))),
       ]);
@@ -457,7 +472,24 @@ it.each(Object.keys(subjects) as (keyof typeof subjects)[])(
       const original = keys.at(-5)![0];
       const dialect = (text: string) =>
         text.split('## Spoken Script')[0]!.split('## Spoken Language')[1];
-      expect(dialect(system)).toBe(dialect(original));
+      if (subject === 'ARABIC') {
+        expect(dialect(system)).toContain('Use clear Modern Standard Arabic');
+        expect(system).not.toContain('Delivery examples only');
+        expect(system).not.toContain('اللهجة النجدية المعاصرة');
+      } else {
+        expect(system.split('اللهجة النجدية المعاصرة')).toHaveLength(2);
+        expect(system).not.toMatch(
+          /white.? Saudi|Saudi whiteboard classroom speech|A phrase like/i,
+        );
+        expect(original).not.toContain('اللهجة النجدية المعاصرة');
+      }
+      expect(system.split('## Teacher Persona')).toHaveLength(2);
+      expect(system.split('## Teacher Behavior and Humor')).toHaveLength(2);
+      expect(system).not.toMatch(
+        /Humor that is imagined|A lesson may have none|after the idea has landed/,
+      );
+      expect(dialect(system)).not.toMatch(/humor|playful|reassur|callback|joke|anxiety|praise/i);
+      expect(original).not.toContain('## Teacher Behavior and Humor');
       const parts = (text: string) =>
         text
           .split('### Spoken parts')[1]!
@@ -662,7 +694,7 @@ it.each([
   ['practice', 2, 'الجبر', 4],
   ['summary', 2, 'الجبر', 5],
 ] as const)(
-  'selects the same opening and unedited example for %s page %i after %s',
+  'keeps the opening guidance without prescribing a dialect example for %s page %i after %s',
   async (teachingRole, pageIndex, previous, selected) => {
     const ctx = {
       pageIndex,
@@ -685,7 +717,7 @@ it.each([
     const choices = selected === 1 || selected === 2 ? [1, 2] : [selected];
     expect(openings(system)).toEqual(choices.map((i) => openings(unselected)[i]));
     expect(openings(previousSystem)[0]).toContain(signposts[selected]!);
-    expect(samples(system)).toEqual(selected ? choices.map((i) => samples(unselected)[i - 1]) : []);
+    expect(samples(system)).toEqual([]);
     expect(system).not.toMatch(/\{\{|\{\{\/if/);
   },
 );
@@ -741,7 +773,7 @@ function objective(subject: keyof typeof subjects) {
   };
 }
 
-it('keeps the pre-F1/F5 math opener byte-identical even with incomplete page context', async () => {
+it('pins the teacher and language changes in the pre-F1/F5 math opener even with incomplete page context', async () => {
   const primary = { skillId: 'understanding-by-design', version: 'v1' };
   const definition = readFileSync(
     'skills/agent-runtime/understanding-by-design/versions/v1/SKILL.md',
@@ -774,11 +806,11 @@ it('keeps the pre-F1/F5 math opener byte-identical even with incomplete page con
         },
       },
     );
-    // Captured from ec4f4b2f with the opener's own primary skill.
-    expect(hash(system)).toBe(
+    // The opener uses the live language guidance and its own primary skill.
+    expect(hash(beforeTeacherUpdate(system, 'MATH'))).toBe(
       ctx
-        ? 'ceff7345fd6474af9acef02447818d8e1393abf8b6c3554d6b8105c0a60cdabe'
-        : 'ab6df05c0992db999cc01baf300b26dac227f4b834d320a4a2c0af9dfee93512',
+        ? '7ec2a6242f4b5bdc58d018e8064c5160028570e4b4330bff4afeed88f3accc4c'
+        : '49bea8394b1adea0df42e63d11534d5623cff2344ae6ca447e6d885c967d952e',
     );
   }
 });
@@ -818,7 +850,7 @@ it.each([
 });
 
 it.each(Object.keys(subjects) as (keyof typeof subjects)[])(
-  'applies approved shared board rules once for %s without changing the user request',
+  'applies shared board rules once for %s and preserves non-language user instructions',
   async (subject) => {
     const { system, keys, user } = await capture(
       subject,
@@ -841,7 +873,7 @@ it.each(Object.keys(subjects) as (keyof typeof subjects)[])(
       expect(system.split(rule), rule).toHaveLength(2);
     expect(system.includes('## Mathematics method')).toBe(subject === 'MATH');
     expect(system.includes('check notation, givens, theorem citations')).toBe(subject === 'MATH');
-    expect(keys[1]![1]).toBe(user);
+    expect(currentUser(keys[1]![1], subject)).toBe(user);
     expect(keys[1]![0]).not.toContain('Before output, correct any error in your draft');
     for (const [replay] of keys.slice(1)) {
       expect(replay).not.toContain(assignedSupport);
@@ -876,13 +908,13 @@ it('pins the approved math method and measures the complete writer inputs on sev
   // Keep the full protocol, tags and topic guidance here. No favourable
   // lesson-level omissions are assumed at the dispatch boundary.
   const cases = [
-    ['explanation', [0], [11410, 2162], [41098, 8618]],
-    ['worked_example', [1], [11360, 2157], [41654, 8733]],
-    ['practice', [2], [11411, 2169], [41602, 8721]],
-    ['summary', [3], [11950, 2273], [40861, 8554]],
-    ['hold', all, [12647, 2397], [42838, 8949]],
-    ['transition', [0, 4], [11526, 2182], [41214, 8638]],
-    ['unknown', all, [12647, 2397], [41836, 8752]],
+    ['explanation', [0], [11410, 2162], [38802, 8068]],
+    ['worked_example', [1], [11360, 2157], [39480, 8227]],
+    ['practice', [2], [11411, 2169], [39443, 8218]],
+    ['summary', [3], [11950, 2273], [38658, 8038]],
+    ['hold', all, [12647, 2397], [40679, 8446]],
+    ['transition', [0, 4], [11526, 2182], [38918, 8088]],
+    ['unknown', all, [12647, 2397], [39540, 8201]],
   ] as const;
   for (const [kind, indices, blockSize, total] of cases) {
     const teachingRole =
@@ -928,7 +960,7 @@ it('pins the approved math method and measures the complete writer inputs on sev
     expect(system).not.toContain('Read “slide” or “scene” as episode');
     expect(system).not.toContain('Use only native drawing, attention and assessment tools.');
     expect(sizes(block), kind).toEqual(blockSize);
-    expect.soft(sizes(system), kind).toEqual(total);
+    expect.soft(sizes(beforeTeacherUpdate(system, 'MATH')), kind).toEqual(total);
   }
 });
 

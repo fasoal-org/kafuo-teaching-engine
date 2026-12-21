@@ -764,6 +764,13 @@ export interface GenerationCheckpointSourceRefs {
    */
   explanationKeepsIdeaCredit?: true;
   /**
+   * Whiteboard only: the units the run marked as cited but never placing an episode (a
+   * printed section number, and under a mathematics profile a bare example reference), so
+   * a correction judges the plan's order on the run's own map. Absent → no unit is marked,
+   * as on every checkpoint written before it existed.
+   */
+  placementOnlyUnitIds?: string[];
+  /**
    * g5.v8 only: per check / exercise unit, its labelled items and detectable
    * hidden-step types (no text), so a correction re-check reads the same facts
    * as the run. Absent on every earlier version.

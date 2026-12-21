@@ -144,6 +144,30 @@ describe('immutable native episode progression metadata', () => {
     expect(deriveNativeEpisodeProgressMetadata(longest, pin)?.stepIds[0]).toBe(boundedId);
   });
 
+  it('allows early release only for optional thinking while protecting the next sentence', () => {
+    const hold = {
+      ...observation,
+      purpose: 'thinking',
+      durationMs: 5000,
+      allowContinue: true,
+    } as const;
+    const input = (action: Action) =>
+      deriveNativeEpisodeProgressMetadata(
+        scene([speech('lead', first), action, speech('tail', second)]),
+        pin,
+      );
+    expect(input(hold)?.sentenceHolds).toEqual([
+      { actionId: hold.id, kind: 'pause', resume: 'learner', afterSentenceId: first.id },
+    ]);
+    expect(input(hold)?.firstUnverifiedStepId).toBe('step-2');
+    expect(input({ ...hold, allowContinue: false })?.sentenceHolds).toMatchObject([
+      { resume: 'auto', durationMs: 5000 },
+    ]);
+    expect(input({ ...observation, allowContinue: true })?.sentenceHolds).toMatchObject([
+      { resume: 'auto', durationMs: 1000 },
+    ]);
+  });
+
   it('matches independent speech to a measured learner hold and keeps the solution protected', () => {
     const ask = { ...first, text: 'جرّب تحل بنفسك قبل ما نشوف الحل.' };
     const hold = { type: 'pause', purpose: 'thinking', resume: 'learner', id: 'try' } as const;

@@ -2,6 +2,7 @@ import type { TimingReview } from './timing-repair';
 import type { SceneOutline } from '@/lib/types/generation';
 import type { WhiteboardEpisodeContent } from '@openmaic/dsl';
 import { flowWhiteboardEpisode } from './checker';
+import { GUIDED_PAGE_HEIGHT } from './guided-page-layout';
 
 // Never cut by character count. Require independent task introductions in
 // both streams, one point and camera plan per task, and unique figure ownership.
@@ -88,7 +89,16 @@ export function mergeSections(parts: SectionResult[], title: string) {
           op.from = target(op.from);
           op.to = target(op.to);
         }
-        if (op.op === 'spotlight' || op.op === 'laser') op.target = target(op.target);
+        const selectors =
+          op.op === 'mark' ? [op.target, op.to] : op.op === 'laser' ? [op.part] : [];
+        for (const part of selectors)
+          if (part) {
+            part.id = target(part.id);
+            if (part.members) part.members = part.members.map(target);
+          }
+        if (op.op === 'spotlight' || op.op === 'laser' || op.op === 'transform')
+          op.target = target(op.target);
+        if (op.op === 'erase' && 'ids' in op) op.ids = op.ids.map(target);
         if (op.op === 'refer') op.ids = op.ids.map(target);
       }
     }
@@ -99,10 +109,20 @@ export function mergeSections(parts: SectionResult[], title: string) {
     placed.push(item);
   }
   const first = placed[0]!;
+  const program = { ...first.program, title, steps: placed.flatMap((p) => p.program.steps) };
+  if (program.guidedViewTops && placed.length > 1) {
+    const tops = placed.flatMap((p) => p.program.guidedViewTops ?? []);
+    if (
+      placed.every((p) => p.program.guidedViewTops) &&
+      tops.every((top, i) => Math.abs(top - tops[0]! - i * GUIDED_PAGE_HEIGHT) < 1e-6)
+    )
+      program.guidedViewTops = tops;
+    else delete program.guidedViewTops;
+  }
   const reports = parts.flatMap((p) => p.reports);
   return JSON.stringify({
     ...first,
-    program: { ...first.program, title, steps: placed.flatMap((p) => p.program.steps) },
+    program,
     checks,
     ...(reports.length ? { scientificIssueReports: reports } : {}),
   });

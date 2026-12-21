@@ -57,6 +57,8 @@ export const INLINED_RESOURCES = [
 export const BRIDGE_TAG = '<script src="kafuo-bridge.js"></script>';
 const CLOCK_TAG = '<script src="kafuo-clock.js"></script>';
 const STATE_TAG = '<script src="kafuo-state.js"></script>';
+const SEMANTIC_RUNTIME_TAG = '<script src="kafuo-semantic-marks.js"></script>';
+const GUIDED_RUNTIME_TAG = '<script src="kafuo-guided-board.js"></script>';
 
 // Next explicitly ships the verified inputs via outputFileTracingIncludes.
 // Tracing the CLI's variable reads as globs pulls the entire project into each route.
@@ -76,6 +78,10 @@ const withoutRegions = (source) =>
     '',
   );
 const NATIVE_EFFECTS_PATCH = '070-native-effects.patch';
+const SEMANTIC_MARKS_PATCH = '090-semantic-marks.patch';
+const GUIDED_BOARD_PATCH = '100-guided-board.patch';
+const withoutGuidedBoard = source => source.replace(/^[ \t]*\/\/ guided-board:begin\n[\s\S]*?^[ \t]*\/\/ guided-board:end\n/gm,'');
+const withoutSemanticMarks = source => source.replace(/^[ \t]*\/\/ semantic-marks:begin\n[\s\S]*?^[ \t]*\/\/ semantic-marks:end\n/gm,'');
 
 /** @param {string | Buffer} data */
 function sha256(data) {
@@ -344,9 +350,13 @@ function buildBridgeScript(
   regions = false,
   rtlLayout = false,
   longHistory = false,
+  semanticMarks = false,
+  guidedBoard = false,
 ) {
   const readSource = (name) => {
     let source = readFileSync(/* turbopackIgnore: true */ join(SRC_DIRECTORY, name), 'utf8');
+    if (!semanticMarks) source = withoutSemanticMarks(source);
+    if (!guidedBoard) source = withoutGuidedBoard(source);
     if (!longHistory)
       source = source.replace(
         /^[ \t]*\/\/ long-history:begin\n[\s\S]*?^[ \t]*\/\/ long-history:end\n/gm,
@@ -370,7 +380,19 @@ function buildBridgeScript(
           '',
         );
   };
-  const source = readSource('host-protocol.ts');
+  // Camera framing is owned by the web/native hosts. Keep it out of the
+  // embedded ink renderer, including its byte-pinned guided document.
+  let source = readSource('host-protocol.ts').replace(
+    /^[ \t]*\/\/ host-camera:begin\n[\s\S]*?^[ \t]*\/\/ host-camera:end\n/gm, '',
+  );
+  if (!semanticMarks) {
+    // The seek time added in semantic-marks requires a distributive host type.
+    // Its erased source whitespace must retain the previously approved bytes.
+    source = source.replace(
+      "// Distribute over each variant so a precise seek retains its media time.\ntype FieldsOf<M, K> = M extends { kind: K } ? Omit<M, 'channel' | 'v' | 'kind'> : never;",
+      "type FieldsOf<M, K> = Omit<Extract<M, { kind: K }>, 'channel' | 'v' | 'kind'>;",
+    );
+  }
   // The type stripper preserves source whitespace. Remove the entire extension
   // ranges before compilation so approved legacy artifacts can keep their exact SHA.
   const protocolTs = nativeEffects
@@ -441,7 +463,7 @@ function verifiedAsset(path, expected) {
   return bytes;
 }
 
-function buildWhiteboardExtensions(rtlLayout, regions = false) {
+function buildWhiteboardExtensions(rtlLayout, regions = false, semanticMarks = false, guidedBoard = false) {
   const modules = [
     'cues',
     ...(rtlLayout ? ['frames'] : []),
@@ -450,6 +472,8 @@ function buildWhiteboardExtensions(rtlLayout, regions = false) {
     'connector',
     'transform',
     'image',
+    ...(semanticMarks ? ['marks'] : []),
+    ...(guidedBoard ? ['guided'] : []),
   ];
   const sources = modules.map((name) => {
     let ts = readFileSync(
@@ -457,6 +481,8 @@ function buildWhiteboardExtensions(rtlLayout, regions = false) {
       'utf8',
     );
     if (!regions) ts = withoutRegions(ts);
+    if (!semanticMarks) ts = withoutSemanticMarks(ts);
+    if (!guidedBoard) ts = withoutGuidedBoard(ts);
     if (!rtlLayout) {
       ts = ts.replace(/^[ \t]*\/\/ rtl-layout:begin\n[\s\S]*?^[ \t]*\/\/ rtl-layout:end\n/gm, '');
     }
@@ -475,6 +501,8 @@ function buildWhiteboardExtensions(rtlLayout, regions = false) {
     ...(rtlLayout ? ['  fitEpisodes: fitWhiteboardEpisodes,'] : []),
     '  textLayout: whiteboardTextLayout, arabicRuns: whiteboardArabicRuns,',
     '  unseenReference: whiteboardForeignReference, replacement: whiteboardTransformReplacement,',
+    ...(semanticMarks ? ['  semantic: { resolve: resolveWhiteboardMarkTarget, paths: whiteboardMarkPaths },'] : []),
+    ...(guidedBoard ? ['  guided: { equation: drawGuidedEquation, inline: drawGuidedInlineWrite, paint: paintGuidedInk, bounds: guidedInkBounds, inlineClip: guidedPrepareInlineClip, finishInline: finishGuidedInline },'] : []),
     '  builders: { equation: drawWhiteboardEquation, table: drawWhiteboardTable,',
     '    connector: drawWhiteboardConnector, image: drawWhiteboardImage },',
     '});',
@@ -485,7 +513,7 @@ function buildWhiteboardExtensions(rtlLayout, regions = false) {
 }
 
 /** @param {string} page @param {boolean} rtlLayout */
-function extensionResources(page, rtlLayout, regions = false) {
+function extensionResources(page, rtlLayout, regions = false, semanticMarks = false, guidedBoard = false) {
   const fontTag = '<link rel="stylesheet" href="kafuo-arabic-font.css">';
   const katexTag = '<script src="kafuo-katex.js"></script>';
   const extensionTag = '<script src="kafuo-extensions.js"></script>';
@@ -541,7 +569,7 @@ function extensionResources(page, rtlLayout, regions = false) {
         at: page.indexOf(extensionTag),
         path: EXTENSION_SOURCE_PATH,
         element: 'script',
-        content: buildWhiteboardExtensions(rtlLayout, regions),
+        content: buildWhiteboardExtensions(rtlLayout, regions, semanticMarks, guidedBoard),
       },
     ],
     licenses: (
@@ -555,19 +583,26 @@ function extensionResources(page, rtlLayout, regions = false) {
 
 /**
  * Builds the runtime document.
- * @param {{ patches?: Patch[], stepInk?: boolean, longHistory?: boolean, regions?:boolean, nativeEffects?: boolean, nativeRasters?: boolean, widgetInput?: boolean, rtlLayout?: boolean }} [options] `patches` replaces the contents of `patches/`
+ * @param {{ patches?: Patch[], stepInk?: boolean, longHistory?: boolean, regions?:boolean, nativeEffects?: boolean, nativeRasters?: boolean, widgetInput?: boolean, rtlLayout?: boolean, semanticMarks?: boolean, guidedBoard?: boolean }} [options] `patches` replaces the contents of `patches/`
  *   (used by the tests to exercise ordering and refusal without writing patch files).
  * @returns {BuiltDocument}
  */
 export function buildDocument(options = {}) {
   const pristine = readVendoredFiles();
   const files = new Map(pristine);
+  const guidedBoard = options.guidedBoard === true;
+  const semanticMarks = guidedBoard || options.semanticMarks === true;
+  if (semanticMarks) options = {...options, nativeRasters:true, regions:true, widgetInput:true};
   const nativeRasters = options.nativeRasters === true;
   const nativeEffects = nativeRasters || options.nativeEffects === true;
   const patches = orderPatches(
     options.patches ??
       readPatchDirectory().filter(({ name }) =>
-        name === '080-regions.patch'
+        name === GUIDED_BOARD_PATCH
+          ? guidedBoard
+          : name === SEMANTIC_MARKS_PATCH
+          ? semanticMarks
+          : name === '080-regions.patch'
           ? options.regions
           : nativeEffects || name !== NATIVE_EFFECTS_PATCH,
       ),
@@ -624,7 +659,7 @@ export function buildDocument(options = {}) {
   const hasBridge = page.includes(BRIDGE_TAG);
   const inlined = INLINED_RESOURCES.map((resource) => resource.path);
   if (options.stepInk) inlined.push('src/step-ink.ts');
-  const extensions = extensionResources(page, options.rtlLayout === true, options.regions);
+  const extensions = extensionResources(page, options.rtlLayout === true, options.regions, semanticMarks, guidedBoard);
   located.push(...extensions.resources);
   inlined.push(...extensions.resources.map((resource) => resource.path));
   const helpers = [
@@ -657,6 +692,25 @@ export function buildDocument(options = {}) {
     });
     inlined.push(path);
   }
+  if (semanticMarks) {
+    const at = page.indexOf(SEMANTIC_RUNTIME_TAG);
+    if(at<0||page.indexOf(SEMANTIC_RUNTIME_TAG,at+1)>=0)throw new Error('Missing or ambiguous semantic runtime tag');
+    const path='src/semantic-marks-runtime.js';
+    const source=readFileSync(/* turbopackIgnore: true */ join(SRC_DIRECTORY,'semantic-marks-runtime.js'),'utf8');
+    const content=guidedBoard?source:withoutGuidedBoard(source);
+    new Function(content);
+    located.push({tag:SEMANTIC_RUNTIME_TAG,path,element:'script',at,content});
+    inlined.push(path,'src/ext/marks.ts');
+  }
+  if (guidedBoard) {
+    const at=page.indexOf(GUIDED_RUNTIME_TAG);
+    if(at<0||page.indexOf(GUIDED_RUNTIME_TAG,at+1)>=0)throw new Error('Missing or ambiguous guided runtime tag');
+    const path='src/guided-board-runtime.js';
+    const content=readFileSync(/* turbopackIgnore: true */ join(SRC_DIRECTORY,'guided-board-runtime.js'),'utf8');
+    new Function(content);
+    located.push({tag:GUIDED_RUNTIME_TAG,path,element:'script',at,content});
+    inlined.push(path,'src/ext/guided.ts');
+  }
   if (hasBridge) {
     const at = page.indexOf(BRIDGE_TAG);
     if (page.indexOf(BRIDGE_TAG, at + 1) >= 0) {
@@ -674,6 +728,8 @@ export function buildDocument(options = {}) {
         options.regions,
         options.rtlLayout,
         options.longHistory,
+        semanticMarks,
+        guidedBoard,
       ),
     });
   }
@@ -723,7 +779,7 @@ const rtlDocuments = new Map();
 
 /**
  * Returns the cached approved runtime profile.
- * @param {'default' | 'native-effects' | 'native-rasters' | 'native-widget-input' | 'native-regions'} [profile]
+ * @param {'default' | 'native-effects' | 'native-rasters' | 'native-widget-input' | 'native-regions' | 'semantic-marks' | 'guided-board'} [profile]
  * @param {boolean} [rtlLayout]
  * @param {boolean} [longHistory]
  * @param {boolean} [stepInk]
@@ -735,6 +791,16 @@ export function getRuntimeDocument(
   longHistory = false,
   stepInk = false,
 ) {
+  if (profile === 'guided-board') {
+    const key=JSON.stringify([profile,rtlLayout,longHistory,stepInk]);
+    if(!rtlDocuments.has(key))rtlDocuments.set(key,buildDocument({guidedBoard:true,rtlLayout,longHistory,stepInk}));
+    return rtlDocuments.get(key);
+  }
+  if (profile === 'semantic-marks') {
+    const key = JSON.stringify([profile, rtlLayout, longHistory, stepInk]);
+    if (!rtlDocuments.has(key)) rtlDocuments.set(key,buildDocument({semanticMarks:true,rtlLayout,longHistory,stepInk}));
+    return rtlDocuments.get(key);
+  }
   if (stepInk) {
     const key = JSON.stringify([profile, rtlLayout, longHistory, stepInk]);
     if (!rtlDocuments.has(key)) {

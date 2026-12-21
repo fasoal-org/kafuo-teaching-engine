@@ -940,7 +940,7 @@
       "resetOrder": "Reset order",
       "orderError": "Keep parts within their teaching phase and after prerequisites.",
       "saveFirst": "Save your board edits first.",
-      "ungradedCheckHelp": "The learner gets a thinking pause here and nothing is graded. You can review the question and the full solution, edit the narration and timing while the pause stays in place, accept this note with a written reason at Submit and Approve, or regenerate the episode. A thinking pause cannot be turned into a graded check.",
+      "ungradedCheckHelp": "The learner gets a thinking pause here and nothing is graded. Review the question and the full solution in the preview. While the pause is in place you can retime a cue, reorder adjacent drawings and change the camera target; the narration, the question and the pause itself cannot be edited. If the content is correct, accept this note with a written reason at Submit and Approve. Accepting does not correct the content, and Regenerate cannot rewrite the question or the solution of an episode that holds a saved pause. A thinking pause cannot be turned into a graded check.",
       "discard": "Discard unsaved edits?",
       "moveUp": "Move up",
       "moveDown": "Move down",

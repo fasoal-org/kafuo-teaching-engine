@@ -19,11 +19,17 @@ const hints: Record<string, string> = {
   laser: '',
 };
 
-function compactOperations(block: string) {
+// A placed write or equation has no size or coordinates: the engine owns them.
+const placedHints: Record<string, string> = { ...hints, write: '', equation: '' };
+
+const blockHints: Record<string, string> = { ...placedHints, table: '', cell: '' };
+
+function compactOperations(block: string, placed = false, blockLayout = false) {
+  const notes = blockLayout ? blockHints : placed ? placedHints : hints;
   return block
     .replaceAll('| op | fields | notes |\n| --- | --- | --- |\n', '')
     .replace(/^\| (\w+) \| [^|\n]+ \| ([^|\n]+) \|$/gm, (line, op: string, note: string) =>
-      Object.hasOwn(hints, op) ? '- ' + op + ': ' + hints[op] + note : line,
+      Object.hasOwn(notes, op) ? '- ' + op + ': ' + notes[op] + note : line,
     );
 }
 
@@ -39,7 +45,11 @@ export function legacyCompactEpisodeSystem(system: string, format: BoardFormat) 
   const board = system.slice(start, end);
   if (!board.includes('\n## Native Kafuo contract\n') || !board.includes('\n### Spoken parts\n'))
     return system;
-  const compact = compactOperations(board)
+  const compact = compactOperations(
+    board,
+    format.startsWith('episode_placed'),
+    format.startsWith('episode_placed_blocks'),
+  )
     .replace('Use these drawing operations inside the native Kafuo contract below. ', '')
     .replace(
       'Every coordinate and size is a finite JSON number. Dimensions, radii, font sizes and stroke widths are positive. dash and underline are booleans.',

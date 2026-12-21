@@ -67,12 +67,12 @@ import {
   lessonBudgetLimitsForBook,
 } from '@/lib/server/teaching-package/lesson-budget';
 import {
+  bookOrderFindingsOfBothReadings,
   bookPartMapFor,
   CHECK_BEFORE_ITS_PART,
-  findBookOrderDiagnostics,
   listedPartUnitIds,
+  markPlacementOnlyUnits,
   SLIDE_OUT_OF_BOOK_ORDER,
-  taughtAloneUnits,
   type BookPartMap,
 } from '@/lib/server/teaching-package/book-part-placement';
 import {
@@ -177,6 +177,14 @@ export interface OutlineDiagnosisContext {
    * and when the request cannot carry the parts; then no slide is checked for order.
    */
   bookParts?: BookPartMap;
+  /**
+   * Second review R2-04 (Option B). Only on the context a checkpoint pins, and only when
+   * its run marked placement-only units: the same parts with no unit marked, the reading
+   * a correction used before the marks existed. The order gate then reports a slide only
+   * when both readings hold it out of place (`bookOrderFindingsOfBothReadings`). Never
+   * set by the run itself, which keeps its own reading.
+   */
+  bookPartsAsPrinted?: BookPartMap;
   /**
    * g5.v13 only (W3, decision D-4): allow slide outlines to carry
    * `narrationPoints: string[]`. Absent/false → v12 and older reject them.
@@ -291,12 +299,14 @@ export function appOutlineDiagnostics(
   // so the placement runs before anything blocks on it and an edit re-checks it too.
   if (context.bookParts) {
     // Experiment C5.4: the run's own back-reference rule, so an edit re-checks it alike.
+    // R2-04: a correction of a run that marked bare labels reports a slide only when the
+    // book as printed holds it out of place too; the run passes no second reading.
     diagnostics.push(
-      ...findBookOrderDiagnostics(
+      ...bookOrderFindingsOfBothReadings(
         outlines,
         context.bookParts,
+        context.bookPartsAsPrinted,
         context.flow,
-        taughtAloneUnits(outlines, context.bookParts),
       ),
     );
   }
@@ -575,20 +585,32 @@ export function diagnosisContextFromCheckpoint(
   /** Experiment (1 Dec 2026): the run's subject (see {@link correctionCoverageBook}). */
   subjectCode?: string | null,
 ): OutlineDiagnosisContext {
-  const parts = bookPartMapFor(
-    teachingModel,
-    // The same typed book the coverage book reads, so both hold the same units.
-    isGuideAnswerModel(teachingModel)
-      ? withTypedPracticeUnits(
-          bookStructure,
-          checkpoint.sourceRefs.contentUnits ?? [],
-          teachingModel,
-          checkpoint.sourceRefs,
-        )
-      : bookStructure,
-    learningObjectives,
-    flow,
+  const partsOfBook = () =>
+    bookPartMapFor(
+      teachingModel,
+      // The same typed book the coverage book reads, so both hold the same units.
+      isGuideAnswerModel(teachingModel)
+        ? withTypedPracticeUnits(
+            bookStructure,
+            checkpoint.sourceRefs.contentUnits ?? [],
+            teachingModel,
+            checkpoint.sourceRefs,
+          )
+        : bookStructure,
+      learningObjectives,
+      flow,
+    );
+  const parts = markPlacementOnlyUnits(
+    partsOfBook(),
+    // The run's own placement-only units, so the order is judged on the run's map. A
+    // checkpoint written before they were pinned marks none, as before.
+    checkpoint.sourceRefs.placementOnlyUnitIds,
   );
+  // R2-04: the book as printed, beside the run's map, when the run marked a unit of it.
+  const printed =
+    parts && (checkpoint.sourceRefs.placementOnlyUnitIds ?? []).some((id) => parts.units.has(id))
+      ? partsOfBook()
+      : null;
   const coverageBook = correctionCoverageBook(
     checkpoint.sourceRefs,
     bookStructure,
@@ -600,6 +622,7 @@ export function diagnosisContextFromCheckpoint(
   return {
     ...(coverageBook ? { bookStructure: coverageBook } : {}),
     ...(parts && checkpoint.phase !== 'scenes' ? { bookParts: parts } : {}),
+    ...(parts && printed && checkpoint.phase !== 'scenes' ? { bookPartsAsPrinted: printed } : {}),
     ...(isLessonBudgetModel(teachingModel) ? { allowNarrationPoints: true } : {}),
     ...(checkpoint.phase ? { phase: checkpoint.phase } : {}),
     flow,

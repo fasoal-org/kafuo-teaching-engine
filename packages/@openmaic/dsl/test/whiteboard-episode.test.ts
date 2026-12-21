@@ -873,10 +873,13 @@ describe('whiteboardCueOrderViolations', () => {
 });
 
 describe('the board program', () => {
-  it('carries every upstream op and every extension', () => {
+  it('carries every upstream op and every historical extension', () => {
     const kinds = new Set(ALL_OPS.map((op) => op.op));
     expect([...kinds].sort()).toEqual(
-      [...WHITEBOARD_UPSTREAM_OP_KINDS, ...WHITEBOARD_EXTENSION_OP_KINDS].sort(),
+      [
+        ...WHITEBOARD_UPSTREAM_OP_KINDS,
+        ...WHITEBOARD_EXTENSION_OP_KINDS.filter((kind) => kind !== 'mark'),
+      ].sort(),
     );
     const transforms = STEP_2.ops.filter(
       (op): op is WhiteboardTransformOp => op.op === 'transform',
@@ -1434,6 +1437,7 @@ describe('the type surface', () => {
       'refer',
       'spotlight',
       'laser',
+      'mark',
     ]);
     expect([...WHITEBOARD_COLORS]).toEqual(['ink', 'blue', 'red', 'green', 'gray', 'sun']);
     expect([...WHITEBOARD_WIDGET_KINDS]).toEqual(['supply-demand', 'seasons']);

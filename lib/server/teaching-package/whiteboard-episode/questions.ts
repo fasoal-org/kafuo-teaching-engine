@@ -1,3 +1,4 @@
+import { createLogger } from '@/lib/logger';
 import { sha256Hex } from '@/lib/server/speech/delivery-instructions';
 import type { SceneOutline } from '@/lib/types/generation';
 import { WHITEBOARD_UNGRADED_CHECK, type SceneGenerationIssue } from '@/lib/types/stage';
@@ -7,13 +8,19 @@ import { whiteboardInstructionFeatures, type ParsedWhiteboardEpisode } from '@op
 import { academicActivityFindings, activityStructureProblems } from '@/lib/interaction/activity';
 import { equal, normalizeDigits, normalizeText, readExactNumber } from '@/lib/math-evaluator';
 import type { TimingReview } from './timing-repair';
+import { thinkingDuration } from './thinking-time';
 import { boardSpeechCue } from './participation-speech';
+import { foldBoundaryText, numbersIn } from '../attempt-boundary';
+import { hasTaskMarker } from '../whiteboard-profile-coverage';
+import { policyEntries } from '@/lib/speech/scientific/policy';
 import {
   bindableGuideItemsForOutline,
   verifyActivityBinding,
   promptCalculationValue,
   type BindableGuideItem,
 } from '../activity-key-authority';
+
+const log = createLogger('WhiteboardQuestions');
 
 type Hold = Extract<Action, { type: 'pause' | 'activity' }>;
 export type InteractiveEpisode = ParsedWhiteboardEpisode & {
@@ -27,8 +34,128 @@ export interface QuestionScope {
   required: boolean;
   requireAnswer?: boolean;
   subject?: string | null;
+  /**
+   * The task sentences of the book checks this episode cites, from the trusted source
+   * only (never from the model's reply). Used to find where the assigned task is asked,
+   * so an earlier prediction cannot stand in for the learner's own turn on it. Never part
+   * of the instructions the model reads.
+   */
+  taskLines?: readonly string[];
+  /**
+   * The other printed lines of the same book tasks (their givens), from the trusted source
+   * only. A step that repeats one right after the task still belongs to the task as asked,
+   * so a turn the engine has to place comes after it. Never read by the model.
+   */
+  taskGivens?: readonly string[];
+  /** Source-local continuation, never shared across questions or prompt inputs. */
+  givensByTask?: ReadonlyMap<string, readonly string[]>;
+  /**
+   * Every line the trusted source prints with a task, by task sentence: its supplied data.
+   * Board ink that only repeats one of them is never read as a disclosed answer. Used for
+   * that comparison only, never read by the model.
+   */
+  printedByTask?: ReadonlyMap<string, readonly string[]>;
+  /**
+   * An explanation that cites no learner task of any kind: the only episode an optional
+   * prediction stop may be invited in. False or absent everywhere else, and whenever the
+   * cited source cannot be read (uncertain is never eligible).
+   */
+  optionalStop?: boolean;
 }
 
+/** A cited unit of one of these kinds is a learner task: its episode takes no optional stop. */
+const TASK_SUBTYPES: ReadonlySet<string> = new Set([
+  'CHECK_UNDERSTANDING',
+  'GUIDED_PRACTICE',
+  'INDEPENDENT_PRACTICE',
+  'HIGHER_ORDER_THINKING',
+  'CUMULATIVE_REVIEW',
+  'TEST_PREP',
+  'NEXT_LESSON_PREP',
+]);
+
+/** Folded for comparison only: marks, hamza forms and digit style never decide a match. */
+const foldTask = (text: string) =>
+  foldBoundaryText(text)
+    .replace(/[.،,:؛;!؟?«»"'“”()[\]{}\-–—]/gu, ' ')
+    .replace(/\s+/gu, ' ')
+    .trim();
+
+/**
+ * The sentences of a book check that set a task: a question, a numbered item or an
+ * imperative the mathematics books use. A heading («تحقق من فهمك») or a short fragment
+ * is never one, so it cannot be mistaken for the task being asked.
+ */
+function sourceLines(text: string): string[] {
+  return text
+    .split(/\n+|(?<=[.!؟?])\s+/u)
+    .map((line) =>
+      line.replace(/^\s*\(?\s*[\d\u0660-\u0669]+\s*[A-Za-z\u0621-\u064A]?\s*[).\-–]\s*/u, ''),
+    );
+}
+/** Long enough to be found without mistaking it for ordinary speech; never the heading. */
+const locatable = (line: string) =>
+  line.split(' ').length >= 4 && line.length >= 12 && !/^تحقق من فهمك/u.test(line);
+
+function taskLinesOf(text: string): string[] {
+  return sourceLines(text)
+    .filter((line) => hasTaskMarker(line))
+    .map(foldTask)
+    .filter(locatable);
+}
+/**
+ * The lines of a task that are not themselves the task sentence. This list is used only
+ * to place a stop the engine already has to add; a short or unrecognised task line that
+ * lands here is never read as proof of anything about the learner's turn.
+ */
+function printedGivens(units: readonly { text: string }[]) {
+  const byTask = new Map<string, string[]>();
+  for (const unit of units) {
+    let current: string[] | undefined;
+    for (const raw of sourceLines(unit.text)) {
+      const line = foldTask(raw);
+      if (hasTaskMarker(raw)) {
+        current = locatable(line) ? [] : undefined;
+        if (current) byTask.set(line, current);
+      } else if (current && line) {
+        if (isGiven(line)) current.push(line);
+        else current = undefined;
+      }
+    }
+  }
+  return byTask;
+}
+/**
+ * What a source prints with its tasks, as printed. A line that itself states a result is
+ * left out, so a printed solution is never taken for supplied data.
+ */
+function printedLines(sources: readonly string[]) {
+  const byTask = new Map<string, string[]>();
+  for (const text of sources) {
+    // A task owns its own sentence and the lines up to the next task: the data of another
+    // task of the same unit is never this task's supplied data (it may be this task's
+    // answer). What the unit prints before its first task is shared by all of them.
+    const shared: string[] = [];
+    const own = new Map<string, string[]>();
+    let current: string[] | undefined;
+    let started = false;
+    for (const raw of sourceLines(text)) {
+      if (!raw.trim()) continue;
+      const line = foldTask(raw);
+      if (hasTaskMarker(raw)) {
+        started = true;
+        current = locatable(line) ? (own.get(line) ?? []) : undefined;
+        if (current) own.set(line, current);
+      }
+      if (discloses(line)) continue;
+      if (!started) shared.push(raw);
+      else current?.push(raw);
+    }
+    for (const [task, lines] of own)
+      byTask.set(task, [...(byTask.get(task) ?? []), ...shared, ...lines]);
+  }
+  return byTask;
+}
 export function nativeQuestionScope(
   outline: SceneOutline,
   guard: GuideAnswerGuard | undefined,
@@ -55,7 +182,56 @@ export function nativeQuestionScope(
   const calculation =
     subject?.toUpperCase() === 'MATH' &&
     tasks.some((u) => /أوجد|اوجد|احسب|قياس|قيمة/.test(u.text) && !/برهان|ارسم/.test(u.text));
-  return { items, required, subject, requireAnswer: required && (keyed || calculation) };
+  const citedUnits = units?.filter((u) => cited.has(u.id)) ?? [];
+  // A real-life link that prints a task is a learner task too (the same evidence the
+  // coverage rule reads). Any other kind keeps its own meaning: the question of a worked
+  // example is the teacher's to solve and is never read as an assignment.
+  const linkTasks = citedUnits.filter(
+    (u) => u.subtype === 'REAL_WORLD_LINK' && hasTaskMarker(u.text),
+  );
+  const taskLines = [
+    ...new Set([
+      ...[...tasks, ...linkTasks].flatMap((u) => taskLinesOf(u.text)),
+      // A guide item is the assigned task only in an episode that requires the attempt: a
+      // solution after an attempt quiz repeats the item with no turn of its own.
+      ...(required
+        ? items.flatMap((item) =>
+            item.ownQuestion !== false ? taskLinesOf(item.questionText) : [],
+          )
+        : []),
+    ]),
+  ];
+  const givensByTask = printedGivens([...tasks, ...linkTasks]);
+  const taskGivens = [...givensByTask.values()].flat();
+  // The same sources the task sentences above are read from, and no other.
+  const printedByTask = printedLines([
+    ...[...tasks, ...linkTasks].map((u) => u.text),
+    ...(required
+      ? items.flatMap((item) => (item.ownQuestion !== false ? [item.questionText] : []))
+      : []),
+  ]);
+  // Eligible only on positive evidence: every cited unit is known, and none of them is or
+  // prints a learner task. A missing unit, no cited unit at all, or a task printed inside
+  // a supporting unit is uncertain, and uncertain is never invited.
+  const optionalStop =
+    units !== undefined &&
+    outline.type === 'whiteboard-episode' &&
+    outline.teachingRole === 'explanation' &&
+    !required &&
+    items.length === 0 &&
+    cited.size > 0 &&
+    citedUnits.length === cited.size &&
+    !citedUnits.some((u) => TASK_SUBTYPES.has(u.subtype ?? '') || hasTaskMarker(u.text));
+  return {
+    items,
+    required,
+    subject,
+    requireAnswer: required && (keyed || calculation),
+    ...(taskLines.length > 0 ? { taskLines } : {}),
+    ...(taskGivens.length > 0 ? { taskGivens, givensByTask } : {}),
+    ...(printedByTask.size > 0 ? { printedByTask } : {}),
+    ...(optionalStop ? { optionalStop } : {}),
+  };
 }
 
 // A planner may describe a video pause. Keep the academic task, but do
@@ -110,12 +286,32 @@ function needsCalculation(scope: QuestionScope) {
   );
 }
 
-// A profile with thinking stops allows one optional stop on pure exposition, in the
-// existing `think` form. Without one, and for every reconstructed old input, the sentence
-// is the original, so every saved reply stays reachable under its own text.
+// A profile with thinking stops keeps optional prediction stops apart from required
+// learner attempts (owner decision, code review fix CR-02), in the existing `think` form:
+// - an explanation that cites no learner task may hold one optional ungraded stop;
+// - an episode with a required attempt keeps only that task's own stops;
+// - every other episode reads the original sentence, so it is never invited to add one.
+// Without such a profile, and for every reconstructed old input, the sentence is the
+// original, so every saved reply stays reachable under its own text.
 const NO_EXPOSITION_CHECK = 'No check on pure exposition.';
 const OPTIONAL_EXPOSITION_STOP =
-  'On pure exposition one optional {"afterStepId":"...","think":true} is allowed at a genuine decision: the question ends its own step, and its answer is said and drawn only in later steps. Never a graded check, an added quiz or guided practice there. A lesson may have none.';
+  'This explanation sets no learner task, so one optional ungraded prediction stop is allowed: {"afterStepId":"...","think":true} at a genuine decision. The question ends its own step, the player waits for the learner, and its answer is said and drawn only in later steps. Never a graded check, an added quiz or guided practice. The episode may have none.';
+const TIMED_EXPOSITION_STOP =
+  'In this explanation, allow one optional ungraded thinking stop at a real decision. Never pause for rhetorical questions. Use {"afterStepId":"...","think":"prediction"}. Choose recall, prediction or relationship (5s), simpleCalculation (10s) or deeperReasoning (15s). End the step with the question. Only say or draw the answer in later steps. No extra quiz or guided practice.';
+const REQUIRED_TASK_STOPS_ONLY =
+  "No check on pure exposition. This episode sets an assigned learner task: use only the stops that task requires and add no prediction stop before or beside it. Show the complete task with its givens and its figure before the task's own stop, and keep every hint, method and solution after it.";
+
+function timedExplanation(scope: QuestionScope, profile?: string) {
+  return (
+    whiteboardInstructionFeatures(profile)?.timedThinkingStops === true &&
+    scope.subject?.toUpperCase() === 'MATH' &&
+    scope.optionalStop === true &&
+    !scope.required &&
+    !scope.requireAnswer &&
+    !scope.items.length &&
+    !scope.taskLines?.length
+  );
+}
 
 export function questionInstructions(
   scope: QuestionScope,
@@ -123,10 +319,17 @@ export function questionInstructions(
   /** The attempt's whiteboard instruction profile, already checked for its lesson. */
   profile?: string,
 ) {
-  const exposition =
-    !legacy && whiteboardInstructionFeatures(profile)?.thinkingStops
-      ? OPTIONAL_EXPOSITION_STOP
-      : NO_EXPOSITION_CHECK;
+  const stops = !legacy && whiteboardInstructionFeatures(profile)?.thinkingStops === true;
+  // A required attempt takes precedence over everything else about the episode.
+  const exposition = !stops
+    ? NO_EXPOSITION_CHECK
+    : scope.required || scope.requireAnswer
+      ? REQUIRED_TASK_STOPS_ONLY
+      : scope.optionalStop === true
+        ? timedExplanation(scope, profile)
+          ? TIMED_EXPOSITION_STOP
+          : OPTIONAL_EXPOSITION_STOP
+        : NO_EXPOSITION_CHECK;
   const guideNumber =
     !legacy && scope.requireAnswer && scope.items.length === 1 && numericGuide(scope.items[0]!);
   const calculation = !legacy && needsCalculation(scope);
@@ -423,11 +626,367 @@ function readCheck(
   return action;
 }
 
+type BoardStep = WhiteboardProgram['steps'][number];
+
+const invitation =
+  /^(?:و|ف)?(?:(?:ماذا|ايش|وش|ما)\s+)?(?:تتوقع(?:ون|ين)?|توقع(?:وا|ي)?|ماذا لو)\s+(.+)$/u;
+/** A plain prediction is a short question. Beyond this many words it may hold a second request. */
+const PLAIN_PREDICTION_WORDS = 4;
+/**
+ * The whole sentence is one invitation to predict and nothing else. The opening words
+ * prove only themselves, so every sign of a second part fails this test: a mark inside
+ * the sentence, no closing question mark, «ثم», a word joined by «و» or «ف», any word
+ * that could open a task, or a sentence too long to be read with confidence.
+ */
+function invitesOnly(text: string) {
+  if (!/^[^.،,:؛;!؟?\n«»"“”()\-–—]+[؟?]$/u.test(text.trim())) return false;
+  const rest = invitation.exec(foldTask(text))?.[1]?.split(' ');
+  return (
+    !!rest &&
+    rest.length <= PLAIN_PREDICTION_WORDS &&
+    // «ماذا لو حسبتم…», «ماذا لو تحلون…»: a verb addressed to the learners asks them to
+    // do something, which is more than a prediction.
+    !/^(?:\S+ت[من]|ت\S+(?:ون|ين))$/u.test(rest[0] ?? '') &&
+    !hasTaskMarker(text.replace(/[؟?]/gu, '')) &&
+    !rest.some(
+      (word, k) =>
+        word === 'ثم' || /^[وف]\S{2,}$/u.test(word) || hasTaskMarker(rest.slice(k).join(' ')),
+    )
+  );
+}
+
+// A returned stop is an extra only on positive evidence that its step is nothing but a
+// plain prediction. A question mark, the absence of a recognised verb or the order of
+// returned rows cannot establish that, and neither can the opening words of a longer
+// step: an extra ungraded pause is harmless, a lost learner attempt is not.
+function plainPrediction(step: BoardStep, answer?: BoardStep) {
+  if (step.sentences.length !== 1 || step.ops.length) return false;
+  const text = step.sentences[0]!.text;
+  // A generic comparison and its immediate conceptual answer, with no measurements
+  // or named objects. An open question beside actual data is not enough.
+  if (
+    /^و?اي (?:ضلع|زاويه) (?:اطول|اقصر|اكبر|اصغر)$/u.test(foldTask(text)) &&
+    answer?.sentences.length === 1 &&
+    !answer.ops.length &&
+    /^(?:(?:الضلع|الزاويه) )?المقابل(?:ه)? لل?(?:زاويه|ضلع) (?:الاطول|الاقصر|الاكبر|الاصغر)$/u.test(
+      foldTask(answer.sentences[0]!.text),
+    )
+  )
+    return true;
+  return invitesOnly(text);
+}
+
+interface LocatedTask {
+  start: number;
+  end: number;
+  statedTo: number;
+  asked: boolean;
+  mixed: boolean;
+  answered: boolean;
+  givens: readonly string[];
+  /** The lines the source prints with this task: ink that repeats one is supplied data. */
+  print: readonly string[];
+  /** Where the task sentence stands among the sentences of its first step. */
+  at: number;
+  /** What is said in that step before the task sentence, other task sentences left out. */
+  lead: readonly string[];
+}
+
+// Never extend a release through a hint, a result or just any other printed sentence.
+const resultCue =
+  /(?:^|\s)(?:اذن|بالتعويض|نحصل علي|نبدا ب|تبدا من|نبدا من|نعوض|نطرح|نقسم|نجمع|نضرب|تلميح)(?:\s|$)/u;
+// A heading or a mention of a solution is not a solution. This is the conservative
+// reading: it protects the turn of a task that is already known to be assigned, and it
+// never decides on its own that a quoted task was assigned (see `statesValue`).
+const answerCue =
+  /^(?:و|ف)?(?:الترتيب|الحل|الجواب|الاجابه|الناتج|النتيجه)\s+(?!(?:في|عن|من|سابقا|لاحقا|اليوم|مؤجل|المطلوب)(?:\s|$))\S/u;
+const discloses = (line: string) => answerCue.test(line) || resultCue.test(line);
+
+// Affirmative evidence that a task was answered, for an episode that is not an assigned
+// task by its role: a sentence that opens with an answer word and states a value at once
+// (a number, a letter, or the name a letter is read by), directly or after «هو», «هي» or
+// the reading of «=». Anything else only talks about the solution (postponed, recalled,
+// kept for later, found elsewhere), in whatever words, and is never evidence. Every such
+// sentence also matches `answerCue`, so this reading is narrower than the one it replaces
+// and can add no stop and no review mark.
+const answerValue =
+  /^(?:و|ف)?(?:الترتيب|الحل|الجواب|الاجابه|الناتج|النتيجه)\s+(?:(?:هو|هي|يساوي|تساوي)\s+)?(\S+)/u;
+let letterNames: ReadonlySet<string> | undefined;
+/** The names the approved reading tables give to letters. A two-letter name is also a common word. */
+function readsAsLetter(word: string) {
+  letterNames ??= new Set(
+    policyEntries()
+      .filter((entry) => entry.table === 'letters' || entry.table === 'arabic-letters')
+      .map((entry) => foldTask(entry.natural))
+      .filter((name) => name.length >= 3),
+  );
+  return letterNames.has(word);
+}
+const isValue = (word: string) =>
+  /^[+-]?\d/u.test(word) ||
+  // «و» joins two words and is never a variable.
+  (/^\p{L}$/u.test(word) && word !== 'و') ||
+  numbersIn(word).size > 0 ||
+  readsAsLetter(word);
+function statesValue(line: string) {
+  const word = answerValue.exec(line)?.[1];
+  return !!word && isValue(word);
+}
+// The stricter reading, for the one place where a stated value creates a turn that the
+// reply did not have (an answer said between two requests): the whole sentence is the
+// answer, nothing but values and the words that join them. «الحل ست خطوات» and «الناتج
+// سبعة في المثال السابق» open like an answer and are not one; they create nothing.
+const answerWhole = /^(?:و|ف)?(?:الترتيب|الحل|الجواب|الاجابه|الناتج|النتيجه)\s+(.+)$/u;
+const joinsValues = /^(?:ثم|و|هو|هي|يساوي|تساوي)$/u;
+function statesOnlyValues(line: string) {
+  const words = answerWhole.exec(line)?.[1]?.split(' ') ?? [];
+  return (
+    statesValue(line) &&
+    words.every(
+      (word) => joinsValues.test(word) || isValue(word) || isValue(word.replace(/^و/u, '')),
+    )
+  );
+}
+
+const isGiven = (line: string) =>
+  /^(?:في (?:المثلث|الشكل|الرسم|الدائره)|(?:اذا كان|المعطي|المعطيات|اطوال|قياسات|طول|قياس|لدينا|معطي ان)\s)/u.test(
+    line,
+  ) && !discloses(line);
+const figureCue =
+  /^(?:انظر(?:وا|ي)? الي |تامل(?:وا|ي)? |هذا هو |امامكم )?(?:الشكل|الرسم|الصوره)(?:\s|$)/u;
+const writtenText = (step: BoardStep) =>
+  step.ops.flatMap((op) =>
+    op.op === 'write' || (op.op === 'transform' && op.text !== undefined) ? [op.text ?? ''] : [],
+  );
+
+const relation = /=|<|>|\\(?:lt|gt|le|ge)\b/u;
+
+interface MathToken {
+  text: string;
+  /** Nothing stands between this token and the one before it. */
+  glued: boolean;
+}
+/**
+ * A formula as the tokens it is made of, so the same formula reads the same whether the
+ * book prints it or the board draws it: LaTeX spelling of a relation or an operator,
+ * braces, spacing, digit style and Arabic marks never decide. Letters stay as written
+ * (the board uses the book's own letters), and so does their case.
+ */
+function mathTokens(text: string): MathToken[] {
+  const plain = normalizeDigits(text)
+    .replace(/[\u064B-\u0652\u0670\u0640]/gu, '')
+    .replace(/[أإآٱ]/gu, 'ا')
+    .replace(/\\(?:d|t)?frac\s*\{([^{}]*)\}\s*\{([^{}]*)\}/gu, '$1/$2')
+    .replace(/\\(?:text|mathrm)\s*\{([^{}]*)\}/gu, ' $1 ')
+    .replace(/\\(?:leq|le)\b|<=/gu, '≤')
+    .replace(/\\(?:geq|ge)\b|>=/gu, '≥')
+    .replace(/\\(?:neq|ne)\b/gu, '≠')
+    .replace(/\\lt\b/gu, '<')
+    .replace(/\\gt\b/gu, '>')
+    .replace(/\\times\b/gu, '×')
+    .replace(/\\div\b/gu, '÷')
+    .replace(/\\cdot\b/gu, '·')
+    .replace(/\$|\\[,;:! ]|\\(?:left|right|quad|qquad)\b/gu, ' ')
+    .replace(/[{}^]/gu, '');
+  const tokens: MathToken[] = [];
+  let apart = false;
+  for (const match of plain.matchAll(/(\s*)(\d+(?:\.\d+)?|\p{L}+|\S)/gu)) {
+    // Sentence marks and brackets only separate: they are never part of the formula.
+    if (/^[.،,:؛;!؟?«»"'“”()[\]]$/u.test(match[2]!)) apart = true;
+    else {
+      tokens.push({ text: match[2]!, glued: match[1] === '' && !apart });
+      apart = false;
+    }
+  }
+  return tokens;
+}
+const arithmetic = /^[+\-*/×÷·]$/u;
+const operand = /^[\p{L}\d]/u;
+/**
+ * Whether the source prints this ink, whole: the same tokens in the same order, and not
+ * as a piece of a longer term («x = 3» is not printed by «2x = 3» or by «y + x = 3»).
+ */
+function isPrinted(ink: string, printed: readonly string[]) {
+  const wanted = mathTokens(ink);
+  if (!wanted.length) return false;
+  return printed.some((line) => {
+    const have = mathTokens(line);
+    for (let at = 0; at + wanted.length <= have.length; at++) {
+      if (!wanted.every((token, k) => have[at + k]!.text === token.text)) continue;
+      const before = have[at - 1];
+      const after = have[at + wanted.length];
+      if (
+        before &&
+        (arithmetic.test(before.text) || (have[at]!.glued && operand.test(before.text)))
+      )
+        continue;
+      if (after && (arithmetic.test(after.text) || (after.glued && operand.test(after.text))))
+        continue;
+      return true;
+    }
+    return false;
+  });
+}
+
+// Matching a spoken given does not license every formula on the same step.
+// Check each piece of ink against the printed task or its stated data.
+function hasNewRelation(
+  step: BoardStep,
+  /** The task sentence and the givens said on this step, folded. */
+  stated: readonly string[] = [],
+  /** The lines the source prints with the task, as printed. */
+  print: readonly string[] = [],
+) {
+  const ink = [
+    ...writtenText(step),
+    ...step.ops.flatMap((op) =>
+      op.op === 'equation' || op.op === 'transform' ? [op.latex ?? ''] : [],
+    ),
+  ];
+  return ink.some((raw) => {
+    if (!relation.test(raw) || /[؟?]/u.test(raw)) return false;
+    const compact = foldTask(raw).replace(/\s/g, '');
+    if (compact && stated.some((line) => line.replace(/\s/g, '').includes(compact))) return false;
+    // Supplied data: the book prints this very relation with the task.
+    if (isPrinted(raw, print)) return false;
+    // A single comparison of named sides can illustrate a printed side-length
+    // comparison. A chain of ordered angles cannot.
+    const sideComparison = /^[A-Z]{2}\s*(?:<|>|\\lt|\\gt)\s*[A-Z]{2}$/u.test(raw.trim());
+    return !(
+      sideComparison &&
+      stated.some(
+        (line) =>
+          /(?:ضلع|اضلاع)/u.test(line) && /(?:اقصر|اطول)/u.test(line) && !hasTaskMarker(line),
+      )
+    );
+  });
+}
+
+const clauses = (text: string) => sourceLines(text).map(foldTask).filter(Boolean);
+function showsResult(step: BoardStep, print: readonly string[] = []): boolean {
+  return (
+    hasNewRelation(step, [], print) ||
+    [...step.sentences.map((s) => s.text), ...writtenText(step)].flatMap(clauses).some(discloses)
+  );
+}
+
+// Bind evidence to the same occurrence. Prefer the actual spoken request over an
+// earlier quoted fragment or a heading. Do not concatenate words across unrelated steps.
+function locatedTasks(steps: WhiteboardProgram['steps'], scope: QuestionScope): LocatedTask[] {
+  if (!scope.taskLines?.length) return [];
+  const said = steps.map((step) =>
+    step.sentences
+      .flatMap((s) => clauses(s.text))
+      .map((text) => text.replace(/^الس[ؤو]ال يقول /u, '')),
+  );
+  const written = steps.map((step) => writtenText(step).flatMap(clauses));
+  const formsOf = (line: string) => [line, line.replace(' ', 'وا '), line.replace(' ', 'ي ')];
+  const requests = new Set(scope.taskLines.flatMap(formsOf));
+  const found: LocatedTask[] = [];
+  for (const line of scope.taskLines) {
+    const forms = formsOf(line);
+    const givens = scope.givensByTask?.get(line) ?? [];
+    const print = scope.printedByTask?.get(line) ?? [];
+    let match: LocatedTask | undefined;
+    for (const [i, sentences] of said.entries()) {
+      const full = sentences.findIndex((sentence) => forms.includes(sentence));
+      const split = i > 0 && forms.includes(said[i - 1]!.at(-1) + ' ' + sentences[0]);
+      const spoken = sentences.join(' ');
+      const combined = forms.find((form) => spoken.startsWith(form + ' '));
+      const onBoard = written[i]!.some((text) => forms.includes(text));
+      if (full < 0 && !split && !combined && !onBoard) continue;
+      const asked = full >= 0 || split || !!combined;
+      // An embedded mention is not an assignment. A combined ask and answer has no
+      // releasable boundary between them, even when a think follows the step.
+      const trailing =
+        full >= 0
+          ? sentences.slice(full + 1)
+          : split
+            ? sentences.slice(1)
+            : combined
+              ? [spoken.slice(combined.length).trim()]
+              : sentences;
+      const after = [...trailing, ...written[i]!.filter((text) => !forms.includes(text))];
+      // Only a stated value answers the task. A sentence about its solution does not.
+      const answered = after.some(statesValue);
+      const stated = sentences.filter((text) => givens.includes(text));
+      // Ink the source prints with the task is its supplied data, not an answer.
+      const mixed = after.some(discloses) || hasNewRelation(steps[i]!, [line, ...stated], print);
+      // A repeated request supersedes a quote, not a separate solved occurrence.
+      if (!match || asked || !match.asked) {
+        if (
+          match &&
+          (match.mixed || steps.slice(match.end + 1, i).some((step) => showsResult(step, print)))
+        )
+          found.push(match);
+        // What the step says before the request begins.
+        const before = split ? said[i - 1]!.slice(0, -1) : sentences.slice(0, Math.max(full, 0));
+        match = {
+          start: split ? i - 1 : i,
+          end: i,
+          statedTo: i,
+          asked,
+          mixed,
+          answered,
+          givens,
+          print,
+          at: split ? said[i - 1]!.length - 1 : Math.max(full, 0),
+          // From the request said before this one in the step, or from the step's start.
+          lead: before.slice(before.map((text) => requests.has(text)).lastIndexOf(true) + 1),
+        };
+      }
+    }
+    if (match) found.push(match);
+  }
+  found.sort((a, b) => a.start - b.start || a.at - b.at || a.end - b.end);
+  const tasks: LocatedTask[] = [];
+  for (const task of found) {
+    const last = tasks.at(-1);
+    // Requests asked one after the other share one turn. An answer stated between them
+    // belongs to the first: that one keeps its own turn, before the answer. Only a stated
+    // value separates them; anything else said in between is not known to be an answer.
+    if (last && task.start <= last.end + 1 && !task.lead.some(statesOnlyValues)) {
+      last.end = Math.max(last.end, task.end);
+      last.statedTo = last.end;
+      last.asked ||= task.asked;
+      last.mixed ||= task.mixed;
+      last.answered ||= task.answered;
+      last.givens = [...new Set([...last.givens, ...task.givens])];
+      last.print = [...new Set([...last.print, ...task.print])];
+    } else tasks.push(task);
+  }
+  for (const [k, task] of tasks.entries()) {
+    const next = tasks[k + 1]?.start ?? steps.length;
+    while (task.statedTo + 1 < next) {
+      const index = task.statedTo + 1;
+      const step = steps[index]!;
+      const lines = said[index]!;
+      if (!lines.length || written[index]!.some(discloses)) break;
+      // A figure newly supplied for a question belongs before its turn. Do
+      // not cross a step which also reveals a method or a solution.
+      const showsFigure = step.ops.some((op) => op.op === 'image');
+      const printed = lines.filter((line) => task.givens.includes(line));
+      // The task is not stretched over a step only because it draws the printed data: a
+      // stop the writer put right after the task sentence stays that task's own turn.
+      if (hasNewRelation(step, printed) || lines.some(discloses)) break;
+      if (
+        !lines.every(
+          (line) => printed.includes(line) || isGiven(line) || showsFigure || figureCue.test(line),
+        )
+      )
+        break;
+      task.statedTo = index;
+    }
+  }
+  return tasks;
+}
 export function checkedQuestions(
   program: WhiteboardProgram,
   data: unknown,
   scope: QuestionScope,
   section = false,
+  /** The attempt's whiteboard instruction profile, already checked for its lesson. */
+  profile?: string,
 ) {
   const holds = new Map<string, Hold>();
   const notes = new Set<string>();
@@ -451,7 +1010,17 @@ export function checkedQuestions(
   }
   const before = new Map<number, number>();
   let exposedAttempt = false;
-  const rows = Array.isArray(data) ? data : [];
+  /** The plain thinking rows the writer returned, by step: never a fallback stop. */
+  const plainThinks = new Map<string, Hold>();
+  // Run the ordinary disclosure and independent-attempt checks before enabling a timer.
+  const requestedTimes = new Map<string, number>();
+  const rows = (Array.isArray(data) ? data : []).map((row) => {
+    const duration = thinkingDuration(row?.think);
+    if (!duration || typeof row.afterStepId !== 'string' || Object.keys(row).length !== 2)
+      return row;
+    requestedTimes.set(row.afterStepId, duration);
+    return { afterStepId: row.afterStepId, think: true };
+  });
   // Link by adjacent program steps, irrespective of sidecar ordering.
   // Never infer a pair from a fallback pause created by a failed check.
   const explicitThinking = new Set(
@@ -475,7 +1044,10 @@ export function checkedQuestions(
     try {
       // Even a duplicate must pass the disclosure check.
       const hold = readCheck(program, scope, index, prefix + index, entry, followsThink);
-      if (!duplicate) holds.set(step.id, hold);
+      if (!duplicate) {
+        holds.set(step.id, hold);
+        if (hold.type === 'pause') plainThinks.set(step.id, hold);
+      }
     } catch (error) {
       if (!(error instanceof CheckReview)) throw error;
       if (error.beforeStep !== undefined)
@@ -492,6 +1064,97 @@ export function checkedQuestions(
     if (cue === 'playback') flag(i, 'احذف أمر إيقاف التشغيل من الشرح، فالمشغّل يتوقف تلقائيًا.');
     if (cue === 'attempt' && !holds.has(steps[i]!.id))
       flag(i, 'راجع موضع وقفة المحاولة المستقلة قبل عرض الحل.');
+  }
+  // Everything from here to the end of the optional-stop rule exists for one reason: a
+  // profile with thinking stops invites an optional prediction stop, and that stop must
+  // never stand in for the learner's own turn on a book task. Under every other label
+  // (none, unknown, or a profile without thinking stops), for every subject and for every
+  // saved reply read again, the reply is read exactly as before this work.
+  const thinkingStops = whiteboardInstructionFeatures(profile)?.thinkingStops === true;
+  // A cited question alone is only a reference. Outside an assigned episode a review
+  // obligation needs both: the task asked as its own sentence, and its answer stated
+  // right after it. A sentence that only talks about the solution is neither.
+  const located = thinkingStops && !section && !initialPause ? locatedTasks(steps, scope) : [];
+  if (located.length) {
+    const assigned = scope.required || scope.requireAnswer === true;
+    const index = new Map(steps.map((step, i) => [step.id, i]));
+    const stops = [...holds.keys()].map((id) => index.get(id)!).sort((a, b) => a - b);
+    let unsettled = 0;
+    /** Steps already marked as exposed: two tasks of one step share that mark. */
+    const exposed = new Set<number>();
+    for (const [k, task] of located.entries()) {
+      const later = located[k + 1];
+      const next = later?.start ?? steps.length;
+      const own = stops.filter((i) => i >= task.statedTo && i < next);
+      const revealOffset = steps
+        .slice(task.statedTo + 1, next)
+        .findIndex((step) => showsResult(step, task.print));
+      const firstReveal = revealOffset < 0 ? next : task.statedTo + 1 + revealOffset;
+      const following = steps[task.statedTo + 1];
+      const linked =
+        task.answered ||
+        (task.statedTo + 1 < next &&
+          following &&
+          [...following.sentences.map((s) => s.text), ...writtenText(following)].some((text) =>
+            statesValue(foldTask(text)),
+          )) ||
+        // The answer said right before the next request, in that request's own step.
+        (!!later && later.start <= task.statedTo + 1 && later.lead.some(statesOnlyValues));
+      if (!assigned && !(task.asked && linked)) {
+        unsettled++;
+        continue;
+      }
+      if (task.mixed) {
+        // No boundary inside the exposed step. Keep existing holds (including verified
+        // siblings) and review the offending step at the last safe boundary.
+        exposedAttempt = true;
+        if (exposed.has(task.start)) continue;
+        exposed.add(task.start);
+        const prior = task.start - 1;
+        const reason = 'افصل سؤال الكتاب عن الحل قبل عرض الإجابة.';
+        if (prior < 0 || holds.has(steps[prior]!.id)) {
+          if (prior < 0) initialPause = thinkingPause(prefix + 'start');
+          notes.add(`الخطوة ${task.start + 1} — ${reason}`);
+          targets.push({ stepId: steps[task.start]!.id, message: reason });
+        } else flag(prior, reason, task.start);
+        continue;
+      }
+      if (own[0] === task.statedTo) continue;
+      if (own.length && own[0]! < firstReveal) {
+        // A later hold without evidence of disclosure is not a reason to flag a reply.
+        unsettled++;
+        continue;
+      }
+      flag(task.statedTo, 'ضع وقفة محاولة الطالب بعد سؤال الكتاب كاملًا وقبل أي تلميح أو حل.');
+    }
+    if (unsettled)
+      log.info('Whiteboard task turn left as written', {
+        episodeId: program.episodeId,
+        tasks: located.length,
+        unsettled,
+      });
+  }
+  // Preserve every uncertain turn. Only explicit prediction rows can be extras.
+  if (!section && !initialPause && !notes.size && scope.optionalStop === true && thinkingStops) {
+    const optional = steps.flatMap((step, i) =>
+      plainThinks.get(step.id) === holds.get(step.id) &&
+      plainThinks.has(step.id) &&
+      cues[i] !== 'attempt' &&
+      (plainPrediction(step, steps[i + 1]) ||
+        (timedExplanation(scope, profile) && requestedTimes.has(step.id) && !!steps[i + 1])) &&
+      holds.get(steps[i + 1]?.id ?? '')?.type !== 'activity' &&
+      !before.has(i)
+        ? [step.id]
+        : [],
+    );
+    for (const id of optional.slice(1)) holds.delete(id);
+    const first = optional[0];
+    if (first && timedExplanation(scope, profile) && holds.size === 1 && !before.size) {
+      const durationMs = requestedTimes.get(first);
+      const hold = holds.get(first);
+      if (durationMs && hold?.type === 'pause')
+        holds.set(first, { ...hold, resume: 'auto', durationMs, allowContinue: true });
+    }
   }
   if (section && steps.length < 2) {
     before.set(0, 0);

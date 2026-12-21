@@ -43,6 +43,33 @@ afterEach(() => {
 });
 
 describe('G2-11 protected native pauses', () => {
+  it('starts optional time only after both receipts and cancels the deadline on removal', async () => {
+    vi.useFakeTimers();
+    const next = vi.fn();
+    const send = vi.fn();
+    vi.stubGlobal('fetch', send);
+    const optional = {
+      ...pause,
+      action: { ...pause.action, durationMs: 5000, allowContinue: true },
+    };
+    const present = (ready: boolean) =>
+      startSignedWhiteboardAutoPause(optional, 'tp:learner', ready, vi.fn(), next);
+    const unready = present(false);
+    await vi.advanceTimersByTimeAsync(6000);
+    unready();
+    const detach = present(true);
+    await vi.advanceTimersByTimeAsync(2000);
+    detach();
+    await vi.advanceTimersByTimeAsync(5000);
+    const stop = present(true);
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(next).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(send).not.toHaveBeenCalled();
+    stop();
+  });
+
   it('needs the exact audio and paint receipts and waits for a newer server cursor', async () => {
     vi.useFakeTimers();
     const send = vi

@@ -404,6 +404,8 @@ export function validateSpeechRegister(
   policy: SpeechRegisterPolicy,
   options?: {
     readingSources?: readonly ReadingSource[];
+    /** The Najdi board writer has no required words. Keep script and notation checks. */
+    skipDialectCheck?: boolean;
     v13ChemicalSymbolCheck?: boolean;
     canvasText?: string;
   },
@@ -422,7 +424,7 @@ export function validateSpeechRegister(
     if (latin.length > 0) issues.push({ code: 'LATIN_SCRIPT', evidence: latin.slice(0, 5) });
   }
 
-  if (policy.register === 'saudi-white-spoken') {
+  if (policy.register === 'saudi-white-spoken' && !options?.skipDialectCheck) {
     const explanation = teacherSpeech(texts, options?.readingSources).join('\n');
     const arabicWords = words(explanation).filter((word) => ARABIC_LETTER.test(word));
     const markers = arabicWords.filter(isSaudiMarker).length;

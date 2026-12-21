@@ -6,11 +6,14 @@ import type { WhiteboardProgram } from '@openmaic/dsl';
 import { describe, expect, it } from 'vitest';
 
 import {
+  authorPreviewHold,
   createHoldElapsedClock,
+  createHoldRemainingClock,
   describeWhiteboardHold,
   formatHoldTime,
   holdOverlayUnits,
   holdTimeIsSessionOnly,
+  releasedHoldStep,
   signedWhiteboardHoldCard,
   unionHoldSpan,
   whiteboardHoldHeading,
@@ -246,6 +249,130 @@ describe('the hold card of a whiteboard learner pause', () => {
   });
 });
 
+// Code review fix CR-03: the staff preview holds the whole program, so the card is built
+// from what was heard before the hold only. Every property of every later step is poisoned.
+describe('the staff preview card reads the released prefix only', () => {
+  const sentence = (id: string) => ({ id, text: id });
+  const step = (id: string, sentences: string[], ink = true) => ({
+    id,
+    title: id,
+    say: sentences.join(' '),
+    sentences: sentences.map(sentence),
+    ops: ink ? [{ op: 'write' as const, id: id + '-ink', text: id, x: 0, y: 0, size: 30 }] : [],
+  });
+  /** A program whose steps from `from` on throw on ANY property read, and count the reads. */
+  function guarded(steps: ReturnType<typeof step>[], from: number) {
+    const reads: string[] = [];
+    const program = {
+      steps: steps.map((candidate, index) =>
+        index < from
+          ? candidate
+          : new Proxy(candidate, {
+              get(_target, key) {
+                reads.push(`${index}.${String(key)}`);
+                throw new Error('A step after the hold was read');
+              },
+              has(_target, key) {
+                reads.push(`${index}.has.${String(key)}`);
+                throw new Error('A step after the hold was read');
+              },
+              ownKeys() {
+                reads.push(`${index}.keys`);
+                throw new Error('A step after the hold was read');
+              },
+            }),
+      ),
+    } as unknown as Pick<WhiteboardProgram, 'steps'>;
+    return { program, reads };
+  }
+  const steps = [step('ask', ['s1', 's2']), step('solve', ['s3']), step('more', ['s4'])];
+  const marks = [{ stepId: 'ask' }, { stepId: 'solve' }];
+  const generic = { heading: 'turn', hasInk: false, generic: true, inkIds: [], namedIds: [] };
+
+  it('reproduces the old read: the unbounded lookup walked into the next step', () => {
+    // What `whiteboardHoldStep` did before: compare every step's last sentence.
+    const { program, reads } = guarded(steps, 1);
+    expect(() =>
+      program.steps.find((candidate) => candidate.sentences.at(-1)?.id === 's1'),
+    ).toThrow('A step after the hold was read');
+    expect(reads).toEqual(['1.sentences']);
+  });
+
+  it('shows the generic card for a hold in the middle of a step, with zero later reads', () => {
+    const { program, reads } = guarded(steps, 1);
+    expect(releasedHoldStep(program, { sentenceCount: 1, lastSentenceId: 's1' })).toBeUndefined();
+    expect(whiteboardHoldStep(program, 's1')).toBeUndefined();
+    const hold = authorPreviewHold({
+      program,
+      sceneTitle: 'شرح',
+      released: { sentenceCount: 1, lastSentenceId: 's1' },
+      marks,
+    });
+    // No step, no target and no reviewer mark, even though the step has one.
+    expect(hold).toEqual({ card: generic });
+    expect(reads).toEqual([]);
+  });
+
+  it('describes the hold’s own step at a verified end of step, with zero later reads', () => {
+    const { program, reads } = guarded(steps, 1);
+    const hold = authorPreviewHold({
+      program,
+      sceneTitle: 'شرح',
+      released: { sentenceCount: 2, lastSentenceId: 's2' },
+      marks,
+    });
+    expect(hold.card).toMatchObject({ stepId: 'ask', inkIds: ['ask-ink'], generic: false });
+    expect(hold.staff).toEqual({ position: 1, total: 2 });
+    expect(reads).toEqual([]);
+    // The last hold of the scene: nothing follows, and the step is still its own.
+    expect(releasedHoldStep({ steps }, { sentenceCount: 4, lastSentenceId: 's4' })?.id).toBe(
+      'more',
+    );
+  });
+
+  it.each([
+    ['a leading hold', { sentenceCount: 0 }],
+    ['a missing sentence id', { sentenceCount: 2 }],
+    ['an unknown sentence id', { sentenceCount: 2, lastSentenceId: 'unknown' }],
+    ['a stale cursor naming an earlier sentence', { sentenceCount: 2, lastSentenceId: 's1' }],
+    ['a count that is not a whole number', { sentenceCount: 1.5, lastSentenceId: 's2' }],
+    ['no boundary at all', undefined],
+  ])('shows the generic card for %s, with zero later reads', (_, released) => {
+    const { program, reads } = guarded(steps, 1);
+    expect(authorPreviewHold({ program, sceneTitle: 'شرح', released, marks })).toEqual({
+      card: generic,
+    });
+    expect(reads).toEqual([]);
+  });
+
+  it('reads nothing at all for a leading hold, even from the first step', () => {
+    const { program, reads } = guarded(steps, 0);
+    expect(releasedHoldStep(program, { sentenceCount: 0 })).toBeUndefined();
+    expect(releasedHoldStep(program, null)).toBeUndefined();
+    expect(reads).toEqual([]);
+  });
+
+  it('stays bounded when the count runs past the program', () => {
+    expect(releasedHoldStep({ steps }, { sentenceCount: 9, lastSentenceId: 's4' })).toBeUndefined();
+  });
+
+  it('holds the same answer on a repeated hold at one boundary', () => {
+    const { program, reads } = guarded(steps, 1);
+    const released = { sentenceCount: 2, lastSentenceId: 's2' };
+    const first = authorPreviewHold({ program, sceneTitle: 'شرح', released, marks });
+    const second = authorPreviewHold({ program, sceneTitle: 'شرح', released, marks });
+    expect(second).toEqual(first);
+    expect(reads).toEqual([]);
+  });
+
+  it('never reaches a silent step or an activity’s step that follows the hold', () => {
+    const withSilent = [step('ask', ['s1', 's2']), step('quiet', [], true), step('number', ['s3'])];
+    const { program, reads } = guarded(withSilent, 1);
+    expect(releasedHoldStep(program, { sentenceCount: 2, lastSentenceId: 's2' })?.id).toBe('ask');
+    expect(reads).toEqual([]);
+  });
+});
+
 describe('a hold under a signed cursor', () => {
   const pause = { versionId: 'tpv-1', cursorVersion: 4 };
   // Signed delivery withholds later steps: the delivered program ends at the hold's step.
@@ -309,7 +436,15 @@ describe('what the camera frames during a hold', () => {
 
   it('counts the band a docked card covers once, in board units, and nothing for a card outside', () => {
     const board = { top: 100, bottom: 700 }; // 600 px tall, showing 900 units
-    expect(holdOverlayUnits(board, { top: 580, bottom: 680 }, 900)).toBe(150);
+    // Review fix CR-06: the band runs from the card's top to the board's bottom edge, so
+    // the 20 px gap under the card counts too (ink there is not above the card).
+    expect(holdOverlayUnits(board, { top: 580, bottom: 680 }, 900)).toBe(180);
+    // The reviewed case: a 900-unit window, a card at 700–884 with a 16-unit inset.
+    const window900 = { top: 0, bottom: 900 };
+    expect(holdOverlayUnits(window900, { top: 700, bottom: 884 }, 900)).toBe(200);
+    // Docked above with the same inset, the band is the same height, on the other side.
+    expect(holdOverlayUnits(window900, { top: 16, bottom: 200 }, 900, 'top')).toBe(200);
+    expect(holdOverlayUnits(board, { top: 120, bottom: 220 }, 900, 'top')).toBe(180);
     // A card that sticks out below the board only covers the part inside it.
     expect(holdOverlayUnits(board, { top: 660, bottom: 760 }, 900)).toBe(60);
     // Portrait: the card sits below the board area.
@@ -319,7 +454,91 @@ describe('what the camera frames during a hold', () => {
   });
 });
 
+// Code review fix CR-10: the remaining time of an automatic pause follows what its owner
+// says and the clock, never the number of ticks, and never ends the pause.
+describe('the display-only remaining time of an automatic pause', () => {
+  it('counts down from the clock, however late or rare the ticks are', () => {
+    let now = 50_000;
+    const clock = createHoldRemainingClock(() => now);
+    clock.set('cursor-4', 10_000);
+    expect(clock.seconds()).toBe(10);
+    // Three ticks that should have come never did; the fourth is late.
+    now += 3_700;
+    expect(clock.seconds()).toBe(7);
+    now += 60_000;
+    expect(clock.seconds()).toBe(0);
+  });
+
+  it('moves the deadline only when its owner says something new', () => {
+    let now = 0;
+    const clock = createHoldRemainingClock(() => now);
+    clock.set('cursor-4', 10_000);
+    now += 4_000;
+    // The same value handed over again on a re-render is not news.
+    clock.set('cursor-4', 10_000);
+    expect(clock.seconds()).toBe(6);
+    // The owner corrects the time for the same presentation: the deadline is rebased.
+    clock.set('cursor-4', 20_000);
+    expect(clock.seconds()).toBe(20);
+    now += 5_000;
+    expect(clock.seconds()).toBe(15);
+  });
+
+  it('starts again for a new cursor that reuses the same pause id', () => {
+    let now = 0;
+    const clock = createHoldRemainingClock(() => now);
+    clock.set(JSON.stringify(['learner', 'stage', 'scene', 'tpv-1', 4, 'pause']), 8_000);
+    now += 8_000;
+    expect(clock.seconds()).toBe(0);
+    // Same pause id and the same number: a new presentation all the same.
+    clock.set(JSON.stringify(['learner', 'stage', 'scene', 'tpv-1', 9, 'pause']), 8_000);
+    expect(clock.seconds()).toBe(8);
+  });
+
+  it('never goes below zero and reads a bad value as no time', () => {
+    const clock = createHoldRemainingClock(() => 0);
+    for (const bad of [-5_000, Number.NaN, Number.POSITIVE_INFINITY]) {
+      clock.set('p' + String(bad), bad);
+      expect(clock.seconds()).toBe(0);
+    }
+  });
+
+  it('can only be read: neither clock holds a way to continue the lesson', () => {
+    const remaining = createHoldRemainingClock(() => 0);
+    const elapsed = createHoldElapsedClock(() => 0);
+    expect(Object.keys(remaining).sort()).toEqual(['seconds', 'set']);
+    expect(Object.keys(elapsed).sort()).toEqual(['pause', 'resume', 'seconds']);
+    // Reading a clock a thousand times has no effect on anything but its return value.
+    for (let i = 0; i < 1000; i++) {
+      remaining.seconds();
+      elapsed.seconds();
+    }
+    expect(remaining.set('p', 1_000)).toBeUndefined();
+    expect(elapsed.pause()).toBeUndefined();
+    expect(elapsed.resume()).toBeUndefined();
+  });
+});
+
 describe('the display-only hold time', () => {
+  it('is not thrown off by late ticks, a background spell or a remount', () => {
+    let now = 0;
+    const clock = createHoldElapsedClock(() => now);
+    // A tick every second was expected; the page was busy and delivered one after 9.4 s.
+    now += 9_400;
+    expect(clock.seconds()).toBe(9);
+    clock.pause(); // background
+    now += 120_000;
+    clock.resume(); // foreground
+    now += 2_600;
+    expect(clock.seconds()).toBe(12);
+    // A remount is a new presentation: its clock starts at zero and never reads the old one.
+    const remounted = createHoldElapsedClock(() => now);
+    expect(remounted.seconds()).toBe(0);
+    now += 1_000;
+    expect(remounted.seconds()).toBe(1);
+    expect(clock.seconds()).toBe(13);
+  });
+
   it('counts only while the page is visible and never below zero', () => {
     let now = 1_000;
     const clock = createHoldElapsedClock(() => now);

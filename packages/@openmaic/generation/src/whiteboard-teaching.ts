@@ -2,8 +2,11 @@ import {
   boardMathematicsMethod,
   consolidateFlow,
   consolidateSkill,
+  hasApprovedBody,
   MathMethodDigestMismatch,
 } from './whiteboard-rule-projection.js';
+import { minimalMathTeacher, teacherBehavior } from './whiteboard-teacher.js';
+import { whiteboardLanguagePolicy } from './whiteboard-language.js';
 import { episodeContextBoundaries } from './context-boundaries.js';
 import { flowInstructionsForRole } from './flow-role-instructions.js';
 import { CHEMICAL_READINGS, classifySceneTransition } from './narration-script.js';
@@ -198,10 +201,18 @@ function sceneRules(
 // misunderstanding is likely, and an exact representation is not an analogy. One exact
 // literal. If the shared rule no longer holds it exactly once, the rule stays as it is.
 const ANALOGY_LIMIT = 'said as an analogy, with the point where it stops being true,';
-function analogyLimitWhenNeeded(text: string, logger: WhiteboardWriterOptions['logger']) {
+function analogyLimitWhenNeeded(
+  text: string,
+  logger: WhiteboardWriterOptions['logger'],
+  /** The role whose shared rule holds the sentence: there it is expected. */
+  expected: boolean,
+) {
   const parts = text.split(ANALOGY_LIMIT);
   if (parts.length !== 2) {
-    if (text.includes('analogy')) logger?.warn('WB_PROFILE_LITERAL_SKIPPED', { rule: 'analogy' });
+    // Missing or repeated where it is expected, or present in another wording: the rule
+    // stays as dispatched and that is said once. A role that never had it stays quiet.
+    if (expected || text.includes('analogy'))
+      logger?.warn('WB_PROFILE_LITERAL_SKIPPED', { rule: 'analogy', found: parts.length - 1 });
     return text;
   }
   return parts.join(
@@ -235,52 +246,85 @@ export function whiteboardTeaching(
   // A profile is the attempt's own instruction text. A recovery input is a stored
   // text and never takes one. Without a known label the variables below stay
   // absent, and the template defaults render the standard wording byte for byte.
-  const profile =
-    !recovery &&
+  //
+  // ONE eligibility rule, the same the server applies before it hands the label over
+  // (code review fix CR-05): the development model, the mathematics subject in its stored
+  // form, and the lesson's own resolved mathematics Skill v6 with the approved body. The
+  // scene's own primary Skill is not asked: an opener or a transition of such a lesson is
+  // still part of it. A lesson without that Skill reads the baseline, and says so.
+  const labelled = !recovery ? options.whiteboardInstructionProfile : undefined;
+  const known = whiteboardInstructionFeatures(labelled);
+  if (labelled && !known) options.logger?.warn('WB_INSTRUCTION_PROFILE_UNKNOWN', {});
+  const lessonSkill = resolvedSkills?.find((skill) => mathV6(skill) && hasApprovedBody(skill));
+  const eligible =
     flow?.teachingModelKey === 'g5' &&
     flow.teachingModelVersion === 'g5.v16' &&
-    (math || subject === 'MATH')
-      ? whiteboardInstructionFeatures(options.whiteboardInstructionProfile)
-      : undefined;
+    subjectCode === 'MATH';
+  if (known && eligible && !lessonSkill)
+    options.logger?.warn('WB_INSTRUCTION_PROFILE_INELIGIBLE', { reason: 'lesson_skill' });
+  const profile = eligible && lessonSkill ? known : undefined;
   const teaching = profile?.teaching === true;
   const drawing = profile?.drawing === true;
+  const unifiedBoardRules = profile?.unifiedBoardRules === true;
+  // Keep the resolved subject skill for eligibility, flow selection and replay.
+  // Only the live Writer omits its instructions, including outside compact flows.
+  const omitMathSkill = profile?.boardMethod === null;
+  const sceneSkills =
+    omitMathSkill && outline.teachingSkills
+      ? {
+          ...outline.teachingSkills,
+          primary: mathV6(primary) ? undefined : primary,
+          supporting: outline.teachingSkills.supporting?.filter((ref) => !mathV6(ref)),
+        }
+      : outline.teachingSkills;
   const roleOutline = selected && !options.independentAttempt ? outline : undefined;
   const canonical =
     reviewedBoardRules && compactMathFlow ? resolvedSkills?.find(mathV6) : undefined;
   let boardMathMethod = '';
-  if (canonical) {
+  if (canonical && !omitMathSkill) {
     // A profile's own board text comes first. When it is missing or is not the approved
     // bytes, fall back to the last approved method, never to unapproved text.
+    let said = false;
     for (const asset of profile?.boardMethod ? [profile.boardMethod, undefined] : [undefined]) {
       try {
         boardMathMethod = boardMathematicsMethod(canonical, roleOutline, asset);
+        // Only the verified profile asset has a duplicate figure policy. Leave the
+        // baseline fallback, supporting skills and saved prompt versions untouched.
+        if (asset && unifiedBoardRules)
+          boardMathMethod = boardMathMethod.replace(/^- Figures: draw natively, .+\n/m, '');
         break;
       } catch (error) {
         // Never log the underlying error: file paths and prompt contents are private.
         const reason = error instanceof MathMethodDigestMismatch ? 'digest_mismatch' : 'missing';
         options.logger?.warn('WB_MATH_METHOD_UNAVAILABLE', asset ? { reason, asset } : { reason });
+        said = true;
       }
     }
+    // The pinned Skill resolved with another body: no method is sent, as before, and now
+    // that is said too (code review fix CR-09). The prompt is unchanged.
+    if (!boardMathMethod && !said && !hasApprovedBody(canonical))
+      options.logger?.warn('WB_MATH_METHOD_UNAVAILABLE', { reason: 'skill_body' });
   }
-  if (boardMathMethod && outline.teachingSkills?.supporting?.length) {
+  const useBoardContext = !!boardMathMethod || (omitMathSkill && mathV6(primary));
+  if (useBoardContext && sceneSkills?.supporting?.length) {
     const supporting = buildSceneSkillContext(
       {
-        teachingSkills: { ...outline.teachingSkills, primary: undefined },
+        teachingSkills: { ...sceneSkills, primary: undefined },
       },
       resolvedSkills,
     );
     if (supporting.hasSkillContext) {
       boardMathMethod +=
-        '\n\n---\n\n' +
+        (boardMathMethod ? '\n\n---\n\n' : '') +
         'Read “slide” or “scene” as episode, “on the slide” as on the board and “slide elements” as live board objects. ' +
         'Use only native drawing, attention and assessment tools. “R1–R11” is an internal rubric requiring no extra action.\n\n' +
         supporting.skillContextText;
     }
   }
-  const skill = boardMathMethod
+  const skill = useBoardContext
     ? { hasSkillContext: false, skillContextText: '' }
     : buildSceneSkillContext(
-        outline,
+        { teachingSkills: sceneSkills },
         resolvedSkills?.map((entry) => {
           if (
             !legacy &&
@@ -301,7 +345,22 @@ export function whiteboardTeaching(
     : /^ar(?:[-_]|$)/i.test(options.language);
   const chemistry = subjectCode?.toUpperCase() === 'CHEMISTRY';
   const useSaudi = !!options.whiteboardSaudiPolicy && arabic && !chemistry;
-  const saudiExamples = useSaudi || spokenScript?.register === 'saudi-white-spoken';
+  const earlierTeacherProfile = teaching && !profile?.naturalHumor;
+  const current = !recovery && !earlierTeacherProfile;
+  const unifiedTeacher = current && flow?.teachingModelVersion === 'g5.v16';
+  const register =
+    current && arabic
+      ? (options.whiteboardRegister ??
+        (unifiedTeacher ? spokenScript?.register : undefined) ??
+        (useSaudi ? 'saudi-white-spoken' : undefined))
+      : undefined;
+  const boardLanguage = whiteboardLanguagePolicy(register);
+  const najdiWhiteboard = register === 'saudi-white-spoken';
+  const minimalTeacher =
+    profile?.minimalPersona && najdiWhiteboard ? minimalMathTeacher(options.learnerLevel) : '';
+  const historicalSaudiPolicy = useSaudi && !boardLanguage;
+  const saudiExamples =
+    !boardLanguage && (useSaudi || spokenScript?.register === 'saudi-white-spoken');
   const role = options.independentAttempt ? 'practice' : outline.teachingRole;
   // An incomplete classification must never suppress the book's supporting notes.
   const types = new Map(options.readingSources?.map((u) => [u.id, u.subtype]));
@@ -314,23 +373,57 @@ export function whiteboardTeaching(
     ...(math && { skillContextText: skill.skillContextText.trimEnd() }),
     boardMathMethod,
     reviewedBoardRules,
+    unifiedBoardRules,
+    originalBoardActions: !unifiedBoardRules,
+    stepContext: profile?.stepContext === true && !unifiedBoardRules,
+    originalBoardComparison: reviewedBoardRules && !unifiedBoardRules,
     reviewGivens: reviewedBoardRules && math,
     ...(reviewedBoardRules && { decimalExample: arabic }),
     mathReview: math,
+    minimalTeacher,
+    unifiedTeacher: unifiedTeacher && !minimalTeacher,
+    reviewNajdiSpeech: unifiedTeacher && najdiWhiteboard && !minimalTeacher,
+    teacherBehavior:
+      unifiedTeacher && !minimalTeacher ? teacherBehavior(options.language, register) : '',
+    historicalNarrator: !unifiedTeacher,
+    historicalIdentity: !unifiedTeacher && flow?.teachingModelVersion === 'g5.v16',
+    boardLanguage: minimalTeacher
+      ? 'Use formal academic Arabic for all written whiteboard content. Read official definitions and protected quotations verbatim. Keep humor away from sensitive or sacred passages. Give no clues before an authorized reveal.'
+      : boardLanguage,
+    najdiWhiteboard,
+    allowEnglishTerms: najdiWhiteboard && subject === 'ENGLISH',
+    allowChemicalReadings: najdiWhiteboard && chemistry && !!spokenScript?.chemicalSymbolsByName,
+    // Old profiles and exact recovery keys preserve the pre-consolidation wording.
     whiteboardSaudiPolicy: useSaudi,
-    // The humor paragraph and classroom examples of the Saudi policy, as a pair.
-    saudiClassroomStandard: useSaudi && !teaching,
-    saudiClassroomTeaching: useSaudi && teaching,
-    hasSpokenLanguagePolicy: !useSaudi && !!options.spokenLanguagePolicy,
-    legacyArabicRegisterRule: arabic && !useSaudi && !options.spokenLanguagePolicy && !spokenScript,
+    historicalSaudiPolicy,
+    historicalClassroomExamples: historicalSaudiPolicy && !teaching,
+    saudiClassroomStandard: historicalSaudiPolicy && !teaching,
+    saudiClassroomTeaching: historicalSaudiPolicy && teaching,
+    earlierTeacherProfile,
+    earlierTeacherHumor: historicalSaudiPolicy && earlierTeacherProfile,
+    hasSpokenLanguagePolicy: !boardLanguage && !useSaudi && !!options.spokenLanguagePolicy,
+    legacyArabicRegisterRule:
+      arabic &&
+      !unifiedTeacher &&
+      !boardLanguage &&
+      !useSaudi &&
+      !options.spokenLanguagePolicy &&
+      !spokenScript,
     arabicNarration: arabic,
     saudiExamples,
     ...(selected && sceneRules(outline, options, saudiExamples, arabic, reviewedBoardRules)),
     chemicalReadings:
       arabic && chemistry && spokenScript?.chemicalSymbolsByName ? CHEMICAL_READINGS : '',
-    hasVoiceGuidance: !!options.voiceGuidance,
+    // Older non-compact inputs include the voice suffix in their full directive.
+    hasVoiceGuidance:
+      !!options.voiceGuidance &&
+      !boardLanguage &&
+      (!recovery || useSaudi || !options.whiteboardRegister),
+    spokenVoiceGuidance: !!options.voiceGuidance && !!boardLanguage,
     voiceGuidance: options.voiceGuidance,
     hasLearnerChecks: options.learnerChecks,
+    // The older math method carried the exception to the empty-checks rule.
+    standaloneThinkingStops: options.learnerChecks && omitMathSkill && profile.thinkingStops,
     compactMathFlow,
     flowContextText:
       !legacy && flow?.teachingModelVersion === 'g5.v16'
@@ -340,8 +433,12 @@ export function whiteboardTeaching(
       ? mathRoleRequirements(flow.instructions, outline.teachingRole)
       : '',
     v16ContextBoundariesText: teaching
-      ? analogyLimitWhenNeeded(episodeContextBoundaries(role, math, legacy), options.logger)
-      : episodeContextBoundaries(role, math, legacy),
+      ? analogyLimitWhenNeeded(
+          episodeContextBoundaries(role, math, legacy, unifiedTeacher),
+          options.logger,
+          !legacy && role === 'explanation',
+        )
+      : episodeContextBoundaries(role, math, legacy, unifiedTeacher),
     mathReadingNotes: needs(
       'MATH_READING',
       'VOCABULARY_LINK',
@@ -355,13 +452,33 @@ export function whiteboardTeaching(
     // sentence is two adjacent blocks. Exactly one of a pair is true wherever its parent
     // block renders. Without a profile, and for every recovery input, it is the standard one.
     ...(teaching && { mathBoardTeaching: true, mathBoardStandard: false, listRealLifeLink: false }),
+    // Relational board (math-board-8): placed writes and equations carry place and role.
+    // Every other input keeps the coordinate wording through the template default.
+    ...(profile?.relationalLayout === true && { coordinateBoard: false, placedBoard: true }),
+    blockBoard: profile?.blockLayout === true,
+    semanticFigures: profile?.semanticFigures === true,
+    semanticMarks: profile?.semanticMarks === true,
+    guidedBoard: profile?.guidedBoard === true,
+    legacyFormulaParts: profile?.guidedBoard !== true,
+    legacyEffects: profile?.semanticMarks !== true,
+    ...(profile?.semanticMarks && {
+      boardImagePointing:
+        'Name its parts aloud. Target a specific part only by its approved region.',
+    }),
+    placedSampleEffect:
+      profile?.semanticMarks === true
+        ? '{"op":"laser","target":"slope_title","part":null}'
+        : '{"op":"spotlight","target":"slope_title"}',
+    coordinateBlocks: profile?.blockLayout !== true,
     reviewedBoardStandard: reviewedBoardRules && !teaching,
     reviewedBoardTeaching: reviewedBoardRules && teaching,
     compactMathStandard: compactMathFlow && !teaching,
     compactMathTeaching: compactMathFlow && teaching,
-    // The preference for the book's figure, and its narrower form for a drawing profile.
+    // Older profiles placed the figure policy inside the teaching flow.
+    boardFigureRules: compactMathFlow && unifiedBoardRules,
     compactMathFigureStandard: compactMathFlow && !drawing,
-    compactMathFigureDrawing: compactMathFlow && drawing,
+    compactMathFigureDrawing: compactMathFlow && drawing && !unifiedBoardRules,
+    compactMathFigureFallback: compactMathFlow && !unifiedBoardRules,
     mathRealWorldNotes: needs('REAL_WORLD_LINK') && !teaching,
     mathRealWorldOptional: needs('REAL_WORLD_LINK') && teaching,
   };
