@@ -14,6 +14,19 @@ function episodeWith(...ops: { op: string }[]) {
 }
 
 describe('Whiteboard runtime negotiated from the exact Stage', () => {
+  it('opts into the guided renderer only for an explicitly enabled program, even with no marks', async () => {
+    const episode = episodeWith({ op: 'write' });
+    if (episode.content.type !== 'whiteboard-episode') throw new Error('Invalid episode fixture');
+    episode.content.program.penGestures = true;
+    const prior = await whiteboardRuntimeDocumentForScenes([episode]);
+    const other = episodeWith({ op: 'equation' });
+    const guided = structuredClone(episode);
+    if (guided.content.type !== 'whiteboard-episode') throw new Error('Invalid episode fixture');
+    guided.content.program.guidedBoard = true;
+    const next = await whiteboardRuntimeDocumentForScenes([other, guided]);
+    expect(next.sha256).not.toBe(prior.sha256);
+    expect((await whiteboardRuntimeDocumentForScenes([episode])).sha256).toBe(prior.sha256);
+  });
   it('negotiates a profile without crashing on incomplete programs before validation', async () => {
     const partial = {
       type: 'whiteboard-episode',

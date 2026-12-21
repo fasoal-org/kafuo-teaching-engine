@@ -34,6 +34,13 @@ export async function whiteboardRuntimeDocumentForScenes(scenes: readonly AppSce
       ) > WHITEBOARD_RASTER_LIMITS.predecessors.count;
   const { getRuntimeDocument } =
     await import('@/packages/@openmaic/whiteboard-runtime/scripts/build-document.mjs');
+  if (ordered.some((s) => s.content.type === 'whiteboard-episode' && s.content.program.guidedBoard))
+    return getRuntimeDocument('guided-board', rtlLayout, longHistory, stepInk);
+  if (
+    ordered.some((s) => s.content.type === 'whiteboard-episode' && s.content.program.penGestures) ||
+    ops.some((op) => op.op === 'mark' || (op.op === 'laser' && op.part))
+  )
+    return getRuntimeDocument('semantic-marks', rtlLayout, longHistory, stepInk);
   if (
     ops.some((op) =>
       op.op === 'image' ? op.crop : (op.op === 'spotlight' || op.op === 'laser') && op.focus,

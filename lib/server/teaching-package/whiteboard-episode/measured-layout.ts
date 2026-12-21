@@ -1,27 +1,38 @@
+import { boardLayoutIssue } from '@/lib/whiteboard/review-details';
 import { fitWhiteboardFrames } from '../../../../packages/@openmaic/whiteboard-runtime/src/ext/frames';
+import { createGuidedInlineRows } from '../../../../packages/@openmaic/whiteboard-runtime/src/ext/guided';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import katex from 'katex';
 import { createLogger } from '@/lib/logger';
-import type { WhiteboardEpisodeContent, WhiteboardOp } from '@openmaic/dsl';
+import {
+  whiteboardInlineMathRuns,
+  type WhiteboardEpisodeContent,
+  type WhiteboardOp,
+} from '@openmaic/dsl';
 import type { AppScene } from '@/lib/types/stage';
 import { TeachingPackageError } from '../errors';
 import {
   boardMeasurement,
   checkWhiteboardEpisode,
+  fitMeasuredFigure,
   flowWhiteboardEpisode,
   layoutBox,
   placeIndependentEpisode,
   translateEpisode,
   registerBoardMeasurement,
+  boardReplacementMeasurement,
+  registerBoardReplacementMeasurement,
   type WhiteboardCheckerResult,
 } from './checker';
 
-type Drawing = Extract<WhiteboardOp, { id: string }>;
+type Drawing = Exclude<Extract<WhiteboardOp, { id: string }>, { op: 'mark' }>;
 type TextOp = Extract<Drawing, { op: 'write' | 'equation' | 'table' }>;
 const textOp = (op: Drawing): op is TextOp => ['write', 'equation', 'table'].includes(op.op);
 const ink = (content: WhiteboardEpisodeContent) =>
-  content.program.steps.flatMap((s) => s.ops).filter((op): op is Drawing => 'id' in op);
+  content.program.steps
+    .flatMap((s) => s.ops)
+    .filter((op): op is Drawing => 'id' in op && op.op !== 'mark');
 const arabic = /[ء-ي]/u;
 const margin = 56;
 const width = 1600;
@@ -59,7 +70,7 @@ export class BoardMeasurementError extends TeachingPackageError {
   }
 }
 
-function renderEquation(latex: string, index: number) {
+function renderEquation(latex: string, index: number, kind: 'equation' | 'write' = 'equation') {
   try {
     return katex.renderToString(latex, {
       output: 'mathml',
@@ -78,7 +89,7 @@ function renderEquation(latex: string, index: number) {
         : 'WB_TEX_PARSE_FAILED',
       'mathml',
       1,
-      { kind: 'equation', position: index + 1 },
+      { kind, position: index + 1 },
     );
   }
 }
@@ -140,15 +151,25 @@ function wrapSpace(op: Extract<TextOp, { op: 'write' }>, drawings: Drawing[]) {
 
 // The page receives plain strings and trusted KaTeX output, no URLs or scripts.
 // Prepare once outside the retry loop. Do not commit a partially measured batch.
-async function measureInk(ops: TextOp[], drawings?: Drawing[]) {
+async function measureInk(
+  ops: TextOp[],
+  drawings?: Drawing[],
+  /** The relational layout engine's own wrap widths, for its Arabic writes only. */
+  wraps?: ReadonlyMap<TextOp, number>,
+  guided?: ReadonlySet<TextOp>,
+) {
   if (!ops.length) return;
   const rows = ops.map((op, index) => ({
     size: op.size ?? (op.op === 'table' ? 32 : 40),
     table: op.op === 'table',
     wrap:
-      drawings && op.op === 'write' && !op.groupId && arabic.test(op.text)
-        ? wrapSpace(op, drawings)
-        : null,
+      op.op === 'write' &&
+      wraps?.has(op) &&
+      (arabic.test(op.text) || (guided?.has(op) && op.text.includes('\\(')))
+        ? { maxWidth: wraps.get(op)!, maxHeight: null }
+        : drawings && op.op === 'write' && !op.groupId && arabic.test(op.text)
+          ? wrapSpace(op, drawings)
+          : null,
     cells:
       op.op === 'table'
         ? op.rows
@@ -156,6 +177,16 @@ async function measureInk(ops: TextOp[], drawings?: Drawing[]) {
           ? op.text.split('\n').map((line) => [line])
           : [],
     math: op.op === 'equation' ? renderEquation(op.latex, index) : '',
+    inline:
+      op.op === 'write' && guided?.has(op) && op.text.includes('\\(')
+        ? [
+            ...new Set(
+              (whiteboardInlineMathRuns(op.text) ?? [])
+                .filter(({ kind }) => kind === 'math')
+                .map(({ value }) => value),
+            ),
+          ].map((latex) => [latex, renderEquation(latex, index, 'write')] as const)
+        : undefined,
   }));
   for (let attempt = 1; ; attempt++) {
     let phase = 'launch';
@@ -184,6 +215,9 @@ async function measureInk(ops: TextOp[], drawings?: Drawing[]) {
         registerBoardMeasurement(op, {
           width: metric.width,
           height: metric.height,
+          ...('columnWidths' in metric && metric.columnWidths
+            ? { columnWidths: metric.columnWidths }
+            : {}),
           ...('spans' in metric && metric.spans ? { spans: metric.spans } : {}),
         });
       }
@@ -209,6 +243,7 @@ async function measureInBrowser(
     wrap: { maxWidth: number; maxHeight: number | null } | null;
     cells: string[][];
     math: string;
+    inline?: readonly (readonly [string, string])[];
   }[],
   setPhase: (phase: string) => void,
 ) {
@@ -235,101 +270,225 @@ async function measureInBrowser(
     await page.setContent(
       '<style>@font-face{font-family:Board;src:url(data:font/ttf;base64,' +
         font.toString('base64') +
-        ')}</style><svg width="1600" height="900"></svg>',
+        ')}' +
+        (rows.some((row) => row.inline)
+          ? '@font-face{font-family:"Playpen Sans Arabic";src:url(data:font/ttf;base64,' +
+            font.toString('base64') +
+            ')}'
+          : '') +
+        '</style><svg width="1600" height="900"></svg>',
     );
     setPhase('evaluate');
-    const measurement = page.evaluate(async (rows) => {
-      const loaded = await document.fonts.load('40px Board', 'العربية').catch(() => []);
-      if (!loaded.length || loaded.some((face) => face.status !== 'loaded'))
-        throw new Error('Board font unavailable');
-      const svg = document.querySelector('svg')!;
-      const t = document.createElementNS('http://www.w3.org/2000/svg', 'text');
-      t.style.whiteSpace = 'pre';
-      svg.append(t);
-      const math = document.createElement('div');
-      math.style.width = 'max-content';
-      math.style.direction = 'ltr';
-      document.body.append(math);
-      return rows.map((row) => {
-        const size = row.size;
-        if (row.math) {
-          math.style.fontSize = size + 'px';
-          math.innerHTML = row.math;
-          const { width, height } = math.getBoundingClientRect();
-          return { width, height };
+    const measurement = page.evaluate(
+      async ({ rows, inlineConstructor }) => {
+        const loaded = await document.fonts.load('40px Board', 'العربية').catch(() => []);
+        if (!loaded.length || loaded.some((face) => face.status !== 'loaded'))
+          throw new Error('Board font unavailable');
+        const inline = inlineConstructor
+          ? (new Function(
+              'const __name = (value) => value; return (' + inlineConstructor + ')',
+            )() as typeof createGuidedInlineRows)
+          : undefined;
+        if (inline) {
+          const fonts = await document.fonts
+            .load('40px "Playpen Sans Arabic"', 'العربية')
+            .catch(() => []);
+          if (!fonts.length || fonts.some((face) => face.status !== 'loaded'))
+            throw new Error('Board font unavailable');
         }
-        t.style.fontSize = size + 'px';
-        t.style.fontWeight = 'normal';
-        // Match the player's appendBoardText and whiteboardTextLayout per line.
-        // The same "start" can extend in opposite directions within one write.
-        function setLine(value: string) {
-          const ar = /\p{Script=Arabic}/u;
-          const rtl = ar.test(value.match(/\p{Letter}/u)?.[0] ?? '');
-          t.setAttribute('direction', rtl ? 'rtl' : 'ltr');
-          t.setAttribute('unicode-bidi', ar.test(value) ? 'embed' : 'normal');
-          t.style.fontFamily =
-            (ar.test(value) ? 'Board,' : '') +
-            '"Ink Free","Segoe Print",KaiTi,STKaiti,"Microsoft YaHei",cursive';
-          t.textContent = value;
-        }
-        t.setAttribute('text-anchor', 'middle');
-        if (row.table) {
-          const widths: number[] = [];
-          row.cells.forEach((cells, i) =>
-            cells.forEach((value, j) => {
-              setLine(value);
-              t.style.fontWeight = i === 0 ? 'bold' : 'normal';
-              widths[j] = Math.max(widths[j] ?? 0, size * 2, t.getBBox().width + size);
-            }),
-          );
-          return {
-            width: widths.reduce((a, b) => a + b, 0),
-            height: row.cells.length * size * 1.65,
-          };
-        }
-        if (row.wrap) {
-          const { maxWidth, maxHeight } = row.wrap;
-          const lines = row.cells.flatMap(([line]) => {
-            setLine(line!);
-            if (t.getBBox().width <= maxWidth) return [[line!]];
-            const wrapped: string[][] = [];
-            let current = '';
-            for (const word of line!.split(' ')) {
-              const next = current ? current + ' ' + word : word;
-              setLine(next);
-              if (current && t.getBBox().width > maxWidth) {
-                wrapped.push([current]);
-                current = word;
-              } else current = next;
-            }
-            return [...wrapped, [current]];
-          });
-          if (maxHeight === null || lines.length * size * 1.3 <= maxHeight) row.cells = lines;
-        }
-        const spans = {
-          start: { left: Infinity, right: -Infinity },
-          middle: { left: Infinity, right: -Infinity },
-          end: { left: Infinity, right: -Infinity },
-        };
-        for (const [line] of row.cells) {
-          if (!line) continue;
-          setLine(line);
-          for (const anchor of ['start', 'middle', 'end'] as const) {
-            t.setAttribute('text-anchor', anchor);
-            const box = t.getBBox();
-            const span = spans[anchor];
-            span.left = Math.min(span.left, box.x);
-            span.right = Math.max(span.right, box.x + box.width);
+        const svg = document.querySelector('svg')!;
+        const t = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+        t.style.whiteSpace = 'pre';
+        svg.append(t);
+        const math = document.createElement('div');
+        math.style.width = 'max-content';
+        math.style.direction = 'ltr';
+        document.body.append(math);
+        return rows.map((row) => {
+          const size = row.size;
+          if (row.math) {
+            math.style.fontSize = size + 'px';
+            math.innerHTML = row.math;
+            const { width, height } = math.getBoundingClientRect();
+            return { width, height };
           }
-        }
-        return {
-          wrapped: row.wrap ? row.cells.map((c) => c[0]).join('\n') : undefined,
-          width: spans.middle.right - spans.middle.left,
-          height: row.cells.length * size * 1.3,
-          spans,
-        };
-      });
-    }, rows);
+          if (row.inline && inline) {
+            const equations = new Map(row.inline);
+            const measure = (value: string) => {
+              const content = inline(document, value, size, 'middle', 'black', (latex) => {
+                const markup = equations.get(latex);
+                if (!markup) throw new Error('Missing inline equation measurement');
+                return markup;
+              });
+              document.body.append(content);
+              try {
+                const rect = content.getBoundingClientRect();
+                return {
+                  width: rect.width,
+                  height: rect.height,
+                  rtl: content.dataset.wbInlineDirection === 'rtl',
+                };
+              } finally {
+                content.remove();
+              }
+            };
+            const original = row.cells.map(([line]) => line!).join('\n');
+            let value = original;
+            if (row.wrap) {
+              const maxWidth = row.wrap.maxWidth;
+              // Candidate breaks are existing prose whitespace only. No whitespace
+              // or token within a math delimiter pair may become a line break.
+              const paragraphs: string[] = [];
+              let paragraphFrom = 0;
+              let mathOpen = false;
+              for (let i = 0; i < original.length; i++) {
+                if (original.startsWith('\\(', i)) {
+                  mathOpen = true;
+                  i++;
+                  continue;
+                }
+                if (original.startsWith('\\)', i)) {
+                  mathOpen = false;
+                  i++;
+                  continue;
+                }
+                if (!mathOpen && original[i] === '\n') {
+                  paragraphs.push(original.slice(paragraphFrom, i));
+                  paragraphFrom = i + 1;
+                }
+              }
+              paragraphs.push(original.slice(paragraphFrom));
+              const wrapped = paragraphs
+                .flatMap((line) => {
+                  if (measure(line).width <= maxWidth) return [line];
+                  const words: string[] = [];
+                  let inMath = false;
+                  let from = 0;
+                  for (let i = 0; i < line.length; i++) {
+                    if (line.startsWith('\\(', i)) {
+                      inMath = true;
+                      i++;
+                      continue;
+                    }
+                    if (line.startsWith('\\)', i)) {
+                      inMath = false;
+                      i++;
+                      continue;
+                    }
+                    if (!inMath && /\s/u.test(line[i]!)) {
+                      if (i > from) words.push(line.slice(from, i));
+                      from = i + 1;
+                    }
+                  }
+                  if (from < line.length) words.push(line.slice(from));
+                  const lines: string[] = [];
+                  let current = '';
+                  for (const word of words) {
+                    const next = current ? current + ' ' + word : word;
+                    if (current && measure(next).width > maxWidth) {
+                      lines.push(current);
+                      current = word;
+                    } else current = next;
+                  }
+                  lines.push(current);
+                  return lines;
+                })
+                .join('\n');
+              if (row.wrap.maxHeight === null || measure(wrapped).height <= row.wrap.maxHeight)
+                value = wrapped;
+            }
+            const { width, height, rtl } = measure(value);
+            return {
+              width,
+              height,
+              wrapped: row.wrap ? value : undefined,
+              spans: {
+                start: { left: rtl ? -width : 0, right: rtl ? 0 : width },
+                middle: { left: -width / 2, right: width / 2 },
+                end: { left: rtl ? 0 : -width, right: rtl ? width : 0 },
+              },
+            };
+          }
+          t.style.fontSize = size + 'px';
+          t.style.fontWeight = 'normal';
+          // Match the player's appendBoardText and whiteboardTextLayout per line.
+          // The same "start" can extend in opposite directions within one write.
+          function setLine(value: string) {
+            const ar = /\p{Script=Arabic}/u;
+            const rtl = ar.test(value.match(/\p{Letter}/u)?.[0] ?? '');
+            t.setAttribute('direction', rtl ? 'rtl' : 'ltr');
+            t.setAttribute('unicode-bidi', ar.test(value) ? 'embed' : 'normal');
+            t.style.fontFamily =
+              (ar.test(value) ? 'Board,' : '') +
+              '"Ink Free","Segoe Print",KaiTi,STKaiti,"Microsoft YaHei",cursive';
+            t.textContent = value;
+          }
+          t.setAttribute('text-anchor', 'middle');
+          if (row.table) {
+            const widths: number[] = [];
+            row.cells.forEach((cells, i) =>
+              cells.forEach((value, j) => {
+                setLine(value);
+                t.style.fontWeight = i === 0 ? 'bold' : 'normal';
+                widths[j] = Math.max(widths[j] ?? 0, size * 2, t.getBBox().width + size);
+              }),
+            );
+            return {
+              width: widths.reduce((a, b) => a + b, 0),
+              columnWidths: widths,
+              height: row.cells.length * size * 1.65,
+            };
+          }
+          if (row.wrap) {
+            const { maxWidth, maxHeight } = row.wrap;
+            const lines = row.cells.flatMap(([line]) => {
+              setLine(line!);
+              if (t.getBBox().width <= maxWidth) return [[line!]];
+              const wrapped: string[][] = [];
+              let current = '';
+              for (const word of line!.split(' ')) {
+                const next = current ? current + ' ' + word : word;
+                setLine(next);
+                if (current && t.getBBox().width > maxWidth) {
+                  wrapped.push([current]);
+                  current = word;
+                } else current = next;
+              }
+              return [...wrapped, [current]];
+            });
+            if (maxHeight === null || lines.length * size * 1.3 <= maxHeight) row.cells = lines;
+          }
+          const spans = {
+            start: { left: Infinity, right: -Infinity },
+            middle: { left: Infinity, right: -Infinity },
+            end: { left: Infinity, right: -Infinity },
+          };
+          for (const [line] of row.cells) {
+            if (!line) continue;
+            setLine(line);
+            for (const anchor of ['start', 'middle', 'end'] as const) {
+              t.setAttribute('text-anchor', anchor);
+              const box = t.getBBox();
+              const span = spans[anchor];
+              span.left = Math.min(span.left, box.x);
+              span.right = Math.max(span.right, box.x + box.width);
+            }
+          }
+          return {
+            wrapped: row.wrap ? row.cells.map((c) => c[0]).join('\n') : undefined,
+            width: spans.middle.right - spans.middle.left,
+            height: row.cells.length * size * 1.3,
+            spans,
+          };
+        });
+      },
+      {
+        rows,
+        inlineConstructor: rows.some((row) => row.inline)
+          ? createGuidedInlineRows.toString()
+          : undefined,
+      },
+    );
     return await Promise.race([
       measurement,
       new Promise<never>((_, reject) => {
@@ -340,6 +499,25 @@ async function measureInBrowser(
     clearTimeout(timer);
     await browser.close().catch(() => log.warn('WB_BROWSER_CLOSE_FAILED'));
   }
+}
+
+/**
+ * Measure written ink in the board font and KaTeX for the relational layout engine, in
+ * one browser batch. A wrap width breaks an Arabic write between words, as the board
+ * does; the op's text then holds the line breaks. Measurements register on the ops.
+ */
+export async function measureBoardInk(
+  entries: readonly { op: TextOp; maxWidth?: number; guidedBoard?: boolean }[],
+) {
+  const guided = new Set(entries.filter((entry) => entry.guidedBoard).map(({ op }) => op));
+  const wraps = new Map<TextOp, number>();
+  for (const { op, maxWidth } of entries) if (maxWidth !== undefined) wraps.set(op, maxWidth);
+  await measureInk(
+    entries.map(({ op }) => op),
+    undefined,
+    wraps,
+    guided,
+  );
 }
 
 const arabicProgram = (content: WhiteboardEpisodeContent) =>
@@ -356,16 +534,65 @@ export async function measureSavedBoards(
 ) {
   // Keep ownership through filtering: a measurement position indexes missing
   // text operations, not all of the original operations or even all boards.
-  const missing = boards.flatMap(({ content, outlineId }) =>
-    arabicProgram(content)
-      ? ink(content)
+  const missing: {
+    op: TextOp;
+    outlineId?: string;
+    guidedBoard?: boolean;
+    replacement?: Extract<WhiteboardOp, { op: 'transform' }>;
+  }[] = [];
+  const live = new Map<string, Drawing>();
+  for (const { content, outlineId } of boards) {
+    const guidedBoard = content.program.guidedBoard === true;
+    if (arabicProgram(content) || guidedBoard) {
+      missing.push(
+        ...ink(content)
           .filter(textOp)
           .filter((op) => !boardMeasurement(op) && (op.op !== 'write' || op.text.trim()))
-          .map((op) => ({ op, outlineId }))
-      : [],
-  );
+          .map((op) => ({ op, outlineId, guidedBoard })),
+      );
+    }
+    for (const step of content.program.steps)
+      for (const op of step.ops) {
+        if ('id' in op && op.op !== 'mark') {
+          live.set(op.id, op);
+          continue;
+        }
+        if (op.op === 'erase') {
+          if ('ids' in op) for (const id of op.ids) live.delete(id);
+          if ('all' in op) live.clear();
+          continue;
+        }
+        if (op.op !== 'transform' || op.kind === 'geometric') continue;
+        const prior = live.get(op.target);
+        if (!prior || (prior.op !== 'write' && prior.op !== 'equation')) continue;
+        const position = {
+          id: op.target,
+          x: prior.x,
+          y: prior.y,
+          size: prior.size,
+          anchor: prior.anchor,
+        };
+        const replacement: TextOp | undefined =
+          op.latex !== undefined
+            ? { ...position, op: 'equation', latex: op.latex }
+            : op.text !== undefined
+              ? { ...position, op: 'write', text: op.text }
+              : undefined;
+        if (!replacement) continue;
+        if (guidedBoard && !boardReplacementMeasurement(op, replacement))
+          missing.push({ op: replacement, outlineId, guidedBoard, replacement: op });
+        live.set(op.target, replacement);
+      }
+  }
   try {
-    await measureInk(missing.map(({ op }) => op));
+    await measureInk(
+      missing.map(({ op }) => op),
+      undefined,
+      undefined,
+      new Set(missing.filter((entry) => entry.guidedBoard).map(({ op }) => op)),
+    );
+    for (const entry of missing)
+      if (entry.replacement) registerBoardReplacementMeasurement(entry.replacement, entry.op);
   } catch (error) {
     if (!(error instanceof BoardMeasurementError) || !error.element) throw error;
     const outlineId = missing[error.element.position - 1]?.outlineId;
@@ -399,10 +626,7 @@ export function refreshBoardLayoutIssues(scene: AppScene, checked: WhiteboardChe
     ),
     ...checked.findings
       .filter(({ code }) => layoutCode(code))
-      .map(({ code, message }) => ({
-        code,
-        message,
-      })),
+      .map((f) => boardLayoutIssue(f, scene.content)),
   ];
   if (issues.length) scene.generationIssues = issues;
   else delete scene.generationIssues;
@@ -416,7 +640,90 @@ export async function requireBoardRenderer(language: string) {
   ]);
 }
 
-export function alignArabicRows(drawings: Drawing[]) {
+// Only a complete grid of exact authored anchors proves the same columns
+// recur under one another. Never infer a grid from nearby labels or shapes.
+function fitMeasuredColumns(drawings: Drawing[], initial: boolean): boolean {
+  const rows = new Map<number, { height: number; anchors: Set<number> }>();
+  type Span = { left: number; right: number };
+  const columns = new Map<number, Span & { middle: Span; candidates: TextOp[] }>();
+  for (const op of drawings) {
+    if (!textOp(op) || op.groupId || !boardMeasurement(op)) return false;
+    const box = layoutBox(op);
+    if (!box || box.y < 0) return false;
+    const row = rows.get(op.y) ?? { height: 0, anchors: new Set<number>() };
+    if (row.anchors.has(op.x)) return false;
+    row.anchors.add(op.x);
+    row.height = Math.max(row.height, Math.ceil(box.height));
+    rows.set(op.y, row);
+    // Keep the same anchor even when RTL and LTR ink extend on opposite sides.
+    const column = columns.get(op.x) ?? {
+      left: 0,
+      right: 0,
+      middle: { left: 0, right: 0 },
+      candidates: [] as TextOp[],
+    };
+    const left = op.x - box.x;
+    const right = box.x + box.width - op.x;
+    column.left = Math.max(column.left, Math.ceil(left));
+    column.right = Math.max(column.right, Math.ceil(right));
+    const middle = op.op === 'write' ? boardMeasurement(op)?.spans?.middle : undefined;
+    const center = middle && middle.right > middle.left && middle.right - middle.left <= box.width;
+    if (center) column.candidates.push(op);
+    column.middle.left = Math.max(column.middle.left, Math.ceil(center ? -middle.left : left));
+    column.middle.right = Math.max(column.middle.right, Math.ceil(center ? middle.right : right));
+    columns.set(op.x, column);
+  }
+  if (columns.size < 2 || [...rows.values()].some((row) => row.anchors.size !== columns.size))
+    return false;
+  // Preserve a saved comparison exactly. A later edit may use absolute positions.
+  if (!initial) return true;
+
+  const gap = 32;
+  let remaining = (columns.size - 1) * gap;
+  for (const column of columns.values()) remaining += column.left + column.right;
+  // An RTL heading and an LTR equation can extend in opposite directions.
+  // Compare their combined spans even when the heading itself is no narrower.
+  const centered = new Set<TextOp>();
+  if (remaining > width - 2 * margin) {
+    for (const column of columns.values()) {
+      const saved = column.left + column.right - column.middle.left - column.middle.right;
+      if (saved <= 0) continue;
+      column.left = column.middle.left;
+      column.right = column.middle.right;
+      remaining -= saved;
+      for (const op of column.candidates) centered.add(op);
+    }
+    if (remaining > width - 2 * margin) return true;
+  }
+  const xs = new Map<number, number>();
+  let left = margin;
+  for (const [x, column] of [...columns].sort(([a], [b]) => a - b)) {
+    const rightmost = width - margin - remaining;
+    const origin = column.candidates.some((op) => centered.has(op))
+      ? rightmost
+      : Math.max(left, Math.min(x - column.left, rightmost));
+    xs.set(x, origin + column.left);
+    left = origin + column.left + column.right + gap;
+    remaining -= column.left + column.right + gap;
+  }
+  const ys = new Map<number, number>();
+  let top = margin;
+  for (const [y, row] of [...rows].sort(([a], [b]) => a - b)) {
+    const placed = Math.max(y, top);
+    ys.set(y, placed);
+    top = placed + row.height + gap;
+  }
+  for (const op of drawings) {
+    if (!textOp(op)) continue;
+    if (op.op === 'write' && centered.has(op)) op.anchor = 'middle';
+    op.x = xs.get(op.x)!;
+    op.y = ys.get(op.y)!;
+  }
+  return true;
+}
+
+export function alignArabicRows(drawings: Drawing[], initial = true) {
+  if (fitMeasuredColumns(drawings, initial)) return;
   const boxes = drawings.flatMap((op) => {
     const box = layoutBox(op);
     return box ? [{ op, ...box }] : [];
@@ -587,20 +894,30 @@ export function alignArabicRows(drawings: Drawing[]) {
   // original column while a following row is still being positioned.
   for (const row of shifted) {
     const op = row.op;
-    if (op.op === 'write' && row.width <= width - 2 * margin) {
-      const target = width - margin - row.width;
+    if (!textOp(op) || (!initial && op.op !== 'write')) continue;
+    // A figure can block the first alignment. Mixed RTL/LTR lines may still
+    // have a wide start-anchor union even though the centered ink fits.
+    const middle = boardMeasurement(op)?.spans?.middle;
+    const placedWidth = middle ? middle.right - middle.left : row.width;
+    if (placedWidth <= width - 2 * margin) {
+      const rightmost = width - margin - placedWidth;
+      const target = op.op === 'write' ? rightmost : Math.max(margin, Math.min(row.x, rightmost));
       const occupied = boxes.some(
         (b) =>
           b !== row &&
           b.y < row.y + row.height &&
           b.y + b.height > row.y &&
-          b.x < width - margin &&
+          b.x < target + placedWidth &&
           b.x + b.width > target,
       );
       if (!occupied) {
         row.x = target;
-        op.anchor = 'middle';
-        op.x = target - (boardMeasurement(op)?.spans?.middle.left ?? -row.width / 2);
+        row.width = placedWidth;
+        if (op.op === 'table') op.x = target;
+        else {
+          op.anchor = 'middle';
+          op.x = target - (middle?.left ?? -placedWidth / 2);
+        }
       }
     }
   }
@@ -654,10 +971,55 @@ export function settleSavedEpisode(
   return placeIndependentEpisode(reserveBoardHeading(content), prior);
 }
 
+// A group can be just one standalone note. Measure a line-wrapped alternative
+// in the same batch, without giving the row aligner permission to move the group.
+async function measurePlacedInk(drawings: Drawing[], initial: boolean, guidedBoard = false) {
+  const probes = drawings.flatMap((op) => {
+    if (
+      !initial ||
+      op.op !== 'write' ||
+      !op.groupId ||
+      op.anchor !== 'middle' ||
+      op.x !== width / 2 ||
+      !isProse(op.text) ||
+      drawings.some((peer) => peer !== op && peer.groupId === op.groupId)
+    )
+      return [];
+    return [{ op, probe: { ...op, groupId: undefined } }];
+  });
+  const measured = [...drawings.filter(textOp), ...probes.map(({ probe }) => probe)];
+  await measureInk(measured, drawings, undefined, guidedBoard ? new Set(measured) : undefined);
+  for (const { op, probe } of probes) {
+    const original = layoutBox(op);
+    const box = layoutBox(probe);
+    const metric = boardMeasurement(probe);
+    if (
+      !original ||
+      (original.x >= 0 && original.x + original.width <= width) ||
+      !box ||
+      !metric ||
+      box.x < margin ||
+      box.x + box.width > width - margin ||
+      probe.text.replaceAll('\n', ' ') !== op.text.replaceAll('\n', ' ')
+    )
+      continue;
+    // Keep diagram labels, framed notes and rows without vertical room intact.
+    const occupied = drawings.some((peer) => {
+      if (peer === op) return false;
+      const other = layoutBox(peer);
+      return !other || (other.y < box.y + box.height + 24 && other.y + other.height > box.y - 24);
+    });
+    if (occupied) continue;
+    op.text = probe.text;
+    registerBoardMeasurement(op, metric);
+  }
+}
+
 export async function layoutEpisode(
   content: WhiteboardEpisodeContent,
   prior: readonly WhiteboardEpisodeContent[],
   compact = false,
+  source: 'initial' | 'saved' = 'saved',
 ) {
   await ensureBoardMeasurements(prior);
   if (!arabicProgram(content)) return flowWhiteboardEpisode(content, prior, compact);
@@ -673,10 +1035,16 @@ export async function layoutEpisode(
   // Measure the placed objects, so the final checker sees the very same ink.
   const placed = flowWhiteboardEpisode(draft, prior, compact, true);
   const placedInk = ink(placed);
-  await measureInk(placedInk.filter(textOp), placedInk);
-  alignArabicRows(placedInk);
+  await measurePlacedInk(placedInk, source === 'initial', content.program.guidedBoard === true);
+  if (source === 'initial') {
+    const figure = fitMeasuredFigure(placed, prior, margin);
+    if (figure !== placed) return figure;
+  }
+  alignArabicRows(placedInk, source === 'initial');
   for (const step of placed.program.steps) {
-    step.ops = fitWhiteboardFrames(step.ops, (op) => ('id' in op ? (layoutBox(op) ?? null) : null));
+    step.ops = fitWhiteboardFrames(step.ops, (op) =>
+      'id' in op && op.op !== 'mark' ? (layoutBox(op) ?? null) : null,
+    );
   }
   return reserveBoardHeading(placed);
 }

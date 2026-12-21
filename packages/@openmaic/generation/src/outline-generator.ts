@@ -14,6 +14,7 @@ import {
   sortDocumentImagesForVision,
 } from './outline-formatters.js';
 import { uniquifyMediaElementIds } from './outline-media.js';
+import { whiteboardInstructionFeatures } from './whiteboard-instruction-profile.js';
 import { formatBlockingOutlineDiagnostics, type OutlineDiagnostic } from './outline-diagnostics.js';
 import {
   OUTLINE_EPISODE_SEMANTICS_ERROR,
@@ -76,6 +77,14 @@ export interface OutlinePromptContext {
   teachingMode?: StageTeachingMode;
   /** The scoped book/subject policy requires a single teaching episode per Mathematics check. */
   oneEpisodeMathChecks?: boolean;
+  /**
+   * The attempt's mathematics whiteboard instruction profile, already checked for
+   * eligibility by the caller. Read by the whiteboard Planner only. Absent or
+   * unknown → the prompt is byte-identical.
+   */
+  whiteboardInstructionProfile?: string;
+  /** Receives the note when a planner-view clause is left as dispatched. */
+  logger?: GenerationLogger;
   /**
    * Which runtime scene families this generation can deliver. The planner is
    * told up front, so it does not plan an unavailable runtime; a plan that
@@ -540,6 +549,38 @@ function keepKeyedQuizTypes(outlines: readonly SceneOutline[]): {
   return { outlines: next, repairs };
 }
 
+/** Diagnostic code recorded when a quiz plan loses a board-figure selection. */
+export const QUIZ_BOARD_FIGURES_REMOVED = 'QUIZ_BOARD_FIGURES_REMOVED';
+
+/**
+ * `sourceFigureIds` is the board writer's figure selection: only a whiteboard
+ * episode reads it. A Whiteboard planner that repeats those ids on an objective
+ * quiz selected nothing a quiz can show, so the field is removed here rather
+ * than pausing the whole plan for an administrator.
+ */
+function dropQuizBoardFigures(outlines: readonly SceneOutline[]): {
+  outlines: SceneOutline[];
+  repairs: OutlineDiagnostic[];
+} {
+  const repairs: OutlineDiagnostic[] = [];
+  const next = outlines.map((outline, index): SceneOutline => {
+    if (outline.type !== 'quiz' || outline.sourceFigureIds === undefined) return outline;
+    const { sourceFigureIds, ...rest } = outline;
+    repairs.push({
+      code: QUIZ_BOARD_FIGURES_REMOVED,
+      disposition: 'repaired',
+      outlineIndex: index,
+      ...(outline.id ? { outlineId: outline.id } : {}),
+      field: 'sourceFigureIds',
+      previousValue: sourceFigureIds,
+      message:
+        'the board figure selection was removed from the quiz: only a whiteboard episode shows source figures',
+    });
+    return rest;
+  });
+  return { outlines: next, repairs };
+}
+
 /**
  * A candidate outline list after deterministic normalisation, with every
  * finding sorted by disposition. `repairs` were applied; the three
@@ -568,6 +609,7 @@ export function blockingOutlineDiagnostics(analysis: OutlineAnalysis): OutlineDi
  * The ONE outline check, shared by generation, an administrator's correction
  * and the revalidation before a resume:
  *
+ * 0. in Whiteboard mode, remove a board figure selection from a quiz;
  * 1. drop empty semantic fields (never a classification);
  * 2. repair metadata that cannot be valid beside the chosen purpose — an
  *    incompatible `contentKind` is dropped and the `contentRole` kept;
@@ -582,12 +624,16 @@ export function analyzeOutlines(
   outlines: readonly SceneOutline[],
   context: OutlineAnalysisContext = {},
 ): OutlineAnalysis {
+  const figureRepair =
+    context.teachingMode === 'whiteboard'
+      ? dropQuizBoardFigures(outlines)
+      : { outlines, repairs: [] as OutlineDiagnostic[] };
   const episodeDiagnostics = outlineEpisodeDiagnostics(
-    outlines,
+    figureRepair.outlines,
     context.teachingMode,
     context.sourceImages,
   );
-  const stripped = outlines.map((outline) =>
+  const stripped = figureRepair.outlines.map((outline) =>
     outline.type === 'whiteboard-episode' ? outline : stripEmptyOutlineSemantics(outline),
   );
   const quizRepair = context.keyedQuizzesOnly
@@ -673,6 +719,7 @@ export function analyzeOutlines(
   return {
     outlines: normalized,
     repairs: [
+      ...figureRepair.repairs,
       ...quizRepair.repairs,
       ...semanticRepair.repairs,
       ...roleRepair.repairs,
@@ -770,6 +817,56 @@ export function sharedFlowBodies(
   return { lines, bodies };
 }
 
+/**
+ * The Planner's view of the g5.v16 mathematics Flow under a whiteboard instruction
+ * profile (teaching experience plan §15.4). Exact literals of the dispatched text, each
+ * narrowed only when it occurs exactly once. A literal that is not found, or is found
+ * more than once, leaves its clause as dispatched and is logged: the plan is then made
+ * with the unprojected wording, never refused.
+ */
+const PLANNER_FLOW_VIEW: readonly (readonly [rule: string, from: string, to: string])[] = [
+  [
+    // L03: the statement follows a short preparation instead of a fixed first minute.
+    'statement_after_preparation',
+    'state the idea, rule or law as the book does within the first minute of narration,',
+    'state the idea, rule or law as the book does at its assigned point, right after the brief preparation,',
+  ],
+  [
+    // L14: a separate map only for rules that are new here and a real choice.
+    'map_for_real_choices',
+    "When the box teaches more than one rule, one short slide after them says when to use which, in at most two steps; it cites only the last of those rules' unit.",
+    "When the box teaches more than one rule that is new in this lesson and choosing between them is a real decision, one short slide after them says when to use which, in at most two steps; it cites only the last of those rules' unit. When the rules are review material or the choice is plain, say when to use each inside the rule's own slide and plan no separate slide.",
+  ],
+  [
+    // L19: only a real-life link the engine classified as optional may be skipped (code
+    // review fix CR-04). The parts list marks exactly those units; every other link,
+    // also one that sets a task or prints teaching content, stays in the never-skip list.
+    'real_life_link_not_mandatory',
+    'for example a caution, a study tip, a real-life link, a main idea,',
+    'for example a caution, a study tip, a real-life link unless the lesson parts list marks it "optional side note", a main idea,',
+  ],
+  [
+    // L19, the subject's own clause: the dispatched rule stays whole, and the exception
+    // names only the marked units.
+    'real_life_link_when_relevant',
+    "«الربط مع الحياة» (REAL_WORLD_LINK) is such a printed sidebar too: one or two lines, with the book's own numbers, on the slide of the exercise or idea it sits beside (cite its unit there); it never gets a slide of its own.",
+    '«الربط مع الحياة» (REAL_WORLD_LINK) is such a printed sidebar too: one or two lines, with the book\'s own numbers, on the slide of the exercise or idea it sits beside (cite its unit there); it never gets a slide of its own. Only a unit the lesson parts list marks "optional side note" may be left out, when it does not support that mathematics. A real-life link that sets a task, or that prints a definition, a summary, a caution or a study tip, is never left out.',
+  ],
+];
+
+export function plannerFlowView(text: string, logger?: GenerationLogger): string {
+  let view = text;
+  for (const [rule, from, to] of PLANNER_FLOW_VIEW) {
+    const parts = view.split(from);
+    if (parts.length !== 2) {
+      logger?.warn('WB_PLANNER_FLOW_VIEW_SKIPPED', { rule, found: parts.length - 1 });
+      continue;
+    }
+    view = parts.join(to);
+  }
+  return view;
+}
+
 /** Build the byte-stable system and user prompts for outline generation. */
 export function buildOutlinePrompt(
   requirements: UserRequirements,
@@ -802,7 +899,7 @@ export function buildOutlinePrompt(
     hasTeachingFlow && context.bookPartPlacement === true
       ? sharedFlowBodies(teachingFlow!.map((entry) => entry.instructions))
       : null;
-  const teachingFlowText = hasTeachingFlow
+  const dispatchedFlowText = hasTeachingFlow
     ? [
         ...teachingFlow!.map((entry, index) => {
           const policy = whiteboardPlanner ? scenePolicyFor(entry) : entry.scenePolicy;
@@ -813,6 +910,18 @@ export function buildOutlinePrompt(
         ...(shared?.bodies ?? []),
       ].join('\n')
     : '';
+  // The mathematics whiteboard instruction profile reaches the whiteboard section only.
+  // Without it both variables stay absent and the loader's default renders today's text.
+  const plannerProfile = whiteboardInstructionFeatures(context.whiteboardInstructionProfile);
+  // A label this build does not know plans with the baseline text, and says so.
+  if (context.whiteboardInstructionProfile && !plannerProfile)
+    context.logger?.warn('WB_INSTRUCTION_PROFILE_UNKNOWN', {});
+  const mathBoardPlanner = whiteboardPlanner && plannerProfile?.teaching === true;
+  // Only the text this Planner reads is narrowed. `context.teachingFlow` itself, its
+  // digest, validation, skill stamping and the Writer's own Flow all keep the original.
+  const teachingFlowText = mathBoardPlanner
+    ? plannerFlowView(dispatchedFlowText, context.logger)
+    : dispatchedFlowText;
   const hasScenePolicies = hasTeachingFlow && flowHasScenePolicies(teachingFlow);
   // The governance mode is an explicit declaration, never inferred from the
   // entries: a governed run whose flow lost its policies renders the block (and
@@ -887,6 +996,14 @@ export function buildOutlinePrompt(
 
   const prompts = buildPrompt(PROMPT_IDS.REQUIREMENTS_TO_OUTLINES, {
     whiteboardPlanner,
+    ...(mathBoardPlanner ? { mathBoardPlanner: true, standardBoardPlanner: false } : {}),
+    mathBoardDrawPlanner:
+      mathBoardPlanner &&
+      whiteboardInstructionFeatures(context.whiteboardInstructionProfile)?.drawing === true,
+    // Optional prediction stops stay apart from assigned learner tasks (code review CR-02).
+    mathBoardStopPlanner:
+      mathBoardPlanner &&
+      whiteboardInstructionFeatures(context.whiteboardInstructionProfile)?.thinkingStops === true,
     inferWhiteboardLanguage: !hasDirective,
     oneEpisodeMathChecks: whiteboardPlanner && context.oneEpisodeMathChecks === true,
     episodeTeachingRoles: SLIDE_CONTENT_ROLES.join(', '),

@@ -2,7 +2,7 @@
  * Type definitions for the generation pipeline.
  */
 
-import type { WhiteboardOp } from '@openmaic/dsl';
+import type { WhiteboardMarkOp, WhiteboardOp } from '@openmaic/dsl';
 
 // ==================== Agent Info ====================
 
@@ -49,7 +49,10 @@ export interface SceneGenerationContext {
 export interface WhiteboardWriterBoardObject {
   id: string;
   episodeId: string;
-  drawing: Extract<WhiteboardOp, { id: string }>;
+  drawing: Exclude<Extract<WhiteboardOp, { id: string }>, WhiteboardMarkOp>;
+  marks?: WhiteboardMarkOp[];
+  /** Source program capability, for inline rendering of predecessor ink. */
+  guidedBoard?: true;
   offset?: { x: number; y: number };
   replacement?: { text: string } | { latex: string };
   /** A prior region erase needs live measurement before this object can be referenced. */

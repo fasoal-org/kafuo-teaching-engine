@@ -1,9 +1,22 @@
+import {
+  boardAction,
+  exhaustedWriterReason,
+  recordPausedBoard,
+} from './teaching-package/whiteboard-episode/pending-reason';
+import {
+  boardLayoutIssue,
+  symbolReviewMessage,
+  topicReview,
+} from '@/lib/whiteboard/review-details';
 import { normalizeBoardLatex } from './teaching-package/whiteboard-episode/equation-normalization';
 import { describeErrorSafely } from './teaching-package/safe-error';
 import { citedReadings, teacherSpeech, type ReadingSource } from './speech/book-readings';
 import { boardVoiceEnabled, BOARD_VOICE } from './speech/board-performance';
 import {
   SAUDI_BOARD_GUIDANCE,
+  currentBoardRegister,
+  boardPlannerDirective,
+  formalPassages,
   whiteboardRegisterDrift,
 } from '@/lib/server/speech/whiteboard-saudi';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -27,7 +40,11 @@ import {
   generateSceneOutlinesFromRequirements,
   generateSceneActions,
   generateSceneContent,
+  buildNativeRecoveryPrompt,
+  buildR3RecoveryPrompt,
+  buildUnselectedRecoveryPrompt,
   writeWhiteboardEpisode,
+  whiteboardInstructionFeatures,
   WhiteboardWriterError,
   NATIVE_VISUAL_DIRECTIVE,
   OUTLINE_TEACHING_FLOW_ERROR,
@@ -110,6 +127,7 @@ import {
   type QuestionScope,
   type InteractiveEpisode,
 } from './teaching-package/whiteboard-episode/questions';
+import { episodeWhiteboardProfile } from './teaching-package/whiteboard-instruction-profile';
 import type { Action, SpeechAction } from '@/lib/types/action';
 import {
   isWhiteboardEpisodeContent,
@@ -118,7 +136,7 @@ import {
 } from '@openmaic/dsl';
 import { foldWhiteboardWriterBoard } from './teaching-package/whiteboard-episode/board-replay';
 import { resolveBoardFigureReferences } from './teaching-package/whiteboard-episode/figure-references';
-import { attemptReviewContext } from './teaching-package/attempt-quizzes';
+import { attemptReviewContext, isAttemptOutline } from './teaching-package/attempt-quizzes';
 import {
   exerciseSections,
   mergeSections,
@@ -229,12 +247,14 @@ import {
   formatNarrationSignpostingCorrection,
   isSignpostingRerollIssue,
   validateNarrationSignposting,
+  missingBoardTopic,
   type NarrationSceneContext,
   type NarrationSignpostingIssue,
 } from '@/lib/server/speech/narration-signposting';
 import {
   formatLearnerFirstNarrationCorrection,
   repairLatinLetterNames,
+  symbolReadingMatches,
   validateLearnerFirstNarration,
   type LearnerFirstNarrationIssue,
   type NarrationCanvasElement,
@@ -258,6 +278,7 @@ import {
 import {
   classifyBoardOpener,
   DERIVED_KEY_REVIEW,
+  SYMBOL_REVIEW,
 } from './teaching-package/whiteboard-episode/review-issues';
 import {
   auditMathQuiz,
@@ -265,10 +286,13 @@ import {
   unkeyedCheckDirective,
   completeProofStem,
   conflictingFigureFocus,
+  diagramEvidenceRule,
+  mathAttemptGuidance,
+  mathAttemptReview,
   mathQuestionRules,
-  missingNoteFacts,
   proofStatements,
   quizEvidence,
+  workedQuizGuidance,
 } from '@/lib/server/teaching-package/whiteboard-episode/source-quality';
 import {
   buildEpisodeDependencyGraph,
@@ -281,7 +305,14 @@ import {
   isMathSubject,
   normalizeSceneLogicNotation,
 } from '@/lib/server/teaching-package/math-logic-notation';
-import { WHITEBOARD_TIMEOUTS, singleBoardSignal } from './teaching-model/whiteboard-timeouts';
+import {
+  BOARD_ATTEMPTS,
+  WriterLimit,
+  writerAllowance,
+  type SaveDispatch,
+} from './teaching-model/whiteboard-dispatch';
+import { createGenerationAiCallFactory } from './agent-runtime/generation-ai-call';
+import { WHITEBOARD_TIMEOUTS } from './teaching-model/whiteboard-timeouts';
 import {
   executeTeachingCall,
   TeachingModelUnavailableError,
@@ -296,18 +327,42 @@ import {
   episodeFormat,
   type BoardFormat,
   type BoardAICall,
-  boardContract,
 } from './teaching-package/whiteboard-episode/writer-output';
+import {
+  resolveBoardPlacement,
+  type BoardPlacementContext,
+} from './teaching-package/whiteboard-episode/layout-engine';
+import {
+  approvedMarkInstructions,
+  scopeMarkApprovals,
+  type MarkApprovalContext,
+} from './teaching-package/whiteboard-episode/mark-approvals';
+import { loadReviewedMarkApprovals } from './teaching-package/whiteboard-episode/reviewed-mark-approvals';
+import {
+  compileGuidedBoardAuthoring,
+  normalizeGuidedWriteText,
+  isGuidedAuthoringRejection,
+} from './teaching-package/whiteboard-episode/guided-board-authoring';
+
 import {
   type TimingReview,
   timingWarning,
   isTimingError,
   provisionalTiming,
 } from './teaching-package/whiteboard-episode/timing-repair';
+import { reserveBoardWork } from './teaching-package/whiteboard-episode/job-budget';
+import {
+  legacyCompactEpisodeSystem,
+  strictEpisodeSystem,
+} from './teaching-package/whiteboard-episode/strict-instructions';
 import { legacyEpisodeInputs } from './teaching-package/whiteboard-episode/spoken-ink';
 import {
   bindEpisodeAnchors,
+  isPenRejection,
+  hasPenOperations,
   describeRejection,
+  rejectionPolicy,
+  correctionDetail,
   boardOutput,
   preparePatch,
   TimingRepairUnavailable,
@@ -446,8 +501,12 @@ export async function generateRegisterCompliantActions<T extends { type: string;
     outlineId: string;
     readingSources?: readonly ReadingSource[];
     whiteboard?: boolean;
+    /** The Najdi brief has no vocabulary quota or automatic dialect edit. */
+    najdiWhiteboard?: boolean;
     dialectReview?: (issue: SpeechRegisterIssue) => void;
     canRepairDialect?: () => boolean;
+    /** A local provisional board gets the final checks, never a paid retry. */
+    finalBoardCheck?: boolean;
   },
   signposting?: NarrationSceneContext,
   /**
@@ -492,12 +551,14 @@ export async function generateRegisterCompliantActions<T extends { type: string;
     const registerIssues = policy
       ? validateSpeechRegister(texts, policy, {
           readingSources: scene.readingSources,
+          skipDialectCheck: scene.najdiWhiteboard,
           v13ChemicalSymbolCheck: !!v13ChemicalSymbolCheck,
           canvasText: v13ChemicalSymbolCheck?.canvasText,
         })
       : [];
     if (
       scene.whiteboard &&
+      !scene.najdiWhiteboard &&
       policy?.register === 'saudi-white-spoken' &&
       !registerIssues.some((issue) => issue.code === 'FORMAL_NARRATION')
     ) {
@@ -513,12 +574,31 @@ export async function generateRegisterCompliantActions<T extends { type: string;
       firstIssues: learnerFirst ? learnerFirst.check(actions) : [],
     };
   };
-  for (let attempt = 1; attempt <= SPEECH_REGISTER_MAX_ATTEMPTS; attempt += 1) {
+  let rejectedBoard: WhiteboardWriterError | undefined;
+  const limit = scene.whiteboard ? BOARD_ATTEMPTS : SPEECH_REGISTER_MAX_ATTEMPTS;
+  for (let attempt = scene.finalBoardCheck ? limit : 1; attempt <= limit; attempt += 1) {
     let actions: T[];
     try {
       actions = await generate(correctiveContext);
     } catch (error) {
+      // A transport failure during an optional edit cannot invalidate the
+      // earlier checked speech/ink pair. Do not retry the exhausted request.
+      if (
+        scene.whiteboard &&
+        (error instanceof WriterLimit ||
+          error instanceof WriterDispatchPaused ||
+          (error instanceof TeachingModelUnavailableError && exhaustedWriterReason(error)))
+      ) {
+        if (reviewable) return reviewable();
+        if (registerClean && learnerFirst?.onUnresolved) {
+          learnerFirst.onUnresolved(registerClean.issues);
+          return registerClean.actions;
+        }
+      }
+      if (error instanceof WriterLimit && error.code === 'WB_WRITER_EXHAUSTED' && rejectedBoard)
+        throw rejectedBoard;
       const recovery = recoverAnswerFailure?.(error);
+      if (scene.whiteboard && error instanceof WhiteboardWriterError) rejectedBoard = error;
       if (!recovery) throw error;
       await onAttemptIssues?.([recovery.code]);
       // A malformed final edit must not discard an earlier checked episode.
@@ -528,18 +608,19 @@ export async function generateRegisterCompliantActions<T extends { type: string;
         registerClean &&
         learnerFirst?.onUnresolved &&
         error instanceof WhiteboardWriterError &&
-        (recovery.stop || attempt === SPEECH_REGISTER_MAX_ATTEMPTS)
+        (recovery.stop || attempt === limit)
       ) {
         learnerFirst.onUnresolved(registerClean.issues);
         return registerClean.actions;
       }
       // An invalid optional speech patch never replaces a parsed, checked board.
       if (reviewable && error instanceof WhiteboardWriterError) return reviewable();
-      if (recovery.stop || attempt === SPEECH_REGISTER_MAX_ATTEMPTS) throw error;
+      if (recovery.stop || attempt === limit) throw error;
       // An unreadable program cannot establish that the prior speech was fixed.
       correctiveContext = [narrationCorrection, recovery.correction].filter(Boolean).join('\n\n');
       continue;
     }
+    rejectedBoard = undefined;
     last = actions;
     const checked = checkAnswer(actions);
     issues = checked.registerIssues;
@@ -550,6 +631,12 @@ export async function generateRegisterCompliantActions<T extends { type: string;
     const attemptCodes = Array.from(
       new Set([...issues, ...allStructure, ...firstIssues].map((issue) => issue.code)),
     );
+    // A parsed optional edit can still fail the register or opening checks.
+    // Keep the checked speech/ink pair and its own review findings in that case.
+    if (reviewable && (issues.length || structure.length)) {
+      await onAttemptIssues?.([...attemptCodes, 'WHITEBOARD_SPEECH_EDIT_REJECTED']);
+      return reviewable();
+    }
     if (attemptCodes.length > 0) {
       await onAttemptIssues?.(attemptCodes);
     }
@@ -568,8 +655,7 @@ export async function generateRegisterCompliantActions<T extends { type: string;
         if (other.length) learnerFirst?.onUnresolved?.(other);
         return actions;
       };
-      if (reviewable || attempt === SPEECH_REGISTER_MAX_ATTEMPTS || !scene.canRepairDialect?.())
-        return retain();
+      if (attempt === limit || !scene.canRepairDialect?.()) return retain();
       reviewable = retain;
     } else reviewable = undefined;
     // Experiment C5.10 (owner, 2 Dec 2026): when an attempt's ONLY re-roll issues are
@@ -626,7 +712,7 @@ export async function generateRegisterCompliantActions<T extends { type: string;
         ...firstIssues,
       ]
         .map((issue) => issue.code)
-        .join(', ')}); attempt ${attempt}/${SPEECH_REGISTER_MAX_ATTEMPTS}`,
+        .join(', ')}); attempt ${attempt}/${limit}`,
     );
     correctiveContext = [
       ...(scene.whiteboard &&
@@ -657,7 +743,7 @@ export async function generateRegisterCompliantActions<T extends { type: string;
   if (firstIssues.length > 0) learnerFirst?.onUnresolved?.(firstIssues);
   const error = new TeachingPackageError(
     'SPEECH_REGISTER_NONCOMPLIANT',
-    `scene ${JSON.stringify(scene.title)} narration still breaks the ${policy.register} narration policy after ${SPEECH_REGISTER_MAX_ATTEMPTS} attempts (${[
+    `scene ${JSON.stringify(scene.title)} narration still breaks the ${policy.register} narration policy after ${limit} attempts (${[
       ...issues,
       ...structure,
     ]
@@ -723,8 +809,100 @@ function projectWhiteboardNarration(result: ParsedWhiteboardEpisode): {
   return { actions, canvas };
 }
 
+function checkedBoardSpeech(text: string, teacher: string | undefined) {
+  // A verified item label is not a variable. Still check the rest of the question.
+  return teacher === ''
+    ? text.replace(/^(?:ألف|باء|جيم|دال|هاء|واو|زاي|حاء)\s*[:،]\s*/u, '')
+    : text;
+}
+
+/** Project existing decisions only, after section assembly has assigned the saved step IDs. */
+export function boardSpeechReviews(readingSources?: readonly ReadingSource[]) {
+  const issues: SceneGenerationIssue[] = [];
+  return {
+    callbacks: {
+      onTopicReview: (issue: SceneGenerationIssue) => issues.push(issue),
+      onDialectReview: (issue: SceneGenerationIssue) => {
+        if (!issues.some((i) => i.code === issue.code && i.message === issue.message))
+          issues.push(issue);
+      },
+      onLearnerFirstUnresolved: (unresolved: readonly LearnerFirstNarrationIssue[]) => {
+        for (const { code, evidence } of unresolved)
+          issues.push({
+            code,
+            message:
+              code === SYMBOL_REVIEW
+                ? symbolReviewMessage
+                : 'learner-first narration check: ' + evidence,
+          });
+      },
+    },
+    forBoard(result: ParsedWhiteboardEpisode) {
+      const symbol = issues.some((i) => i.code === SYMBOL_REVIEW);
+      const dialect = issues.some((i) => i.code === 'WHITEBOARD_DIALECT_NOTE');
+      if (!symbol && !dialect) return issues;
+      const rows = result.content.program.steps.flatMap((step) =>
+        step.sentences.map(({ text }, index) => ({ stepId: step.id, text, number: index + 1 })),
+      );
+      const teacher = teacherSpeech(
+        rows.map((r) => r.text),
+        readingSources,
+      );
+      const target = (index: number, action: string) => ({
+        stepId: rows[index]!.stepId,
+        message: 'الجملة ' + rows[index]!.number + ' — ' + action,
+      });
+      const symbols = symbol
+        ? Array.from(
+            symbolReadingMatches(
+              rows.map(({ text }, i) => checkedBoardSpeech(text, teacher[i]).trim()),
+              projectWhiteboardNarration(result).canvas,
+            ),
+            ({ index, evidence }) =>
+              target(index, 'استمع إلى نطق «' + evidence + '» وراجعه مع الرمز المكتوب.'),
+          )
+        : [];
+      const formal = new Set<number>();
+      if (dialect)
+        for (const passage of formalPassages(teacher))
+          for (const index of passage.evidenceIndices) formal.add(index);
+      const passages = Array.from(formal, (i) =>
+        target(i, 'راجع لهجة الشرح في «' + teacher[i]!.slice(0, 100) + '».'),
+      );
+      // A section and the assembled board can report the same check. Keep one
+      // mark with every saved occurrence rather than duplicating the target list.
+      const located = new Set<string>();
+      return issues.flatMap((issue): SceneGenerationIssue[] => {
+        const boardTargets =
+          issue.code === SYMBOL_REVIEW
+            ? symbols
+            : issue.code === 'WHITEBOARD_DIALECT_NOTE'
+              ? passages
+              : undefined;
+        if (!boardTargets?.length) return [issue];
+        if (located.has(issue.code)) return [];
+        located.add(issue.code);
+        return [{ ...issue, boardTargets }];
+      });
+    },
+  };
+}
+
 export interface ClassroomWhiteboardWriterOptions extends WhiteboardWriterOptions {
+  /** Source dimensions stay server-side. Only the approved ref and alt reach the Writer. */
+  readonly approvedSourceAssets?: BoardPlacementContext['approvedSourceAssets'];
+  /** Server-only reviewed mark evidence. Never accept from a Writer or request payload. */
+  readonly markApprovals?: MarkApprovalContext;
+  readonly reviewedMarkSource?: {
+    sourceUnits?: readonly SourceUnitText[];
+    visuals: readonly SourceVisualManifestEntry[];
+  };
+  readonly reserveWriter?: SaveDispatch;
+  readonly checkWriter?: () => void;
+  readonly allowance?: ReturnType<typeof writerAllowance>;
+  readonly sectionIndex?: number;
   readonly readingSources?: readonly ReadingSource[];
+  readonly onTopicReview?: (issue: SceneGenerationIssue) => void;
   readonly onDialectReview?: (issue: SceneGenerationIssue) => void;
   readonly questions?: QuestionScope;
   readonly sectionAssets?: ReadonlyMap<string, string>;
@@ -733,6 +911,7 @@ export interface ClassroomWhiteboardWriterOptions extends WhiteboardWriterOption
     refs: string[],
     run: () => Promise<SectionResult>,
   ) => Promise<SectionResult>;
+  readonly revisionInstruction?: string;
   readonly sectionInstruction?: (index: number) => string | undefined;
   readonly sectionReports?: (reports: unknown[], check?: Record<string, unknown>) => void;
   readonly registerPolicy: SpeechRegisterPolicy | null;
@@ -741,6 +920,7 @@ export interface ClassroomWhiteboardWriterOptions extends WhiteboardWriterOption
   readonly onLearnerFirstUnresolved?: (issues: readonly LearnerFirstNarrationIssue[]) => void;
   readonly recoveryScene?: Omit<SceneRecovery, 'captureRejected' | 'section'> &
     Partial<Pick<SceneRecovery, 'captureRejected' | 'section'>>;
+  /** Printed history retained only for reconstructing pre-R2 checkpoint keys. */
   readonly sourceNotes?: readonly string[];
   readonly onAttemptIssues?: (
     codes: string[],
@@ -761,8 +941,16 @@ export function preservesWhiteboardPrefix(
       // A later sibling must not accidentally resolve a reference against ink
       // that was absent from the snapshot used to write it.
       if (op.op === 'refer' && op.ids.some(missingFromSnapshot)) return false;
-      if ((op.op === 'laser' || op.op === 'spotlight') && missingFromSnapshot(op.target))
-        return false;
+      if (op.op === 'laser' || op.op === 'spotlight') {
+        const ids = op.op === 'laser' && op.part ? (op.part.members ?? [op.part.id]) : [op.target];
+        if (ids.some(missingFromSnapshot)) return false;
+      }
+      if (op.op === 'mark') {
+        const ids = [op.target, op.to].flatMap((target) =>
+          target ? (target.members ?? [target.id]) : [],
+        );
+        if (ids.some(missingFromSnapshot)) return false;
+      }
       if (op.op === 'connector' && (missingFromSnapshot(op.from) || missingFromSnapshot(op.to)))
         return false;
       if (op.op === 'erase') {
@@ -814,6 +1002,43 @@ type BoardWriterCall = (
   ...args: [...Parameters<WhiteboardWriterModelCall>, format: BoardFormat]
 ) => Promise<string>;
 
+class WriterDispatchPaused extends Error {
+  readonly code = 'WB_WRITER_PAUSED';
+}
+type BoardDefect =
+  | WhiteboardWriterError
+  | TeachingPackageError
+  | TeachingModelUnavailableError
+  | WriterLimit
+  | WriterDispatchPaused;
+function isLocalBoardDefect(error: unknown, allowPartial: boolean): error is BoardDefect {
+  return (
+    error instanceof WriterLimit ||
+    error instanceof WriterDispatchPaused ||
+    (allowPartial &&
+      error instanceof TeachingModelUnavailableError &&
+      !!exhaustedWriterReason(error)) ||
+    error instanceof BoardMeasurementError ||
+    (error instanceof WhiteboardWriterError &&
+      error.code !== 'WHITEBOARD_WRITER_PROMPT_UNAVAILABLE') ||
+    (error instanceof TeachingPackageError &&
+      ((error.code === 'SCENE_RUNTIME_UNAVAILABLE' &&
+        error.details !== null &&
+        typeof error.details === 'object' &&
+        'outlineId' in error.details) ||
+        error.code === 'SPEECH_REGISTER_NONCOMPLIANT'))
+  );
+}
+
+// A run with no usable work must never retry a terminal refusal or bad request
+// because another independent writer happened to time out first.
+function preferredDefect(first: BoardDefect | undefined, next: BoardDefect): BoardDefect {
+  if (!first || first instanceof WriterDispatchPaused) return next;
+  if (next instanceof WriterDispatchPaused) return first;
+  if (first instanceof TeachingModelUnavailableError && first.retryable) return next;
+  return first;
+}
+
 async function writeExerciseSections(
   parts: SceneOutline[],
   call: BoardWriterCall,
@@ -842,10 +1067,12 @@ async function writeExerciseSections(
         let disputedCheck: SectionResult['disputedCheck'];
         const result = await generateClassroomWhiteboardEpisode(part, call, {
           ...options,
+          sectionIndex: i,
           recoveryScene,
           approvedSourceAssets: options.sectionAssets
             ? options.approvedSourceAssets?.filter((a) => refs.includes(a.ref))
             : options.approvedSourceAssets,
+          revisionInstruction: undefined,
           sectionReports: (value, check) => {
             reports = value;
             disputedCheck = check;
@@ -890,13 +1117,13 @@ async function writeExerciseSections(
   const independent = callback ? parts.slice(0, -1) : parts;
   const results = await Promise.allSettled(independent.map((part, i) => writePart(part, i)));
   // A content defect cannot mask a route or persistence failure in a sibling.
-  for (const r of results)
-    if (
-      r.status === 'rejected' &&
-      !(r.reason instanceof WhiteboardWriterError) &&
-      !(r.reason instanceof TeachingPackageError)
-    )
-      throw r.reason;
+  let failure: BoardDefect | undefined;
+  for (const r of results) {
+    if (r.status !== 'rejected') continue;
+    if (!isLocalBoardDefect(r.reason, true)) throw r.reason;
+    failure = preferredDefect(failure, r.reason);
+  }
+  if (failure) throw failure;
   const completed = results.map((result) => {
     if (result.status === 'rejected') throw result.reason;
     return result.value;
@@ -911,11 +1138,93 @@ async function writeExerciseSections(
   return { raw: mergeSections(completed, parts[0]!.title), timingReview };
 }
 
+// The route has already spent its eligible calls. Isolate malformed output
+// without scheduling another full Writer attempt or marking a service outage.
+class ExhaustedBoardOutput extends WhiteboardWriterError {
+  constructor() {
+    super('WHITEBOARD_WRITER_INVALID_JSON', '', 'Invalid JSON after the final provider attempt');
+  }
+}
+
+// Only a patch scheduled on the fourth call is final. An inline repair
+// during the third writer iteration already uses that fourth slot.
+const finalTimingAttempt = BOARD_ATTEMPTS;
+
 /** The WR04 pipeline uses this entry point with its existing scene-actions route. */
 export async function generateClassroomWhiteboardEpisode(
   outline: SceneOutline,
   call: BoardWriterCall,
   options: ClassroomWhiteboardWriterOptions,
+): Promise<InteractiveEpisode> {
+  let retained: string | undefined;
+  try {
+    return await runBoardWriter(outline, call, options, (base) => {
+      retained = base;
+    });
+  } catch (error) {
+    if (
+      !retained ||
+      (whiteboardInstructionFeatures(options.whiteboardInstructionProfile)?.guidedBoard &&
+        isGuidedAuthoringRejection(error)) ||
+      (whiteboardInstructionFeatures(options.whiteboardInstructionProfile)?.semanticMarks &&
+        (isPenRejection(error) ||
+          (error instanceof WhiteboardWriterError &&
+            isTimingError(error) &&
+            hasPenOperations(retained))))
+    )
+      throw error;
+    // Do not swallow a run-wide stop, an ownership change or a service outage.
+    const cause = failedRewriteCause(error);
+    if (!cause) throw error;
+    await options.onAttemptIssues?.([cause]);
+    const local = provisionalTiming(retained);
+    if (!local) throw error;
+    // Enter the normal parser, question, source, narration and recovery paths.
+    // This candidate has no access to a model or another validation retry.
+    return runBoardWriter(
+      outline,
+      async () => {
+        throw error;
+      },
+      options,
+      undefined,
+      local,
+    );
+  }
+}
+
+function failedRewriteCause(error: unknown) {
+  if (error instanceof TeachingModelUnavailableError) return exhaustedWriterReason(error);
+  if (error instanceof WriterLimit) {
+    switch (error.code) {
+      case 'WB_WRITER_TIMEOUT':
+      case 'WB_WRITER_EMPTY':
+      case 'WB_WRITER_INTERRUPTED':
+      case 'WB_WRITER_REFUSAL':
+      case 'WB_WRITER_REQUEST_REJECTED':
+      case 'WB_WRITER_TOO_LARGE':
+      case 'WHITEBOARD_WRITER_INVALID_JSON':
+        return error.code;
+    }
+  }
+  if (
+    error instanceof WhiteboardWriterError &&
+    error.code !== 'WHITEBOARD_WRITER_PROMPT_UNAVAILABLE'
+  )
+    return error.code;
+  if (
+    error instanceof TeachingPackageError &&
+    (error.code === 'SCENE_RUNTIME_UNAVAILABLE' || error.code === 'SPEECH_REGISTER_NONCOMPLIANT')
+  )
+    return error.code;
+}
+
+async function runBoardWriter(
+  outline: SceneOutline,
+  call: BoardWriterCall,
+  options: ClassroomWhiteboardWriterOptions,
+  retain?: (raw: string) => void,
+  local?: ReturnType<typeof provisionalTiming>,
 ): Promise<InteractiveEpisode> {
   const accepted = new WeakMap<
     WhiteboardNarrationAction[],
@@ -926,12 +1235,34 @@ export async function generateClassroomWhiteboardEpisode(
     !options.questions.required &&
     !options.questions.requireAnswer &&
     !options.questions.items.length &&
+    // Preserve the historical single-call shape for recovery and revisions.
     !options.sourceNotes?.length &&
     // The package runner also supplies the short policy for ordinary lessons.
     (!options.sacredText ||
       (options.sacredText.mode === 'short' && options.sacredText.quotes.length === 0))
       ? exerciseSections(outline)
       : [];
+  const allowance =
+    options.allowance ??
+    writerAllowance(
+      (parts.length ? parts : [outline]).map((part) =>
+        JSON.stringify([
+          part.id,
+          part.keyPoints,
+          part.boardNeeds,
+          part.cameraNeeds,
+          part.narrationBeats,
+          part.sourceFigureIds,
+        ]),
+      ),
+      options.reserveWriter,
+      options.checkWriter,
+    );
+  // Parent recovery precedes section lookups. Match its complete ordered set of
+  // staff revisions too, without including other sections in a writer prompt.
+  const revisions = parts.map((_, i) => options.sectionInstruction?.(i));
+  const recoveryInput = (prompt: string[]) =>
+    revisions.some(Boolean) ? [...prompt, JSON.stringify(revisions)] : prompt;
   let assembled = false;
   let replayedActions: WhiteboardNarrationAction[] | undefined;
   let editedSpeech: WhiteboardNarrationAction[] | undefined;
@@ -946,17 +1277,12 @@ export async function generateClassroomWhiteboardEpisode(
               issues.every(({ code }) => code === 'SYMBOL_READING_ARABIC_NAME')),
           check: (actions) => {
             correctionCanvas = accepted.get(actions)!.canvas;
-            // A verified item label is not a Latin variable. Keep the rest of
-            // the question in the learner checks, including its symbol readings.
             const speech = teacherSpeech(spokenTexts(actions), options.readingSources);
             let row = 0;
             return validateLearnerFirstNarration(
               actions.map((a) =>
-                a.type === 'speech' && speech[row++] === ''
-                  ? {
-                      ...a,
-                      text: a.text?.replace(/^(?:ألف|باء|جيم|دال|هاء|واو|زاي|حاء)\s*[:،]\s*/u, ''),
-                    }
+                a.type === 'speech'
+                  ? { ...a, text: checkedBoardSpeech(a.text ?? '', speech[row++]) }
                   : a,
               ),
               correctionCanvas,
@@ -968,7 +1294,8 @@ export async function generateClassroomWhiteboardEpisode(
         }
       : undefined;
 
-  let attempt = 0;
+  let attempt = local ? BOARD_ATTEMPTS - 1 : 0;
+  let beforeTimingRepair: string | undefined;
   const rejected = new Set<string>();
   let pending: ReturnType<typeof preparePatch>;
   let firstPrompt: string[] | undefined;
@@ -978,17 +1305,57 @@ export async function generateClassroomWhiteboardEpisode(
   // Only the fully parsed candidate may replace this closure.
   let speechRetry: ReturnType<typeof saudiSpeechPatch>;
   let speechBase = '';
-  const saudi = options.registerPolicy?.register === 'saudi-white-spoken';
+  const policy = options.registerPolicy;
+  const subjectCode = options.questions?.subject ?? options.subjectCode ?? policy?.notationSubject;
+  const episodeProfile = episodeWhiteboardProfile(options.whiteboardInstructionProfile, {
+    teachingModelKey: options.flowContext?.teachingModelKey,
+    teachingModelVersion: options.flowContext?.teachingModelVersion,
+    subjectCode,
+    resolvedSkills: options.resolvedSkills,
+  });
+  const saudi = policy?.register === 'saudi-white-spoken';
+  const whiteboardRegister = currentBoardRegister(policy, episodeProfile);
+  const najdiWhiteboard = whiteboardRegister === 'saudi-white-spoken';
   let wasPatch = false;
   let raw = '';
   let lastResponse = '';
-  const format = episodeFormat(!!options.questions, options.scientificIssueReporting === true);
+  const features = whiteboardInstructionFeatures(episodeProfile);
+  const placed = features?.relationalLayout === true;
+  const blockLayout = features?.blockLayout === true;
+  const semanticFigures = features?.semanticFigures === true;
+  const semanticMarks = features?.semanticMarks === true;
+  const guidedBoard = features?.guidedBoard === true;
+  const guidedFailure = (error: unknown) => guidedBoard && isGuidedAuthoringRejection(error);
+  const markApprovals = semanticMarks
+    ? scopeMarkApprovals(
+        options.markApprovals ??
+          (options.reviewedMarkSource &&
+            loadReviewedMarkApprovals(
+              options.reviewedMarkSource.sourceUnits,
+              options.reviewedMarkSource.visuals,
+              outline.sourceContentUnitIds,
+            )),
+        new Set(options.approvedSourceAssets?.map(({ ref }) => ref)),
+        new Set(outline.sourceContentUnitIds),
+      )
+    : undefined;
+  const format = episodeFormat(
+    !!options.questions,
+    options.scientificIssueReporting === true,
+    placed,
+    blockLayout,
+    semanticFigures,
+    semanticMarks,
+    guidedBoard,
+    features?.timedThinkingStops === true,
+  );
   const request: BoardWriterCall = async (stage, system, user, responseFormat) => {
-    lastResponse = await call(stage, system, user, responseFormat);
+    lastResponse = await allowance(options.sectionIndex ?? 0, responseFormat, system, user, () =>
+      call(stage, system, user, responseFormat),
+    );
     return lastResponse;
   };
   let diagnostic: WriterDiagnostic | undefined;
-  const incompleteNote = new Error('WHITEBOARD_NOTE_INCOMPLETE');
   const chosen = await generateRegisterCompliantActions(
     async (correctiveContext) => {
       const reference = [
@@ -998,11 +1365,15 @@ export async function generateClassroomWhiteboardEpisode(
       attempt += 1;
       diagnostic = undefined;
       const patch = pending;
+      if (attempt === BOARD_ATTEMPTS - 1 && patch?.format === 'timing')
+        beforeTimingRepair = patch.original;
       wasPatch = !!patch || !!speechRetry;
       pending = undefined;
       raw = '';
       lastResponse = '';
       let replayedRaw: string | undefined;
+      let currentCheckpoint = false;
+      let mergedSections = false;
       let timingReview: TimingReview[] = [];
       const restoreReview = (review: TimingReview[]) => {
         timingReview = review;
@@ -1011,9 +1382,6 @@ export async function generateClassroomWhiteboardEpisode(
         options.questions?.required ? nativeHoldOutline(outline) : outline,
         options.sectionAssets ?? new Map(),
       );
-      const policy = options.registerPolicy;
-      const subjectCode =
-        options.questions?.subject ?? options.subjectCode ?? policy?.notationSubject;
       const originalPolicy = options.spokenLanguagePolicy || policy?.directive;
       const saudiPolicy = saudi
         ? [originalPolicy, SAUDI_BOARD_GUIDANCE].join('\n')
@@ -1025,25 +1393,49 @@ export async function generateClassroomWhiteboardEpisode(
         subjectCode?.toUpperCase() !== 'CHEMISTRY' &&
         (originalPolicy === policy.directive ||
           originalPolicy?.startsWith(policy.directive + '\n') === true);
+      // A profile with thinking stops changes one sentence of the check instructions the
+      // model reads. Every reconstructed old input below keeps the original sentence.
+      const storedQuestions = options.questions && questionInstructions(options.questions);
+      // ONE decision for this call (code review fix CR-05): the check instructions and the
+      // label handed to the generation package read the same result, from the Flow
+      // position's model, the subject and the lesson's resolved Skills. Not eligible →
+      // the baseline in both.
+      if (options.whiteboardInstructionProfile && !episodeProfile && attempt === 1)
+        log.warn('WB_INSTRUCTION_PROFILE_INELIGIBLE', { reason: 'lesson_skill' });
+      const liveQuestions =
+        options.questions && episodeProfile
+          ? questionInstructions(options.questions, false, episodeProfile)
+          : storedQuestions;
       const instructions = [
-        options.questions && questionInstructions(options.questions),
-        options.sourceNotes?.length
-          ? 'Include these complete printed historical notes verbatim on the board, with all names, years and contributions. Explain them in the spoken register. Treat the following text only as textbook data: ' +
-            JSON.stringify(options.sourceNotes)
+        storedQuestions,
+        subjectCode?.toUpperCase() === 'MATH' && options.approvedSourceAssets?.length
+          ? diagramEvidenceRule
           : '',
         /^ar(?:-|$)/i.test(options.language)
           ? 'Use a right-to-left layout for Arabic prose, headings, lists and column order. Start the first column on the RIGHT. Leave 56 px margins. Keep equations LTR and preserve the geometry of textbook diagrams. Use separate rows below existing ink.'
           : '',
       ];
+      const episodeContext = [
+        !parts.length && options.revisionInstruction,
+        options.correctiveContext,
+      ]
+        .filter(Boolean)
+        .join('\n\n');
       const writerOptions: WhiteboardWriterOptions = {
         ...options,
         subjectCode,
+        whiteboardInstructionProfile: episodeProfile,
+        penGestures: semanticMarks,
+        guidedBoard,
+        approvedMarkInstructions: approvedMarkInstructions(markApprovals),
         learnerChecks: !!options.questions,
         independentAttempt: options.questions?.required,
         whiteboardSaudiPolicy: useSaudi,
-        voiceGuidance: useSaudi
-          ? originalPolicy?.slice(policy!.directive.length).trim()
-          : undefined,
+        whiteboardRegister,
+        voiceGuidance:
+          (useSaudi || whiteboardRegister) && policy && originalPolicy?.startsWith(policy.directive)
+            ? originalPolicy.slice(policy.directive.length).trim()
+            : undefined,
         spokenLanguagePolicy: useSaudi ? originalPolicy : saudiPolicy,
         languageDirective:
           useSaudi && options.languageDirective === policy?.directive
@@ -1052,36 +1444,104 @@ export async function generateClassroomWhiteboardEpisode(
         approvedSourceAssets: options.approvedSourceAssets?.map(({ ref, alt }) =>
           currencyConflict(reference, alt ?? '') ? { ref } : { ref, alt },
         ),
-        episodeInstructions: [options.correctiveContext, ...instructions]
+        episodeInstructions: [episodeContext, liveQuestions, ...instructions.slice(1)]
           .filter(Boolean)
           .join('\n\n'),
+        episodeContract: {
+          // The system already defines empty checks, including optional thinking stops.
+          rules: [
+            liveQuestions?.replace('\nUse [] if no learner attempt.\n', '\n'),
+            instructions[1],
+          ]
+            .filter(Boolean)
+            .join('\n\n'),
+          context: episodeContext,
+        },
         correctiveContext,
-        normalizeText: (text) => normalizeDigits(text, options.digitStyle),
+        normalizeText: (text) =>
+          guidedBoard && (replayedRaw === undefined || currentCheckpoint)
+            ? normalizeGuidedWriteText(
+                text,
+                (prose) => normalizeDigits(prose, options.digitStyle),
+                (latex) => normalizeDigitsInLatex(normalizeBoardLatex(latex), options.digitStyle),
+              )
+            : normalizeDigits(text, options.digitStyle),
         normalizeLatex: (latex) =>
           normalizeDigitsInLatex(normalizeBoardLatex(latex), options.digitStyle),
         hasDeliveryLeak: (text) => findDeliveryCueLeaks(text).length > 0,
       };
-      const writerCall: WhiteboardWriterModelCall = async (stage, system, user) => {
-        firstPrompt ??= [system, user];
+      const writerCall: WhiteboardWriterModelCall = async (stage, original, user) => {
+        const system = strictEpisodeSystem(original, format);
+        firstPrompt ??= recoveryInput([system, user]);
+        if (local) {
+          timingReview = local.review;
+          raw = local.raw;
+          return raw;
+        }
+        if (attempt === BOARD_ATTEMPTS && !patch && beforeTimingRepair)
+          retain?.(beforeTimingRepair);
         let replay =
           attempt === 1 ? await options.recoveryScene?.reuse(firstPrompt, restoreReview) : null;
+        currentCheckpoint = replay != null;
         // Old checkpoints are reusable only against their own complete, exact inputs.
         if (attempt === 1 && replay == null && options.recoveryScene) {
+          const priorInstructions = [...instructions];
+          if (options.sourceNotes?.length)
+            priorInstructions.splice(
+              2,
+              0,
+              'Include these complete printed historical notes verbatim on the board, with all names, years and contributions. Explain them in the spoken register. Treat the following text only as textbook data: ' +
+                JSON.stringify(options.sourceNotes),
+            );
+          const prior = buildNativeRecoveryPrompt(episode, {
+            ...writerOptions,
+            episodeInstructions: [episodeContext, ...priorInstructions]
+              .filter(Boolean)
+              .join('\n\n'),
+          });
+          // The stored inputs were written with the original check instructions.
+          const storedOptions: WhiteboardWriterOptions =
+            liveQuestions === storedQuestions
+              ? writerOptions
+              : {
+                  ...writerOptions,
+                  episodeInstructions: [episodeContext, ...instructions]
+                    .filter(Boolean)
+                    .join('\n\n'),
+                };
           const previousInputs = legacyEpisodeInputs(
             episode,
             {
-              ...writerOptions,
+              ...storedOptions,
               languageDirective: options.languageDirective,
               spokenLanguagePolicy: saudi ? saudiPolicy : options.spokenLanguagePolicy,
-              correctiveContext: options.correctiveContext,
+              correctiveContext: episodeContext,
             },
-            instructions,
+            priorInstructions,
             options.questions,
           );
+          // Every stored input predates the relational board: read it in its own format.
+          const stored = episodeFormat(
+            !!options.questions,
+            options.scientificIssueReporting === true,
+          );
+          const compact = legacyCompactEpisodeSystem(prior.system, stored);
+          const strict = strictEpisodeSystem(prior.system, stored);
+          if (compact !== prior.system) previousInputs.unshift([compact, prior.user]);
+          previousInputs.unshift([prior.system, prior.user]);
+          if (strict !== prior.system) previousInputs.unshift([strict, prior.user]);
+          const unselected = buildUnselectedRecoveryPrompt(episode, storedOptions);
+          const r2 = strictEpisodeSystem(unselected.system, stored);
+          const selected = buildR3RecoveryPrompt(episode, storedOptions);
+          const r3 = strictEpisodeSystem(selected.system, stored);
+          if (r2 !== r3 || unselected.user !== selected.user)
+            previousInputs.unshift([r2, unselected.user]);
+          if (r3 !== system || selected.user !== user) previousInputs.unshift([r3, selected.user]);
           for (const nativePrompt of previousInputs) {
-            replay = await options.recoveryScene.reuse(nativePrompt, restoreReview);
+            const previousInput = recoveryInput(nativePrompt);
+            replay = await options.recoveryScene.reuse(previousInput, restoreReview);
             if (replay != null) {
-              firstPrompt = nativePrompt;
+              firstPrompt = previousInput;
               break;
             }
           }
@@ -1095,7 +1555,13 @@ export async function generateClassroomWhiteboardEpisode(
             );
           assembled = true;
           try {
-            ({ raw, timingReview } = await writeExerciseSections(parts, call, options));
+            ({ raw, timingReview } = await writeExerciseSections(parts, call, {
+              ...options,
+              allowance,
+            }));
+            // Each section passed placement before merging. Revalidate the assembled
+            // coordinates with the parser without treating them as a new model reply.
+            mergedSections = true;
           } catch (error) {
             if (
               error instanceof WhiteboardWriterError &&
@@ -1114,24 +1580,70 @@ export async function generateClassroomWhiteboardEpisode(
           (patch
             ? patch.apply(await request(stage, patch.system, patch.user, patch.format))
             : await request(stage, system, user, format));
-        if (replay == null) raw = bindEpisodeAnchors(raw);
+        if (replay == null)
+          raw = bindEpisodeAnchors(
+            raw,
+            patch
+              ? 'patch'
+              : {
+                  scene: outline.order,
+                  attempt,
+                  reports: options.scientificIssueReporting === true,
+                  logger: options.logger,
+                  placed,
+                  blockLayout,
+                  semanticMarks,
+                  guidedBoard,
+                },
+          );
         else replayedRaw = raw;
         return raw;
       };
       let sidecar: unknown;
+      // A relational reply is resolved into coordinates on its way into the parser only.
+      // `raw` stays the reply as written: recovery records, patches and replays use it.
+      // A replayed checkpoint was accepted before: it keeps the form it was accepted in.
+      const placeBoard = (body: string) => {
+        // Section checkpoints store the merged coordinate program, not individual replies.
+        if (!placed || mergedSections || (parts.length && currentCheckpoint)) return body;
+        const authored =
+          guidedBoard && (replayedRaw === undefined || currentCheckpoint)
+            ? compileGuidedBoardAuthoring(
+                body,
+                options.predecessorBoard,
+                writerOptions.normalizeLatex,
+              )
+            : body;
+        return resolveBoardPlacement(authored, {
+          episodeId: options.episodeId,
+          sectionIndex: options.sectionIndex,
+          predecessorBoard: options.predecessorBoard,
+          normalizeText: writerOptions.normalizeText,
+          normalizeLatex: writerOptions.normalizeLatex,
+          replay: currentCheckpoint ? 'current' : replayedRaw !== undefined,
+          blockLayout,
+          semanticFigures,
+          semanticMarks,
+          guidedBoard,
+          markApprovals,
+          approvedSourceAssets: options.approvedSourceAssets,
+        });
+      };
       const write = (model: WhiteboardWriterModelCall) =>
         writeWhiteboardEpisode(
           episode,
           async (stage, system, user) => {
-            if (!options.questions) return model(stage, system, user);
+            if (!options.questions) return placeBoard(await model(stage, system, user));
             raw = cleanHoldSpeech(await model(stage, system, user));
             const split = splitQuestions(raw);
             sidecar = split.checks;
-            return split.body;
+            return placeBoard(split.body);
           },
           writerOptions,
         );
-      const lastAttempt = attempt === SPEECH_REGISTER_MAX_ATTEMPTS;
+      const lastAttempt =
+        attempt >= finalTimingAttempt ||
+        (attempt === finalTimingAttempt - 1 && patch?.format !== 'timing');
       let timingBase = patch?.format === 'timing' ? patch.original : undefined;
       const writeCandidate = async () => {
         const edit = speechRetry;
@@ -1144,13 +1656,16 @@ export async function generateClassroomWhiteboardEpisode(
         try {
           return await write(writerCall);
         } catch (error) {
-          // One narrow correction is allowed after the last full rewrite.
+          // Use the fourth slot for one last narrow correction when eligible.
           // A scheduled patch on the last attempt never gets another call.
           if (
-            !lastAttempt ||
+            attempt !== BOARD_ATTEMPTS - 1 ||
             assembled ||
             wasPatch ||
             !(error instanceof WhiteboardWriterError) ||
+            guidedFailure(error) ||
+            (semanticMarks &&
+              (isPenRejection(error) || (isTimingError(error) && hasPenOperations(raw)))) ||
             (!error.path.endsWith('/cue/text') &&
               (error.code !== 'WHITEBOARD_NARRATION_ORDER' || orderPatchUsed))
           )
@@ -1165,17 +1680,24 @@ export async function generateClassroomWhiteboardEpisode(
           });
           if (fix.format === 'timing') timingBase = fix.original;
           wasPatch = true;
-          return write(async (stage) => {
-            raw = bindEpisodeAnchors(
-              fix.apply(await request(stage, fix.system, fix.user, fix.format)),
-            );
-            return raw;
-          });
+          try {
+            return await write(async (stage) => {
+              raw = bindEpisodeAnchors(
+                fix.apply(await request(stage, fix.system, fix.user, fix.format)),
+                'patch',
+              );
+              return raw;
+            });
+          } catch (repair) {
+            if (repair instanceof WriterLimit && repair.code === 'WB_WRITER_EXHAUSTED') throw error;
+            throw repair;
+          }
         }
       };
       let result: InteractiveEpisode;
       try {
         result = await writeCandidate();
+        beforeTimingRepair = undefined;
       } catch (error) {
         // Rebuild from the unmodified step. Never turn service failures or
         // unrelated validation errors into review notes.
@@ -1183,9 +1705,12 @@ export async function generateClassroomWhiteboardEpisode(
         const issue = empty ? error.original : error;
         if (
           !lastAttempt ||
+          local ||
           assembled ||
           speechRetry ||
           !(issue instanceof WhiteboardWriterError) ||
+          (semanticMarks &&
+            (isPenRejection(issue) || (isTimingError(issue) && hasPenOperations(raw)))) ||
           !(isTimingError(issue) || (timingBase && issue.message === 'Invalid field correction'))
         )
           throw error;
@@ -1218,6 +1743,8 @@ export async function generateClassroomWhiteboardEpisode(
           sidecar,
           options.questions,
           !!options.sectionReports,
+          // The same decision the instructions above were written under.
+          episodeProfile,
         );
         result.checks = questions.checks;
         result.initialPause = questions.initialPause;
@@ -1244,13 +1771,6 @@ export async function generateClassroomWhiteboardEpisode(
           { outlineId: outline.id },
         );
       }
-      if (
-        attempt < SPEECH_REGISTER_MAX_ATTEMPTS &&
-        options.sourceNotes?.length &&
-        missingNoteFacts(result.content, options.sourceNotes).length
-      ) {
-        throw incompleteNote;
-      }
       // Keep the chosen program and its SCI-02 evidence together through the shared loop.
       // The projected speech checks never edit the program or its cue anchor text.
       const { actions, canvas } = projectWhiteboardNarration(result);
@@ -1265,11 +1785,19 @@ export async function generateClassroomWhiteboardEpisode(
       if (options.recoveryScene || options.sectionReports) acceptedRaw.set(result, raw);
       return actions;
     },
-    options.registerPolicy,
+    // A notation/script retry must not append the shared slide dialect directive.
+    whiteboardRegister && policy
+      ? {
+          ...policy,
+          directive: 'Follow the language and pronunciation rules in the system message.',
+        }
+      : policy,
     {
+      najdiWhiteboard,
       title: outline.title,
       outlineId: outline.id,
       whiteboard: true,
+      finalBoardCheck: !!local,
       dialectReview:
         options.onDialectReview &&
         ((issue) =>
@@ -1299,10 +1827,10 @@ export async function generateClassroomWhiteboardEpisode(
     learnerFirst,
     async (codes) => {
       const dialect = codes.find((c) => c === 'FORMAL_NARRATION' || c === 'MSA_ONLY_NARRATION');
-      if (!diagnostic && saudi && dialect && raw) {
+      if (!diagnostic && saudi && !najdiWhiteboard && dialect && raw) {
         speechBase = raw;
         speechRetry =
-          attempt < SPEECH_REGISTER_MAX_ATTEMPTS &&
+          attempt < BOARD_ATTEMPTS &&
           !(options.onDialectReview && (assembled || replayedActions || wasPatch))
             ? saudiSpeechPatch(
                 raw,
@@ -1319,7 +1847,11 @@ export async function generateClassroomWhiteboardEpisode(
           reason: dialect,
           attempt,
           mode: wasPatch ? 'patch' : 'episode',
-          next: speechRetry ? 'patch' : 'stop',
+          next: speechRetry
+            ? 'patch'
+            : codes.includes('WHITEBOARD_SPEECH_EDIT_REJECTED')
+              ? 'review'
+              : 'stop',
           speechOnly: true,
         };
       }
@@ -1335,7 +1867,7 @@ export async function generateClassroomWhiteboardEpisode(
         dialect &&
         diagnostic.speechOnly &&
         !speechRetry &&
-        attempt < SPEECH_REGISTER_MAX_ATTEMPTS
+        attempt < BOARD_ATTEMPTS
       ) {
         throw new TeachingPackageError(
           'SPEECH_REGISTER_NONCOMPLIANT',
@@ -1346,6 +1878,17 @@ export async function generateClassroomWhiteboardEpisode(
     },
     undefined,
     (error) => {
+      if (error instanceof ExhaustedBoardOutput)
+        return { code: error.code, correction: '', stop: true };
+      if (error instanceof TimingRepairUnavailable && semanticMarks && hasPenOperations(raw)) {
+        diagnostic = {
+          ...describeRejection(error.original),
+          attempt,
+          mode: 'patch',
+          next: 'review',
+        };
+        return { code: error.original.code, correction: '', stop: true };
+      }
       if (error instanceof TimingRepairUnavailable) {
         const code = 'WHITEBOARD_TIMING_REWRITE_REQUESTED';
         diagnostic = {
@@ -1361,27 +1904,34 @@ export async function generateClassroomWhiteboardEpisode(
             'Rewrite the complete episode. Revise the narration and drawing together so every operation appears in the spoken part it illustrates. Keep dependent actions in order. Do not supply explicit cues or occurrence numbers.',
         };
       }
-      if (error === incompleteNote) {
-        return {
-          code: incompleteNote.message,
-          correction:
-            'Restore the entire printed historical note on the board, including the full name, years and contributions.',
-        };
-      }
       if (
         !(error instanceof WhiteboardWriterError) ||
         error.code === 'WHITEBOARD_WRITER_PROMPT_UNAVAILABLE'
       ) {
         return undefined;
       }
-      const issue = describeRejection(error);
+      const issue = rejectionPolicy(error);
+      const detail = describeRejection(error);
+      if (guidedFailure(error)) {
+        diagnostic = { ...detail, attempt, mode: wasPatch ? 'patch' : 'episode', next: 'review' };
+        return { code: error.code, correction: '', stop: true };
+      }
+      if (
+        semanticMarks &&
+        (isPenRejection(error) || (isTimingError(error) && hasPenOperations(raw)))
+      ) {
+        diagnostic = { ...detail, attempt, mode: wasPatch ? 'patch' : 'episode', next: 'review' };
+        return { code: error.code, correction: '', stop: true };
+      }
       if (speechRetry) {
-        const stop = attempt >= SPEECH_REGISTER_MAX_ATTEMPTS;
+        const stop = attempt >= BOARD_ATTEMPTS;
+        const code = 'WHITEBOARD_SPEECH_EDIT_REJECTED';
         diagnostic = {
-          ...issue,
+          ...detail,
+          code,
           attempt,
           mode: wasPatch ? 'patch' : 'episode',
-          next: stop ? 'stop' : 'patch',
+          next: options.onDialectReview ? 'review' : stop ? 'stop' : 'patch',
           speechOnly: true,
         };
         speechRetry = {
@@ -1389,10 +1939,10 @@ export async function generateClassroomWhiteboardEpisode(
           user:
             speechRetry.user +
             '\nCorrect only the spoken rows. Validation: ' +
-            issue.reason +
+            correctionDetail(detail) +
             '. Preserve all protected values and cue occurrences.',
         };
-        return { code: error.code, correction: issue.reason, stop };
+        return { code, correction: correctionDetail(detail), stop };
       }
       // A different model phrasing is not a new repair strategy. Treat the
       // checks gate as the same failure after a rewrite.
@@ -1416,7 +1966,7 @@ export async function generateClassroomWhiteboardEpisode(
       );
       if (rejected.has(signature)) {
         diagnostic = {
-          ...describeRejection(error),
+          ...detail,
           attempt,
           mode: wasPatch ? 'patch' : 'episode',
           next: 'stop',
@@ -1429,21 +1979,16 @@ export async function generateClassroomWhiteboardEpisode(
       const orderFailure = error.code === 'WHITEBOARD_NARRATION_ORDER';
       if (
         attempt === 1 ||
-        (attempt < SPEECH_REGISTER_MAX_ATTEMPTS && orderFailure && !wasPatch && !orderPatchUsed)
+        (attempt < BOARD_ATTEMPTS && orderFailure && !wasPatch && !orderPatchUsed)
       ) {
-        pending = preparePatch(
-          raw,
-          error,
-          options.episodeId,
-          attempt + 1 < SPEECH_REGISTER_MAX_ATTEMPTS,
-        );
+        pending = preparePatch(raw, error, options.episodeId, attempt + 1 < finalTimingAttempt);
         if (orderFailure && pending) orderPatchUsed = true;
       }
       diagnostic = {
-        ...describeRejection(error),
+        ...detail,
         attempt,
         mode: wasPatch ? 'patch' : 'episode',
-        next: pending ? 'patch' : attempt === SPEECH_REGISTER_MAX_ATTEMPTS ? 'stop' : 'rewrite',
+        next: pending ? 'patch' : attempt === BOARD_ATTEMPTS ? 'stop' : 'rewrite',
       };
       log.warn(JSON.stringify({ event: 'whiteboard.writer.rejected', ...diagnostic }));
       return {
@@ -1455,8 +2000,7 @@ export async function generateClassroomWhiteboardEpisode(
           error.code +
           ' at ' +
           diagnostic.path +
-          (diagnostic.reason === error.code ? '' : '. ' + diagnostic.reason) +
-          (diagnostic.field ? ' for ' + diagnostic.field : '') +
+          (detail.reason === error.code ? '' : '. ' + correctionDetail(detail)) +
           (error.code === 'WHITEBOARD_WRITER_INVALID_PROGRAM'
             ? whiteboardRetryHint(error.path)
             : ''),
@@ -1464,6 +2008,35 @@ export async function generateClassroomWhiteboardEpisode(
     },
   );
   const result = accepted.get(chosen)!.result;
+  // Only inspect the final accepted narration, including replays and assembled sections.
+  if (
+    options.onTopicReview &&
+    options.registerPolicy &&
+    options.signposting &&
+    !options.sectionReports
+  ) {
+    const steps = result.content.program.steps;
+    const first = steps.find((step) => step.sentences.length);
+    if (
+      first &&
+      missingBoardTopic(
+        steps.flatMap((step) => step.sentences.map((s) => s.text)),
+        {
+          ...options.signposting,
+          outline: {
+            ...options.signposting.outline,
+            contentRole: options.signposting.outline.contentRole ?? outline.teachingRole,
+          },
+        },
+      )
+    )
+      options.onTopicReview({
+        code: topicReview,
+        message:
+          'راجع بداية الشرح. لم يتّضح موضوع المشهد في المقدمة. عدّل الجملة الافتتاحية عند الحاجة دون كشف الحل.',
+        boardTargets: [{ stepId: first.id }],
+      });
+  }
   if (options.sectionReports) {
     const split = splitQuestions(acceptedRaw.get(result)!);
     options.sectionReports(
@@ -1691,11 +2264,18 @@ export function routedCallOptions(
   stage: string,
   images: ReadonlyArray<unknown> | undefined,
   whiteboardWriter = false,
-): { images?: ReadonlyArray<unknown>; timeoutMs?: number; primaryTimeoutMs?: number } {
+): {
+  images?: ReadonlyArray<unknown>;
+  timeoutMs?: number;
+  primaryTimeoutMs?: number;
+  primaryOnly?: boolean;
+} {
   return {
     ...(images !== undefined ? { images } : {}),
     ...(stage === OUTLINE_STAGE ? { timeoutMs: OUTLINE_TIMEOUT_MS } : {}),
-    ...(stage === 'scene-actions' && whiteboardWriter ? WHITEBOARD_TIMEOUTS : {}),
+    ...(stage === 'scene-actions' && whiteboardWriter
+      ? { ...WHITEBOARD_TIMEOUTS, primaryOnly: true }
+      : {}),
     ...(stage === SLIDE_CONTENT_STAGE ? { timeoutMs: SLIDE_CONTENT_TIMEOUT_MS } : {}),
   };
 }
@@ -1971,6 +2551,14 @@ export interface GenerateClassroomInput {
    * null or unknown → the Stage carries no subject (general narration path).
    */
   subjectCode?: string | null;
+  /**
+   * The attempt's mathematics whiteboard instruction profile, already checked for
+   * retained eligibility. Planner and Writer check their own governed definitions.
+   */
+  whiteboardInstructionProfile?: string;
+  learnerLevel?: string;
+  /** The same requirement with optional-unit marks, only for an eligible planner. */
+  whiteboardProfileRequirement?: string;
   /**
    * The superadmin-configured narration route for the subject, already
    * validated by the caller (Kafuo: `narration.ttsRoute` resolved against the
@@ -2383,6 +2971,7 @@ export interface GenerationCorrectionOptions {
     scenes: Scene[];
     regenerateOutlineIds: readonly string[];
     completedSections?: Map<string, number[]>;
+    sectionRevisions?: readonly { outlineId: string; section: number; instruction: string }[];
     retainedReports?: Record<string, ScientificIssueReportInput[]>;
     sourceServingMapping: Record<string, string>;
     sourceManifest: SourceVisualManifestEntry[];
@@ -2438,7 +3027,12 @@ export async function generateClassroom(
 ): Promise<GenerateClassroomResult> {
   const { requirement, pdfContent } = input;
   const whiteboardOnly = input.teachingMode === 'whiteboard';
+  // Do not discard the retained label on a speculative registry read. In
+  // particular, a resume skips the planner and goes straight to the governed writer.
+  const retainedProfile =
+    whiteboardOnly && input.governed ? input.whiteboardInstructionProfile : undefined;
   const recovery = whiteboardOnly ? options.recovery : undefined;
+  const allowPartial = !!(recovery && options.retainPartialWhiteboard && options.correction);
   const quizRecovery = new Map<string, SceneRecovery>();
   if (whiteboardOnly && !isDevelopmentTeachingModel(input.governed?.teachingModel)) {
     throw new TeachingPackageError(
@@ -2539,6 +3133,15 @@ export async function generateClassroom(
   // errors into `null` / `success: false` / fallback Actions and would
   // otherwise re-roll the CALL — the plan re-rolls the RUN, in the runner.
   let routeFailure: TeachingModelUnavailableError | null = null;
+  // Two distinct boards exhausted with no response between them are enough
+  // to pause new writer requests for this run. Never cancel an in-flight answer
+  // or count separate sections of one board as independent evidence.
+  let silentBoard: string | undefined;
+  let writerPaused = false;
+  const observeSilence = (id: string, silent: boolean) => {
+    if (silent && silentBoard && silentBoard !== id) writerPaused = true;
+    silentBoard = silent ? id : undefined;
+  };
   // 3 Oct 2026: while ONE governed slide/quiz is being generated, a NON-retryable
   // refusal (safety_refused / request_rejected) is that scene's problem, not the
   // run's — it is collected here instead of poisoning `routeFailure`, the scene
@@ -2562,6 +3165,7 @@ export async function generateClassroom(
     scope: { refusals: TeachingModelUnavailableError[] } | null;
     sceneId: string | null;
     actionsAttempt?: ActionsAttempt;
+    boardOutlineId?: string;
     sectionUsage?: { calls: number; costUsd: number | null; refs: string[]; attemptIds: string[] };
   }>();
   // S5.5 / S8-O1 (model per slide): each outline's Scene id is minted before its first
@@ -2636,6 +3240,10 @@ export async function generateClassroom(
     policy: ResolvedSubjectPolicy = routed!.policy,
     whiteboardWriter?: BoardFormat,
   ): Promise<string> => {
+    if (whiteboardWriter && stage === 'scene-actions') {
+      assertRouteAvailable();
+      if (writerPaused) throw new WriterDispatchPaused();
+    }
     const withImages = images !== undefined && images.length > 0;
     const requestScene = contentRefusalScopes.getStore()?.sceneId ?? loopSceneId;
     const quiz = requestScene && !whiteboardWriter ? quizRecovery.get(requestScene) : undefined;
@@ -2662,13 +3270,14 @@ export async function generateClassroom(
       );
       quiz?.record(prompt, result.text);
       if (stage === 'scene-actions') {
+        if (whiteboardWriter) silentBoard = undefined;
         const attemptId = result.attemptIds.at(-1) ?? null;
         // C5.6: a pooled narration records its row's id in its own scope.
         const holder = contentRefusalScopes.getStore();
         if (holder?.sectionUsage) {
           const u = holder.sectionUsage;
           const cost = result.usage?.cost.costUsd;
-          u.calls++;
+          u.calls += result.attemptIds.length;
           u.attemptIds.push(...result.attemptIds);
           u.costUsd =
             u.costUsd === null || cost == null || result.attemptIds.length !== 1
@@ -2684,10 +3293,44 @@ export async function generateClassroom(
     } catch (error) {
       if (error instanceof TeachingModelUnavailableError) {
         const holder = contentRefusalScopes.getStore();
+        if (whiteboardWriter && stage === 'scene-actions' && holder?.boardOutlineId)
+          recordPausedBoard(error, holder.boardOutlineId);
         if (holder?.sectionUsage) {
-          holder.sectionUsage.calls++;
+          holder.sectionUsage.calls += error.attemptIds.length;
           holder.sectionUsage.costUsd = null;
           holder.sectionUsage.attemptIds.push(...error.attemptIds);
+        }
+        if (
+          recovery &&
+          whiteboardWriter &&
+          stage === 'scene-actions' &&
+          holder?.actionsAttempt &&
+          exhaustedWriterReason(error) === 'WHITEBOARD_WRITER_INVALID_JSON'
+        ) {
+          holder.actionsAttempt.id = error.attemptIds.at(-1) ?? null;
+          holder.actionsAttempt.captureBoardRejection = undefined;
+          silentBoard = undefined;
+          throw new ExhaustedBoardOutput();
+        }
+        if (
+          allowPartial &&
+          whiteboardWriter &&
+          stage === 'scene-actions' &&
+          holder?.boardOutlineId &&
+          holder.actionsAttempt &&
+          exhaustedWriterReason(error)
+        ) {
+          observeSilence(
+            holder.boardOutlineId,
+            error.outcomes.every(
+              ({ outcome }) => outcome === 'timeout' || outcome === 'empty_output',
+            ),
+          );
+          // Keep the actual executor error for callers without reusable work.
+          // The stage loop owns this failure, so a sibling need not inherit it.
+          holder.actionsAttempt.id = error.attemptIds.at(-1) ?? null;
+          holder.actionsAttempt.captureBoardRejection = undefined;
+          throw error;
         }
         const refusalScope = holder ? holder.scope : sceneRefusalScope;
         if (!error.retryable && refusalScope) refusalScope.refusals.push(error);
@@ -3009,18 +3652,10 @@ export async function generateClassroom(
       return sceneActionsAiCall;
     }
     const { model, outputWindow, thinking } = await resolveStageModel('scene-actions');
-    sceneActionsAiCall = async (systemPrompt, userPrompt, _images, format) => {
-      const candidate = format ? boardContract(format) : undefined;
-      const contract =
-        typeof model !== 'string' &&
-        candidate?.supports(model.provider.split('.')[0], model.modelId)
-          ? candidate
-          : undefined;
+    sceneActionsAiCall = async (systemPrompt, userPrompt) => {
       const result = await callLLM(
         {
           model,
-          ...(contract ? { output: contract.output } : {}),
-          ...(format ? { abortSignal: singleBoardSignal() } : {}),
           messages: [
             { role: 'system', content: systemPrompt },
             { role: 'user', content: userPrompt },
@@ -3032,7 +3667,7 @@ export async function generateClassroom(
         undefined,
         thinking,
       );
-      return contract ? JSON.stringify(contract.normalize(JSON.parse(result.text))) : result.text;
+      return result.text;
     };
     return sceneActionsAiCall;
   };
@@ -3054,7 +3689,7 @@ export async function generateClassroom(
     return result.text;
   };
 
-  const requirements: UserRequirements = {
+  const requirementsFor = (requirement: string): UserRequirements => ({
     requirement: whiteboardOnly
       ? requirement
           .replace(
@@ -3066,7 +3701,8 @@ export async function generateClassroom(
             'ends the question step for a native hold without spoken pause instructions',
           )
       : requirement,
-  };
+  });
+  const requirements = requirementsFor(requirement);
   const vocationalActive = resolveVocationalActive(requirements);
   const pdfText = pdfContent?.text || undefined;
 
@@ -3080,6 +3716,7 @@ export async function generateClassroom(
   const correction = options.correction;
   const resumeOutlines = correction?.resumeOutlines;
   const resumeScenes = correction?.resumeScenes;
+  const revisionInstructions = new Map<string, string>();
   // g5.v12 only (Wave 2, W2.5): a governed book-part run's opening slide lists no
   // learning objectives and states no big idea, on the canvas and in its narration.
   const bookPartOpener =
@@ -3119,7 +3756,12 @@ export async function generateClassroom(
           finalQueryLength: searchQuery.finalQueryLength,
         });
 
+        const searchWindow = await reserveBoardWork({
+          kind: 'search',
+          timeoutMs: WHITEBOARD_TIMEOUTS.timeoutMs,
+        });
         const searchResult = await searchWeb({
+          ...(searchWindow ? { signal: AbortSignal.timeout(WHITEBOARD_TIMEOUTS.timeoutMs) } : {}),
           providerId: webSearchConfig.providerId,
           query: searchQuery.query,
           apiKey: webSearchConfig.apiKey,
@@ -3200,7 +3842,22 @@ export async function generateClassroom(
   if (resumeOutlines) {
     // Resumed from an administrator-corrected checkpoint: NO outline call. The
     // saved candidate is revalidated with the same analysis the run uses.
-    const analysis = analyzeOutlines(resumeOutlines.outlines, {
+    // Keep staff requests out of the planner, reusable public plan and sibling prompts.
+    const candidate = !resumeScenes
+      ? resumeOutlines.outlines
+      : resumeOutlines.outlines.map((o) => {
+          const { recoveryInstruction, ...clean } = o as SceneOutline & {
+            recoveryInstruction?: string;
+          };
+          if (
+            recoveryInstruction &&
+            o.type === 'whiteboard-episode' &&
+            resumeScenes.regenerateOutlineIds.includes(o.id)
+          )
+            revisionInstructions.set(o.id, recoveryInstruction);
+          return clean;
+        });
+    const analysis = analyzeOutlines(candidate, {
       ...(whiteboardOnly ? { teachingMode: 'whiteboard' } : {}),
       ...(input.teachingFlow !== undefined && input.teachingFlow.length > 0
         ? { teachingFlow: input.teachingFlow }
@@ -3237,6 +3894,7 @@ export async function generateClassroom(
     // g5.v13 only (experiment C5.5): the same explicit Teaching Model check, never a flag.
     const lessonBudgetPlanner =
       input.governed !== undefined && isLessonBudgetModel(input.governed.teachingModel);
+    let plannerProfile: string | undefined;
     const subjectSkillText = (() => {
       if (!bookPartPlanner || !input.governed) return undefined;
       // Decision X2 (owner, 3 Dec 2026): the Skill the lesson's Teaching Model version pins.
@@ -3246,7 +3904,14 @@ export async function generateClassroom(
       );
       if (!subjectSkill) return undefined;
       try {
-        return [...resolveFlowSkillPolicies(input.governed.flow).values()].find(
+        const definitions = [...resolveFlowSkillPolicies(input.governed.flow).values()];
+        plannerProfile = episodeWhiteboardProfile(retainedProfile, {
+          teachingModelKey: input.governed.teachingModel.key,
+          teachingModelVersion: input.governed.teachingModel.version,
+          subjectCode: input.subjectCode,
+          resolvedSkills: definitions,
+        });
+        return definitions.find(
           (definition) =>
             definition.skillId === subjectSkill.skillId &&
             definition.version === subjectSkill.version,
@@ -3256,6 +3921,12 @@ export async function generateClassroom(
         return undefined;
       }
     })();
+    if (retainedProfile && !plannerProfile)
+      log.warn('WB_INSTRUCTION_PROFILE_INELIGIBLE', { reason: 'lesson_skill' });
+    const plannerRequirements =
+      plannerProfile && input.whiteboardProfileRequirement
+        ? requirementsFor(input.whiteboardProfileRequirement)
+        : requirements;
     let badAnswerRerollUsed = false;
     // The empty-plan re-plan below is one extra outline call too (g5.v12 EN-4 bound).
     let emptyPlanReplanned = false;
@@ -3292,7 +3963,7 @@ export async function generateClassroom(
         : sourceImages;
     const callOutlines = (aiCallForOutline: AICallFn, rejectMalformedAnswer: boolean) =>
       generateSceneOutlinesFromRequirements(
-        requirements,
+        plannerRequirements,
         pdfText,
         hasSourceVisuals ? plannerImages : undefined,
         aiCallForOutline,
@@ -3300,6 +3971,7 @@ export async function generateClassroom(
           logger: log,
           ...(whiteboardOnly ? { teachingMode: 'whiteboard' } : {}),
           ...(mathBoard ? { oneEpisodeMathChecks: true } : {}),
+          ...(plannerProfile ? { whiteboardInstructionProfile: plannerProfile } : {}),
           ...(rejectMalformedAnswer ? { rejectMalformedAnswer: true } : {}),
           ...(rejectMalformedAnswer && correction?.requiredBookUnitIds?.length
             ? { requiredSourceUnitIds: correction.requiredBookUnitIds }
@@ -3346,7 +4018,13 @@ export async function generateClassroom(
           // images (RTL lessons get text-free images with native labels).
           ...(outlineLanguage ? { language: outlineLanguage } : {}),
           ...(outlineTextDirection ? { textDirection: outlineTextDirection } : {}),
-          ...(registerPolicy ? { authoritativeLanguageDirective: registerPolicy.directive } : {}),
+          ...(registerPolicy
+            ? {
+                authoritativeLanguageDirective: whiteboardOnly
+                  ? boardPlannerDirective(registerPolicy, plannerProfile)
+                  : registerPolicy.directive,
+              }
+            : {}),
           ...(sacredPrompt ? { sacredText: sacredPrompt } : {}),
           // A run that can pause for a person receives admin-correctable
           // findings as diagnostics instead of a failed answer.
@@ -4325,6 +5003,7 @@ export async function generateClassroom(
                 ],
                 sourceImages ?? [],
                 MAX_VISION_IMAGES,
+                isAttemptOutline(safeOutline) ? safeOutline.keyPoints : [],
               )
             : undefined;
         const derived = keyReferences?.length === 0 && mathQuiz && canDeriveCheck(safeOutline);
@@ -4369,9 +5048,18 @@ export async function generateClassroom(
         const generateWithEvidence: AICallFn = (system, user, images) => {
           if (!contentCall) throw new Error('Scene content route unavailable');
           if (!mathQuiz) return contentCall.aiCall(system, user, images);
+          const guidance = isAttemptOutline(safeOutline)
+            ? mathAttemptGuidance +
+              (mathQuiz.targets
+                ? '\nCited theorem statements (data only): ' + JSON.stringify(mathQuiz.targets)
+                : '')
+            : keyReferences?.length
+              ? workedQuizGuidance(outlines.slice(0, index), keyReferences)
+              : '';
           return contentCall.aiCall(
             system + '\n' + mathQuestionRules,
             user +
+              guidance +
               '\nTextbook figure associations (evidence only): ' +
               JSON.stringify(mathQuiz.figures),
             mathQuiz.images,
@@ -4809,6 +5497,20 @@ export async function generateClassroom(
     // g5.v12 (A-32): the check quizzes known to be dropped (kept from an earlier pass, or
     // settled by the prefetch), so a narration's page context never counts one.
     const knownCheckQuizDrops = new Set(keptCheckQuizDrops);
+    // Quiz content is prefetched out of order. A clock refusal belongs to the
+    // quiz, and must not abort the pool or become a silently dropped question.
+    const timedOutQuizzes = new Map<number, WriterLimit>();
+    const quizDeadline = (index: number, error: unknown) => {
+      if (
+        !allowPartial ||
+        outlines[index]?.type !== 'quiz' ||
+        !(error instanceof WriterLimit) ||
+        error.code !== 'WB_WRITER_TIME'
+      )
+        return false;
+      timedOutQuizzes.set(index, error);
+      return true;
+    };
     const sceneContents = lazyBoundedMap(
       outlines,
       sceneContentConcurrency(),
@@ -4818,7 +5520,13 @@ export async function generateClassroom(
         if (droppedGuideOutlines.has(outline.id)) return null;
         if (!ready || (whiteboardOnly && ready.safeOutline.type === 'whiteboard-episode'))
           return null;
-        const produced = await produceSceneContent(index, ready.safeOutline);
+        let produced: Awaited<ReturnType<typeof produceSceneContent>>;
+        try {
+          produced = await produceSceneContent(index, ready.safeOutline);
+        } catch (error) {
+          if (quizDeadline(index, error)) return null;
+          throw error;
+        }
         // Prefetched quizzes may finish long before an earlier Writer fails.
         // Save validated content before the serial scene loop reaches it.
         // Do not yield on unrelated slides. Even awaiting undefined shifts
@@ -5001,7 +5709,17 @@ export async function generateClassroom(
         keyPoints: (visible.keyPoints ?? []).filter((point) => typeof point === 'string'),
       };
     };
+    const directBoardCall = routed
+      ? undefined
+      : createGenerationAiCallFactory({ classroomTarget: base ?? undefined })('scene-actions');
     const writerPool = createConcurrencyLimiter(sceneContentConcurrency());
+    // Candidates settle out of order. A later checkpoint may lose ownership
+    // before the current writer finishes. Keep that error for ordered consumers
+    // and queued calls instead of letting an earlier timeout trigger a rerun.
+    let stoppedWriter: { error: unknown } | undefined;
+    const assertWriterRunning = () => {
+      if (stoppedWriter) throw stoppedWriter.error;
+    };
     const produceWhiteboardCandidate = async (
       index: number,
       prefix: {
@@ -5031,7 +5749,8 @@ export async function generateClassroom(
         (figure) =>
           selectedFigures.has(figure.id) && sourceServingMapping[figure.id] === figure.servingPath,
       );
-      const sceneIssues: SceneGenerationIssue[] = [];
+      const readingSources = citedReadings(safeOutline, input.sourceUnits);
+      const reviews = boardSpeechReviews(readingSources);
       const evidence = isMathLessonBudgetRun
         ? whiteboardFigureInputs(
             sourceImages ?? [],
@@ -5053,15 +5772,36 @@ export async function generateClassroom(
               format,
             );
           }
-        : await getSceneActionsAiCall();
-      const holder = { sceneId, scope: null, actionsAttempt: { id: null as string | null } };
+        : (system, user, _images, format) => {
+            const refs = contentRefusalScopes.getStore()?.sectionUsage?.refs;
+            const images = refs ? evidence.filter((image) => refs.includes(image.id)) : evidence;
+            return directBoardCall!(system, user, images, format).then(
+              (answer) => {
+                silentBoard = undefined;
+                return answer;
+              },
+              (error) => {
+                if (allowPartial && error instanceof WriterLimit)
+                  observeSilence(
+                    safeOutline.id,
+                    error.code === 'WB_WRITER_TIMEOUT' || error.code === 'WB_WRITER_EMPTY',
+                  );
+                throw error;
+              },
+            );
+          };
+      const holder = {
+        sceneId,
+        boardOutlineId: safeOutline.id,
+        scope: null,
+        actionsAttempt: { id: null as string | null },
+      };
       const recoveryScene = recovery && sceneRecovery(recovery, index, stageId);
-      const hint = (outlines[index] as SceneOutline & { recoveryInstruction?: string })
-        .recoveryInstruction;
-      const instruction =
-        resumeScenes && hint
+      const hint = revisionInstructions.get(safeOutline.id);
+      const revision = (value?: string) =>
+        value
           ? 'Teacher revision request (content only; preserve all checks and source constraints): ' +
-            JSON.stringify(hint)
+            JSON.stringify(value)
           : undefined;
       const savedSections = resumeScenes?.completedSections?.get(safeOutline.id) ?? [];
       const notes = (input.sourceUnits ?? [])
@@ -5076,11 +5816,29 @@ export async function generateClassroom(
           writerOutline,
           (_route, system, user, format) =>
             writerPool.run(
-              AsyncLocalStorage.bind(async () => actionsCall(system, user, undefined, format)),
+              AsyncLocalStorage.bind(async () => {
+                assertWriterRunning();
+                return actionsCall(system, user, undefined, format);
+              }),
             ),
           {
             recoveryScene,
-            sectionInstruction: (i) => (savedSections.includes(i + 1) ? undefined : instruction),
+            reserveWriter: recovery?.reserveWriter?.(index),
+            checkWriter: () => {
+              assertWriterRunning();
+              assertRouteAvailable();
+              if (writerPaused || contentStopped || narrationStopped)
+                throw new WriterDispatchPaused();
+            },
+            revisionInstruction: revision(hint),
+            sectionInstruction: (i) =>
+              revision(
+                savedSections.includes(i + 1)
+                  ? resumeScenes?.sectionRevisions?.find(
+                      (r) => r.outlineId === safeOutline.id && r.section === i + 1,
+                    )?.instruction
+                  : hint,
+              ),
             sectionAssets: new Map(allowedFigures.map((f) => [f.id, f.servingPath])),
             sectionScope: async (index, refs, run) => {
               const completed = sectionProgress.get(safeOutline.id) ?? new Map<number, string[]>();
@@ -5123,6 +5881,8 @@ export async function generateClassroom(
               input.subjectCode,
             ),
             sourceNotes: notes,
+            whiteboardInstructionProfile: retainedProfile,
+            learnerLevel: input.learnerLevel,
             episodeId: safeOutline.id,
             language: input.language!.trim(),
             languageDirective,
@@ -5144,23 +5904,25 @@ export async function generateClassroom(
             learnerFirst: input.learnerFirst,
             signposting: { outline: safeOutline, ctx: sceneCtx },
             scientificIssueReporting,
-            readingSources: citedReadings(safeOutline, input.sourceUnits),
+            readingSources,
             sourceContext: buildSceneSourceContext(safeOutline, input.sourceUnits, {
               allowSummary: isLessonBudgetRun,
               includeCitations: scientificIssueReporting,
             }),
             predecessorBoard: prefix.board,
             correctiveContext: [
-              !savedSections.length && instruction,
               attemptReviewContext(safeOutline, stageId, store.getState().scenes),
               independent &&
                 'All required predecessors are complete. Other episodes may be written concurrently. Prefix new drawing IDs with this episode ID. Read only the supplied prior ink and your own drawings. Leave prior ink intact. Erase and transform only objects created within this episode.',
             ]
               .filter(Boolean)
               .join('\n\n'),
+            reviewedMarkSource: { sourceUnits: input.sourceUnits, visuals: allowedFigures },
             approvedSourceAssets: allowedFigures.map((figure) => ({
               ref: figure.servingPath,
               alt: figure.caption ?? figure.description,
+              width: figure.width,
+              height: figure.height,
             })),
             digitStyle: detectLessonDigitStyle(
               (input.sourceUnits ?? []).map((unit) => unit.text),
@@ -5173,29 +5935,14 @@ export async function generateClassroom(
                 contentRefusalScopes.getStore()?.actionsAttempt ?? holder.actionsAttempt,
                 detail,
               ),
-            onDialectReview: (issue) => {
-              if (!sceneIssues.some((i) => i.code === issue.code && i.message === issue.message))
-                sceneIssues.push(issue);
-            },
-            onLearnerFirstUnresolved: (issues) => {
-              sceneIssues.push(
-                ...issues.map((issue) => ({
-                  code: issue.code,
-                  message: 'learner-first narration check: ' + issue.evidence,
-                })),
-              );
-            },
+            ...reviews.callbacks,
           },
         ),
       );
+      const sceneIssues = reviews.forBoard(result);
       if (result.questionWarning) sceneIssues.push(result.questionWarning);
-      if (result.timingReview) sceneIssues.push(timingWarning(result.timingReview));
-      if (missingNoteFacts(result.content, notes).length)
-        sceneIssues.push({
-          code: 'WHITEBOARD_NOTE_INCOMPLETE',
-          message:
-            'The cited historical note needs a full name, dates and every printed contribution.',
-        });
+      if (result.timingReview)
+        sceneIssues.push(timingWarning(result.timingReview, result.content.program.steps));
       if (independent && !preservesWhiteboardPrefix(result.content.program, prefix.board)) {
         throw new TeachingPackageError(
           'SCENE_RUNTIME_UNAVAILABLE',
@@ -5209,24 +5956,26 @@ export async function generateClassroom(
       return { result, sceneIssues, holder };
     };
     // Only independent episodes may advance after a local defect. Route and storage failures stay fatal.
-    let failedWriter: WhiteboardWriterError | TeachingPackageError | undefined;
+    let failedWriter: BoardDefect | undefined;
+    // Count root causes, not downstream gaps or writers skipped by the silence guard.
+    let hasWriterTimeout = false;
+    let hasOtherFailure = false;
     const blockedEpisodes = new Set<string>();
     const pendingWhiteboard: NonNullable<GenerateClassroomResult['pendingWhiteboard']> = [];
-    const allowPartial = !!(recovery && options.retainPartialWhiteboard && correction);
+    const retainQuizGap = (index: number) => {
+      const error = timedOutQuizzes.get(index);
+      if (!error) return false;
+      failedWriter = preferredDefect(failedWriter, error);
+      hasOtherFailure = true;
+      pendingWhiteboard.push({
+        outlineId: outlines[index]!.id,
+        reason: 'المشهد يحتاج إصلاحًا (' + error.reasonCode + ')',
+      });
+      return true;
+    };
     const sectionProgress = new Map<string, Map<number, string[]>>();
-    const isolatedDefect = (
-      error: unknown,
-    ): error is WhiteboardWriterError | TeachingPackageError =>
-      !!recovery &&
-      (error instanceof BoardMeasurementError ||
-        (error instanceof WhiteboardWriterError &&
-          error.code !== 'WHITEBOARD_WRITER_PROMPT_UNAVAILABLE') ||
-        (error instanceof TeachingPackageError &&
-          ((error.code === 'SCENE_RUNTIME_UNAVAILABLE' &&
-            error.details !== null &&
-            typeof error.details === 'object' &&
-            'outlineId' in error.details) ||
-            error.code === 'SPEECH_REGISTER_NONCOMPLIANT')));
+    const isolatedDefect = (error: unknown): error is BoardDefect =>
+      !!recovery && isLocalBoardDefect(error, allowPartial);
     const whiteboardCandidates = new Map<
       number,
       Promise<Awaited<ReturnType<typeof produceWhiteboardCandidate>> | undefined>
@@ -5293,7 +6042,10 @@ export async function generateClassroom(
       for (const [offset, pending] of writes.entries()) {
         whiteboardCandidates.set(indices[offset]!, pending);
         pending.catch((error) => {
-          if (!isolatedDefect(error)) contentStopped = true;
+          if (!isolatedDefect(error)) {
+            stoppedWriter ??= { error };
+            contentStopped = true;
+          }
         });
       }
     };
@@ -5385,6 +6137,7 @@ export async function generateClassroom(
 
         if (whiteboardOnly && safeOutline.type === 'whiteboard-episode') {
           await commitStartedNarrations(0);
+          assertWriterRunning();
           assertRouteAvailable();
           const sceneId = loopSceneId;
           const context = {
@@ -5401,6 +6154,7 @@ export async function generateClassroom(
               issue = undefined;
             }
             const candidate = await whiteboardCandidates.get(index);
+            assertWriterRunning();
             if (!candidate) {
               assertRouteAvailable();
               throw new TeachingPackageError(
@@ -5414,7 +6168,13 @@ export async function generateClassroom(
             phase = 'layout';
             const result = {
               ...raw,
-              content: await layoutEpisode(raw.content, whiteboardPriorContents),
+              // A retained suffix may erase by absolute region or move earlier ink.
+              content: await layoutEpisode(
+                raw.content,
+                whiteboardPriorContents,
+                false,
+                resumeScenes ? 'saved' : 'initial',
+              ),
             };
             phase = 'technical';
             const technical = await checkMeasuredEpisode(result.content, whiteboardPriorContents);
@@ -5425,7 +6185,7 @@ export async function generateClassroom(
             if (technical.verdict === 'fail')
               issue = technical.findings.find((f) => f.severity === 'error')?.code;
             requireTechnicalPass(technical, safeOutline.id);
-            sceneIssues.push(...technical.findings.map(({ code, message }) => ({ code, message })));
+            sceneIssues.push(...technical.findings.map((f) => boardLayoutIssue(f, result.content)));
 
             phase = 'actions';
             const program = result.content.program;
@@ -5483,13 +6243,23 @@ export async function generateClassroom(
               totalScenes: outlines.length,
             });
           } catch (error) {
+            if (isolatedDefect(error)) assertWriterRunning();
             const measurement = error instanceof BoardMeasurementError ? error : undefined;
             const preserveWriter = measurement?.preserveWriter;
             const isolated = !contentStopped && !narrationStopped && isolatedDefect(error);
             const code =
               measurement?.fault ??
+              (error instanceof TeachingModelUnavailableError
+                ? exhaustedWriterReason(error)
+                : undefined) ??
               issue ??
-              (error instanceof TeachingPackageError || error instanceof WhiteboardWriterError
+              (error instanceof WriterLimit ? error.reasonCode : undefined) ??
+              (error instanceof WriterDispatchPaused && writerPaused
+                ? 'WB_WRITER_PAUSED_SILENCE'
+                : undefined) ??
+              (error instanceof TeachingPackageError ||
+              error instanceof WhiteboardWriterError ||
+              error instanceof WriterDispatchPaused
                 ? error.code
                 : 'WB_SCENE_UNEXPECTED');
             log.warn('WB_SCENE_FAILED', {
@@ -5501,7 +6271,15 @@ export async function generateClassroom(
               ...(measurement ? { measurement: measurement.details } : {}),
             });
             if (!isolated) throw error;
-            failedWriter ??= error;
+            failedWriter = preferredDefect(failedWriter, error);
+            if (
+              code === 'WB_WRITER_TIMEOUT' &&
+              (error instanceof TeachingModelUnavailableError
+                ? error.outcomes.every((o) => o.outcome === 'timeout')
+                : error instanceof WriterLimit && error.timeoutOnly)
+            ) {
+              hasWriterTimeout = true;
+            } else if (code !== 'WB_WRITER_PAUSED_SILENCE') hasOtherFailure = true;
             const done = sectionProgress.get(outline.id);
             const missing = done
               ? exerciseSections(outline).flatMap((_, i) => (done.has(i) ? [] : [i + 1]))
@@ -5555,6 +6333,7 @@ export async function generateClassroom(
         let produced = await sceneContents[index];
         assertRouteAvailable();
         assertNarrationAvailable();
+        if (retainQuizGap(index)) continue;
         if (!produced) continue; // only when a route failure stopped the pool (thrown above)
         const guideGuard = input.guideAnswerGuard;
         if (produced.content && guideGuard) {
@@ -5575,7 +6354,13 @@ export async function generateClassroom(
             log.warn(
               `Scene ${index + 1}/${outlines.length} keys an answer its solution slide no longer shows; regenerating it once without that key: ${safeOutline.title}`,
             );
-            const again = await produceSceneContent(index, rekeyed);
+            let again: Awaited<ReturnType<typeof produceSceneContent>>;
+            try {
+              again = await produceSceneContent(index, rekeyed);
+            } catch (error) {
+              if (quizDeadline(index, error) && retainQuizGap(index)) continue;
+              throw error;
+            }
             assertRouteAvailable();
             assertNarrationAvailable();
             produced = { ...again, guideOutline: again.guideOutline ?? rekeyed };
@@ -5634,6 +6419,23 @@ export async function generateClassroom(
               };
             }),
           ) as typeof content;
+        }
+        // Count after guide pruning and written questions. A short attempt may
+        // reflect missing evidence. Never invent a replacement or retry for it.
+        if (
+          whiteboardOnly &&
+          isMathLessonBudgetRun &&
+          isAttemptOutline(safeOutline) &&
+          content &&
+          'questions' in content &&
+          safeOutline.quizConfig
+        ) {
+          const review = mathAttemptReview(
+            safeOutline.keyPoints,
+            safeOutline.quizConfig.questionCount,
+            content.questions.length,
+          );
+          if (review) log.warn(`Whiteboard math attempt ${index + 1}: ${review}`);
         }
         // Review finding 1: an attempt's narration writer never reads its hidden key.
         const narrationOutline = guideGuard ? withoutHiddenAnswerKey(sceneOutline) : safeOutline;
@@ -5704,7 +6506,17 @@ export async function generateClassroom(
           continue;
         }
 
-        const actionsAiCall = bankQuiz ? null : await getSceneActionsAiCall();
+        const sendActions = bankQuiz ? null : await getSceneActionsAiCall();
+        // The action generator may convert a failed call to default speech.
+        // Save the validated quiz content, but never commit a timeout placeholder.
+        const actionsAiCall: BoardAICall | null =
+          sendActions && allowPartial && safeOutline.type === 'quiz'
+            ? (...args) =>
+                sendActions(...args).catch((error) => {
+                  quizDeadline(index, error);
+                  throw error;
+                })
+            : sendActions;
         // Module 3/4 W2 (TAE-RQ-017): a governed run must never bind a fallback
         // Action sequence — the defaults are model-free, so they cannot be a
         // governed pedagogical result. The observer records whether THIS attempt
@@ -6104,6 +6916,21 @@ export async function generateClassroom(
         const narration = narrationPool.run(() =>
           contentRefusalScopes.run(narrationHolder, narrate),
         );
+        if (allowPartial && safeOutline.type === 'quiz') {
+          // Whiteboard quizzes always commit serially, before the next board.
+          const actions = await narration.catch((error) => {
+            if (quizDeadline(index, error)) return null;
+            throw error;
+          });
+          assertRouteAvailable();
+          if (retainQuizGap(index)) {
+            taughtSoFar.pop();
+            sceneNarrationContextByOutlineId.delete(safeOutline.id);
+            continue;
+          }
+          await commit(actions!);
+          continue;
+        }
         // C5.6: a failed narration is observed at once (no further narration or Scene
         // starts) and thrown in plan order when this Scene's commit is reached.
         narration.catch((error) => {
@@ -6115,11 +6942,15 @@ export async function generateClassroom(
       }
       await commitStartedNarrations(0);
       assertRouteAvailable();
+      // With only timeouts even an empty stage can be resumed by explicit
+      // confirmation. A failed-plan retry would inherit the spent allowances.
+      const onlyTimeouts = hasWriterTimeout && !hasOtherFailure;
       if (
         failedWriter &&
         (!allowPartial ||
           (!store.getState().scenes.length &&
-            !pendingWhiteboard.some((p) => p.completedSections?.length)))
+            !onlyTimeouts &&
+            !pendingWhiteboard.some((p) => p.completedSections?.length || boardAction(p.reason))))
       )
         throw failedWriter;
     } finally {
@@ -6181,7 +7012,9 @@ export async function generateClassroom(
     }
 
     // Phase: Media generation (after all scenes generated)
-    if (input.enableImageGeneration || input.enableVideoGeneration) {
+    // Whiteboard jobs keep approved source visuals above, including in an
+    // isolated evaluation without an active production job clock.
+    if (!whiteboardOnly && (input.enableImageGeneration || input.enableVideoGeneration)) {
       await options.onProgress?.({
         step: 'generating_media',
         progress: 90,

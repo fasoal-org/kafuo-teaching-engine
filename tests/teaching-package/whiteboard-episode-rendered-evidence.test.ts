@@ -46,7 +46,7 @@ import {
 } from '@/lib/server/teaching-package/whiteboard-episode/rendered-evidence';
 import {
   whiteboardRenderedEvidenceWarnings,
-  refuseMissingWhiteboardRenderedEvidence,
+  refuseBrokenWhiteboardRenderedEvidence,
   WHITEBOARD_RENDER_DEFECT,
   WHITEBOARD_RENDER_EVIDENCE_MISSING,
 } from '@/lib/server/teaching-package/whiteboard-episode/warning-source';
@@ -292,6 +292,26 @@ describe('native authoring rendered evidence and freshness', () => {
     ).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
   });
 
+  it('verifies persistent pen ink against the actual rendered prefix, excluding temporary ink',async()=>{
+    const content = structuredClone(target.content) as WhiteboardEpisodeContent;
+    content.program.penGestures=true;
+    const step=content.program.steps[0]!;
+    const cue={sentenceId:step.sentences[0]!.id,text:'marked'};
+    step.ops=[
+      {op:'equation',id:'eq',latex:'f(6)=(6)^2',x:120,y:200},
+      {op:'mark',id:'highlight',target:{id:'eq',math:'6',occurrence:2},style:'circle',persistence:'temporary',cue},
+      {op:'mark',id:'result',target:{id:'eq'},style:'double_underline',persistence:'persistent',cue:{...cue,text:'line'}},
+    ];
+    await store.putScene(stageId,{...target,content} as AppScene);
+    const proof=await browserEvidence();
+    expect(proof.lint.hard).toEqual([]);
+    const ink=proof.snapshots[0]!.state.objects;
+    expect(ink.some(o=>o.id==='highlight')).toBe(false);
+    expect(ink.find(o=>o.id==='result')).toMatchObject({type:'mark'});
+    await saveWhiteboardRenderedEvidence(pool,grant,target.id,await capture(proof));
+    expect((await fresh())?.lint.hard).toEqual([]);
+  });
+
   it('verifies stationary text even without transforms or widgets', async () => {
     const content = structuredClone(target.content) as WhiteboardEpisodeContent;
     content.program.steps[0]!.ops = [
@@ -368,7 +388,7 @@ describe('native authoring rendered evidence and freshness', () => {
       await submit(proof);
       const version = (await readVersionById(pool, grant.versionId))!;
       await expect(
-        refuseMissingWhiteboardRenderedEvidence(version, await readStageScenesOn(pool, stageId)),
+        refuseBrokenWhiteboardRenderedEvidence(version, await readStageScenesOn(pool, stageId)),
       ).rejects.toMatchObject({
         code: 'SCENE_RUNTIME_UNAVAILABLE',
         details: { reason: WHITEBOARD_RENDER_DEFECT, sceneIds: [target.id] },
@@ -473,10 +493,8 @@ describe('native authoring rendered evidence and freshness', () => {
     stored.snapshots[0]!.objects = [];
     stored.boxes = [];
     const version = (await readVersionById(pool, grant.versionId))!;
-    await expect(refuseMissingWhiteboardRenderedEvidence(version, scenes)).rejects.toMatchObject({
-      code: 'SCENE_RUNTIME_UNAVAILABLE',
-      details: { sceneIds: expect.arrayContaining([target.id]) },
-    });
+    // A capture that no longer covers the ink is a warning for a person, never a refusal.
+    await expect(refuseBrokenWhiteboardRenderedEvidence(version, scenes)).resolves.toBeUndefined();
     expect(
       (
         await whiteboardRenderedEvidenceWarnings({
@@ -999,7 +1017,7 @@ describe('native authoring rendered evidence and freshness', () => {
     }
     await saveWhiteboardRenderedEvidence(pool, grant, target.id, await capture(reply(true)));
     await expect(
-      refuseMissingWhiteboardRenderedEvidence(version, await readStageScenesOn(pool, stageId)),
+      refuseBrokenWhiteboardRenderedEvidence(version, await readStageScenesOn(pool, stageId)),
     ).rejects.toMatchObject({
       code: 'SCENE_RUNTIME_UNAVAILABLE',
       details: { reason: WHITEBOARD_RENDER_DEFECT, sceneIds: [target.id] },

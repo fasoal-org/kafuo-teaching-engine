@@ -188,6 +188,25 @@ function namesTopic(normalisedOpening: string, tokens: readonly string[]): boole
   return tokens.some((token) => spoken.some((word) => tokensMatch(token, word)));
 }
 
+/** An uncheckable opening supplies no evidence for clearing a saved review mark. */
+export function boardTopicMatch(
+  texts: readonly string[],
+  outline: NarrationSceneContext['outline'],
+) {
+  const opening = normalizeSpokenText(firstWords(texts, TOPIC_WINDOW_WORDS));
+  if (!/\p{Script=Arabic}/u.test(opening)) return undefined;
+  const tokens = sceneTopicTokens(outline);
+  return tokens.length ? namesTopic(opening, tokens) : undefined;
+}
+
+/** A natural opening that names the topic needs no stock transition phrase. */
+export function missingBoardTopic(texts: readonly string[], scene: NarrationSceneContext) {
+  return (
+    sceneTransitionFor(scene)?.kind === 'new-topic' &&
+    boardTopicMatch(texts, scene.outline) === false
+  );
+}
+
 export function sceneTransitionFor(scene: NarrationSceneContext): SceneTransition | null {
   return classifySceneTransition(scene.outline, scene.ctx);
 }

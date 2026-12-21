@@ -118,6 +118,26 @@ describe('buildSceneSourceContext', () => {
     expect(buildSceneSourceContext(teaching({}), undefined).hasSourceContext).toBe(false);
   });
 
+  it('keeps native book sections in citation order and inside the same excerpt limit', () => {
+    const context = buildSceneSourceContext(
+      {
+        type: 'whiteboard-episode',
+        teachingRole: 'worked_example',
+        sourceContentUnitIds: ['10', '11', '12'],
+      },
+      [
+        UNITS[2]!,
+        { ...UNITS[1]!, text: WORKED + '\n' + 'x'.repeat(MAX_SCENE_SOURCE_CHARS) },
+        UNITS[0]!,
+      ],
+      { includeCitations: true },
+    );
+    expect(context.bookSections?.map((section) => section.text)).toEqual([DEFINITION, WORKED]);
+    expect(context.bookSections?.[1]?.header).toContain('[[CONTENT_UNIT id="11"]]');
+    expect(context.clippedUnitIds).toEqual(['11', '12']);
+    expect(context.sourceContextText).toContain('length limit');
+  });
+
   it('states a cut instead of dropping text silently', () => {
     const long: SourceUnitText[] = [
       { id: '10', title: 'Long', text: 'x'.repeat(MAX_SCENE_SOURCE_CHARS + 50) },

@@ -65,6 +65,7 @@ import {
   readLiveScene,
 } from '@/lib/server/teaching-package/scene-regeneration-store';
 import { teachingPackageStageGuardFence } from '@/lib/server/teaching-package/stage-guard';
+import { refreshEditedSpeechIssues } from '@/lib/server/teaching-package/whiteboard-episode/review-issues';
 import {
   rebuildCachedWhiteboardNarration,
   type CachedNarrationRepair,
@@ -309,7 +310,8 @@ export async function repairWhiteboardSentenceAudio(
     );
   await assertNarrationStageRevision(pool, grant.stageId, edit.stageRevision);
 
-  const pins = readSacredQuotePins((doc.outline as AppDocumentOutline | undefined)?.sacredQuotes);
+  const outline = doc.outline as AppDocumentOutline | undefined;
+  const pins = readSacredQuotePins(outline?.sacredQuotes);
   const sourceQuotes = pins ? pinnedQuotesIn(shownSceneTexts(doc.scenes), pins) : [];
   const verifiedPins = new Set(sourceQuotes.map(({ sha256 }) => sha256));
   if (pins?.some(({ sha256 }) => !verifiedPins.has(sha256)))
@@ -333,6 +335,7 @@ export async function repairWhiteboardSentenceAudio(
   if (repaired === live.scene)
     return { sceneId, scene: live.scene, rev: live.rev, generated: 0, missing: 0 };
 
+  refreshEditedSpeechIssues(live.scene, repaired, outline?.outlines);
   const { whiteboardEpisode: _staleCapture, ...review } = repaired.visualValidation ?? {};
   const { visualValidation: _oldValidation, ...scene } = repaired;
   const next: AppScene = {

@@ -438,6 +438,12 @@ export function WhiteboardRuntimeHost(props: WhiteboardRuntimeHostProps) {
       ) {
         latest.current.onCameraMessage?.(message);
       } else if (message.kind === 'error') {
+        if (message.code === 'semantic_target_failed') {
+          // The runtime refuses an unavailable or late exact gesture. The
+          // narration media clock must continue; keep a review diagnostic.
+          reportWhiteboardEpisodeFailure('semantic_target_failed', latest.current.failureScope);
+          return;
+        }
         const code = whiteboardRuntimeFailure(message.code);
         if (!code) {
           if (pendingCapture) captureFailed(captureAttempt);

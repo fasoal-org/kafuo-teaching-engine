@@ -229,11 +229,12 @@ describe('OpenAI board transport', () => {
 
 describe('Qwen board transport', () => {
   it.each([
-    ['qwen3.7-flash', false],
-    ['qwen4-max', true],
+    ['qwen3.7-flash', false, false],
+    ['qwen4-max', true, false],
+    ['qwen3.7-flash', false, true],
   ] as const)(
-    'sends the strict episode schema and normalizes %s replies',
-    async (modelId, thinking) => {
+    'handles %s strict replies through the SDK (thinking=%s, malformed=%s)',
+    async (modelId, thinking, malformed) => {
       const db = new PGlite();
       try {
         await db.waitReady;
@@ -264,7 +265,9 @@ describe('Qwen board transport', () => {
                 finish_reason: 'stop',
                 message: {
                   role: 'assistant',
-                  content: JSON.stringify({ ...episode, scientificIssueReports: null }),
+                  content: malformed
+                    ? '{"program":'
+                    : JSON.stringify({ ...episode, scientificIssueReports: null }),
                 },
               },
             ],
@@ -289,7 +292,7 @@ describe('Qwen board transport', () => {
           thinkingLabel: thinking ? 'on' : 'off',
           counterKind: 'proxy',
         };
-        const result = await executeTeachingCall(
+        const request = executeTeachingCall(
           {
             subjectCode: 'MATH',
             policyVersion: 'fixture',
@@ -306,6 +309,24 @@ describe('Qwen board transport', () => {
           { prompt: 'Return JSON', output: boardOutput('episode_checks_reports') },
           { queryable: db as never, workerId: 'w', idFactory: () => 'tma-1', primaryOnly: true },
         );
+        if (malformed) {
+          await expect(request).rejects.toMatchObject({
+            outcomes: [{ outcome: 'unusable_output' }],
+          });
+          expect(fetchImpl).toHaveBeenCalledOnce();
+          const { rows } = await db.query(
+            'SELECT outcome, error_message, usage_available FROM teaching_model_attempts',
+          );
+          expect(rows).toEqual([
+            {
+              outcome: 'unusable_output',
+              error_message: 'Invalid whiteboard JSON',
+              usage_available: true,
+            },
+          ]);
+          return;
+        }
+        const result = await request;
         expect(fetchImpl).toHaveBeenCalledOnce();
         const [url, init] = fetchImpl.mock.calls[0]!;
         expect(String(url)).toMatch(/\/compatible-mode\/v1\/chat\/completions$/);

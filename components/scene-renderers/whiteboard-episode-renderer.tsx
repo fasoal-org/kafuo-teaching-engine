@@ -81,6 +81,7 @@ import {
   createWhiteboardEpisodeCamera,
   type WhiteboardEpisodeViewState,
 } from '@/lib/whiteboard/whiteboard-episode-camera';
+import { followWhiteboardHold, type WhiteboardHoldDock } from '@/lib/playback/whiteboard-hold-card';
 
 export type WhiteboardEpisodeScene = Extract<Scene, { type: 'whiteboard-episode' }>;
 
@@ -96,6 +97,25 @@ export interface WhiteboardEpisodePlaybackContextValue {
   readonly evidenceScope?: WhiteboardEvidenceScope;
   readonly onRetryEvidence?: () => void;
   readonly authorPlayback?: WhiteboardAuthorPlayback;
+  /** Fixed to the visible board, independent of the ink's zoom and the controls below. */
+  readonly thinkingOverlay?: ReactNode;
+  /**
+   * A learner hold is on screen for this step (D14). The camera frames the step's own
+   * ink with the objects it pointed at, above the docked card. `overlay` reads the card's
+   * rectangle when it is asked for, so the covered band is measured once, for the hold only.
+   */
+  readonly hold?: {
+    readonly key: string;
+    readonly stepId: string;
+    readonly overlay: () => { top: number; bottom: number } | null;
+    /** The card's own element, so its size is watched while the hold is on screen. */
+    readonly element?: () => Element | null;
+    /**
+     * Which side the card must dock on so it does not cover the held ink. Below by
+     * default; above when the board cannot scroll far enough to lift that ink over it.
+     */
+    readonly onDock?: (dock: WhiteboardHoldDock) => void;
+  };
   readonly pdfExport?: { readonly learnerKey: string };
   readonly audio: WhiteboardWebAudio;
   readonly rate: number;
@@ -328,6 +348,8 @@ function EpisodePlayer({
   }, [context]);
   const player = useRef<WhiteboardWebPlayer | null>(null);
   const camera = useRef<ReturnType<typeof createWhiteboardEpisodeCamera> | null>(null);
+  // Counts camera creations, so a hold shown before the board was ready is framed once it is.
+  const [cameraEpoch, setCameraEpoch] = useState(0);
   const [view, setView] = useState<WhiteboardEpisodeViewState>({ top: 0, maxTop: 0 });
   const [mode, setMode] = useState<WhiteboardWebPlaybackMode>('idle');
   const [audioFailed, setAudioFailed] = useState(false);
@@ -443,7 +465,7 @@ function EpisodePlayer({
       initialRate: latestRate.current,
       send: (message) => {
         transport.current?.(message);
-        if (message.kind === 'seek') camera.current?.start();
+        if (message.kind === 'seek') camera.current?.start('episodeTimeMs' in message ? message.episodeTimeMs : 0);
       },
       onPlayback: (next) => {
         camera.current?.setPaused(next === 'paused' || next === 'finished');
@@ -488,6 +510,48 @@ function EpisodePlayer({
       camera.current?.frameReview();
     }
   }, [reviewing]);
+  const hold = context.hold;
+  useLayoutEffect(() => {
+    const followed = camera.current;
+    // `cameraEpoch` brings this effect back when the camera is created after the hold.
+    if (!hold || !followed) return;
+    const board = viewport.current;
+    // The card is already laid out: this effect runs after the commit that showed it. The
+    // band is measured for the side the card is on, counted once. A step measured after
+    // the hold opened is framed by the camera itself, which then tells this host, so the
+    // card moves with no resize (second review R2-08).
+    const following = followWhiteboardHold({
+      camera: followed,
+      stepId: hold.stepId,
+      board: () => board?.getBoundingClientRect(),
+      card: hold.overlay,
+      container: () => {
+        const card = hold.element?.();
+        return card instanceof HTMLElement ? card.offsetParent?.getBoundingClientRect() : undefined;
+      },
+      onDock: hold.onDock,
+      afterPaint: (run) => {
+        const id = requestAnimationFrame(run);
+        return () => cancelAnimationFrame(id);
+      },
+    });
+    const frame = () => following.frame();
+    frame();
+    // Measured again when the board or the card changes size, and on rotation.
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(frame);
+    if (board) observer?.observe(board);
+    const card = hold.element?.();
+    if (card) observer?.observe(card);
+    window.addEventListener('resize', frame);
+    window.addEventListener('orientationchange', frame);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', frame);
+      window.removeEventListener('orientationchange', frame);
+      // Released, skipped, a new scene or an unmount: nothing of this hold stays queued.
+      following.dispose();
+    };
+  }, [hold, cameraEpoch]);
   const total = lesson?.timing?.total ?? run?.windows.at(-1)?.endMs ?? 0;
   const elapsed = Math.min(total, (lesson?.timing?.before ?? 0) + seconds * 1000);
   const interactive = episode.program.steps.some((step) =>
@@ -597,10 +661,23 @@ function EpisodePlayer({
                       ...program,
                       steps: program.steps.map((step) => ({
                         ...step,
-                        ops: step.ops.filter(({ op }) => op !== 'spotlight' && op !== 'laser'),
+                        ops: step.ops.filter(
+                          ({ op }) => op !== 'spotlight' && op !== 'laser' && op !== 'mark',
+                        ),
                       })),
                     }));
-                    const contents = [...previous, episode.program].map((program) => ({
+                    const cameraProgram = {
+                      ...episode.program,
+                      steps: episode.program.steps.map((step, index) =>
+                        index === episode.program.steps.length - 1
+                          ? step
+                          : {
+                              ...step,
+                              ops: step.ops.filter((op) => op.op !== 'mark' || op.cue),
+                            },
+                      ),
+                    };
+                    const contents = [...previous, cameraProgram].map((program) => ({
                       type: 'whiteboard-episode',
                       formatVersion: WHITEBOARD_EPISODE_FORMAT_VERSION,
                       program,
@@ -613,6 +690,7 @@ function EpisodePlayer({
                         onView: setView,
                       });
                       camera.current.start();
+                      setCameraEpoch((epoch) => epoch + 1);
                     }
                   }
                   player.current?.reattachBoard();
@@ -678,6 +756,7 @@ function EpisodePlayer({
             )}
           </div>
         </div>
+        {context.thinkingOverlay}
         {lesson &&
           mode === 'idle' &&
           !reviewing &&

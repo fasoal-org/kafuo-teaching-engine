@@ -430,6 +430,14 @@ export interface CoverageBookStructure extends KafuoBookStructure {
    * so a slide the repair plans decides its own whiteboard use (`[board: …]`).
    */
   boardPlan?: true;
+  /**
+   * Mathematics whiteboard instruction profile only (`whiteboard-profile-coverage.ts`): a
+   * whiteboard `explanation` episode keeps credit for the ideas it cites even when it also
+   * cites a check unit. The source can merge the next section's opening paragraph into a
+   * check, and the planner then cites that check on the section's explanation. A slide
+   * that sets or solves a check still teaches no idea (review 27 Nov 2026).
+   */
+  explanationKeepsIdeaCredit?: true;
 }
 
 /** The units whose text the g5.v8 gates read: checks and exercises. */
@@ -757,6 +765,12 @@ export function findBookCoverageGaps(
     isTeachingScene(outline) &&
     teachingRoleOf(outline) === 'summary' &&
     isSummaryUnit(unit);
+  // Profile only: the citation of a check disqualifies a slide that sets or solves one,
+  // never a whiteboard explanation that cites the check beside its own ideas.
+  const explains = (outline: SceneOutline): boolean =>
+    book.explanationKeepsIdeaCredit === true &&
+    outline.type === 'whiteboard-episode' &&
+    teachingRoleOf(outline) === 'explanation';
   const taughtOn = (outline: SceneOutline, unit: KafuoBookStructureUnit): boolean =>
     (teaches(outline) || summarySlideCoversSummaryUnit(outline, unit)) &&
     cites(outline, unit.contentUnitId) &&
@@ -765,7 +779,7 @@ export function findBookCoverageGaps(
       isIdeaUnit(unit) &&
       (teachingRoleOf(outline) === 'orientation' ||
         (teachingRoleOf(outline) === 'summary' && !isSummaryUnit(unit)) ||
-        citedIds(outline).some((id) => checkIds.has(id)))
+        (!explains(outline) && citedIds(outline).some((id) => checkIds.has(id))))
     ) &&
     !(checkIds !== null && unit.element === 'supporting' && sideNoteNotTaughtOn(outline, unit));
 

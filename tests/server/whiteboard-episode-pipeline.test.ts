@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
 import { streamReply } from '../fixtures/whiteboard-episode/stream-reply';
 import { stripContentUnitIdLabels } from '@/lib/server/teaching-package/outline-unit-labels';
 import { createGuideAnswerGuard } from '@/lib/server/teaching-package/guide-answer-guard';
@@ -12,7 +13,7 @@ import { insertAttemptQuizzes } from '@/lib/server/teaching-package/attempt-quiz
 import { readFile, realpath, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import type { SceneOutline } from '@openmaic/generation';
 import {
@@ -387,6 +388,18 @@ describe('governed Whiteboard-Only episode pipeline', () => {
     );
     return rows[0]!.spend;
   }
+
+  it('skips both generated media adapters for a board even outside a timed worker', async () => {
+    const media = await import('@/lib/server/classroom-media-generation');
+    const generate = vi.spyOn(media, 'generateMediaForClassroom').mockResolvedValue({});
+    try {
+      const result = await run({ enableImageGeneration: true, enableVideoGeneration: true });
+      expect(result.scenes.length).toBeGreaterThan(0);
+      expect(generate).not.toHaveBeenCalled();
+    } finally {
+      generate.mockRestore();
+    }
+  });
 
   it('routes a one-episode Math answer only to its solution Writer, outside the saved plan', async () => {
     const book = {
@@ -855,6 +868,9 @@ describe('governed Whiteboard-Only episode pipeline', () => {
 
   it('keeps a retained short hold between speech actions and a separate quiz before the next Writer commit', async () => {
     const first = await run();
+    const layout = await import('@/lib/server/teaching-package/whiteboard-episode/measured-layout');
+    const placement = vi.spyOn(layout, 'layoutEpisode');
+    onTestFinished(() => placement.mockRestore());
     const axis = first.scenes[0]!;
     axis.actions = [
       { id: 'first', type: 'speech', text: 'Find the origin.' },
@@ -887,6 +903,7 @@ describe('governed Whiteboard-Only episode pipeline', () => {
       'positive-side',
     ]);
     expect(scenes[0]?.actions).toEqual(axis.actions);
+    expect(placement.mock.calls.map((args) => args[3])).toEqual(['saved']);
     expect(scenes[2]?.actions).toMatchObject([{ type: 'speech', text: secondSpeech }]);
     expect(providerStages).toEqual(['scene-actions']);
     expect((await ledger()).filter(({ generation_run }) => generation_run === 2)).toMatchObject([
@@ -1303,6 +1320,7 @@ describe('governed Whiteboard-Only episode pipeline', () => {
 
   it('routes a resumed exercise by section, preserving the closing callback and native pauses', async () => {
     const outlines = plan();
+    let stale = false;
     const topics = ['zero', 'one', 'two'];
     const task = outlines[2]!;
     Object.assign(task, {
@@ -1320,6 +1338,8 @@ describe('governed Whiteboard-Only episode pipeline', () => {
     const recovery = {
       read: async (k: string) => saved.get(k) ?? null,
       save: async (k: string, v: string) => {
+        if (stale && k === 'section:0:1')
+          throw new TeachingPackageError('STALE_STATE', 'lost claim');
         saved.set(k, v);
       },
       discard: async (k: string) => {
@@ -1327,6 +1347,8 @@ describe('governed Whiteboard-Only episode pipeline', () => {
       },
     };
     const requested: number[] = [];
+    let revision: string | undefined;
+    let cleared = false;
     callLLM.mockImplementation(
       async (params: { messages: { content: string }[] }, stage: string) => {
         const user = params.messages[1]!.content;
@@ -1334,6 +1356,12 @@ describe('governed Whiteboard-Only episode pipeline', () => {
         if (stage !== 'scene-actions' || !topics[index])
           throw Error('Unexpected whole exercise or planner call');
         requested.push(index);
+        if (stale && index === 0) throw new DOMException('private', 'TimeoutError');
+        if (cleared) expect(user).not.toContain('Teacher revision request');
+        if (revision) {
+          expect(user.split('Teacher revision request')).toHaveLength(2);
+          expect(user).toContain(revision);
+        }
         const usage = { inputTokens: 10, outputTokens: 10 };
         const steps = ['question', 'solution'].map((id, j) => {
           const text = j ? 'The answer is ' + topics[index] + '.' : 'Which value belongs here?';
@@ -1387,8 +1415,132 @@ describe('governed Whiteboard-Only episode pipeline', () => {
     requested.length = 0;
     await replay();
     expect(requested).toEqual([1]);
+    const retry = async (completed: number[], previous?: string) => {
+      const resumed = await run(
+        { sacredText: { mode: 'short', quotes: [] } },
+        {
+          resumeOutlines: {
+            outlines: outlines.map((o) =>
+              o.id === task.id ? { ...o, recoveryInstruction: revision } : o,
+            ),
+            courseTitle: 'Numbers',
+            languageDirective: 'English',
+          },
+          finalizeOutlines: (planned) => planned.filter((p) => p.id === task.id),
+          resumeScenes: {
+            stageId: result.id,
+            stage: result.stage,
+            scenes: [],
+            regenerateOutlineIds: [task.id],
+            sourceServingMapping: {},
+            sourceManifest: [],
+            completedSections: new Map([[task.id, completed]]),
+            sectionRevisions: previous
+              ? completed.map((section) => ({ outlineId: task.id, section, instruction: previous }))
+              : [],
+          },
+        },
+        recovery,
+        true,
+      );
+      expect(resumed.pendingWhiteboard).toBeUndefined();
+      expect(JSON.stringify(resumed.outlines)).not.toContain('recoveryInstruction');
+      if (revision) {
+        expect(JSON.stringify(persist.mock.lastCall![0])).not.toContain(revision);
+        expect(saved.get('plan')).not.toContain(revision);
+      }
+    };
+    requested.length = 0;
+    saved.clear();
+    revision = 'Explain the reasoning carefully';
+    await retry([]);
+    expect(requested).toEqual([0, 1, 2]);
+    const original = revision;
+    revision = 'Explain only the missing comparison';
+    expect(saved.has('scene:0')).toBe(true);
+    requested.length = 0;
+    await retry([1, 2], original);
+    expect(requested).toEqual([2]);
+    revision = undefined;
+    cleared = true;
+    requested.length = 0;
+    await retry([1, 2], original);
+    expect(requested).toEqual([2]);
+    saved.clear();
+    stale = true;
+    requested.length = 0;
+    await expect(retry([])).rejects.toMatchObject({ code: 'STALE_STATE' });
+    expect(requested).toContain(0);
+    expect(requested).toContain(1);
+    expect(requested).not.toContain(2);
   });
 
+  it.each(['scene-content:quiz', 'scene-actions'])(
+    'retains both boards when the job clock refuses quiz %s and resumes only missing quiz work',
+    async (stage) => {
+      const execution = await import('@/lib/server/teaching-model/execute');
+      const { WriterLimit } = await import('@/lib/server/teaching-model/whiteboard-dispatch');
+      const original = execution.executeTeachingCall;
+      const dispatch = vi
+        .spyOn(execution, 'executeTeachingCall')
+        .mockImplementation((policy, ctx, params, opts) => {
+          if (
+            ctx.stage === stage &&
+            !(params.output && params.output !== 'text' && params.output.boardContract)
+          )
+            throw new WriterLimit('WB_WRITER_TIME');
+          return original(policy, ctx, params, opts);
+        });
+      onTestFinished(() => dispatch.mockRestore());
+      const parts = new Map<string, string>();
+      const recovery = {
+        read: async (k: string) => parts.get(k) ?? null,
+        save: async (k: string, v: string) => {
+          parts.set(k, v);
+        },
+        discard: async (k: string) => {
+          parts.delete(k);
+        },
+      };
+      const partial = await run({}, {}, recovery, true);
+      expect(partial.pendingWhiteboard).toEqual([
+        expect.objectContaining({
+          outlineId: 'origin-check',
+          reason: expect.stringContaining('WB_WRITER_TIME'),
+        }),
+      ]);
+      expect(partial.scenes.map((s) => s.outlineId)).toEqual(['axis', 'positive-side']);
+      expect(persist).toHaveBeenCalledOnce();
+      if (stage === 'scene-actions') expect(parts.has('scene:1')).toBe(true);
+      dispatch.mockRestore();
+      callLLM.mockClear();
+      const result = await run(
+        {},
+        {
+          resumeOutlines: {
+            outlines: partial.outlines,
+            courseTitle: 'Coordinate axes',
+            languageDirective: partial.stage.languageDirective ?? '',
+          },
+          resumeScenes: {
+            stageId: partial.id,
+            stage: partial.stage,
+            scenes: partial.scenes,
+            regenerateOutlineIds: ['origin-check'],
+            sourceServingMapping: {},
+            sourceManifest: [],
+          },
+        },
+        recovery,
+        true,
+      );
+      expect(result.pendingWhiteboard).toBeUndefined();
+      expect(result.scenes.map((s) => s.outlineId)).toEqual(plan().map((o) => o.id));
+      expect(callLLM.mock.calls.map(([, name]) => name)).toEqual(
+        stage === 'scene-actions' ? ['scene-actions'] : ['scene-content:quiz', 'scene-actions'],
+      );
+    },
+  );
   it('reuses a validated prefetched quiz even when the first episode failed before the quiz turn', async () => {
     const parts = new Map<string, string>();
     const recovery = {
@@ -1419,6 +1571,393 @@ describe('governed Whiteboard-Only episode pipeline', () => {
     const result = await run({}, { resumeOutlines: JSON.parse(parts.get('plan')!) }, recovery);
     expect(result.scenes).toHaveLength(3);
     expect(callLLM.mock.calls.some(([, stage]) => stage === 'scene-content:quiz')).toBe(false);
+  });
+
+  it.each([
+    ['malformed', 'WHITEBOARD_WRITER_INVALID_JSON'],
+    ['timeout', 'WB_WRITER_TIMEOUT'],
+    ['request', 'WB_WRITER_REQUEST_REJECTED'],
+    ['oversize', 'WB_WRITER_TOO_LARGE'],
+    ['empty', 'WB_WRITER_EMPTY'],
+  ] as const)(
+    'isolates an exhausted %s route and continues with independent boards',
+    async (failure, code) => {
+      const parts = new Map<string, string>();
+      const recovery = {
+        read: async (k: string) => parts.get(k) ?? null,
+        save: async (k: string, v: string) => {
+          parts.set(k, v);
+        },
+        discard: async (k: string) => {
+          parts.delete(k);
+        },
+      };
+      const outlines = independentPlan();
+      outlines[4]!.predecessorEpisodeIds = ['grid-left'];
+      const regular = callLLM.getMockImplementation()!;
+      const calls: string[] = [];
+      callLLM.mockImplementation(
+        async (params: { messages: { content: string }[] }, stage: string) => {
+          const base = await regular(params, stage);
+          const id = independentEpisodeIds.find((s) =>
+            params.messages[1]?.content.includes('Episode ID: ' + s),
+          );
+          if (stage !== 'scene-actions' || !id) return base;
+          calls.push(id);
+          if (id === 'grid-left') {
+            if (failure === 'timeout') throw new DOMException('private', 'TimeoutError');
+            if (failure === 'oversize')
+              throw Object.assign(new Error('private'), { statusCode: 413 });
+            if (failure === 'request')
+              throw Object.assign(new Error('private'), { statusCode: 400 });
+            if (failure === 'empty')
+              throw Object.assign(new Error('private'), { name: 'AI_NoContentGeneratedError' });
+            return { ...base, text: '{"program":' };
+          }
+          const result = writerContent(id);
+          result.program.steps[0]!.ops = [
+            { op: 'line', id: id + '-line', x1: 0, y1: 80, x2: 120, y2: 80 },
+          ];
+          return { ...base, text: JSON.stringify(result) };
+        },
+      );
+      const partial = await run(
+        {},
+        {
+          resumeOutlines: {
+            outlines,
+            courseTitle: 'Coordinate axes',
+            languageDirective: 'Use English.',
+          },
+        },
+        recovery,
+        true,
+      );
+      expect(calls.filter((id) => id === 'grid-left')).toHaveLength(
+        failure === 'timeout' || failure === 'empty' ? 4 : 1,
+      );
+      expect(partial.pendingWhiteboard?.map((p) => p.outlineId)).toEqual([
+        'grid-left',
+        'positive-side',
+      ]);
+      expect(partial.pendingWhiteboard?.[0]?.reason).toContain(code);
+      expect(JSON.stringify(partial.pendingWhiteboard)).not.toContain('private');
+      expect(partial.scenes.map((s) => s.outlineId)).toEqual([
+        'axis',
+        'origin-check',
+        'grid-right',
+      ]);
+      expect(parts.has('scene:2')).toBe(false);
+      expect(parts.has('scene:3')).toBe(true);
+    },
+  );
+
+  it.each(['timeout', 'mixed'] as const)(
+    'keeps a zero-scene checkpoint only for timeout-only failures (%s)',
+    async (scenario) => {
+      vi.stubEnv('TE_SCENE_CONTENT_CONCURRENCY', '1');
+      const regular = callLLM.getMockImplementation()!;
+      const calls: string[] = [];
+      const saved = new Map<string, string>();
+      callLLM.mockImplementation(
+        async (params: { messages: { content: string }[] }, stage: string) => {
+          const id = independentEpisodeIds.find((s) =>
+            params.messages[1]?.content.includes('Episode ID: ' + s),
+          );
+          if (stage === 'scene-actions' && id) {
+            calls.push(id);
+            if (scenario === 'mixed' && id === 'grid-right')
+              throw Object.assign(new Error('private'), { name: 'AI_NoContentGeneratedError' });
+            throw new DOMException('private', 'TimeoutError');
+          }
+          return regular(params, stage);
+        },
+      );
+      const job = run(
+        {},
+        {
+          resumeOutlines: {
+            outlines: independentPlan(),
+            courseTitle: 'Coordinate axes',
+            languageDirective: 'Use English.',
+          },
+          finalizeOutlines: (planned) =>
+            planned.filter((p) => independentEpisodeIds.includes(p.id)),
+        },
+        {
+          read: async (k) => saved.get(k) ?? null,
+          save: async (k, v) => {
+            saved.set(k, v);
+          },
+          discard: async (k) => {
+            saved.delete(k);
+          },
+        },
+        true,
+      );
+      if (scenario === 'timeout') {
+        const result = await job;
+        expect(result.scenes).toEqual([]);
+        expect(result.pendingWhiteboard?.map((p) => p.outlineId)).toEqual(independentEpisodeIds);
+        for (const row of result.pendingWhiteboard!) {
+          expect(row.reason).toBe('المشهد يحتاج إصلاحًا (WB_WRITER_TIMEOUT)');
+        }
+        expect(persist).toHaveBeenCalledOnce();
+      } else {
+        await expect(job).rejects.toMatchObject({
+          code: 'TEACHING_MODEL_UNAVAILABLE',
+          retryable: true,
+        });
+        expect(persist).not.toHaveBeenCalled();
+      }
+      expect(calls).toEqual(independentEpisodeIds.flatMap((id) => Array(4).fill(id)));
+      expect(saved.has('plan')).toBe(true);
+      expect([...saved.keys()].some((key) => key.startsWith('scene:'))).toBe(false);
+    },
+  );
+
+  it('prioritizes lost ownership on another board over an earlier pending timeout', async () => {
+    vi.stubEnv('TE_SCENE_CONTENT_CONCURRENCY', '2');
+    let firstBoardCalls = 0;
+    const failedSave = Promise.withResolvers<void>();
+    const regular = callLLM.getMockImplementation()!;
+    callLLM.mockImplementation(
+      async (params: { messages: { content: string }[] }, stage: string) => {
+        const base = await regular(params, stage);
+        const id = independentEpisodeIds.find((s) =>
+          params.messages[1]?.content.includes('Episode ID: ' + s),
+        );
+        if (stage !== 'scene-actions' || !id) return base;
+        if (id === 'grid-left') {
+          firstBoardCalls++;
+          await failedSave.promise;
+          throw new DOMException('private', 'TimeoutError');
+        }
+        const result = writerContent(id);
+        result.program.steps[0]!.ops = [
+          { op: 'line', id: id + '-line', x1: 0, y1: 80, x2: 120, y2: 80 },
+        ];
+        return { ...base, text: JSON.stringify(result) };
+      },
+    );
+    await expect(
+      run(
+        {},
+        {
+          resumeOutlines: {
+            outlines: independentPlan(),
+            courseTitle: 'Coordinate axes',
+            languageDirective: 'Use English.',
+          },
+        },
+        {
+          read: async () => null,
+          save: async (k) => {
+            if (k === 'scene:3') {
+              failedSave.resolve();
+              throw new TeachingPackageError('STALE_STATE', 'lost claim');
+            }
+          },
+          discard: async () => {},
+        },
+        true,
+      ),
+    ).rejects.toMatchObject({ code: 'STALE_STATE' });
+    expect(firstBoardCalls).toBe(1);
+    expect(persist).not.toHaveBeenCalled();
+  });
+
+  it.each(['mixed route', 'terminal rejection', 'silent boards'] as const)(
+    'handles %s without masking the failure or dispatching more writers',
+    async (scenario) => {
+      vi.stubEnv('TE_SCENE_CONTENT_CONCURRENCY', '1');
+      const saved = new Map<string, string>();
+      const recovery = {
+        read: async (k: string) => saved.get(k) ?? null,
+        save: async (k: string, v: string) => {
+          saved.set(k, v);
+        },
+        discard: async (k: string) => {
+          saved.delete(k);
+        },
+      };
+      const outlines = independentPlan();
+      outlines[4]!.predecessorEpisodeIds = [];
+      const regular = callLLM.getMockImplementation()!;
+      const calls: string[] = [];
+      callLLM.mockImplementation(
+        async (params: { messages: { content: string }[] }, stage: string) => {
+          const base = await regular(params, stage);
+          const id = [...independentEpisodeIds, 'positive-side'].find((s) =>
+            params.messages[1]?.content.includes('Episode ID: ' + s),
+          );
+          if (stage !== 'scene-actions' || !id) return base;
+          calls.push(id);
+          if (scenario === 'mixed route') {
+            if (calls.length === 1) throw Object.assign(new Error('private'), { statusCode: 429 });
+            return { ...base, text: '{"program":' };
+          }
+          if (id === 'grid-left') throw new DOMException('private', 'TimeoutError');
+          if (scenario === 'terminal rejection')
+            throw Object.assign(new Error('private'), { statusCode: 400 });
+          throw Object.assign(new Error('private'), { name: 'AI_NoContentGeneratedError' });
+        },
+      );
+      const job = run(
+        {},
+        {
+          resumeOutlines: {
+            outlines,
+            courseTitle: 'Coordinate axes',
+            languageDirective: 'Use English.',
+          },
+          finalizeOutlines: (planned) =>
+            scenario === 'terminal rejection'
+              ? planned.filter((p) => independentEpisodeIds.includes(p.id))
+              : planned,
+        },
+        recovery,
+        true,
+      );
+      if (scenario === 'silent boards') {
+        const result = await job;
+        expect(result.scenes.map((s) => s.outlineId)).toEqual(['axis', 'origin-check']);
+        expect(result.pendingWhiteboard?.map((x) => x.outlineId)).toEqual([
+          ...independentEpisodeIds,
+          'positive-side',
+        ]);
+        expect(result.pendingWhiteboard?.[2]?.reason).toContain('WB_WRITER_PAUSED_SILENCE');
+        expect(calls).toEqual([...Array(4).fill('grid-left'), ...Array(4).fill('grid-right')]);
+      } else if (scenario === 'terminal rejection') {
+        const result = await job;
+        expect(result.scenes).toHaveLength(0);
+        expect(result.pendingWhiteboard?.map((row) => row.outlineId)).toEqual(
+          independentEpisodeIds,
+        );
+        expect(result.pendingWhiteboard?.[1]?.reason).toContain('WB_WRITER_REQUEST_REJECTED');
+        expect(persist).toHaveBeenCalled();
+        expect(calls).toEqual([...Array(4).fill('grid-left'), 'grid-right']);
+      } else {
+        await expect(job).rejects.toMatchObject({
+          code: 'TEACHING_MODEL_UNAVAILABLE',
+          retryable: true,
+          outcomes: [{ outcome: 'rate_limited' }],
+        });
+        expect(persist).not.toHaveBeenCalled();
+        expect(calls).toEqual(['grid-left']);
+      }
+    },
+  );
+
+  it('keeps nineteen scenes on first generation and resumes only the one timed out writer', async () => {
+    const regular = callLLM.getMockImplementation()!;
+    const template = plan()[2]!;
+    const outlines = [
+      ...plan().slice(0, 2),
+      ...Array.from({ length: 18 }, (_, i) => ({
+        ...template,
+        order: i + 3,
+        id: 'board-' + (i + 10),
+        title: 'Example ' + i,
+        predecessorEpisodeIds: [],
+        boardNeeds: ['Draw a fresh line.'],
+      })),
+    ];
+    const { openRecovery } =
+      await import('@/lib/server/teaching-package/whiteboard-episode/recovery');
+    await db.query(
+      `INSERT INTO teaching_package_generation_attempts
+         (id, tenant_id, learning_item_type, learning_item_id, kind, status,
+          requested_by_actor_ref, teaching_model_key, teaching_model_version, input_snapshot, created_at)
+       VALUES ($1, $2, 'lesson', 'lesson-fixture', 'initial', 'running',
+               'fixture-owner', 'g5', 'v16', '{}'::jsonb, 0)`,
+      [ledgerScope.attemptId, ledgerScope.tenantId],
+    );
+    const row = {
+      id: ledgerScope.attemptId,
+      tenantId: ledgerScope.tenantId,
+      learningItem: { type: 'lesson', id: 'lesson-fixture' },
+      versionId: null,
+      requestDigest: 'fixture',
+    } as Parameters<typeof openRecovery>[1];
+    const checkpoint = async (revision?: number) =>
+      (
+        await openRecovery(
+          { query: db.query.bind(db) },
+          row,
+          'source',
+          undefined,
+          true,
+          null,
+          revision,
+        )
+      ).recovery;
+    const recovery = await checkpoint();
+    let fail = true;
+    const calls: string[] = [];
+    callLLM.mockImplementation(
+      async (params: { messages: { content: string }[] }, stage: string) => {
+        const base = await regular(params, stage);
+        if (stage === 'scene-outlines-stream')
+          return { ...base, text: JSON.stringify({ courseTitle: 'Coordinate axes', outlines }) };
+        const id = params.messages[1]?.content.match(/Episode ID: (board-\d+)/)?.[1];
+        if (stage !== 'scene-actions' || !id) return base;
+        calls.push(id);
+        if (fail && id === 'board-14') throw new DOMException('private', 'TimeoutError');
+        const result = writerContent(id);
+        result.program.steps[0]!.ops = [
+          { op: 'line', id: id + '-line', x1: 0, y1: 80, x2: 120, y2: 80 },
+        ];
+        return { ...base, text: JSON.stringify(result) };
+      },
+    );
+    const partial = await run({}, {}, recovery, true);
+    expect(partial.scenes).toHaveLength(19);
+    expect(partial.pendingWhiteboard?.map((row) => row.outlineId)).toEqual(['board-14']);
+    expect(partial.pendingWhiteboard?.[0]?.reason).toContain('WB_WRITER_TIMEOUT');
+    expect(calls.filter((id) => id === 'board-14')).toHaveLength(4);
+    const timeouts = await db.query(
+      "SELECT role,model_string,attempt_index,fallback_triggered FROM teaching_model_attempts WHERE outcome='timeout' ORDER BY attempt_index",
+    );
+    expect(timeouts.rows).toEqual(
+      [1, 2, 3, 4].map((attempt_index) => ({
+        role: 'primary',
+        model_string: 'openai:gpt-6-luna',
+        attempt_index,
+        fallback_triggered: false,
+      })),
+    );
+    fail = false;
+    calls.length = 0;
+    callLLM.mockClear();
+    const completed = await run(
+      {},
+      {
+        resumeOutlines: {
+          outlines: partial.outlines,
+          courseTitle: 'Coordinate axes',
+          languageDirective: 'English',
+        },
+        resumeScenes: {
+          stageId: partial.id,
+          stage: partial.stage,
+          scenes: partial.scenes,
+          regenerateOutlineIds: ['board-14'],
+          sourceServingMapping: {},
+          sourceManifest: [],
+        },
+      },
+      await checkpoint(1),
+      true,
+    );
+    expect(calls).toEqual(['board-14']);
+    expect(JSON.parse((await recovery.read('dispatch:6'))!).calls).toHaveLength(4);
+    expect(JSON.parse((await recovery.read('dispatch:6:resume:1'))!).calls).toHaveLength(1);
+    expect(callLLM).toHaveBeenCalledOnce();
+    expect(completed.pendingWhiteboard).toBeUndefined();
+    expect(completed.scenes.map((s) => s.outlineId)).toEqual(outlines.map((o) => o.id));
+    for (const saved of partial.scenes)
+      expect(completed.scenes.find((s) => s.id === saved.id)?.actions).toEqual(saved.actions);
   });
 
   it('checkpoints independent siblings and prefetched quiz after a bad writer without publishing or running dependents', async () => {
@@ -1673,6 +2212,9 @@ describe('governed Whiteboard-Only episode pipeline', () => {
   );
 
   it('replays a saved plan and only the validated Writer after a later provider failure', async () => {
+    const layout = await import('@/lib/server/teaching-package/whiteboard-episode/measured-layout');
+    const placement = vi.spyOn(layout, 'layoutEpisode');
+    onTestFinished(() => placement.mockRestore());
     const parts = new Map<string, string>();
     const recovery = {
       read: async (k: string) => parts.get(k) ?? null,
@@ -1711,11 +2253,88 @@ describe('governed Whiteboard-Only episode pipeline', () => {
     expect(JSON.stringify(plan)).not.toContain('FINALIZED');
     const result = await run({}, { resumeOutlines: plan, finalizeOutlines }, recovery);
     expect(result.scenes).toHaveLength(3);
+    // The plan checkpoint stores raw Writer output, not a retained stage.
+    const axes = placement.mock.calls.filter(([content]) => content.program.episodeId === 'axis');
+    expect(axes.map((args) => args[3])).toEqual(['initial', 'initial']);
     expect(callLLM.mock.calls.some(([, stage]) => stage === 'scene-content:quiz')).toBe(false);
     const prompts = callLLM.mock.calls.map(([params]) => params.messages[1]?.content);
     expect(prompts.some((p) => p.includes('Episode ID: axis'))).toBe(false);
     expect(prompts.some((p) => p.includes('Episode ID: positive-side'))).toBe(true);
     expect(persist).toHaveBeenCalledOnce();
+  });
+
+  it('attributes the final writer failure to the original board in a parallel wave', async () => {
+    const { pausedBoardFailure } =
+      await import('@/lib/server/teaching-package/whiteboard-episode/pending-reason');
+    vi.stubEnv('TE_SCENE_CONTENT_CONCURRENCY', '4');
+    const outlines = independentPlan();
+    const regular = callLLM.getMockImplementation()!;
+    const rightStarted = Promise.withResolvers<void>();
+    let overlap = false;
+    let leftActive = false;
+    callLLM.mockImplementation(
+      async (params: { messages: { content: string }[] }, stage: string) => {
+        const base = await regular(params, stage);
+        const id = independentEpisodeIds.find((id) =>
+          params.messages[1]?.content.includes('Episode ID: ' + id),
+        );
+        if (stage !== 'scene-actions' || !id) return base;
+        if (id === 'grid-right') {
+          overlap ||= leftActive;
+          rightStarted.resolve();
+          throw Object.assign(new Error('private'), { statusCode: 429 });
+        }
+        leftActive = true;
+        await rightStarted.promise;
+        leftActive = false;
+        return { ...base, text: JSON.stringify(writerContent(id)) };
+      },
+    );
+    const error = await run(
+      {},
+      {
+        resumeOutlines: {
+          outlines,
+          courseTitle: 'Coordinate axes',
+          languageDirective: 'Use English.',
+        },
+      },
+    ).catch((error: unknown) => error);
+    expect(overlap).toBe(true);
+    expect(error).toMatchObject({ code: 'TEACHING_MODEL_UNAVAILABLE' });
+    expect(pausedBoardFailure(error, outlines)).toEqual({
+      outlineId: 'grid-right',
+      code: 'WB_WRITER_RATE_LIMIT',
+    });
+    expect(persist).not.toHaveBeenCalled();
+  });
+
+  it('keeps transport and the correction on the same GPT and charges both before retrying', async () => {
+    const regular = callLLM.getMockImplementation()!;
+    const prompts: string[] = [];
+    callLLM.mockImplementation(
+      async (params: { messages: { content: string }[] }, stage: string) => {
+        const result = await regular(params, stage);
+        const prompt = params.messages[1]?.content ?? '';
+        if (stage !== 'scene-actions' || !prompt.includes('Episode ID: axis')) return result;
+        prompts.push(prompt);
+        if (prompts.length === 1)
+          return { ...result, text: '{"type":"whiteboard-episode","formatVersion":1}' };
+        if (prompts.length < 4) throw Object.assign(new Error('network'), { statusCode: 503 });
+        return result;
+      },
+    );
+    const { scenes } = await run();
+    expect(prompts).toHaveLength(4);
+    expect(prompts[1]).not.toBe(prompts[0]);
+    expect(new Set(prompts.slice(1)).size).toBe(1);
+    const attempts = await db.query(
+      'SELECT role,model_string FROM teaching_model_attempts WHERE scene_id=$1',
+      [scenes[0]!.id],
+    );
+    expect(attempts.rows).toEqual(
+      Array(4).fill({ role: 'primary', model_string: 'openai:gpt-6-luna' }),
+    );
   });
 
   it('records a failed Writer provider attempt with no slide fallback', async () => {

@@ -229,6 +229,54 @@ describe('generateTTSForClassroom concurrency (TTS_AR_CONCURRENCY, SATTS plan §
     return state;
   }
 
+  it('keeps a shared voice slot bound to each originating job, including slides', async () => {
+    const { processProviderLimiter, generateTTSForClassroom } = await load();
+    const { withBoardJob, boardJobActive } =
+      await import('@/lib/server/teaching-package/whiteboard-episode/job-budget');
+    const limit = processProviderLimiter('slot-fixture', 1)!;
+    let release!: () => void;
+    const slide = limit.run(
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+    );
+    const { AsyncLocalStorage } = await import('node:async_hooks');
+    const tenant = new AsyncLocalStorage<string>();
+    const job = (id: string) =>
+      tenant.run(id, () =>
+        withBoardJob(
+          { id, tenant: id, claim: id, clock: Date.now, db: { query: vi.fn() } as never },
+          () => limit.run(async () => [tenant.getStore(), boardJobActive()]),
+        ),
+      );
+    const a = job('a'),
+      b = job('b'),
+      last = limit.run(async () => boardJobActive());
+    release();
+    await slide;
+    expect(await Promise.all([a, b, last])).toEqual([['a', true], ['b', true], false]);
+    const { seedBoardBudget } =
+      await import('@/lib/server/teaching-package/whiteboard-episode/job-budget');
+    const query = vi.fn();
+    await seedBoardBudget({ query } as never, 'test', 't', 1000);
+    const [, , payload, checksum] = query.mock.calls[0]![1];
+    query.mockClear().mockResolvedValue({ rows: [{ payload, checksum }] });
+    const expired = {
+      id: 'test',
+      tenant: 't',
+      claim: 'claim',
+      clock: () => 46 * 60000,
+      db: { query } as never,
+    };
+    const summary = await withBoardJob(expired, () =>
+      generateTTSForClassroom(manyScenes(1, 1), 'stage-1', ''),
+    );
+    expect(summary).toMatchObject({ failed: 1 });
+    expect(query).toHaveBeenCalledOnce();
+    expect(mocks.generateTTS).not.toHaveBeenCalled();
+  });
+
   it('defaults to at most 6 Actions at once', async () => {
     const state = trackInFlight();
     const { generateTTSForClassroom } = await load();

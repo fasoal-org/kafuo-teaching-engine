@@ -24,7 +24,7 @@ import {
   selectWhiteboardDerivedRendition,
   whiteboardDerivedRenditionDigest,
 } from './derived-rendition';
-import type { WhiteboardLearnerPosition } from './learner-projection';
+import { visibleBoardProgram, type WhiteboardLearnerPosition } from './learner-projection';
 import type { VerifiedNativeSentenceCursor } from './step-narration';
 import { currentWhiteboardRenderedEvidence, whiteboardEvidenceInput } from './rendered-evidence';
 import { readRenditionCapture } from './rendition-capture';
@@ -130,7 +130,10 @@ export async function authorizedLearnerRendition(
         id === scene.id
           ? {
               ...episode,
-              program: { ...episode.program, steps: episode.program.steps.slice(0, stepCount) },
+              program: visibleBoardProgram(
+                episode.program,
+                episode.program.steps.slice(0, stepCount),
+              ),
             }
           : episode,
     };

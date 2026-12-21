@@ -14,6 +14,10 @@ export function drawWhiteboardTable(
       const baseline = op.y + rowHeight * rowIndex + size * 1.15;
       const cell = drawing.write(value, 0, baseline, size, 'middle');
       if (rowIndex === 0) cell.setAttribute('font-weight', 'bold');
+      // semantic-marks:begin
+      cell.dataset.wbCellRow=String(rowIndex);
+      cell.dataset.wbCellCol=String(column);
+      // semantic-marks:end
       widths[column] = Math.max(widths[column]!, cell.getBBox().width + padding * 2);
       return cell;
     }),
@@ -32,6 +36,9 @@ export function drawWhiteboardTable(
   // rtl-layout:end
   widths.forEach((width, column) => {
     for (const row of cells) row[column]!.setAttribute('x', String(x + width / 2));
+    // semantic-marks:begin
+    for (const [rowIndex,row] of cells.entries()){const cell=row[column]!;cell.dataset.wbCellX=String(x);cell.dataset.wbCellY=String(op.y+rowIndex*rowHeight);cell.dataset.wbCellW=String(width);cell.dataset.wbCellH=String(rowHeight);}
+    // semantic-marks:end
     x += width;
     drawing.stroke(`M ${x} ${op.y} V ${bottom}`, lineWidth);
   });

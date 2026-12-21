@@ -148,6 +148,8 @@ export interface InsertOneSceneInput {
   aiCallFor: (stage: string, whiteboardWriter?: boolean) => AICallFn;
   assertRouteAvailable?: () => void;
   registerPolicy: SpeechRegisterPolicy | null;
+  /** The package's own whiteboard instruction profile (its retained attempt snapshot). */
+  whiteboardInstructionProfile?: string;
   governed?: GovernedRegenerationContext;
   /**
    * The package version's Teaching Model: a g5.v8 (teacher-parity) package

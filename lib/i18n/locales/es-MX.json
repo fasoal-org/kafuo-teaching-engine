@@ -955,6 +955,7 @@
       "resetOrder": "Reset order",
       "orderError": "Keep parts within their teaching phase and after prerequisites.",
       "saveFirst": "Save your board edits first.",
+      "ungradedCheckHelp": "The learner gets a thinking pause here and nothing is graded. Review the question and the full solution in the preview. While the pause is in place you can retime a cue, reorder adjacent drawings and change the camera target; the narration, the question and the pause itself cannot be edited. If the content is correct, accept this note with a written reason at Submit and Approve. Accepting does not correct the content, and Regenerate cannot rewrite the question or the solution of an episode that holds a saved pause. A thinking pause cannot be turned into a graded check.",
       "discard": "Discard unsaved edits?",
       "moveUp": "Move up",
       "moveDown": "Move down",
@@ -2622,6 +2623,16 @@
       "suspense": "What do you expect?",
       "transition": "On to the next idea",
       "reflection": "A moment to reflect"
+    },
+    "hold": {
+      "headingCheck": "Check your understanding",
+      "headingTurn": "Your turn",
+      "generic": "Think about the question you heard, then continue when you are ready.",
+      "takeYourTime": "Take your time",
+      "elapsed": "Time: {{time}}",
+      "sessionTime": "Time this session: {{time}}",
+      "remaining": "Continues in {{seconds}} s",
+      "staffUngraded": "Thinking pause, not graded ({{position}} of {{total}})"
     },
     "feedback": {
       "correct": "Your answer is correct.",

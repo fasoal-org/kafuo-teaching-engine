@@ -15,6 +15,9 @@ import { MIN_OVERLAP_AREA_PX } from '@/lib/server/teaching-package/agent-read/la
 import { MATERIAL_OVERLAP_PX } from '@/lib/server/teaching-package/visual-validation/board-layout';
 import { strictTexError } from '@/lib/server/teaching-package/visual-validation/tex-check';
 import { WHITEBOARD_CHECKER_CODES as CODE, type WhiteboardCheckerCode } from './checker-codes';
+import { createFrameMoveTracker } from './frame-moves';
+import { gestureIds } from './pen-members';
+import { GUIDED_PAGE_HEIGHT } from './guided-page-layout';
 
 const BOARD_WIDTH = 1600;
 const PATH_COMMANDS = new Set(['M', 'L', 'H', 'V', 'C', 'Q', 'A', 'Z']);
@@ -40,7 +43,8 @@ type Report = (
   severity?: WhiteboardCheckerFinding['severity'],
 ) => void;
 
-type Drawing = Extract<WhiteboardOp, { id: string }>;
+type Drawing = Exclude<Extract<WhiteboardOp, { id: string }>, { op: 'mark' }>;
+const attachedMarks = new WeakMap<Map<string, LiveObject>, Map<string, string[]>>();
 type TextDrawing = Extract<Drawing, { op: 'write' | 'equation' | 'table' }>;
 
 interface Footprint {
@@ -138,6 +142,8 @@ function textWidth(text: string, size: number): number {
 type Metrics = {
   width: number;
   height: number;
+  /** Logical (source-order) column widths for a table at its final font size. */
+  columnWidths?: readonly number[];
   // Measured relative to x=0. Reflow can change the anchor without changing the glyphs.
   spans?: Record<'start' | 'middle' | 'end', { left: number; right: number }>;
 };
@@ -162,6 +168,20 @@ export function registerBoardMeasurement(op: TextDrawing, size: Metrics) {
 export function boardMeasurement(op: TextDrawing) {
   const cached = measuredText.get(op);
   return cached && cached.key === measurementKey(op) ? cached.size : undefined;
+}
+
+type Replacement = Extract<WhiteboardOp, { op: 'transform' }>;
+const measuredReplacements = new WeakMap<Replacement, { key: string; size: Metrics }>();
+
+/** Measurement of a guided semantic replacement, made with its actual target size. */
+export function registerBoardReplacementMeasurement(op: Replacement, replacement: TextDrawing) {
+  const size = boardMeasurement(replacement);
+  if (size) measuredReplacements.set(op, { key: measurementKey(replacement), size });
+}
+
+export function boardReplacementMeasurement(op: Replacement, replacement: TextDrawing) {
+  const cached = measuredReplacements.get(op);
+  return cached && cached.key === measurementKey(replacement) ? cached.size : undefined;
 }
 
 function textFootprint(op: TextDrawing): BoardBox {
@@ -420,7 +440,10 @@ function erase(
   const removed = new Set<string>();
   const uncertain = new Set<string>();
   if ('ids' in op) {
-    for (const id of new Set(op.ids)) if (liveReference(id, live, report)) removed.add(id);
+    for (const id of new Set(op.ids)) {
+      if (attachedMarks.get(live)?.delete(id)) continue;
+      if (liveReference(id, live, report)) removed.add(id);
+    }
   } else {
     eraseRegion(op.region, live, removed, uncertain, report);
   }
@@ -432,6 +455,11 @@ function erase(
     if (removed.has(drawing.from) || removed.has(drawing.to)) removed.add(id);
     else if (uncertain.has(drawing.from) || uncertain.has(drawing.to)) uncertain.add(id);
   }
+  for (const [mark, ids] of attachedMarks.get(live) ?? [])
+    if (ids.some((id) => removed.has(id)))
+      report(CODE.REFERENCE_UNVERIFIABLE, 'Erase a persistent mark before erasing its target', [
+        mark,
+      ]);
   for (const id of removed) live.delete(id);
   for (const id of uncertain) {
     const object = live.get(id);
@@ -478,6 +506,8 @@ function transform(
     op.latex !== undefined
       ? { ...position, op: 'equation', latex: op.latex }
       : { ...position, op: 'write', text: op.text! };
+  const measurement = boardReplacementMeasurement(op, replacement);
+  if (measurement) registerBoardMeasurement(replacement, measurement);
   const updated = {
     op: replacement,
     ...('x' in target.op || target.footprint
@@ -494,6 +524,19 @@ function applyOp(
   widgets: Map<string, WhiteboardWidgetOp>,
   report: Report,
 ): void {
+  if (op.op === 'mark' || (op.op === 'laser' && op.part)) {
+    const ids = gestureIds(op);
+    for (const id of ids) liveReference(id, live, report);
+    if (op.op === 'mark') {
+      const marks = attachedMarks.get(live) ?? new Map<string, string[]>();
+      if (live.has(op.id) || marks.has(op.id))
+        report(CODE.DUPLICATE_OBJECT_ID, 'A mark needs a unique id', [op.id]);
+      if (op.persistence === 'persistent') marks.set(op.id, ids);
+      attachedMarks.set(live, marks);
+    }
+    return;
+  }
+  if (op.op === 'erase' && 'all' in op) attachedMarks.delete(live);
   if (op.op === 'refer') {
     for (const id of new Set(op.ids)) liveReference(id, live, report);
     return;
@@ -682,6 +725,38 @@ function disjointPaint(a: BoardBox, b: BoardBox): boolean {
   return a.x + a.width < b.x || b.x + b.width < a.x || a.y + a.height < b.y || b.y + b.height < a.y;
 }
 
+// Reuse the checker's ordered replay when exact edits changed the occupied
+// prefix. Regional erasure, replacement text and runtime-only geometry still
+// use the original conservative reservation until their bounds are proven.
+function placementPrefix(episodes: readonly WhiteboardEpisodeContent[], replay: boolean) {
+  const ops = episodes.flatMap(({ program }) => program.steps.flatMap((step) => step.ops));
+  if (
+    replay &&
+    ops.some((op) => op.op === 'erase' || op.op === 'transform') &&
+    !ops.some(
+      (op) =>
+        op.op === 'widget' ||
+        op.op === 'connector' ||
+        (op.op === 'erase' && 'region' in op) ||
+        (op.op === 'transform' && op.kind !== 'geometric'),
+    )
+  ) {
+    const live = new Map<string, LiveObject>();
+    const widgets = new Map<string, WhiteboardWidgetOp>();
+    let valid = true;
+    for (const op of ops) {
+      applyOp(op, live, widgets, (_code, _message, _ids, severity) => {
+        if (severity !== 'warning') valid = false;
+      });
+      if (!valid) break;
+    }
+    if (valid) return [...live.values()];
+  }
+  return ops.flatMap((op) =>
+    'id' in op && op.op !== 'mark' ? [{ op, footprint: declaredFootprint(op, () => {}) }] : [],
+  );
+}
+
 /**
  * Sibling Writers cannot see one another's ink. Move a self-contained drawing
  * as a unit only when it hits an earlier sibling in this same batch. Leave
@@ -695,21 +770,19 @@ export function placeIndependentEpisode(
   if (!siblings.length) return content;
   const occupied: BoardBox[] = [];
   const known = new Set<string>();
-  for (const sibling of siblings) {
-    for (const { ops } of sibling.program.steps) {
-      for (const op of ops) {
-        if (!('id' in op)) continue;
-        known.add(op.id);
-        const footprint = declaredFootprint(op, () => {});
-        if (footprint) occupied.push(footprint.box);
-      }
-    }
+  for (const { op, footprint } of placementPrefix(siblings, true)) {
+    known.add(op.id);
+    if (footprint) occupied.push(footprint.box);
   }
   const local = new Set<string>();
   let top = Infinity;
   let collision = false;
   for (const { ops } of content.program.steps) {
     for (const op of ops) {
+      if (op.op === 'mark') {
+        if (gestureIds(op).some((id) => !local.has(id) && !known.has(id))) return content;
+        continue;
+      }
       if (op.op === 'refer') {
         if (op.ids.some((id) => !local.has(id) && !known.has(id))) return content;
       } else if (op.op === 'spotlight' || op.op === 'laser') {
@@ -733,20 +806,256 @@ export function placeIndependentEpisode(
   return translateEpisode(content, dy);
 }
 
-export function layoutBox(op: Drawing) {
+export function layoutBox(op: Extract<WhiteboardOp, { id: string }>) {
+  if (op.op === 'mark') return undefined;
   return declaredFootprint(op, () => {})?.box;
+}
+
+type FigurePart = Extract<Drawing, { op: 'line' | 'ellipse' | 'rect' | 'write' | 'equation' }>;
+
+// Check each edge separately. A line crossing two sides of a rectangle may
+// still lose its clearance to a third side when the pen stays the same size.
+function safeFigureContact(a: FigurePart, b: FigurePart, scale: number): boolean {
+  if (a.op === 'write' || a.op === 'equation' || b.op === 'write' || b.op === 'equation')
+    return false;
+  type Segment = [number, number, number, number];
+  // Compare raw centerlines, reserving the final pen widths in those units.
+  const gap =
+    (strokeReach(a.width ?? 5, a.op === 'line' && a.arrow) +
+      strokeReach(b.width ?? 5, b.op === 'line' && b.arrow)) /
+    scale;
+  // Keep endpoints which were visibly separate from the other stroke
+  // separate after fitting. A crossing of centerlines alone is insufficient.
+  const pen = ((a.width ?? 5) + (b.width ?? 5)) / 2;
+  const closesGap = (distance: number) => distance > pen && distance * scale <= pen;
+  const losesEndpoint = ([x, y, u, v]: Segment, [p, q, r, s]: Segment) => {
+    const dx = r - p,
+      dy = s - q;
+    const distance = (px: number, py: number) => {
+      const t = Math.max(0, Math.min(1, ((px - p) * dx + (py - q) * dy) / (dx * dx + dy * dy)));
+      return Math.hypot(px - p - t * dx, py - q - t * dy);
+    };
+    return closesGap(distance(x, y)) || closesGap(distance(u, v));
+  };
+  const bounds = ([x, y, u, v]: Segment): BoardBox => ({
+    x: Math.min(x, u),
+    y: Math.min(y, v),
+    width: Math.abs(u - x),
+    height: Math.abs(v - y),
+  });
+  const edges = (op: FigurePart): Segment[] => {
+    if (op.op === 'line') return [[op.x1, op.y1, op.x2, op.y2]];
+    if (op.op !== 'rect') return [];
+    const { x, y, w, h } = op;
+    return [
+      [x, y, x + w, y],
+      [x + w, y, x + w, y + h],
+      [x + w, y + h, x, y + h],
+      [x, y + h, x, y],
+    ];
+  };
+  const circle = a.op === 'ellipse' ? a : b.op === 'ellipse' ? b : undefined;
+  if (circle) {
+    const { cx, cy, rx, ry } = circle;
+    const segments = edges(circle === a ? b : a);
+    if (rx !== ry || !segments.length) return false;
+    const reserved = widenPaint({ x: cx - rx, y: cy - ry, width: 2 * rx, height: 2 * ry }, gap);
+    return segments.every((segment) => {
+      if (disjointPaint(bounds(segment), reserved)) return true;
+      const [x, y, u, v] = segment;
+      const dx = u - x,
+        dy = v - y;
+      const start = Math.hypot(x - cx, y - cy);
+      const end = Math.hypot(u - cx, v - cy);
+      if (closesGap(Math.abs(start - rx)) || closesGap(Math.abs(end - rx))) return false;
+      const t = Math.max(0, Math.min(1, ((cx - x) * dx + (cy - y) * dy) / (dx * dx + dy * dy)));
+      // Preserve tangency, but don't fill the thin cap between two crossings.
+      const depth = rx - Math.hypot(x + t * dx - cx, y + t * dy - cy);
+      if (t > 0 && t < 1 && depth > 0 && depth <= gap) return false;
+      return depth >= 0 && Math.max(start, end) >= rx;
+    });
+  }
+  return edges(a).every((first) =>
+    edges(b).every((second) => {
+      const left = bounds(first),
+        right = bounds(second);
+      if (disjointPaint(widenPaint(left, gap), right)) return true;
+      if (losesEndpoint(first, second) || losesEndpoint(second, first)) return false;
+      const [x, y, u, v] = first,
+        [p, q, r, s] = second;
+      const dx = u - x,
+        dy = v - y,
+        ex = r - p,
+        ey = s - q;
+      const determinant = dx * ey - dy * ex;
+      if (!Number.isFinite(determinant)) return false;
+      if (!determinant) return (p - x) * dy === (q - y) * dx && !disjointPaint(left, right);
+      const t = ((p - x) * ey - (q - y) * ex) / determinant;
+      const k = ((p - x) * dy - (q - y) * dx) / determinant;
+      return t >= 0 && t <= 1 && k >= 0 && k <= 1;
+    }),
+  );
+}
+
+function figureInk(op: FigurePart) {
+  const box = layoutBox(op);
+  if (!box) return;
+  if (op.op === 'write' || op.op === 'equation') {
+    if (!boardMeasurement(op)) return;
+    return widenPaint(box, 4, (op.size ?? 40) / 2);
+  }
+  return widenPaint(box, strokeReach(op.width ?? 5, op.op === 'line' && op.arrow));
+}
+
+/** Fit one self-contained, explicitly grouped figure. Only display coordinates
+ * change. Labels, strokes, arrowheads and normalized effect targets keep their size. */
+export function fitMeasuredFigure(
+  content: WhiteboardEpisodeContent,
+  prior: readonly WhiteboardEpisodeContent[],
+  margin: number,
+) {
+  const ops = content.program.steps.flatMap((step) => step.ops);
+  const first = ops[0];
+  if (!first || !('id' in first) || first.op === 'mark' || !first.groupId) return content;
+  const local = new Map<string, FigurePart>();
+  let left = Infinity,
+    right = -Infinity,
+    top = Infinity,
+    bottom = -Infinity;
+  let padding = 0;
+  let hasShape = false;
+  for (const op of ops) {
+    if (op.op === 'refer') {
+      if (op.ids.some((id) => !local.has(id))) return content;
+      continue;
+    }
+    if (op.op === 'spotlight' || op.op === 'laser') {
+      if (!local.has(op.target)) return content;
+      continue;
+    }
+    if (
+      (op.op !== 'line' &&
+        op.op !== 'ellipse' &&
+        op.op !== 'rect' &&
+        op.op !== 'write' &&
+        op.op !== 'equation') ||
+      op.groupId !== first.groupId ||
+      local.has(op.id)
+    )
+      return content;
+    const box = figureInk(op);
+    if (!box) return content;
+    local.set(op.id, op);
+    left = Math.min(left, box.x);
+    right = Math.max(right, box.x + box.width);
+    top = Math.min(top, box.y);
+    bottom = Math.max(bottom, box.y + box.height);
+    if (op.op === 'write' || op.op === 'equation') {
+      padding = Math.max(padding, op.x - box.x, box.x + box.width - op.x);
+    } else {
+      hasShape = true;
+      padding = Math.max(padding, strokeReach(op.width ?? 5, op.op === 'line' && op.arrow));
+    }
+  }
+  if (!hasShape || (left >= margin && right <= BOARD_WIDTH - margin && top >= margin))
+    return content;
+  let floor = margin;
+  for (const earlier of prior) {
+    for (const step of earlier.program.steps) {
+      for (const op of step.ops) {
+        if (op.op === 'transform' || op.op === 'erase') return content;
+        if (!('id' in op) || op.op === 'mark') continue;
+        if (op.groupId === first.groupId || local.has(op.id)) return content;
+        if (op.op === 'path' || op.op === 'widget' || op.op === 'connector') return content;
+        if (op.op === 'table' && !boardMeasurement(op)) return content;
+        const box = op.op === 'image' || op.op === 'table' ? layoutBox(op) : figureInk(op);
+        if (!box) return content;
+        floor = Math.max(floor, box.y + box.height + 100);
+      }
+    }
+  }
+  // A common normalization length keeps angles and circles intact even when
+  // one axis has zero extent. Reserve fixed-size ink before scaling down.
+  const span = Math.max(right - left, bottom - top);
+  const available = BOARD_WIDTH - 2 * margin;
+  const scale = right - left <= available ? 1 : (available - 2 * padding - 2) / (right - left);
+  if (!(scale > 0 && span > 0 && Number.isFinite(span))) return content;
+  const x0 =
+    scale === 1
+      ? Math.max(margin, Math.min(left, BOARD_WIDTH - margin - (right - left)))
+      : margin + padding + 1;
+  const y0 = Math.max(top, floor + (scale < 1 ? padding + 1 : 0));
+  const project = (value: number, from: number, to: number) =>
+    scale === 1 ? value + (to - from) : to + ((value - from) / span) * (span * scale);
+  const x = (value: number) => project(value, left, x0);
+  const y = (value: number) => project(value, top, y0);
+  const placed = translateEpisode(content, 0);
+  const projected: { box: BoardBox; original: FigurePart }[] = [];
+  for (const step of placed.program.steps) {
+    for (const op of step.ops) {
+      if (op.op === 'line') {
+        op.x1 = x(op.x1);
+        op.x2 = x(op.x2);
+        op.y1 = y(op.y1);
+        op.y2 = y(op.y2);
+        if (Math.hypot(op.x2 - op.x1, op.y2 - op.y1) <= 2 * strokeReach(op.width ?? 5, op.arrow))
+          return content;
+      } else if (op.op === 'ellipse') {
+        op.cx = x(op.cx);
+        op.cy = y(op.cy);
+        op.rx *= scale;
+        op.ry *= scale;
+        if (Math.min(op.rx, op.ry) <= (op.width ?? 5) / 2) return content;
+      } else if (op.op === 'rect' || op.op === 'write' || op.op === 'equation') {
+        op.x = x(op.x);
+        op.y = y(op.y);
+        if (op.op === 'rect') {
+          op.w *= scale;
+          op.h *= scale;
+          if (Math.min(op.w, op.h) <= (op.width ?? 5)) return content;
+        }
+      } else continue;
+      const box = figureInk(op);
+      if (
+        !box ||
+        !(
+          box.x >= margin &&
+          box.x + box.width <= BOARD_WIDTH - margin &&
+          box.y >= floor &&
+          Number.isFinite(box.y + box.height)
+        )
+      )
+        return content;
+      // Fixed pen widths can merge nearby ticks. Keep intentional crossings,
+      // but reject any newly touching boxes or scaled label overlap.
+      if (scale < 1) {
+        const original = local.get(op.id)!;
+        if (
+          projected.some(
+            (peer) =>
+              !disjointPaint(box, peer.box) && !safeFigureContact(original, peer.original, scale),
+          )
+        )
+          return content;
+        projected.push({ box, original });
+      }
+    }
+  }
+  return placed;
 }
 
 export function translateEpisode(content: WhiteboardEpisodeContent, dy: number) {
   const placed = structuredClone(content);
+  if (placed.program.guidedViewTops)
+    placed.program.guidedViewTops = placed.program.guidedViewTops.map((top) => top + dy);
   for (const [stepIndex, { ops }] of placed.program.steps.entries()) {
     const original = content.program.steps[stepIndex]!.ops;
     for (const [index, op] of ops.entries()) {
       // Translation preserves glyph sizes. Carry only live, server-measured
       // dimensions across the clone so the next placement sees the same ink.
-      if ('id' in op && isTextDrawing(op)) {
+      if ('id' in op && op.op !== 'mark' && isTextDrawing(op)) {
         const source = original[index]!;
-        if ('id' in source && isTextDrawing(source)) {
+        if ('id' in source && source.op !== 'mark' && isTextDrawing(source)) {
           const size = boardMeasurement(source);
           if (size) registerBoardMeasurement(op, size);
         }
@@ -776,21 +1085,28 @@ export function flowWhiteboardEpisode(
 ): WhiteboardEpisodeContent {
   const result = structuredClone(content);
   const ops = result.program.steps.flatMap((step) => step.ops);
+  // Move the complete page grid together, including its margins. Representation
+  // changes and marks reference the same IDs and need no coordinate rewrite.
+  if (content.program.guidedViewTops?.length) {
+    let start = 0;
+    for (const previous of predecessors) {
+      const last = previous.program.guidedViewTops?.at(-1);
+      if (last !== undefined) start = Math.max(start, last + GUIDED_PAGE_HEIGHT);
+    }
+    for (const { footprint } of placementPrefix(predecessors, true))
+      if (footprint) start = Math.max(start, footprint.box.y + footprint.box.height);
+    const dy = Math.ceil(start - content.program.guidedViewTops[0]!);
+    return dy > 0 ? translateEpisode(content, dy) : result;
+  }
   if (ops.some((op) => ['erase', 'widget', 'transform'].includes(op.op))) return content;
-  const drawings = ops.filter((op): op is Drawing => 'id' in op);
+  const drawings = ops.filter((op): op is Drawing => 'id' in op && op.op !== 'mark');
   const ids = new Set(drawings.map((op) => op.id));
   if (drawings.some((op) => op.op === 'connector' && (!ids.has(op.from) || !ids.has(op.to))))
     return content;
   const box = (op: Drawing) => declaredFootprint(op, () => {})?.box;
   let bottom = -100;
-  for (const previous of predecessors) {
-    for (const { ops } of previous.program.steps) {
-      for (const op of ops) {
-        if (!('id' in op)) continue;
-        const b = box(op);
-        if (b) bottom = Math.max(bottom, b.y + b.height);
-      }
-    }
+  for (const { footprint } of placementPrefix(predecessors, measuredLayout)) {
+    if (footprint) bottom = Math.max(bottom, footprint.box.y + footprint.box.height);
   }
   if (!compact && !measuredLayout) {
     // The writer specifies left-edge coordinates. SVG start on Arabic text
@@ -1031,12 +1347,23 @@ export function checkWhiteboardEpisode(
     }
     seenEpisodes.add(program.episodeId);
 
+    const frameMoves = createFrameMoveTracker();
     for (const [stepIndex, step] of program.steps.entries()) {
+      const followers = frameMoves(step);
+      const pending = new Set<string>();
       const backwards = whiteboardCueOrderViolations(step);
       for (const [opIndex, op] of step.ops.entries()) {
+        for (const index of followers.get(opIndex) ?? []) {
+          const member = step.ops[index]!;
+          if (member.op === 'transform') pending.add(member.target);
+        }
+        if (op.op === 'transform') pending.delete(op.target);
         const path = `/program/steps/${stepIndex}/ops/${opIndex}`;
         const report: Report = (code, message, objectIds, severity = 'error') => {
           if (severity === 'warning' && candidate !== content) return;
+          // A member still at its old position will be checked against the
+          // moved ink at its final position in this same frame.
+          if (code === CODE.LAYOUT_OVERLAP && objectIds?.some((id) => pending.has(id))) return;
           findings.push({
             code,
             severity,

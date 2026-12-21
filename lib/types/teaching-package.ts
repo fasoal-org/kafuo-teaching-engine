@@ -475,6 +475,13 @@ export interface GenerationInputSnapshot {
    */
   engineBuild?: { sha: string | null };
   resumeEngineBuild?: { sha: string | null };
+  /**
+   * The mathematics whiteboard instruction profile the attempt was admitted on
+   * (`whiteboard-instruction-profile.ts`). An internal compatibility label, not
+   * a Teaching Model or Skill version. Absent → the baseline instructions. A
+   * resumed attempt copies its failed predecessor's value, or its absence.
+   */
+  whiteboardInstructionProfile?: string;
   /** True when any teaching-call ledger row of this attempt did not reach `complete`. */
   ledgerIncomplete?: boolean;
   /**
@@ -707,6 +714,8 @@ export interface CheckpointSourceImage {
 export interface GenerationCheckpointSourceRefs {
   /** Only when both the save reply and its verification were unavailable. */
   unconfirmedStageSave?: { before: string; expected: string };
+  /** Private exact-input history for completed sections of a still-pending exercise. */
+  sectionRevisions?: { outlineId: string; section: number; instruction: string }[];
   /** Private to the unbound teacher correction. No model replies, keys or media URLs. */
   partialWhiteboard?: Array<{
     outlineId: string;
@@ -749,6 +758,19 @@ export interface GenerationCheckpointSourceRefs {
    */
   taughtContentUnitIds?: string[];
   /**
+   * Mathematics whiteboard instruction profile only: the run counted an explanation
+   * episode's cited ideas as taught even beside a check citation, so a correction
+   * re-checks the plan by the same rule. Absent → the rule of every other attempt.
+   */
+  explanationKeepsIdeaCredit?: true;
+  /**
+   * Whiteboard only: the units the run marked as cited but never placing an episode (a
+   * printed section number, and under a mathematics profile a bare example reference), so
+   * a correction judges the plan's order on the run's own map. Absent → no unit is marked,
+   * as on every checkpoint written before it existed.
+   */
+  placementOnlyUnitIds?: string[];
+  /**
    * g5.v8 only: per check / exercise unit, its labelled items and detectable
    * hidden-step types (no text), so a correction re-check reads the same facts
    * as the run. Absent on every earlier version.
@@ -774,6 +796,7 @@ export interface GenerationCheckpointSourceRefs {
     subtype?: string | null;
   }>;
   /** Screening verdicts reused on resume instead of screening again. */
+  deferredBoardScreening?: boolean;
   visualVerdicts: {
     approved: Array<{ id: string; sha256: string }>;
     withheld: Array<{ id: string; sha256: string; verdict: string }>;

@@ -1,0 +1,1051 @@
+{
+  "note": "Minimised evidence pack for lesson 225 (plan P0-T01). Ids, counts, clocks and SHA-256 digests only. No prompt, snapshot, signed URL, answer key, narration text or learner data.",
+  "collectedOn": "2026-12-19",
+  "source": "local read-only database openmaic_te_dev and the stage media folder",
+  "ids": {
+    "lesson": "225",
+    "stageId": "stage-cv9whtMptWbi",
+    "versionId": "tpv-H6WVtF1c363D",
+    "attemptId": "tpa-fxkxmbQ3WLAn",
+    "versionStatus": "draft"
+  },
+  "model": {
+    "teachingModel": "g5.v16",
+    "skill": "mathematics-academic-teaching@v6",
+    "register": "saudi-white-spoken / ar-speech-register-4"
+  },
+  "totals": {
+    "scenes": 26,
+    "whiteboardEpisodes": 23,
+    "quizzes": 3,
+    "spokenWords": 5834,
+    "operations": 609,
+    "operationsByType": {
+      "equation": 170,
+      "erase": 2,
+      "image": 25,
+      "line": 38,
+      "path": 5,
+      "rect": 8,
+      "refer": 38,
+      "spotlight": 168,
+      "table": 3,
+      "write": 152
+    },
+    "holds": 12,
+    "learnerThinkingPauses": 11,
+    "timedActivities": 1,
+    "audioFiles": 38,
+    "audioBytes": 43502003
+  },
+  "clocks": {
+    "source": "plan section 6, labelled [V-pkg] and [V-review]; not re-measured in this pack",
+    "audioSecondsTotal": 2718.864,
+    "boardAudioSeconds": 2693.088,
+    "firstHoldAudioSeconds": 734.76,
+    "holdOffsetsSeconds": {
+      "8": [735],
+      "15": [1525],
+      "17": [1764],
+      "19": [1996, 2002],
+      "20": [2111],
+      "22": [2204, 2239, 2285],
+      "24": [2423, 2458, 2524]
+    }
+  },
+  "scenes": [
+    {
+      "ops": {
+        "image": 1,
+        "write": 2,
+        "spotlight": 2
+      },
+      "type": "whiteboard-episode",
+      "holds": [],
+      "order": 1,
+      "steps": 1,
+      "sha256": "4204d738ef9526119281a17499c439ff150eaf88fcf6cf16da6f030ed5122d5b",
+      "sceneId": "scene_i9O99UCpDJ",
+      "outlineId": "opener",
+      "issueCodes": [],
+      "spokenWords": 81,
+      "citedUnitIds": ["6708", "6709"],
+      "speechActions": 1
+    },
+    {
+      "ops": {
+        "line": 3,
+        "refer": 1,
+        "write": 6,
+        "spotlight": 2
+      },
+      "type": "whiteboard-episode",
+      "holds": [],
+      "order": 2,
+      "steps": 3,
+      "sha256": "d417d7edb8349562fd8b14ea781ef46f48e1b92ad4656790865cd75b6985720e",
+      "sceneId": "scene_o4aOcedrmo",
+      "outlineId": "book-context",
+      "issueCodes": [],
+      "spokenWords": 87,
+      "citedUnitIds": ["6708", "6709"],
+      "speechActions": 1
+    },
+    {
+      "ops": {
+        "rect": 3,
+        "write": 7,
+        "equation": 10,
+        "spotlight": 10
+      },
+      "type": "whiteboard-episode",
+      "holds": [],
+      "order": 3,
+      "steps": 3,
+      "sha256": "a639d7b70667194061e31d15706a4bd89846d8143468fed8d0f8c88436eaa21f",
+      "sceneId": "scene_w7o4KbfDl3",
+      "outlineId": "inequality-definition",
+      "issueCodes": [],
+      "spokenWords": 223,
+      "citedUnitIds": ["6713"],
+      "speechActions": 1
+    },
+    {
+      "ops": {
+        "line": 7,
+        "rect": 1,
+        "refer": 1,
+        "write": 13,
+        "equation": 20,
+        "spotlight": 8
+      },
+      "type": "whiteboard-episode",
+      "holds": [],
+      "order": 4,
+      "steps": 5,
+      "sha256": "94dfb1f7c4a1d00b08d23d7842319c3cc5b91bf7719e6cb7e6f8feb7d5d5cf38",
+      "sceneId": "scene_fBNZegGpQJ",
+      "outlineId": "inequality-properties",
+      "issueCodes": [],
+      "spokenWords": 265,
+      "citedUnitIds": ["6714"],
+      "speechActions": 1
+    },
+    {
+      "ops": {
+        "line": 4,
+        "refer": 1,
+        "write": 11,
+        "equation": 2,
+        "spotlight": 6
+      },
+      "type": "whiteboard-episode",
+      "holds": [],
+      "order": 5,
+      "steps": 4,
+      "sha256": "f5951fcc91c92998d37c4c3e5d0664510571ea07af8c42c70d643b29e2a8d97a",
+      "sceneId": "scene_u5STWsGBqo",
+      "outlineId": "property-choice",
+      "issueCodes": [],
+      "spokenWords": 169,
+      "citedUnitIds": ["6714"],
+      "speechActions": 1
+    },
+    {
+      "ops": {
+        "rect": 2,
+        "image": 2,
+        "refer": 1,
+        "write": 5,
+        "equation": 5,
+        "spotlight": 13
+      },
+      "type": "whiteboard-episode",
+      "holds": [],
+      "order": 6,
+      "steps": 5,
+      "sha256": "13bf8fdd66d52f18849d779af3571a5c2124b8f8aeebc7523d936be10d479b80",
+      "sceneId": "scene_fack2O7Xtp",
+      "outlineId": "exterior-angle",
+      "issueCodes": [],
+      "spokenWords": 296,
+      "citedUnitIds": ["6715"],
+      "speechActions": 1
+    },
+    {
+      "ops": {
+        "path": 4,
+        "erase": 2,
+        "image": 3,
+        "write": 7,
+        "equation": 13,
+        "spotlight": 9
+      },
+      "type": "whiteboard-episode",
+      "holds": [],
+      "order": 7,
+      "steps": 6,
+      "sha256": "8210c2cf239da3d8c19f61c20678f2740ab2f8a08a7208f0ee2349806bbb88fc",
+      "sceneId": "scene_GKx7s4h406",
+      "outlineId": "example-exterior",
+      "issueCodes": [],
+      "spokenWords": 407,
+      "citedUnitIds": ["6716"],
+      "speechActions": 1
+    },
+    {
+      "ops": {
+        "write": 6,
+        "equation": 9,
+        "spotlight": 7
+      },
+      "type": "whiteboard-episode",
+      "holds": [
+        {
+          "type": "pause",
+          "resume": "learner",
+          "purpose": "thinking",
+          "afterSpeechActions": 1
+        }
+      ],
+      "order": 8,
+      "steps": 4,
+      "sha256": "273d6845de6def21cbbcd35f707034f059df9c477ddce4d5af79f942b17ba748",
+      "sceneId": "scene_ygcHRXLFE3",
+      "outlineId": "check-exterior",
+      "issueCodes": ["WHITEBOARD_UNGRADED_CHECK"],
+      "spokenWords": 228,
+      "citedUnitIds": ["6717"],
+      "speechActions": 2
+    },
+    {
+      "ops": {
+        "image": 2,
+        "refer": 1,
+        "write": 5,
+        "equation": 2,
+        "spotlight": 5
+      },
+      "type": "whiteboard-episode",
+      "holds": [],
+      "order": 9,
+      "steps": 4,
+      "sha256": "c9457649bacdd19ca513db082945ef1c1300822f5741f50e982861f755892fae",
+      "sceneId": "scene_5FYCBLIIaJ",
+      "outlineId": "opposite-parts",
+      "issueCodes": [],
+      "spokenWords": 237,
+      "citedUnitIds": ["6717", "6718", "6719", "6720"],
+      "speechActions": 1
+    },
+    {
+      "ops": {
+        "line": 3,
+        "path": 1,
+        "refer": 2,
+        "write": 4,
+        "spotlight": 5
+      },
+      "type": "whiteboard-episode",
+      "holds": [],
+      "order": 10,
+      "steps": 3,
+      "sha256": "b1e2318591e5e959e18623f035c81c2cfd11650076bb1d6a2d793298c56357be",
+      "sceneId": "scene_hI9svjJHAN",
+      "outlineId": "opposite-parts-book-missing_teaching-6719-r1",
+      "issueCodes": [],
+      "spokenWords": 132,
+      "citedUnitIds": ["6719"],
+      "speechActions": 1
+    },
+    {
+      "ops": {
+        "line": 2,
+        "rect": 2,
+        "image": 2,
+        "refer": 1,
+        "write": 13,
+        "equation": 8,
+        "spotlight": 6
+      },
+      "type": "whiteboard-episode",
+      "holds": [],
+      "order": 11,
+      "steps": 6,
+      "sha256": "892c3130ffd115aa713be2c58ecc8b9f11fe51b10b5e3d0905d18fa4deff2e26",
+      "sceneId": "scene_9mRrosqkOt",
+      "outlineId": "side-angle-theorems",
+      "issueCodes": ["WHITEBOARD_OUT_OF_BOUNDS", "WHITEBOARD_OUT_OF_BOUNDS"],
+      "spokenWords": 358,
+      "citedUnitIds": ["6721"],
+      "speechActions": 1
+    },
+    {
+      "ops": {
+        "line": 4,
+        "refer": 3,
+        "write": 7,
+        "spotlight": 12
+      },
+      "type": "whiteboard-episode",
+      "holds": [],
+      "order": 12,
+      "steps": 4,
+      "sha256": "12899f8f30a314b807e3342e254847437dc688ed22931e7571a9035126fc7a6f",
+      "sceneId": "scene_jYZu66e0XN",
+      "outlineId": "theorem-choice",
+      "issueCodes": [],
+      "spokenWords": 144,
+      "citedUnitIds": ["6721"],
+      "speechActions": 1
+    },
+    {
+      "ops": {
+        "line": 1,
+        "image": 1,
+        "refer": 3,
+        "write": 8,
+        "equation": 10,
+        "spotlight": 10
+      },
+      "type": "whiteboard-episode",
+      "holds": [],
+      "order": 13,
+      "steps": 4,
+      "sha256": "61389bb827696d95c3fcc23d49ad7122bd43ea652ae6886582a7238d6bbf3f6f",
+      "sceneId": "scene_QoCsWMTBzi",
+      "outlineId": "theorem-proof",
+      "issueCodes": [],
+      "spokenWords": 321,
+      "citedUnitIds": ["6721"],
+      "speechActions": 1
+    },
+    {
+      "ops": {
+        "line": 7,
+        "image": 1,
+        "refer": 2,
+        "write": 7,
+        "equation": 13,
+        "spotlight": 8
+      },
+      "type": "whiteboard-episode",
+      "holds": [],
+      "order": 14,
+      "steps": 4,
+      "sha256": "8622087bed87b0c1d61d5fb28df89d65c6f1699d78eba48bf670fcde95fd136b",
+      "sceneId": "scene_WNFFlqaUq9",
+      "outlineId": "example-order-angles",
+      "issueCodes": [],
+      "spokenWords": 289,
+      "citedUnitIds": ["6722"],
+      "speechActions": 1
+    },
+    {
+      "ops": {
+        "image": 1,
+        "refer": 3,
+        "write": 2,
+        "equation": 8,
+        "spotlight": 6
+      },
+      "type": "whiteboard-episode",
+      "holds": [
+        {
+          "type": "pause",
+          "resume": "learner",
+          "purpose": "thinking",
+          "afterSpeechActions": 1
+        }
+      ],
+      "order": 15,
+      "steps": 4,
+      "sha256": "e283279c796558fa57569e167fe006d892899cca71f71aebf95d408fa859c447",
+      "sceneId": "scene_GtIvCNfnL9",
+      "outlineId": "check-order-angles",
+      "issueCodes": ["WHITEBOARD_UNGRADED_CHECK"],
+      "spokenWords": 224,
+      "citedUnitIds": ["6723"],
+      "speechActions": 2
+    },
+    {
+      "ops": {
+        "image": 1,
+        "refer": 2,
+        "table": 1,
+        "write": 3,
+        "equation": 11,
+        "spotlight": 7
+      },
+      "type": "whiteboard-episode",
+      "holds": [],
+      "order": 16,
+      "steps": 5,
+      "sha256": "7ce50ad7df8714f4968128ca0c0e642870039571dbd94c10693193813c7f8d61",
+      "sceneId": "scene_q0UwUMoYHG",
+      "outlineId": "example-order-sides",
+      "issueCodes": [],
+      "spokenWords": 332,
+      "citedUnitIds": ["6724"],
+      "speechActions": 1
+    },
+    {
+      "ops": {
+        "image": 1,
+        "refer": 2,
+        "table": 1,
+        "write": 3,
+        "equation": 11,
+        "spotlight": 5
+      },
+      "type": "whiteboard-episode",
+      "holds": [
+        {
+          "type": "pause",
+          "resume": "learner",
+          "purpose": "thinking",
+          "afterSpeechActions": 1
+        }
+      ],
+      "order": 17,
+      "steps": 4,
+      "sha256": "14fa4a0a037a552405d970791efdb1dc3f4f24eb258084c49cb4eb472809851e",
+      "sceneId": "scene_BfeU1clVue",
+      "outlineId": "check-order-both",
+      "issueCodes": [],
+      "spokenWords": 299,
+      "citedUnitIds": ["6725"],
+      "speechActions": 2
+    },
+    {
+      "ops": {
+        "line": 3,
+        "refer": 1,
+        "write": 4,
+        "equation": 7,
+        "spotlight": 6
+      },
+      "type": "whiteboard-episode",
+      "holds": [],
+      "order": 18,
+      "steps": 3,
+      "sha256": "f23b4f6adbca927dde716ff90e6aa92b0b96b90f73044e1e085aca6b6fc6c664",
+      "sceneId": "scene_u949uqP0r1",
+      "outlineId": "example-design",
+      "issueCodes": [],
+      "spokenWords": 188,
+      "citedUnitIds": ["6726"],
+      "speechActions": 1
+    },
+    {
+      "ops": {
+        "image": 1,
+        "refer": 2,
+        "table": 1,
+        "write": 9,
+        "equation": 3,
+        "spotlight": 10
+      },
+      "type": "whiteboard-episode",
+      "holds": [
+        {
+          "type": "pause",
+          "resume": "learner",
+          "purpose": "thinking",
+          "afterSpeechActions": 1
+        },
+        {
+          "type": "activity",
+          "resume": null,
+          "purpose": null,
+          "afterSpeechActions": 2
+        }
+      ],
+      "order": 19,
+      "steps": 6,
+      "sha256": "1d32bb6bd7236ef7014031ca67c526ffa337fbd6296c09ee0d56f690a11507c6",
+      "sceneId": "scene_eTNEDQqVBd",
+      "outlineId": "check-rescue",
+      "issueCodes": [],
+      "spokenWords": 244,
+      "citedUnitIds": ["6727", "6728"],
+      "speechActions": 3
+    },
+    {
+      "ops": {
+        "image": 1,
+        "refer": 2,
+        "write": 7,
+        "equation": 7,
+        "spotlight": 6
+      },
+      "type": "whiteboard-episode",
+      "holds": [
+        {
+          "type": "pause",
+          "resume": "learner",
+          "purpose": "thinking",
+          "afterSpeechActions": 1
+        }
+      ],
+      "order": 20,
+      "steps": 3,
+      "sha256": "5e6474515177f9ad7a252e1684256565302c8e47654a36e82549ca970f5178cb",
+      "sceneId": "scene_U7bZJ9HmiD",
+      "outlineId": "glider",
+      "issueCodes": [],
+      "spokenWords": 184,
+      "citedUnitIds": ["6729", "6732", "6736"],
+      "speechActions": 2
+    },
+    {
+      "ops": {},
+      "type": "quiz",
+      "holds": [],
+      "order": 21,
+      "steps": 0,
+      "sha256": "4c509a6117e32bcb0a9a88fbc98b86ccfec53544acbd3d94c1b1229faf4a1123",
+      "sceneId": "scene_hcIfe_WIsD",
+      "outlineId": "exercises-1-attempt",
+      "issueCodes": [],
+      "spokenWords": 18,
+      "citedUnitIds": ["6730", "6731"],
+      "speechActions": 1
+    },
+    {
+      "ops": {
+        "image": 5,
+        "write": 6,
+        "equation": 20,
+        "spotlight": 9
+      },
+      "type": "whiteboard-episode",
+      "holds": [
+        {
+          "type": "pause",
+          "resume": "learner",
+          "purpose": "thinking",
+          "afterSpeechActions": 1
+        },
+        {
+          "type": "pause",
+          "resume": "learner",
+          "purpose": "thinking",
+          "afterSpeechActions": 2
+        },
+        {
+          "type": "pause",
+          "resume": "learner",
+          "purpose": "thinking",
+          "afterSpeechActions": 3
+        }
+      ],
+      "order": 22,
+      "steps": 7,
+      "sha256": "cc0cbbd62d72c111023f9fa69db587b494889534ee908b6345abc7c7cf7c0852",
+      "sceneId": "scene_DSnlXNHU9a",
+      "outlineId": "exercises-1",
+      "issueCodes": ["WHITEBOARD_UNGRADED_CHECK"],
+      "spokenWords": 435,
+      "citedUnitIds": ["6730", "6731"],
+      "speechActions": 4
+    },
+    {
+      "ops": {},
+      "type": "quiz",
+      "holds": [],
+      "order": 23,
+      "steps": 0,
+      "sha256": "24ad9e4a4766735f6cfa46b4d926e56ca8bbdeb752337aee1676df850e358d95",
+      "sceneId": "scene_ucqG1kWMUW",
+      "outlineId": "exercises-2-attempt",
+      "issueCodes": [],
+      "spokenWords": 20,
+      "citedUnitIds": ["6733", "6735"],
+      "speechActions": 1
+    },
+    {
+      "ops": {
+        "image": 3,
+        "refer": 2,
+        "write": 5,
+        "equation": 11,
+        "spotlight": 7
+      },
+      "type": "whiteboard-episode",
+      "holds": [
+        {
+          "type": "pause",
+          "resume": "learner",
+          "purpose": "thinking",
+          "afterSpeechActions": 1
+        },
+        {
+          "type": "pause",
+          "resume": "learner",
+          "purpose": "thinking",
+          "afterSpeechActions": 2
+        },
+        {
+          "type": "pause",
+          "resume": "learner",
+          "purpose": "thinking",
+          "afterSpeechActions": 3
+        }
+      ],
+      "order": 24,
+      "steps": 6,
+      "sha256": "790614fa63e536507fe3a31823c3ae67cb74a3061375b46b2cf97c3b82a18a65",
+      "sceneId": "scene_ESqHRLAQNG",
+      "outlineId": "exercises-2",
+      "issueCodes": ["WHITEBOARD_UNGRADED_CHECK"],
+      "spokenWords": 347,
+      "citedUnitIds": ["6733", "6735"],
+      "speechActions": 4
+    },
+    {
+      "ops": {
+        "line": 4,
+        "refer": 8,
+        "write": 12,
+        "spotlight": 9
+      },
+      "type": "whiteboard-episode",
+      "holds": [],
+      "order": 25,
+      "steps": 6,
+      "sha256": "9c6c9c0df63bcd435ba3d70c03d564b46664096fde9d01a5f0f47e89672dcbc6",
+      "sceneId": "scene_eGLhOXXk5X",
+      "outlineId": "summary",
+      "issueCodes": [],
+      "spokenWords": 284,
+      "citedUnitIds": ["6713", "6714", "6715", "6721"],
+      "speechActions": 1
+    },
+    {
+      "ops": {},
+      "type": "quiz",
+      "holds": [],
+      "order": 26,
+      "steps": 0,
+      "sha256": "dc9e1a0bf1f57ef2696aeee6d45392d5b89a74a2c7ea461c538cb7111d9a79e7",
+      "sceneId": "scene_VdtANqK2u_",
+      "outlineId": "objective-269-quiz",
+      "issueCodes": [],
+      "spokenWords": 22,
+      "citedUnitIds": ["6723", "6725", "6735"],
+      "speechActions": 1
+    }
+  ],
+  "units": [
+    {
+      "role": "CONCEPT_EXPLANATION",
+      "order": 0,
+      "length": 48,
+      "unitId": "6707",
+      "subtype": "LESSON_OPENER"
+    },
+    {
+      "role": "CONCEPT_EXPLANATION",
+      "order": 1,
+      "length": 3,
+      "unitId": "6708",
+      "subtype": "CORE_CONCEPT"
+    },
+    {
+      "role": "CONCEPT_EXPLANATION",
+      "order": 2,
+      "length": 248,
+      "unitId": "6709",
+      "subtype": "LESSON_OPENER"
+    },
+    {
+      "role": "CONCEPT_EXPLANATION",
+      "order": 6,
+      "length": 268,
+      "unitId": "6713",
+      "subtype": "CORE_CONCEPT"
+    },
+    {
+      "role": "CONCEPT_EXPLANATION",
+      "order": 7,
+      "length": 367,
+      "unitId": "6714",
+      "subtype": "CORE_CONCEPT"
+    },
+    {
+      "role": "CONCEPT_EXPLANATION",
+      "order": 8,
+      "length": 567,
+      "unitId": "6715",
+      "subtype": "CORE_CONCEPT"
+    },
+    {
+      "role": "WORKED_EXAMPLE",
+      "order": 9,
+      "length": 1024,
+      "unitId": "6716",
+      "subtype": "STANDARD_EXAMPLE"
+    },
+    {
+      "role": "UNDERSTANDING_CHECK",
+      "order": 10,
+      "length": 468,
+      "unitId": "6717",
+      "subtype": "CHECK_UNDERSTANDING"
+    },
+    {
+      "role": "REFERENCE",
+      "order": 11,
+      "length": 144,
+      "unitId": "6718",
+      "subtype": "STUDY_GUIDANCE"
+    },
+    {
+      "role": "CONCEPT_EXPLANATION",
+      "order": 12,
+      "length": 159,
+      "unitId": "6719",
+      "subtype": "CORE_CONCEPT"
+    },
+    {
+      "role": "REFERENCE",
+      "order": 13,
+      "length": 176,
+      "unitId": "6720",
+      "subtype": "STUDY_GUIDANCE"
+    },
+    {
+      "role": "CONCEPT_EXPLANATION",
+      "order": 14,
+      "length": 1210,
+      "unitId": "6721",
+      "subtype": "DEFINITION"
+    },
+    {
+      "role": "WORKED_EXAMPLE",
+      "order": 15,
+      "length": 349,
+      "unitId": "6722",
+      "subtype": "STANDARD_EXAMPLE"
+    },
+    {
+      "role": "UNDERSTANDING_CHECK",
+      "order": 16,
+      "length": 69,
+      "unitId": "6723",
+      "subtype": "CHECK_UNDERSTANDING"
+    },
+    {
+      "role": "WORKED_EXAMPLE",
+      "order": 17,
+      "length": 489,
+      "unitId": "6724",
+      "subtype": "STANDARD_EXAMPLE"
+    },
+    {
+      "role": "UNDERSTANDING_CHECK",
+      "order": 18,
+      "length": 162,
+      "unitId": "6725",
+      "subtype": "CHECK_UNDERSTANDING"
+    },
+    {
+      "role": "WORKED_EXAMPLE",
+      "order": 19,
+      "length": 1184,
+      "unitId": "6726",
+      "subtype": "STANDARD_EXAMPLE"
+    },
+    {
+      "role": "UNDERSTANDING_CHECK",
+      "order": 20,
+      "length": 812,
+      "unitId": "6727",
+      "subtype": "CHECK_UNDERSTANDING"
+    },
+    {
+      "role": "REFERENCE",
+      "order": 21,
+      "length": 205,
+      "unitId": "6728",
+      "subtype": "REAL_WORLD_LINK"
+    },
+    {
+      "role": "REFERENCE",
+      "order": 22,
+      "length": 8,
+      "unitId": "6729",
+      "subtype": "REAL_WORLD_LINK"
+    },
+    {
+      "role": "PRACTICE_SET",
+      "order": 23,
+      "length": 232,
+      "unitId": "6730",
+      "subtype": "GUIDED_PRACTICE"
+    },
+    {
+      "role": "PRACTICE_SET",
+      "order": 24,
+      "length": 82,
+      "unitId": "6731",
+      "subtype": "GUIDED_PRACTICE"
+    },
+    {
+      "role": "UNDERSTANDING_CHECK",
+      "order": 25,
+      "length": 152,
+      "unitId": "6732",
+      "subtype": null
+    },
+    {
+      "role": "PRACTICE_SET",
+      "order": 26,
+      "length": 260,
+      "unitId": "6733",
+      "subtype": "INDEPENDENT_PRACTICE"
+    },
+    {
+      "role": "PRACTICE_SET",
+      "order": 27,
+      "length": 78,
+      "unitId": "6734",
+      "subtype": "INDEPENDENT_PRACTICE"
+    },
+    {
+      "role": "PRACTICE_SET",
+      "order": 28,
+      "length": 2325,
+      "unitId": "6735",
+      "subtype": "INDEPENDENT_PRACTICE"
+    },
+    {
+      "role": "REFERENCE",
+      "order": 29,
+      "length": 220,
+      "unitId": "6736",
+      "subtype": "REAL_WORLD_LINK"
+    },
+    {
+      "role": "PRACTICE_SET",
+      "order": 30,
+      "length": 383,
+      "unitId": "6737",
+      "subtype": "HIGHER_ORDER_THINKING"
+    },
+    {
+      "role": "PRACTICE_SET",
+      "order": 31,
+      "length": 302,
+      "unitId": "6738",
+      "subtype": "TEST_PREP"
+    },
+    {
+      "role": "PRACTICE_SET",
+      "order": 32,
+      "length": 375,
+      "unitId": "6739",
+      "subtype": "CUMULATIVE_REVIEW"
+    },
+    {
+      "role": "PRACTICE_SET",
+      "order": 33,
+      "length": 151,
+      "unitId": "6740",
+      "subtype": "NEXT_LESSON_PREP"
+    }
+  ],
+  "audio": [
+    {
+      "file": "tts-action_0RJglXWh-liIb7qRb64iK.mp3",
+      "sha256": "af3bad0eea592bd1a0cab8286619fbcbe254d75dc512430e222095de46adb7c0",
+      "bytes": 123693
+    },
+    {
+      "file": "tts-action__Y-MKgYX-EeMrT0a3Afqz.mp3",
+      "sha256": "a926d26e2e0072ce608514ca4e30e969c195a4bd80fbe21b19800ae9945ed734",
+      "bytes": 144429
+    },
+    {
+      "file": "tts-action_nhygYpr--dNcenacsUD-D.mp3",
+      "sha256": "f979055205f56f13e51b96a775ff91178ea4a4dd7ce1fe616e89a5babb6e684d",
+      "bytes": 144429
+    },
+    {
+      "file": "tts-wb-speech-scene_5FYCBLIIaJ-0M2IJKRBggBf.mp3",
+      "sha256": "a24cdf625bbfd3edd37b3f180e8fca9c6574a096d76b0b7efce948cc2234f0c0",
+      "bytes": 1812864
+    },
+    {
+      "file": "tts-wb-speech-scene_9mRrosqkOt-oI_CxEWl64yX.mp3",
+      "sha256": "490c2a7d2779b451fb486948f939ab2e65c82dafdb76cf87cf4d8263340b05d4",
+      "bytes": 2673792
+    },
+    {
+      "file": "tts-wb-speech-scene_BfeU1clVue-2-ibMLxKnVNWhh.mp3",
+      "sha256": "b93c833e5bd4bf810278ffdbe61bff40459354ee035a18255dd1fe909b4a9d20",
+      "bytes": 2002560
+    },
+    {
+      "file": "tts-wb-speech-scene_BfeU1clVue-ePySuunaL15G.mp3",
+      "sha256": "c20a839437c1c01c9b526aab59b6cf3bc1fffc3d835832eb5ef76a5340f24a9d",
+      "bytes": 215424
+    },
+    {
+      "file": "tts-wb-speech-scene_DSnlXNHU9a-2-eVnjtp7-VfDv.mp3",
+      "sha256": "26f946cc48bfa9e20ea8cc96aa34376cb1887fcab57b9e3c66cf6226bb9ab42f",
+      "bytes": 569472
+    },
+    {
+      "file": "tts-wb-speech-scene_DSnlXNHU9a-4-V13ChGUsmUjY.mp3",
+      "sha256": "f172d5aebed7d31cbbe28107970f066f9ecdc05cef9c590dff0ed7cc4041ead4",
+      "bytes": 736896
+    },
+    {
+      "file": "tts-wb-speech-scene_DSnlXNHU9a-6-00AcB-mvJUsU.mp3",
+      "sha256": "2bc6441ceaf996965a37e147d812313b26de172569138f083101059b9be0465f",
+      "bytes": 1724928
+    },
+    {
+      "file": "tts-wb-speech-scene_DSnlXNHU9a-ioqX_7FH9nRB.mp3",
+      "sha256": "7629466aacefe900dca8254502b350c86788a6d296e7aa868c0d837ef65ce374",
+      "bytes": 274560
+    },
+    {
+      "file": "tts-wb-speech-scene_ESqHRLAQNG-2-IlhvG0m_UpJ8.mp3",
+      "sha256": "c7f727b594f860c94abc6eedc47eadcecf78b32161e578b12b2fff8682e7c942",
+      "bytes": 569856
+    },
+    {
+      "file": "tts-wb-speech-scene_ESqHRLAQNG-4-PwqZAVrKArrL.mp3",
+      "sha256": "08c3505af69cb865b1d64735259feed74ab50f3f2421d92c0cdcb09337a9df4a",
+      "bytes": 1046784
+    },
+    {
+      "file": "tts-wb-speech-scene_ESqHRLAQNG-6-3KqklpWeHjul.mp3",
+      "sha256": "2c8291c2ced74643cada2cdd883400f2b83fdecc0c6043fdb95381f5bdfa0bf7",
+      "bytes": 749952
+    },
+    {
+      "file": "tts-wb-speech-scene_ESqHRLAQNG-n_t4mZQYufwa.mp3",
+      "sha256": "bd151565d62406d1a8a1b6e3c70dc130205f1b93cbfa827a4346eb90875a0444",
+      "bytes": 332160
+    },
+    {
+      "file": "tts-wb-speech-scene_GKx7s4h406-cAJg0s-wCHf8.mp3",
+      "sha256": "fd9be342919872ff8b29258fdd0022e70210b1e6bc757186c90092d550fa7365",
+      "bytes": 3082368
+    },
+    {
+      "file": "tts-wb-speech-scene_GtIvCNfnL9-2-zGBQvkc65ABV.mp3",
+      "sha256": "b6f2bc997d87992833efa3da8f702d6504d4c100009a5fd3914a691e2367354a",
+      "bytes": 1220352
+    },
+    {
+      "file": "tts-wb-speech-scene_GtIvCNfnL9-SqD3kQ5SMiR4.mp3",
+      "sha256": "28e7c4301c514d6567b38f20f2045d86295065a0c1bf56e854cda40b07f454ea",
+      "bytes": 289536
+    },
+    {
+      "file": "tts-wb-speech-scene_QoCsWMTBzi-SBMaVs7-9vEP.mp3",
+      "sha256": "e20f34d777eb37f12c6a5bfde73a5efba3e8d5cd07fc5c9d57e563ef52116448",
+      "bytes": 2321280
+    },
+    {
+      "file": "tts-wb-speech-scene_U7bZJ9HmiD-2-EpGCbjb2yg9f.mp3",
+      "sha256": "f61bdcdf61a973cc6fece60b1f01595faa3949c6b16e7357750dc336bcdad8be",
+      "bytes": 1085568
+    },
+    {
+      "file": "tts-wb-speech-scene_U7bZJ9HmiD-RXxNfSRJL5_T.mp3",
+      "sha256": "31ef0cf80986dfd64ce36caf8eba4f645c11f333429ced0c08322fb79dae2f8b",
+      "bytes": 249984
+    },
+    {
+      "file": "tts-wb-speech-scene_WNFFlqaUq9-wf2CfF4DCFQV.mp3",
+      "sha256": "7222902fa19517d482b5d05a2f1619b89a1bedb22212c9365bd7e67806c8e711",
+      "bytes": 2111232
+    },
+    {
+      "file": "tts-wb-speech-scene_eGLhOXXk5X-NqKwOXVGO4Nb.mp3",
+      "sha256": "b7c2c8bd7f6c49c86bed8e35843fd1b6864965dfee22e9e0801d5385fbd5e9ff",
+      "bytes": 2226048
+    },
+    {
+      "file": "tts-wb-speech-scene_eTNEDQqVBd-2-DV-ao8Yx1vvX.mp3",
+      "sha256": "412318c739b89fa7b2fe2cb568e4bc228e0a7919f3f66b6a289c8c1277362b89",
+      "bytes": 89132
+    },
+    {
+      "file": "tts-wb-speech-scene_eTNEDQqVBd-4-kaV3QiZ5vE2N.mp3",
+      "sha256": "0f0e1aae45f7e4dd2ffb872ddee585ec3f406658e8280e710d34d14aeb032860",
+      "bytes": 1494528
+    },
+    {
+      "file": "tts-wb-speech-scene_eTNEDQqVBd-HZhvujOYUCCT.mp3",
+      "sha256": "b627df8403b8a57cd55258dbab082098a422e078e5bcd0c1afe968fb7417dfca",
+      "bytes": 352128
+    },
+    {
+      "file": "tts-wb-speech-scene_fBNZegGpQJ-ZCIMouJt0yLV.mp3",
+      "sha256": "8b7289b26a196bf18e105f1ed8ee09d3e5eccf8474c6384c473820cc9cc4ce75",
+      "bytes": 1796352
+    },
+    {
+      "file": "tts-wb-speech-scene_fack2O7Xtp-RN7H6TjQ-Url.mp3",
+      "sha256": "062c9fcc3c0dbe8f9e7fd485de1365722c7d0190ba14013d4f83db3a72f399aa",
+      "bytes": 2325120
+    },
+    {
+      "file": "tts-wb-speech-scene_hI9svjJHAN-gHUeBK2n_pK5.mp3",
+      "sha256": "749a30b76ffe811acb03467e58e2bebbdc02f80a45e5035a8f373675ba7c7e05",
+      "bytes": 980352
+    },
+    {
+      "file": "tts-wb-speech-scene_i9O99UCpDJ-N9b75RMGRUz-.mp3",
+      "sha256": "88f508052440d9b1cf076267e6492fb3f884df543819e4ce7bde055030d967e0",
+      "bytes": 637824
+    },
+    {
+      "file": "tts-wb-speech-scene_jYZu66e0XN-WrCiWOF7F494.mp3",
+      "sha256": "313beb7fc940440534c81722b69b6e716ae3be0539ca2bd88251059edf468a62",
+      "bytes": 1134720
+    },
+    {
+      "file": "tts-wb-speech-scene_o4aOcedrmo-R0uW85BUR_Q9.mp3",
+      "sha256": "bd4983592b3eb20ee419cd17204cf937631ff431a1342f693f863b8bb780428f",
+      "bytes": 666240
+    },
+    {
+      "file": "tts-wb-speech-scene_q0UwUMoYHG-Eo02i5apcWe4.mp3",
+      "sha256": "d34e57e974b088d20d66772807c09f38c0056e87921072744179998944bc8ded",
+      "bytes": 2381952
+    },
+    {
+      "file": "tts-wb-speech-scene_u5STWsGBqo-OI09JcO_cmLy.mp3",
+      "sha256": "787df055ad15b241c438a0d3007a7eb26193ca6c1336e31d5ce3daf07ba9f7ac",
+      "bytes": 1254912
+    },
+    {
+      "file": "tts-wb-speech-scene_u949uqP0r1--Q348_UDGCba.mp3",
+      "sha256": "4f100249ca8ce212037ce3c238bd1fdcd2e49297fb14bdeac1282e83b0e6afe8",
+      "bytes": 1367808
+    },
+    {
+      "file": "tts-wb-speech-scene_w7o4KbfDl3-20oKwPchE_rt.mp3",
+      "sha256": "05ac676e9897005ae2fd5e1c8b11c772b884ef9956815c28778f21b7ffc95b1d",
+      "bytes": 1635072
+    },
+    {
+      "file": "tts-wb-speech-scene_ygcHRXLFE3-2-u-G1mibg_M5r.mp3",
+      "sha256": "f1a63d82e7354e3b768cb1798c967f631c00e288a3ac9b63f41bf7a82fa804ef",
+      "bytes": 1319424
+    },
+    {
+      "file": "tts-wb-speech-scene_ygcHRXLFE3-CfTFl612zbHw.mp3",
+      "sha256": "4c9e6567d06c1e7ffb895f675797b362a203c63ef85116c249e83b9a5b47a4a5",
+      "bytes": 358272
+    }
+  ]
+}

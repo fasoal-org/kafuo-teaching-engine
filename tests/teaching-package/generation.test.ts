@@ -7,7 +7,10 @@ import { PGlite } from '@electric-sql/pglite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { readStageFreshnessManifest } from '@openmaic/storage';
-import type { ConnectableQueryable } from '@openmaic/storage/server/reference';
+import {
+  nodePostgresTransaction,
+  type ConnectableQueryable,
+} from '@openmaic/storage/server/reference';
 
 import type { AppStage } from '@/lib/document-store/persistence-types';
 import type { AppScene } from '@/lib/types/stage';
@@ -328,6 +331,415 @@ describe('teaching package generation', () => {
         'storage unavailable',
       );
     });
+
+    it.each([true, false])(
+      'stops offering a late recovery plan after its clock history expires (legacy %s)',
+      async (legacy) => {
+        const { generation } = await freshModules();
+        const { openRecovery, recoverySummary } =
+          await import('@/lib/server/teaching-package/whiteboard-episode/recovery');
+        const req = {
+          ...baseRequest(),
+          requestDigest: 'f'.repeat(64),
+          teachingMode: 'whiteboard' as const,
+        };
+        const { attempt } = await generation.startGenerationAttempt(txPool(), req);
+        await pool.query(
+          "UPDATE teaching_package_generation_attempts SET status='running' WHERE id=$1",
+          [attempt.id],
+        );
+        if (legacy)
+          await pool.query(
+            "DELETE FROM teaching_whiteboard_recovery WHERE attempt_id=$1 AND part='generation-budget:v1'",
+            [attempt.id],
+          );
+        const { recovery } = await openRecovery(qp(), attempt, 'source');
+        const deadline = attempt.createdAt + 7 * 86400_000;
+        const now = vi.spyOn(Date, 'now').mockReturnValue(attempt.createdAt + 60000);
+        try {
+          await recovery.save('plan', JSON.stringify({ outlines: [{ id: 'one' }] }));
+          await generation.failGenerationAttempt(txPool(), attempt.id, 'interrupted');
+          expect((await recoverySummary(qp(), attempt.id))?.expiresAt).toBe(deadline);
+          now.mockReturnValue(deadline);
+          expect(await recoverySummary(qp(), attempt.id)).toBeUndefined();
+          await expect(
+            generation.startGenerationAttempt(txPool(), {
+              ...req,
+              resumeFailedAttemptId: attempt.id,
+            }),
+          ).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+        } finally {
+          now.mockRestore();
+        }
+      },
+    );
+
+    it('reserves the whole whiteboard job across handoffs, concurrent speech, and a failed attempt resume', async () => {
+      const { generation } = await freshModules();
+      const { withBoardJob, reserveBoardWork } =
+        await import('@/lib/server/teaching-package/whiteboard-episode/job-budget');
+      const { openRecovery } =
+        await import('@/lib/server/teaching-package/whiteboard-episode/recovery');
+      const req = {
+        ...baseRequest(),
+        requestDigest: 'f'.repeat(64),
+        teachingMode: 'whiteboard' as const,
+      };
+      const { attempt } = await generation.startGenerationAttempt(txPool(), req);
+      let now = attempt.createdAt;
+      const claim = async (id: string) => {
+        const token = randomUUID();
+        await pool.query(
+          "UPDATE teaching_package_generation_attempts SET status='running',run_claim_id=$2 WHERE id=$1",
+          [id, token],
+        );
+        return { db: qp(), tenant: TENANT, id, claim: token, clock: () => now };
+      };
+      const a = await claim(attempt.id);
+      // A queued build from the earlier release has no clock yet.
+      await pool.query(
+        "DELETE FROM teaching_whiteboard_recovery WHERE attempt_id=$1 AND part='generation-budget:v1'",
+        [attempt.id],
+      );
+      now += 60000;
+      const recovery = await openRecovery(qp(), attempt, 'source', undefined, false, a.claim);
+      await recovery.recovery.save('plan', JSON.stringify({ outlines: [{ id: 'one' }] }));
+      const reserve = (job: typeof a) =>
+        withBoardJob(job, () => reserveBoardWork({ kind: 'model', timeoutMs: 120000 }));
+      expect(await reserveBoardWork({ kind: 'speech', timeoutMs: 120000 })).toBeUndefined();
+      const held = await reserve(a);
+      const b = await claim(attempt.id);
+      await expect(held!.confirm()).rejects.toMatchObject({ code: 'STALE_STATE' });
+      await expect(reserve(a)).rejects.toMatchObject({ code: 'STALE_STATE' });
+      await Promise.all([
+        reserve(b),
+        withBoardJob(b, () => reserveBoardWork({ kind: 'speech', timeoutMs: 30000 })),
+      ]);
+      const { rows } = await pool.query(
+        "SELECT payload FROM teaching_whiteboard_recovery WHERE attempt_id=$1 AND part='generation-budget:v1'",
+        [attempt.id],
+      );
+      expect(JSON.parse((rows[0] as { payload: string }).payload).calls.sort()).toEqual([
+        'model',
+        'model',
+        'speech',
+      ]);
+      await pool.query(
+        'UPDATE teaching_package_generation_attempts SET run_claim_id=NULL WHERE id=$1',
+        [attempt.id],
+      );
+      await generation.failGenerationAttempt(txPool(), attempt.id, 'interrupted');
+      const next = await generation.startGenerationAttempt(txPool(), {
+        ...req,
+        resumeFailedAttemptId: attempt.id,
+      });
+      const c = await claim(next.attempt.id);
+      now += 40 * 60_000;
+      const delay = await reserve(c);
+      now--;
+      await expect(reserve(c)).rejects.toMatchObject({ code: 'WB_WRITER_TIME' });
+      await expect(reserve(c)).rejects.toMatchObject({ reasonCode: 'WB_WRITER_CLOCK' });
+      expect(() => delay!.ready()).toThrow(
+        expect.objectContaining({ reasonCode: 'WB_WRITER_CLOCK' }),
+      );
+      now += 2;
+      expect(() => delay!.ready()).toThrow('WB_WRITER_TIME');
+      await expect(reserve(c)).rejects.toMatchObject({ code: 'WB_WRITER_TIME' });
+      const { callLLM } = await import('@/lib/ai/llm');
+      const fetchStub = vi.fn().mockRejectedValue(new Error('unexpected dispatch'));
+      vi.stubGlobal('fetch', fetchStub);
+      try {
+        await withBoardJob(c, async () => {
+          await expect(
+            callLLM({ model: {} as never, prompt: 'test' }, 'test'),
+          ).rejects.toMatchObject({ code: 'WB_WRITER_TIME' });
+          now += 120000;
+          await expect(
+            reserveBoardWork({ kind: 'speech', timeoutMs: 30000 }),
+          ).rejects.toMatchObject({ code: 'WB_WRITER_TIME' });
+        });
+        expect(fetchStub).not.toHaveBeenCalled();
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it('fences the shared writer allowance across competing sections and a worker handoff', async () => {
+      const { generation } = await freshModules();
+      const { openRecovery } =
+        await import('@/lib/server/teaching-package/whiteboard-episode/recovery');
+      const { writerAllowance, reserveWriterRetry, beginWriterDispatch } =
+        await import('@/lib/server/teaching-model/whiteboard-dispatch');
+      const { attempt } = await generation.startGenerationAttempt(txPool(), {
+        ...baseRequest(),
+        requestDigest: 'b'.repeat(64),
+      });
+      const claim = async (revision?: number) => {
+        const id = randomUUID();
+        await pool.query(
+          "UPDATE teaching_package_generation_attempts SET status='running',run_claim_id=$2 WHERE id=$1",
+          [attempt.id, id],
+        );
+        return (await openRecovery(qp(), attempt, 'source', undefined, true, id, revision))
+          .recovery;
+      };
+      const a = await claim();
+      const ids = ['a', 'b', 'c'];
+      const spend = writerAllowance(ids, a.reserveWriter!(0));
+      const delivered = vi.fn(async () => 'ok');
+      const send = async () => {
+        await beginWriterDispatch();
+        return delivered();
+      };
+      await spend(0, 'episode', 'private', 'instruction', async () => {
+        await beginWriterDispatch();
+        expect(await reserveWriterRetry()).toBe(true);
+        return send();
+      });
+      await spend(1, 'episode', 'private', 'instruction', send);
+      await spend(0, 'speech', 'private', 'edit', send);
+      const b = await claim();
+      await expect(spend(1, 'coordinate', 'private', 'correction', send)).rejects.toMatchObject({
+        code: 'STALE_STATE',
+      });
+      const again = writerAllowance(ids, b.reserveWriter!(0));
+      const results = await Promise.allSettled([
+        again(0, 'speech', 'private', 'edit2', send),
+        again(1, 'coordinate', 'private', 'correction', send),
+      ]);
+      expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+      expect(results.find((r) => r.status === 'rejected')).toMatchObject({
+        reason: { code: 'WB_WRITER_EXHAUSTED' },
+      });
+      await again(2, 'episode', 'private', 'instruction', send);
+      const raw = (await b.read('dispatch:0'))!;
+      expect(raw).not.toContain('private');
+      expect(JSON.parse(raw).calls).toHaveLength(6);
+      expect(delivered).toHaveBeenCalledTimes(5);
+      await expect(
+        writerAllowance(['changed'], b.reserveWriter!(0))(0, 'episode', 'private', 'other', send),
+      ).rejects.toThrow(/Incompatible/);
+      await pool.query(
+        "UPDATE teaching_whiteboard_recovery SET checksum='bad' WHERE attempt_id=$1 AND part='dispatch:0'",
+        [attempt.id],
+      );
+      await expect(again(2, 'speech', 'private', 'edit', send)).rejects.toMatchObject({
+        code: 'STALE_STATE',
+      });
+      const resumed = await claim(7);
+      await writerAllowance(ids, resumed.reserveWriter!(0))(
+        2,
+        'episode',
+        'private',
+        'corrected',
+        send,
+      );
+      const handoff = await claim(7);
+      expect(JSON.parse((await handoff.read('dispatch:0:resume:7'))!).calls).toHaveLength(1);
+      expect(delivered).toHaveBeenCalledTimes(6);
+    });
+
+    it('fences checkpoint edits and reads after a worker handoff without changing reusable inputs', async () => {
+      const { generation } = await freshModules();
+      const { openRecovery, sceneRecovery } =
+        await import('@/lib/server/teaching-package/whiteboard-episode/recovery');
+      const { attempt } = await generation.startGenerationAttempt(txPool(), {
+        ...baseRequest(),
+        requestDigest: 'b'.repeat(64),
+      });
+      const claim = async () => {
+        const id = randomUUID();
+        await pool.query(
+          "UPDATE teaching_package_generation_attempts SET status='running',run_claim_id=$2 WHERE id=$1",
+          [attempt.id, id],
+        );
+        return id;
+      };
+      const a = await claim();
+      const before = (await openRecovery(qp(), attempt, 'source', undefined, true, a)).recovery;
+      await before.save('scene:1', 'saved');
+      const pending = sceneRecovery(before, 1, 'old');
+      pending.record(['prepared'], 'late');
+      const b = await claim();
+      const after = (await openRecovery(qp(), attempt, 'source', undefined, true, b)).recovery;
+      expect(await after.read('scene:1')).toBe('saved');
+      await after.save('scene:1', 'replacement');
+      for (const operation of [
+        () => before.read('scene:1'),
+        () => before.save('scene:1', 'late'),
+        () => before.discard('scene:1'),
+        () => pending.commit(),
+      ]) {
+        await expect(operation()).rejects.toMatchObject({ code: 'STALE_STATE' });
+      }
+      const changed = (await openRecovery(qp(), attempt, 'changed', undefined, true, b)).recovery;
+      await changed.discard('scene:1');
+      expect(await after.read('scene:1')).toBe('replacement');
+      await after.discard('scene:1');
+      await after.discard('scene:1');
+      expect(await after.read('scene:1')).toBeNull();
+      await pool.query(
+        "UPDATE teaching_package_generation_attempts SET status='failed' WHERE id=$1",
+        [attempt.id],
+      );
+      await expect(after.save('scene:1', 'late')).rejects.toMatchObject({ code: 'STALE_STATE' });
+    });
+
+    it.each(['sections', 'liability', 'handoff', 'integrity', 'clock', 'wait'] as const)(
+      'rehearses a shared writer budget across restarts (%s)',
+      async (scenario) => {
+        const { generation } = await freshModules();
+        const { openRecovery } =
+          await import('@/lib/server/teaching-package/whiteboard-episode/recovery');
+        const { replayReservation, reservationPart } =
+          await import('../../scripts/whiteboard-writer-reservations');
+        const { attempt } = await generation.startGenerationAttempt(txPool(), {
+          ...baseRequest(),
+          requestDigest: 'b'.repeat(64),
+        });
+        const claim = randomUUID();
+        const switchOwner = (owner: string) =>
+          pool.query(
+            "UPDATE teaching_package_generation_attempts SET status='running',run_claim_id=$2 WHERE id=$1",
+            [attempt.id, owner],
+          );
+        await switchOwner(claim);
+        const recovery = (await openRecovery(qp(), attempt, 'source', undefined, true, claim))
+          .recovery;
+        let now = 1000;
+        const pin = 'c'.repeat(64);
+        const job = {
+          startedAt: now,
+          hostDeadline: now + 2700000,
+          lastChange: now,
+          otherMicros: scenario === 'liability' ? 3750000 : 2000000,
+          scenes: [
+            { pin, sections: 2 },
+            { pin: 'b'.repeat(64), sections: 1 },
+          ],
+          calls: [],
+        };
+        await recovery.save(reservationPart, JSON.stringify(job));
+        type Command = Parameters<typeof replayReservation>[5];
+        const apply = (cmd: Command, owner = claim, scope = 'source') =>
+          replayReservation(
+            nodePostgresTransaction(txPool()),
+            attempt,
+            scope,
+            owner,
+            () => now,
+            cmd,
+          );
+        const first = {
+          scene: 0,
+          id: randomUUID(),
+          pin,
+          section: 0,
+          request: 'e'.repeat(64),
+          kind: 'initial' as const,
+        };
+        const second = { ...first, id: randomUUID(), scene: 1, pin: 'b'.repeat(64) };
+        const reserve = {
+          waitMs: scenario === 'wait' ? 10000 : 0,
+          remainingWorkMs: 0,
+          remainingWorkMicros: 1000000,
+          boundMicros: 250000,
+        };
+        const begin = { ...first, status: 'owned' as const, reserve };
+        const other = { ...begin, ...second };
+        const timeout = { result: 'timeout' as const, actualMicros: null };
+        const retry = () => ({ ...begin, kind: 'transport' as const, id: randomUUID() });
+        const settle = { ...first, settle: timeout };
+        expect(await apply(begin)).toBe('reserved');
+        // A lost commit reply followed by another handle never creates a second permit.
+        expect(await apply(begin)).toBe('duplicate');
+        expect(await apply({ ...other, id: first.id })).toBe('duplicate');
+        expect(await apply(retry())).toBe('already_claimed');
+        if (scenario === 'sections') {
+          expect(await apply(settle)).toBe('settled');
+          expect(await apply(settle)).toBe('duplicate');
+          for (let n = 0; n < 3; n++) {
+            const call = retry();
+            expect(await apply(call)).toBe('reserved');
+            expect(await apply({ ...first, kind: call.kind, id: call.id, settle: timeout })).toBe(
+              'settled',
+            );
+          }
+          expect(await apply(retry())).toBe('exhausted');
+          expect(await apply({ ...begin, section: 1, id: randomUUID() })).toBe('reserved');
+          expect(await apply(other)).toBe('reserved');
+          const saved = JSON.parse((await recovery.read(reservationPart))!);
+          expect(saved.calls).toHaveLength(6);
+          expect(saved.calls.filter((c: { scene: number }) => c.scene === 0)).toHaveLength(5);
+        } else if (scenario === 'liability') {
+          expect(await apply(other)).toBe('cost');
+          expect(await apply({ ...second, settle: timeout, id: first.id })).toBe('incompatible');
+          expect(
+            await apply({ ...first, settle: { result: 'succeeded', actualMicros: 100000 } }),
+          ).toBe('settled');
+          expect(await apply({ ...other, reserve: { ...reserve, boundMicros: 150001 } })).toBe(
+            'cost',
+          );
+          expect(await apply({ ...other, reserve: { ...reserve, boundMicros: 150000 } })).toBe(
+            'reserved',
+          );
+          expect(
+            await apply({ ...second, settle: { result: 'timeout', actualMicros: 150001 } }),
+          ).toBe('overrun');
+          expect(
+            await apply({
+              ...begin,
+              id: randomUUID(),
+              section: 1,
+              reserve: { ...reserve, remainingWorkMicros: 0 },
+            }),
+          ).toBe('cost');
+        } else if (scenario === 'handoff') {
+          const successor = randomUUID();
+          await switchOwner(successor);
+          expect(await apply(settle)).toBe('ownership_lost');
+          expect(await apply(settle, successor)).toBe('ownership_lost');
+          expect(await apply(retry(), successor)).toBe('already_claimed');
+          expect(await apply(other, successor)).toBe('reserved');
+        } else if (scenario === 'wait') {
+          expect(await apply(settle)).toBe('early');
+          now += 130000;
+          expect(await apply(settle)).toBe('settled');
+          expect(await apply(other)).toBe('reserved');
+          now += 130001;
+          expect(await apply({ ...second, settle: timeout })).toBe('late');
+        } else if (scenario === 'integrity') {
+          for (const status of ['fits', 'reserved'])
+            expect(await apply({ ...other, status } as Command)).toBe('incompatible');
+          expect(await apply({ ...other, settle: timeout })).toBe('incompatible');
+          const original = JSON.parse((await recovery.read(reservationPart))!);
+          await recovery.save(
+            reservationPart,
+            JSON.stringify({ ...original, calls: [...original.calls, ...original.calls] }),
+          );
+          expect(await apply(other)).toBe('unavailable');
+          await recovery.save(reservationPart, JSON.stringify(original));
+          expect(await apply(other, claim, 'new source')).toBe('unavailable');
+          expect(await apply({ ...other, pin })).toBe('incompatible');
+          expect(await apply({ ...other, status: 'cancelled' })).toBe('cancelled');
+          await pool.query(
+            "UPDATE teaching_whiteboard_recovery SET payload='corrupt' WHERE part=$1",
+            [reservationPart],
+          );
+          expect(await apply(other)).toBe('unavailable');
+          await recovery.save(reservationPart, '{}');
+          expect(await apply(other)).toBe('unavailable');
+        } else {
+          now--;
+          expect(await apply(other)).toBe('clock_invalid');
+          now = job.startedAt + 120001;
+          expect(await apply(settle)).toBe('late');
+          expect(await apply(retry())).toBe('already_claimed');
+          now = job.hostDeadline - 239999;
+          expect(await apply(other)).toBe('deadline');
+        }
+      },
+    );
 
     it('isolates recovery by attempt, rejects drift, rebinds assets and expires checkpoints', async () => {
       const { generation } = await freshModules();

@@ -32,6 +32,415 @@ it('moves overlapping prose below images, preserves diagram coordinates and is s
   expect(first.y).toBeGreaterThan(430);
   expect(next.y).toBeGreaterThan(first.y + 52);
 });
+const mixedCaption = () => ({
+  op: 'write' as const,
+  id: 'comparison',
+  x: 760,
+  y: 90,
+  text: 'نقارن القيمتين في المثال الأول ونحسب الفرق بينهما\nABCDEFGHIJKLMNOPQRSTUVWXYZ123456789',
+  cue: { sentenceId: 'voice', text: 'شرح' },
+});
+const figure = { op: 'image' as const, id: 'fig', src: '/a.jpg', x: 0, y: 50, w: 1600, h: 380 };
+
+const graphGroup = 'wbg_7' as const;
+const axis = {
+  op: 'line' as const,
+  id: 'axis',
+  groupId: graphGroup,
+  x1: -600,
+  y1: 600,
+  x2: 1800,
+  y2: 600,
+  arrow: 'both' as const,
+  width: 10,
+  cue: { sentenceId: 'voice', text: 'شرح' },
+};
+
+it('does not merge concentric rings, shallow secants, parallel diagonals or strokes near frame edges', async () => {
+  const ring = {
+    op: 'ellipse' as const,
+    id: 'outer',
+    groupId: graphGroup,
+    cx: 800,
+    cy: 1300,
+    rx: 1200,
+    ry: 1200,
+    width: 5,
+  };
+  const diagonal = { ...axis, arrow: false, width: 5, y1: 100, y2: 2500 };
+  const frame = {
+    op: 'rect' as const,
+    id: 'frame',
+    groupId: graphGroup,
+    x: -200,
+    y: 300,
+    w: 2400,
+    h: 400,
+    width: 5,
+  };
+  for (const ops of [
+    [ring, { ...ring, id: 'inner', rx: 1194, ry: 1194 }],
+    [ring, { ...diagonal, x1: -400, x2: 2000, y1: 106, y2: 106 }],
+    [ring, { ...diagonal, x1: 800, x2: 2000, y1: 106, y2: 106 }],
+    [
+      { ...diagonal, x1: -400, x2: 2000, y1: 500, y2: 500 },
+      { ...diagonal, id: 'cross', x1: -400, x2: 2000, y1: 494, y2: 506 },
+    ],
+    [diagonal, { ...diagonal, id: 'parallel', y1: 109, y2: 2509 }],
+    // Crossing both sides does not justify merging into the top edge.
+    [frame, { ...diagonal, x1: -400, x2: 2400, y1: 306, y2: 306 }],
+    [{ ...ring, cx: -200, cy: 406, rx: 100, ry: 100 }, frame],
+    [frame, { ...frame, id: 'other', x: -400, y: 306, w: 400, h: 200 }],
+  ]) {
+    const episode = board('x');
+    episode.program.steps[0]!.ops = ops;
+    expect(await layoutEpisode(episode, [], false, 'initial')).toEqual(episode);
+  }
+});
+
+it('leaves saved geometry inside the absolute erase region of the following episode', async () => {
+  const saved = board('x');
+  const line = { ...axis, x1: 10, x2: 130, y1: 200, y2: 200, width: 4, arrow: false };
+  saved.program.steps[0]!.ops = [line];
+  const next = board('x');
+  next.program.episodeId = 'after';
+  next.program.steps[0]!.ops = [
+    { op: 'erase', region: { x: 60, y: 190, w: 20, h: 20 } },
+    { ...line, x1: 360, x2: 480 },
+  ];
+  const preserved = await layoutEpisode(saved, []);
+  expect(checkWhiteboardEpisode(next, { predecessors: [preserved] }).findings).toEqual([]);
+  expect(preserved).toEqual(saved);
+  expect(await layoutEpisode(saved, [], false, 'saved')).toEqual(saved);
+  expect(await layoutEpisode(saved, [], false, 'initial')).not.toEqual(saved);
+});
+
+it('fits grouped axes, ticks and circles with one scale, preserving local geometry and references', async () => {
+  const episode = board('x');
+  const step = episode.program.steps[0]!;
+  step.ops = [
+    axis,
+    { ...axis, id: 'vertical', x1: 600, x2: 600, y1: -600, y2: 1800 },
+    { ...axis, id: 'tick', x1: 900, x2: 900, y1: 580, y2: 620, width: 3, arrow: false },
+    { op: 'ellipse', id: 'circle', groupId: graphGroup, cx: 900, cy: 300, rx: 300, ry: 300 },
+    { op: 'rect', id: 'box', groupId: graphGroup, x: 600, y: 0, w: 600, h: 600 },
+    { op: 'refer', ids: ['vertical', 'circle'] },
+  ];
+  const prior = board('x');
+  prior.program.episodeId = 'previous';
+  prior.program.steps[0]!.ops = [{ ...figure, y: 2000 }];
+  const before = structuredClone(episode);
+  const placed = await layoutEpisode(episode, [prior], false, 'initial');
+  expect(episode).toEqual(before);
+  // Plan-only recovery replays the raw Writer response against the same prefix.
+  expect(await layoutEpisode(structuredClone(before), [prior], false, 'initial')).toEqual(placed);
+  expect(checkWhiteboardEpisode(placed, { predecessors: [prior] }).findings).toEqual([]);
+  const [x, y, tick, circle, square, refer] = placed.program.steps[0]!.ops;
+  if (
+    x?.op !== 'line' ||
+    y?.op !== 'line' ||
+    tick?.op !== 'line' ||
+    circle?.op !== 'ellipse' ||
+    square?.op !== 'rect'
+  )
+    throw new Error('lost the graph');
+  expect(x).toMatchObject({
+    id: axis.id,
+    groupId: graphGroup,
+    arrow: axis.arrow,
+    width: 10,
+    cue: axis.cue,
+  });
+  expect(refer).toEqual(step.ops.at(-1));
+  expect(x.x1 - 43).toBeGreaterThanOrEqual(56);
+  expect(x.x2 + 43).toBeLessThanOrEqual(1544);
+  expect(y.y1 - 43).toBeGreaterThan(2380);
+  expect(y.x1).toBe(y.x2);
+  expect(x.y1).toBe(x.y2);
+  expect(y.y2 - y.y1).toBeCloseTo(x.x2 - x.x1);
+  expect(y.x1).toBeCloseTo((x.x1 + x.x2) / 2);
+  expect(circle.rx).toBe(circle.ry);
+  expect(circle.cx).toBeCloseTo(y.x1 + circle.rx);
+  expect(circle.cy).toBeCloseTo(x.y1 - circle.ry);
+  expect(square.w).toBeCloseTo(2 * circle.rx);
+  expect(square.h).toBe(square.w);
+  expect(tick.x1).toBeCloseTo(circle.cx);
+  expect(tick.x2).toBe(tick.x1);
+  expect((tick.y1 + tick.y2) / 2).toBeCloseTo(x.y1);
+  expect(await layoutEpisode(placed, [prior], false, 'initial')).toEqual(placed);
+
+  // A second tick has a one-unit gap at the original width. Its stroke
+  // would merge with the first one under the requested fit.
+  const firstTick = step.ops[2]!;
+  if (firstTick.op !== 'line') throw new Error('lost tick');
+  step.ops.push({ ...firstTick, id: 'close', x1: 904, x2: 904 });
+  expect(await layoutEpisode(episode, [], false, 'initial')).toEqual(episode);
+  expect(checkWhiteboardEpisode(episode).verdict).toBe('fail');
+});
+
+it('translates a vertical axis without stretching it and skips mixed or dynamic groups', async () => {
+  const episode = board('x');
+  const vertical = { ...axis, x1: -10, x2: -10, y1: 100, y2: 1100 };
+  episode.program.steps[0]!.ops = [vertical];
+  const placed = await layoutEpisode(episode, [], false, 'initial');
+  const line = placed.program.steps[0]!.ops[0]!;
+  if (line.op !== 'line') throw new Error('lost axis');
+  expect(line.x1 - 43).toBeGreaterThanOrEqual(56);
+  expect(line.x2).toBe(line.x1);
+  expect(line.y2 - line.y1).toBe(1000);
+  const earlier = board('x');
+  earlier.program.episodeId = 'prior';
+  earlier.program.steps[0]!.ops = [{ ...axis, id: 'earlier', x1: 200, x2: 400, y1: 10, y2: 10 }];
+  expect(
+    (await layoutEpisode(episode, [earlier], false, 'initial')).program.steps[0]!.ops[0],
+  ).toMatchObject({
+    x1: -10,
+  });
+  const unsupported: WhiteboardOp[] = [
+    { ...axis, id: 'other', groupId: 'wbg_8' },
+    { op: 'path', id: 'curve', groupId: graphGroup, d: 'M100 140L180 300' },
+    { op: 'transform', kind: 'geometric', target: axis.id, dx: 10 },
+    { op: 'erase', ids: [axis.id] },
+    { op: 'refer', ids: ['earlier'] },
+    { ...figure, groupId: graphGroup },
+  ];
+  for (const op of unsupported) {
+    episode.program.steps[0]!.ops = [vertical, op];
+    expect((await layoutEpisode(episode, [], false, 'initial')).program.steps[0]!.ops[0]).toEqual(
+      vertical,
+    );
+  }
+});
+
+it.runIf(process.env.WHITEBOARD_RTL_BROWSER === '1')(
+  'preserves measured negative graph labels and skips fits that would paint through a label',
+  async () => {
+    const episode = board('x');
+    const label = {
+      op: 'write' as const,
+      id: 'value',
+      groupId: graphGroup,
+      x: -300,
+      y: 740,
+      text: '−٣',
+      anchor: 'middle' as const,
+      size: 36,
+    };
+    episode.program.steps[0]!.ops = [axis, label];
+    const placed = await layoutEpisode(episode, [], false, 'initial');
+    const [line, value] = placed.program.steps[0]!.ops;
+    if (line?.op !== 'line' || value?.op !== 'write') throw new Error('lost axis label');
+    expect(value).toMatchObject({
+      text: label.text,
+      size: 36,
+      groupId: graphGroup,
+      anchor: label.anchor,
+    });
+    expect(line.x1).toBeGreaterThan(56);
+    expect((value.x - line.x1) / (line.x2 - line.x1)).toBeCloseTo(300 / 2400);
+    expect(layoutBox(value)!.x).toBeGreaterThanOrEqual(56);
+    expect((await checkMeasuredEpisode(structuredClone(placed), [])).findings).toEqual([]);
+    const unsafe = board('x');
+    unsafe.program.steps[0]!.ops = [axis, { ...label, y: 490 }];
+    expect(await layoutEpisode(unsafe, [], false, 'initial')).toEqual(unsafe);
+  },
+  30000,
+);
+
+it('reserves measured columns together, including the tallest cell and repeated equation anchors', () => {
+  const line = { op: 'equation' as const, id: 'line', latex: 'x+1=3', x: 1380, y: 100 };
+  const note = { op: 'write' as const, id: 'note', text: 'نطرح من الطرفين', x: 1140, y: 100 };
+  const result = { ...line, id: 'result', latex: 'x=2', y: 155 };
+  const table = { op: 'table' as const, id: 'comparison', rows: [['قيمة', '٢']], x: 1140, y: 155 };
+  registerBoardMeasurement(line, { width: 380, height: 100 });
+  registerBoardMeasurement(note, { width: 320, height: 65 });
+  registerBoardMeasurement(result, { width: 120, height: 70 });
+  registerBoardMeasurement(table, { width: 410, height: 90 });
+  const ops = [line, note, result, table];
+  alignArabicRows(ops);
+  expect(line.x).toBe(result.x);
+  expect(note.x).toBe(table.x);
+  expect(line.y).toBe(note.y);
+  expect(table.y).toBe(result.y);
+  expect(table.y).toBeGreaterThanOrEqual(line.y + 100 + 32);
+  expect(line.x + 380).toBeLessThanOrEqual(1544);
+  expect(table.x + 410 + 32).toBeLessThanOrEqual(result.x);
+  const placed = structuredClone(ops);
+  alignArabicRows(ops);
+  expect(ops).toEqual(placed);
+});
+
+it('fits equal-width RTL headers when centering shrinks the whole comparison column', () => {
+  const ops = [100, 900].flatMap((x) => {
+    const heading = { op: 'write' as const, id: 'title' + x, x, y: 100, text: 'قيمة المتغير' };
+    const equation = { op: 'equation' as const, id: 'value' + x, x, y: 200, latex: 'x+1=2' };
+    registerBoardMeasurement(heading, {
+      width: 400,
+      height: 65,
+      spans: {
+        start: { left: -400, right: 0 },
+        end: { left: 0, right: 400 },
+        middle: { left: -200, right: 200 },
+      },
+    });
+    registerBoardMeasurement(equation, { width: 400, height: 70 });
+    return [heading, equation];
+  });
+  alignArabicRows(ops);
+  for (const i of [0, 2]) {
+    expect(ops[i]).toMatchObject({ anchor: 'middle', x: ops[i + 1]!.x });
+    expect(layoutBox(ops[i]!)!.x).toBeGreaterThanOrEqual(56);
+    expect(ops[i + 1]!.x + 400).toBeLessThanOrEqual(1544);
+  }
+  expect(ops[1]!.x + 432).toBeLessThanOrEqual(layoutBox(ops[2]!)!.x);
+  const before = structuredClone(ops);
+  alignArabicRows(ops);
+  expect(ops).toEqual(before);
+});
+
+it('does not silently turn an unfit measured comparison into separate rows', () => {
+  const first = { op: 'equation' as const, id: 'left', latex: 'x+1=2', x: 60, y: 90 };
+  const second = { op: 'table' as const, id: 'right', rows: [['قياس', '١']], x: 760, y: 90 };
+  registerBoardMeasurement(first, { width: 900, height: 80 });
+  registerBoardMeasurement(second, { width: 810, height: 120 });
+  const episode = board('x');
+  const ops = [first, second];
+  episode.program.steps[0]!.ops = ops;
+  const before = structuredClone(ops);
+  alignArabicRows(ops);
+  expect(ops).toEqual(before);
+  expect(checkWhiteboardEpisode(episode).findings).toContainEqual(
+    expect.objectContaining({ code: 'WHITEBOARD_LAYOUT_OVERLAP', severity: 'warning' }),
+  );
+});
+
+it.each([
+  { op: 'equation' as const, id: 'math', latex: 'x+1=2', x: 1450, y: 110 },
+  { op: 'table' as const, id: 'table', rows: [['معطيات', '١']], x: 1450, y: 110 },
+])('fits a measured $op below an image on first placement', (op) => {
+  registerBoardMeasurement(op, { width: 500, height: 70 });
+  alignArabicRows([figure, op]);
+  expect(layoutBox(op)).toMatchObject({ x: 1044, y: 454, width: 500 });
+  const before = structuredClone(op);
+  alignArabicRows([figure, op]);
+  expect(op).toEqual(before);
+});
+
+it.runIf(process.env.WHITEBOARD_RTL_BROWSER === '1')(
+  'keeps live measured Arabic captions, equations and tables in authored pairs after prior ink',
+  async () => {
+    const episode = board('x');
+    const cue = { sentenceId: 'voice', text: 'شرح' };
+    episode.program.steps[0]!.ops = [
+      { op: 'equation', id: 'line', x: 1500, y: 100, latex: 'x+12=35', cue },
+      { op: 'write', id: 'note', x: 1320, y: 100, text: 'نطرح من الطرفين', anchor: 'middle', cue },
+      { op: 'equation', id: 'result', x: 1500, y: 144, latex: 'x=23', cue },
+      {
+        op: 'table',
+        id: 'table',
+        x: 1320,
+        y: 144,
+        rows: [
+          ['المتغير', 'القيمة'],
+          ['س', '٢٣'],
+        ],
+        cue,
+      },
+      { op: 'refer', ids: ['line', 'result'] },
+    ];
+    const prev = board('x');
+    prev.program.episodeId = 'previous';
+    prev.program.steps[0]!.ops = [{ ...figure, y: 5000 }];
+    const before = structuredClone(episode);
+    const placed = await layoutEpisode(episode, [prev], false, 'initial');
+    expect(episode).toEqual(before);
+    const ignorePosition = (value: WhiteboardEpisodeContent) =>
+      JSON.stringify(value, (key, v) => (key === 'x' || key === 'y' ? 0 : v));
+    expect(ignorePosition(placed)).toEqual(ignorePosition(before));
+    const ops = placed.program.steps[0]!.ops;
+    const boxes = ops.flatMap((op) => ('id' in op ? [layoutBox(op)!] : []));
+    expect(boxes[0]!.y).toBeGreaterThan(5380);
+    for (const i of [0, 2]) {
+      const right = boxes[i]!,
+        left = boxes[i + 1]!;
+      expect(right.y).toBe(left.y);
+      expect(left.x).toBeGreaterThanOrEqual(56);
+      expect(left.x + left.width + 32).toBeLessThanOrEqual(right.x);
+      expect(right.x + right.width).toBeLessThanOrEqual(1544);
+    }
+    expect(boxes[2]!.x).toBe(boxes[0]!.x);
+    expect((await checkMeasuredEpisode(structuredClone(placed), [prev])).findings).toEqual([]);
+    expect(await layoutEpisode(placed, [prev], false, 'initial')).toEqual(placed);
+    expect(await layoutEpisode(placed, [prev])).toEqual(placed);
+  },
+  30000,
+);
+
+function measuredMixedCaption() {
+  const caption = mixedCaption();
+  registerBoardMeasurement(caption, {
+    width: 980,
+    height: 104,
+    spans: {
+      start: { left: -850, right: 980 },
+      end: { left: -980, right: 850 },
+      middle: { left: -490, right: 490 },
+    },
+  });
+  expect(layoutBox(caption)!.width).toBe(1830);
+  return caption;
+}
+
+it('retries a measured mixed comparison with a narrower anchor before reporting overflow', () => {
+  const caption = measuredMixedCaption();
+  const equation = { op: 'equation' as const, id: 'left', x: 100, y: 90, latex: 'x+1=2' };
+  registerBoardMeasurement(equation, { width: 200, height: 65 });
+  const ops = [equation, caption];
+  alignArabicRows(ops);
+  expect(layoutBox(equation)).toEqual({ x: 100, y: 90, width: 200, height: 65 });
+  expect(layoutBox(caption)).toEqual({ x: 564, y: 90, width: 980, height: 104 });
+  const placed = structuredClone(ops);
+  alignArabicRows(ops);
+  expect(ops).toEqual(placed);
+
+  const wide = { ...equation };
+  registerBoardMeasurement(wide, { width: 600, height: 65 });
+  const unfit = [wide, measuredMixedCaption()];
+  const before = structuredClone(unfit);
+  alignArabicRows(unfit);
+  expect(unfit).toEqual(before);
+});
+
+it('fits opposite-direction lines after moving below a figure on the first pass', () => {
+  const caption = measuredMixedCaption();
+  alignArabicRows([figure, caption]);
+  expect(layoutBox(caption)).toEqual({ x: 564, y: 454, width: 980, height: 104 });
+  const placed = structuredClone(caption);
+  alignArabicRows([figure, caption]);
+  expect(caption).toEqual(placed);
+});
+
+it.runIf(process.env.WHITEBOARD_RTL_BROWSER === '1')(
+  'places measured mixed prose below a figure without clipping either language on first layout',
+  async () => {
+    const episode = board('x');
+    const caption = mixedCaption();
+    episode.program.steps[0]!.ops = [figure, caption];
+    const placed = await layoutEpisode(episode, []);
+    const [image, label] = placed.program.steps[0]!.ops;
+    expect(image).toEqual(figure);
+    if (label?.op !== 'write') throw new Error('missing comparison');
+    expect(label.cue).toEqual(caption.cue);
+    expect(label.text).toBe(caption.text);
+    const box = layoutBox(label)!;
+    expect(box.y).toBeGreaterThan(figure.y + figure.h);
+    expect(box.x).toBeGreaterThanOrEqual(56);
+    expect(box.x + box.width).toBeCloseTo(1544);
+    expect(await layoutEpisode(placed, [])).toEqual(placed);
+  },
+  30000,
+);
+
 it.runIf(process.env.WHITEBOARD_RTL_BROWSER === '1')(
   'measures Arabic and math using the player font and rendered MathML',
   async () => {
@@ -424,6 +833,81 @@ it('keeps a blocked label and grouped ink for teacher review without stopping th
     ),
   ).toHaveLength(3);
 });
+
+it.runIf(process.env.WHITEBOARD_RTL_BROWSER === '1')(
+  'wraps overflowing grouped prose alone on a row without changing narration, cues or drawings',
+  async () => {
+    const episode = board('x');
+    const prefix = 'الخطوة الأولى\nلاحظ معايا\n';
+    const note = {
+      op: 'write' as const,
+      id: 'note',
+      groupId: graphGroup,
+      text: prefix + 'نجمع الأعداد في كل صف عشان نعرف عدد المربعات في الشكل كله. '.repeat(3).trim(),
+      x: 800,
+      y: 540,
+      size: 32,
+      anchor: 'middle' as const,
+      cue: { sentenceId: 'voice', text: 'شرح' },
+    };
+    const step = episode.program.steps[0]!;
+    step.ops = [figure, note, { op: 'spotlight', target: note.id, cue: note.cue }];
+    const before = structuredClone(episode);
+    const placed = await layoutEpisode(episode, [], false, 'initial');
+    const wrapped = placed.program.steps[0]!.ops[1]!;
+    if (wrapped.op !== 'write') throw Error();
+    expect(wrapped.text.startsWith(prefix)).toBe(true);
+    expect(wrapped.text.split('\n').length).toBeGreaterThan(3);
+    expect(wrapped.text.replaceAll('\n', ' ')).toBe(note.text.replaceAll('\n', ' '));
+    expect(episode).toEqual(before);
+    before.program.steps[0]!.ops[1] = { ...note, text: wrapped.text };
+    expect(placed).toEqual(before);
+    const box = layoutBox(wrapped)!;
+    expect(box.x).toBeGreaterThanOrEqual(56);
+    expect(box.x + box.width).toBeLessThanOrEqual(1544);
+    const replay = structuredClone(placed);
+    const result = await checkMeasuredEpisode(replay, []);
+    expect(result.findings.filter((f) => f.code === 'WHITEBOARD_OUT_OF_BOUNDS')).toEqual([]);
+    expect(boardMeasurement(replay.program.steps[0]!.ops[1] as typeof note)).toEqual(
+      boardMeasurement(wrapped),
+    );
+    expect(await layoutEpisode(placed, [], false, 'initial')).toEqual(placed);
+    expect(await layoutEpisode(episode, [])).toEqual(episode);
+  },
+  30000,
+);
+
+it.runIf(process.env.WHITEBOARD_RTL_BROWSER === '1')(
+  'retains grouped prose and warnings for shared groups, occupied rows and unbreakable words',
+  async () => {
+    const episode = board('x');
+    const note = {
+      op: 'write' as const,
+      id: 'shared',
+      groupId: graphGroup,
+      text: 'نقارن بين الأعداد في كل صف من الصفوف. '.repeat(6).trim(),
+      x: 800,
+      y: 540,
+      size: 32,
+      anchor: 'middle' as const,
+    };
+    episode.program.steps[0]!.ops = [
+      { ...figure, groupId: graphGroup },
+      note,
+      { ...note, id: 'blocked', groupId: 'wbg_8', y: 900 },
+      { ...figure, id: 'lower', y: 970 },
+      { ...note, id: 'word', groupId: 'wbg_9', y: 1500, text: 'كلمة ' + 'ع'.repeat(180) },
+    ];
+    const placed = await layoutEpisode(episode, [], false, 'initial');
+    expect(placed).toEqual(episode);
+    expect(
+      (await checkMeasuredEpisode(placed, [])).findings
+        .filter((f) => f.code === 'WHITEBOARD_OUT_OF_BOUNDS' && f.severity === 'warning')
+        .flatMap((f) => f.objectIds),
+    ).toEqual(['shared', 'blocked', 'word']);
+  },
+  30000,
+);
 
 it.runIf(process.env.WHITEBOARD_RTL_BROWSER === '1')(
   'uses SVG direction for each saved line and reflows only the overflowing standalone frame',

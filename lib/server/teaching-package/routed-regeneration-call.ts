@@ -1,3 +1,4 @@
+import { exhaustedWriterReason } from './whiteboard-episode/pending-reason';
 import type { BoardAICall } from './whiteboard-episode/writer-output';
 import { boardOutput } from './whiteboard-episode/writer-repair';
 /**
@@ -84,7 +85,7 @@ export async function createRegenerationRoute(
 ): Promise<RegenerationRoute> {
   const mode = input.mode ?? readRoutingMode();
   if (mode === 'off') {
-    const routed = createGenerationAiCallFactory();
+    const routed = createGenerationAiCallFactory({ abortSignal: input.signal });
     return {
       aiCallFor: (stage) => routed(stage as LlmStage),
       assertAvailable: () => {},
@@ -159,7 +160,7 @@ export async function createRegenerationRoute(
             ],
           },
           {
-            ...(board ? WHITEBOARD_TIMEOUTS : {}),
+            ...(board ? { ...WHITEBOARD_TIMEOUTS, primaryOnly: true } : {}),
             ...(withImages ? { images } : {}),
             ...(input.queryable ? { queryable: input.queryable } : {}),
             ...(input.signal ? { signal: input.signal } : {}),
@@ -179,6 +180,8 @@ export async function createRegenerationRoute(
           );
           Object.assign(error, { isRetryable: false });
         } else if (error instanceof TeachingModelUnavailableError) {
+          // The caller may keep a previously validated board on a stopped optional edit.
+          if (board && exhaustedWriterReason(error)) throw error;
           failure ??= new TeachingPackageError('TEACHING_MODEL_UNAVAILABLE', error.message, {
             subjectCode: policy.subjectCode,
             attemptIds: error.attemptIds,

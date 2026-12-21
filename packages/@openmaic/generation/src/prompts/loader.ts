@@ -76,12 +76,27 @@ const PROMPT_VARIABLE_DEFAULTS = {
   },
   'whiteboard-episode': {
     teachingSurface: 'whiteboard',
+    historicalNarrator: true,
     teachingUnit: 'episode',
     teachingContinuityUnit: 'episode',
     teachingFocusCheck: 'refers to the board object it is speaking about',
     legacyArabicRegisterRule: true,
     legacySpokenScriptRule: true,
     legacyNarratorIdentity: true,
+    // The standard wording renders unless a mathematics whiteboard instruction
+    // profile replaces it (`whiteboardTeaching`). Recovery inputs never set it.
+    mathBoardStandard: true,
+    originalBoardActions: true,
+    // Writes and equations take coordinates unless a relational profile places them.
+    coordinateBoard: true,
+    legacyEffects: true,
+    legacyFormulaParts: true,
+    boardImagePointing:
+      'Point to the whole image and name its parts aloud. Never use focus if the geometry is uncertain.',
+    placedSampleEffect: '{"op":"spotlight","target":"slope_title"}',
+    coordinateBlocks: true,
+    episodeContextLocation: 'the user message',
+    includeGuideSupport: true,
   },
   'pbl-actions': {
     projectSummary:
@@ -93,6 +108,8 @@ const PROMPT_VARIABLE_DEFAULTS = {
   // render as before unless `buildOutlinePrompt` says otherwise (see OUTLINE_PLAN_FIELD_TODAY).
   'requirements-to-outlines': {
     standardOpener: true,
+    // The whiteboard Planner's standard wording, unless a profile replaces it.
+    standardBoardPlanner: true,
     planIdsAsked: true,
     languageDirectiveAsked: true,
     ...OUTLINE_PLAN_FIELD_TODAY,
@@ -230,6 +247,19 @@ function applyPromptVariableDefaults(
   if (!defaults) return variables;
 
   const resolved = { ...variables };
+  // The flat template syntax cannot nest the case and language conditions.
+  // Unselected whiteboard callers (including R2 recovery) see every case.
+  if (promptId === 'whiteboard-episode') {
+    resolved.physicsExamples ??= variables.arabicNarration;
+    resolved.decimalExample ??= resolved.physicsExamples;
+    for (const name of ['Opening', 'NewTopic', 'Continuation', 'Worked', 'Practice', 'Summary']) {
+      resolved['post' + name] ??= true;
+      resolved['sample' + name] ??= variables.saudiExamples;
+    }
+    resolved.postExamples ??= variables.saudiExamples;
+    // Only explicit historical inputs reconstruct the register-specific humor.
+    resolved.saudiClassroomStandard ??= variables.historicalSaudiPolicy;
+  }
   for (const [key, value] of Object.entries(defaults)) {
     if (resolved[key] === undefined) resolved[key] = value;
   }

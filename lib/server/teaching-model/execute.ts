@@ -35,6 +35,7 @@ import { randomUUID } from 'node:crypto';
 
 import {
   jsonSchema,
+  NoObjectGeneratedError,
   Output,
   wrapLanguageModel,
   type JSONValue,
@@ -50,6 +51,17 @@ import {
   saveWriterRejection,
 } from '@/lib/persistence/whiteboard-stream-diagnostics';
 import type { BoardContract } from '../teaching-package/whiteboard-episode/writer-output';
+import {
+  beginWriterDispatch,
+  checkWriterDispatch,
+  reserveWriterRetry,
+  repeatableWriterFailure,
+  WriterLimit,
+} from './whiteboard-dispatch';
+import {
+  reserveBoardWork,
+  withBoardModel,
+} from '../teaching-package/whiteboard-episode/job-budget';
 import { BOARD_TEXT_IDLE_MS } from './whiteboard-timeouts';
 import { WhiteboardStreamMonitor } from './whiteboard-stream-monitor';
 import { getServerPersistenceProvider } from '@/lib/persistence/server-provider';
@@ -163,7 +175,7 @@ export interface TeachingCallOptions {
    * never sets it, so its refusals stay final.
    */
   fallbackOnRefusal?: boolean;
-  /** AI reviewer calls only (plan D-3): run the primary alone, no fallback target. */
+  /** Pin a reviewer or native writer request to the primary alone. */
   primaryOnly?: boolean;
   // --- dependency seams (tests, or a caller that already holds a client) ---
   queryable?: Queryable;
@@ -184,6 +196,9 @@ export interface TeachingCallTimings {
 }
 
 export interface TeachingCallOutcome {
+  retriedTransport?: boolean;
+  interrupted?: boolean;
+  requestTooLarge?: boolean;
   role: AttemptRole;
   outcome: AttemptOutcome;
   modelString: string;
@@ -220,18 +235,20 @@ const CONVERSATIONAL: ReadonlySet<TeachingCapability> = new Set(['free_chat', 'h
 // Errors
 // ---------------------------------------------------------------------------
 
+type FailedCallOutcome = Omit<TeachingCallOutcome, 'modelString'> & { modelString?: string };
+
 export class TeachingModelUnavailableError extends Error {
   readonly code = 'TEACHING_MODEL_UNAVAILABLE' as const;
   readonly status = 503;
   readonly retryable: boolean;
   readonly attemptIds: string[];
-  readonly outcomes: Array<{ role: AttemptRole; outcome: AttemptOutcome; modelString?: string }>;
+  readonly outcomes: FailedCallOutcome[];
 
   constructor(
     message: string,
     options: {
       attemptIds: string[];
-      outcomes: Array<{ role: AttemptRole; outcome: AttemptOutcome; modelString?: string }>;
+      outcomes: FailedCallOutcome[];
       retryable: boolean;
     },
   ) {
@@ -758,6 +775,34 @@ async function runCall(plan: CallPlan, deps: Deps): Promise<AttemptOutcomeRecord
       providerIds: providerIdsOf(result.response),
     };
   } catch (error) {
+    // A buffered structured response may fail inside the SDK before callLLM
+    // returns. Apply the same JSON checks as streaming, without logging its text.
+    const output = plan.params.output;
+    if (
+      !abortSignal.aborted &&
+      plan.stage === 'scene-actions' &&
+      output &&
+      output !== 'text' &&
+      selectedBoardContract(output, plan.target) &&
+      NoObjectGeneratedError.isInstance(error) &&
+      (error.finishReason === 'stop' || error.finishReason === 'length') &&
+      error.text?.trim()
+    ) {
+      const judged = judgeOutput(plan, error.text, error.finishReason);
+      if (judged.classification.outcome === 'unusable_output')
+        judged.classification.errorMessage = 'Invalid whiteboard JSON';
+      return {
+        ...judged,
+        text: error.text,
+        usage: usageFrom(error.usage, plan.target, deps.rateCard),
+        finishReason: error.finishReason,
+        ttftMs: null,
+        ttftUnavailableReason: 'non_streaming',
+        totalMs: deps.now() - startedAt,
+        deltasEmitted: false,
+        providerIds: providerIdsOf(error.response),
+      };
+    }
     return {
       classification: classifyError(error, context()),
       text: '',
@@ -803,6 +848,9 @@ function observeBoardIds(model: ResolvedTarget['model'], ids: ProviderIds) {
 
 interface StreamPartShape {
   type: string;
+  usage?: unknown;
+  totalUsage?: unknown;
+  response?: { id?: unknown; headers?: unknown };
   text?: string;
   error?: unknown;
   finishReason?: FinishReason;
@@ -815,6 +863,71 @@ interface StreamResultShape {
   finishReason?: PromiseLike<unknown>;
   /** The final step's response metadata (`id`, `headers`), settled with `totalUsage`. */
   response?: PromiseLike<unknown>;
+}
+
+// Some adapters neither reject a pending next() nor finish the SDK's
+// deferred metadata on abort. Keep each wait under this attempt's signal.
+async function boardRead<T>(signal: AbortSignal, read: () => PromiseLike<T> | T) {
+  signal.throwIfAborted();
+  const pending = Promise.withResolvers<T>();
+  const abort = () => pending.reject(signal.reason);
+  signal.addEventListener('abort', abort, { once: true });
+  try {
+    Promise.resolve(read()).then(pending.resolve, pending.reject);
+  } catch (error) {
+    pending.reject(error);
+  }
+  try {
+    return await pending.promise;
+  } finally {
+    signal.removeEventListener('abort', abort);
+  }
+}
+
+async function* boardParts(source: AsyncIterable<unknown>, signal: AbortSignal) {
+  const iterator = source[Symbol.asyncIterator]();
+  let closed = false;
+  try {
+    while (true) {
+      const part = await boardRead(signal, () => iterator.next());
+      if (part.done) {
+        closed = true;
+        return;
+      }
+      yield part.value;
+    }
+  } finally {
+    // An async iterator can queue return() behind the very read that stalled.
+    if (!closed)
+      void Promise.resolve()
+        .then(() => iterator.return?.())
+        .catch(() => {});
+  }
+}
+
+async function boardMetadata(
+  stream: StreamResultShape,
+  signal: AbortSignal,
+  interrupted: boolean,
+  field: 'totalUsage' | 'response' | 'finishReason',
+) {
+  try {
+    if (interrupted || signal.aborted) {
+      // Never trigger lazy SDK getters after a broken stream. Adapters with
+      // already-settled data properties can still contribute usage and IDs.
+      const eager: unknown =
+        Object.getOwnPropertyDescriptor(stream, field)?.value ??
+        (field === 'totalUsage'
+          ? Object.getOwnPropertyDescriptor(stream, 'usage')?.value
+          : undefined);
+      return await Promise.race([eager, undefined]);
+    }
+    return await boardRead(signal, () =>
+      field === 'totalUsage' ? (stream.totalUsage ?? stream.usage) : stream[field],
+    );
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -840,8 +953,9 @@ async function runStream(
   if (plan.callerSignal) signals.push(plan.callerSignal);
   if (idle) signals.push(idle.signal);
   const abortSignal = AbortSignal.any(signals);
+  let drainingError = false;
   const context = () => ({
-    timedOut: timeoutSignal.aborted || idle?.signal.aborted === true,
+    timedOut: !drainingError && (timeoutSignal.aborted || idle?.signal.aborted === true),
     callerAborted: plan.callerSignal?.aborted === true,
   });
 
@@ -852,6 +966,7 @@ async function runStream(
   let sawError = false;
   let finishReason: FinishReason;
   let stream: StreamResultShape | undefined;
+  let rawUsage: unknown;
   let firstEventMs: number | null = null;
   let lastTextMs: number | null = null;
   const idleTimer = idle ? setTimeout(() => idle.abort(), BOARD_TEXT_IDLE_MS) : undefined;
@@ -876,13 +991,31 @@ async function runStream(
       plan.stage,
       plan.target.thinking,
     ) as unknown as StreamResultShape;
-    for await (const raw of stream.fullStream) {
+    const parts = board ? boardParts(stream.fullStream, abortSignal) : stream.fullStream;
+    for await (const raw of parts) {
       const part = raw as StreamPartShape;
       if (board && part.type === 'start-step') firstEventMs ??= deps.now() - startedAt;
+      if (board && part.type === 'finish-step') {
+        const ids = providerIdsOf(part.response);
+        earlyIds.requestId ??= ids.requestId;
+        earlyIds.responseId ??= ids.responseId;
+        rawUsage = part.usage ?? rawUsage;
+        // A single-step board refusal is final. A step-level stop is not.
+        if (part.finishReason === 'content-filter') {
+          finishReason = part.finishReason;
+          break;
+        }
+      }
+      // OpenAI may yield an error before flushing its usage and response IDs.
+      // Drain only accounting events under the original deadline. Extra deltas
+      // neither enter the buffer nor extend the idle timer.
+      if (drainingError && part.type !== 'finish') continue;
       if (part.type === 'text-delta') {
         const delta = part.text ?? '';
         if (delta.length === 0) continue;
-        idleTimer?.refresh();
+        // Keep whitespace in the raw response and diagnostics, but it is
+        // not progress toward a complete board.
+        if (idleTimer && /\S/.test(delta)) idleTimer.refresh();
         if (monitor) {
           lastTextMs = deps.now() - startedAt;
           try {
@@ -901,6 +1034,7 @@ async function runStream(
       } else if (part.type === 'error') {
         sawError = true;
         streamError = part.error;
+        drainingError = board && !abortSignal.aborted;
         // The Responses adapter puts late failures under response.error.
         // Observe only the code, leaving classification and fallback untouched.
         if (monitor && part.error && typeof part.error === 'object') {
@@ -915,15 +1049,38 @@ async function runStream(
           streamError ?? Object.assign(new Error('stream aborted'), { name: 'AbortError' });
       } else if (part.type === 'finish') {
         finishReason = part.finishReason;
+        if (board) rawUsage = part.totalUsage ?? rawUsage;
       }
+      if (
+        board &&
+        (part.type === 'abort' ||
+          finishReason === 'content-filter' ||
+          (drainingError && part.type === 'finish'))
+      )
+        break;
     }
   } catch (error) {
     sawError = true;
-    streamError = error;
+    if (!drainingError) streamError = error;
   } finally {
     clearTimeout(idleTimer);
   }
 
+  if (board && stream) {
+    const interrupted = sawError || finishReason === 'content-filter';
+    const [usage, response, reason] = await Promise.all([
+      boardMetadata(stream, abortSignal, interrupted, 'totalUsage'),
+      boardMetadata(stream, abortSignal, interrupted, 'response'),
+      finishReason === undefined
+        ? boardMetadata(stream, abortSignal, interrupted, 'finishReason')
+        : undefined,
+    ]);
+    rawUsage = usage ?? rawUsage;
+    const ids = providerIdsOf(response as StreamPartShape['response']);
+    earlyIds.requestId = ids.requestId ?? earlyIds.requestId;
+    earlyIds.responseId = ids.responseId ?? earlyIds.responseId;
+    finishReason ??= reason as FinishReason;
+  }
   const totalMs = deps.now() - startedAt;
   const abortCause = !abortSignal.aborted
     ? null
@@ -932,7 +1089,11 @@ async function runStream(
       : idle?.signal.aborted
         ? 'text_idle'
         : 'deadline';
-  if (board && abortSignal.aborted) {
+  if (
+    board &&
+    abortSignal.aborted &&
+    (abortCause === 'caller' || (!drainingError && finishReason !== 'content-filter'))
+  ) {
     sawError = true;
     streamError = abortSignal.reason;
     log.warn(
@@ -947,9 +1108,8 @@ async function runStream(
       }),
     );
   }
-  let rawUsage: unknown;
   let providerIds: ProviderIds = sawError ? providerIdsOfError(streamError) : NO_PROVIDER_IDS;
-  if (stream) {
+  if (stream && !board) {
     try {
       rawUsage = await (stream.totalUsage ?? stream.usage);
     } catch {
@@ -1000,15 +1160,32 @@ async function runStream(
     }
   }
 
+  // The adapter may announce response.failed before confirming a refusal.
+  // Keep the error's accounting evidence without making a refusal retryable.
+  const refused = board && finishReason === 'content-filter' && !plan.callerSignal?.aborted;
   // A dropped connection can leave syntactically valid JSON in the buffer.
   // Only a normal stop may be committed. Preserve the existing refusal path.
-  if (board && !sawError && finishReason !== 'stop' && finishReason !== 'content-filter') {
+  const incomplete =
+    board && !sawError && finishReason !== 'stop' && finishReason !== 'content-filter';
+  if (incomplete) {
     sawError = true;
     streamError = new Error('Incomplete whiteboard response stream');
   }
-  if (sawError) {
+  if (sawError && !refused) {
     return {
-      classification: classifyError(streamError, context()),
+      classification:
+        incomplete &&
+        plan.params.output &&
+        plan.params.output !== 'text' &&
+        plan.params.output.boardContract
+          ? {
+              outcome: 'unusable_output',
+              fallbackEligible: false,
+              errorCode: 'truncated',
+              errorStatus: null,
+              errorMessage: 'Incomplete whiteboard response stream',
+            }
+          : classifyError(streamError, context()),
       text,
       usage,
       finishReason: 'error',
@@ -1021,7 +1198,16 @@ async function runStream(
     };
   }
   return {
-    ...judgeOutput(plan, text, finishReason),
+    ...(refused
+      ? {
+          classification: classifyResult({
+            text,
+            finishReason,
+            renderable: false,
+            structuredValid: null,
+          }),
+        }
+      : judgeOutput(plan, text, finishReason)),
     text,
     usage,
     finishReason,
@@ -1147,7 +1333,14 @@ async function execute(
   run: AttemptRunner,
   onRestart?: () => void,
 ): Promise<TeachingCallResult> {
-  const plan = planTargets(policy, needsVision(params, opts), opts.primaryOnly === true);
+  const writer =
+    ctx.association.kind === 'generation' &&
+    ctx.stage === 'scene-actions' &&
+    !!(params.output && params.output !== 'text' && params.output.boardContract);
+  if (writer && (policy.primary.providerId !== 'openai' || !/^gpt-/i.test(policy.primary.modelId)))
+    throw new WriterLimit('WB_WRITER_UNAVAILABLE');
+  const plan = planTargets(policy, needsVision(params, opts), writer || opts.primaryOnly === true);
+  if (writer && !plan.length) throw new WriterLimit('WB_WRITER_IMAGE');
   if (plan.length === 0) {
     throw new TeachingModelUnavailableError(
       `subject ${policy.subjectCode}: no route in the policy can see the call's source visuals`,
@@ -1170,6 +1363,15 @@ async function execute(
     // Budget assertion first (conversational only): a refused request still
     // proves the attempt happened, so it gets a started row and a completion.
     const budget = await assertBudget(deps, ctx, target, params);
+    const requestTimeout =
+      hasNext && opts.primaryTimeoutMs !== undefined
+        ? Math.min(timeoutMs, opts.primaryTimeoutMs)
+        : timeoutMs;
+    const window = await reserveBoardWork({ kind: 'model', timeoutMs: requestTimeout });
+    if (writer) {
+      if (callerSignal?.aborted) throw new TeachingCallAbortedError(attemptIds);
+      await beginWriterDispatch();
+    }
     const attemptId = deps.newId();
     const scope =
       ctx.association.kind === 'generation'
@@ -1230,20 +1432,45 @@ async function execute(
       });
     }
 
-    const record = await withReservedEvaluationModel(dispatch, () =>
-      run({
-        attemptId,
-        hasNext,
-        target,
-        params,
-        timeoutMs:
-          hasNext && opts.primaryTimeoutMs !== undefined
-            ? Math.min(timeoutMs, opts.primaryTimeoutMs)
-            : timeoutMs,
-        callerSignal,
-        stage: ctx.stage,
-        associationKind: ctx.association.kind,
-      }),
+    try {
+      if (window) await window.confirm();
+      if (writer) checkWriterDispatch();
+    } catch (error) {
+      const now = deps.now();
+      await finishRow(deps, ctx, attemptId, {
+        outcome: 'aborted',
+        fallbackTriggered: false,
+        fallbackReason: preCallFallbackReason,
+        error: { code: 'aborted', status: null, message: 'Generation stopped before dispatch' },
+        usage: { ...USAGE_MISSING },
+        cost: {
+          rateCardVersion: null,
+          costUsd: null,
+          costBasis: null,
+          costUnavailableReason: 'usage_missing',
+        },
+        budgetBreach: null,
+        ttftMs: null,
+        ttftUnavailableReason: 'not_called',
+        totalMs: now - startedAtMs,
+        primaryFailureMs,
+        completedAt: now / 1000,
+      });
+      throw error;
+    }
+    const record = await withBoardModel(window, () =>
+      withReservedEvaluationModel(dispatch, () =>
+        run({
+          attemptId,
+          hasNext,
+          target,
+          params,
+          timeoutMs: requestTimeout,
+          callerSignal,
+          stage: ctx.stage,
+          associationKind: ctx.association.kind,
+        }),
+      ),
     );
     await assertEvaluationSpendNotStopped();
     const succeeded = record.classification.outcome === 'succeeded';
@@ -1280,6 +1507,8 @@ async function execute(
     outcomes.push({
       role: target.role,
       outcome: record.classification.outcome,
+      ...(writer && record.classification.errorStatus === 413 ? { requestTooLarge: true } : {}),
+      ...(writer && record.classification.errorCode === 'truncated' ? { interrupted: true } : {}),
       modelString: target.modelString,
     });
 
@@ -1323,6 +1552,15 @@ async function execute(
       }),
     );
 
+    // Repeat only a known transport failure or a visibly incomplete answer.
+    // Another primary attempt gets its own ledger row, never a fallback role.
+    if (writer && !callerSignal?.aborted) {
+      if (repeatableWriterFailure(record.classification) && (await reserveWriterRetry())) {
+        outcomes.at(-1)!.retriedTransport = true;
+        plan.push({ target, preCallFallbackReason: null });
+        continue;
+      }
+    }
     if (willFallBack) {
       primaryFailureMs = completedAtMs - startedAtMs;
       if (record.deltasEmitted) onRestart?.();

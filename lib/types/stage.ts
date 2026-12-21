@@ -399,6 +399,8 @@ export const WHITEBOARD_UNGRADED_CHECK = 'WHITEBOARD_UNGRADED_CHECK';
 
 /** One problem package generation recorded on a scene it kept. */
 export interface SceneGenerationIssue {
+  /** Staff-only references within the saved program. Never part of the player payload. */
+  boardTargets?: { stepId: string; objectId?: string; opIndex?: number; message?: string }[];
   /** The typed failure code that used to fail the package (e.g. ORIENTATION_VISUAL_MISSING). */
   code: string;
   /** The human-readable reason, shown to the reviewer. */

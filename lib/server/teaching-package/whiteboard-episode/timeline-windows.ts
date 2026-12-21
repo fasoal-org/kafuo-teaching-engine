@@ -13,8 +13,24 @@ import {
   type WhiteboardTimelineIssue,
 } from '@openmaic/dsl';
 import { LASER_MAX_MS } from '@/lib/choreography/effect-lifetime';
+import { createFrameMoveTracker } from './frame-moves';
+import { gestureIds } from './pen-members';
 
 export const WHITEBOARD_TIMELINE_BUILD_INVALID = 'WHITEBOARD_TIMELINE_BUILD_INVALID';
+const MIN_WRITING_MS = 600;
+const GESTURE_LEAD_MS = 350;
+const MIN_STROKE_MS = 180;
+// A short emphasis must not stretch across a long spoken thought. The
+// runtime uses the actual paths for easing, pen lift and the final dwell.
+const markWindowMs = {
+  circle: 1150,
+  underline: 1050,
+  double_underline: 1550,
+  arrow: 1450,
+  box: 1550,
+  trace: 2400,
+  cancel: 850,
+} as const;
 
 export class WhiteboardTimelineBuildError extends Error {
   readonly code = WHITEBOARD_TIMELINE_BUILD_INVALID;
@@ -35,23 +51,36 @@ export interface WhiteboardEpisodeTimelineBuild {
 }
 
 /** Assign ops to the sentences of their own step, constrained by the authored cues. */
-function distributeStepOps(step: WhiteboardProgramStep, stepIndex: number): number[][] {
+function distributeStepOps(
+  step: WhiteboardProgramStep,
+  stepIndex: number,
+  followers: Map<number, number[]>,
+): number[][] {
   const positions = new Map(step.sentences.map((sentence, index) => [sentence.id, index]));
   const assigned: number[][] = step.sentences.map(() => []);
-  let nextOpIndex = 0;
+  const pending: number[] = [];
   let firstSentence = 0;
 
-  const distributeBefore = (opIndex: number, lastSentence: number) => {
-    const count = opIndex - nextOpIndex;
+  const distributeBefore = (lastSentence: number) => {
+    const count = pending.length;
     const sentenceCount = lastSentence - firstSentence + 1;
     for (let offset = 0; offset < count; offset += 1) {
       const sentenceIndex = firstSentence + Math.floor((offset * sentenceCount) / count);
-      assigned[sentenceIndex]!.push(nextOpIndex + offset);
+      assigned[sentenceIndex]!.push(pending[offset]!);
     }
+    pending.length = 0;
   };
 
-  for (const [opIndex, op] of step.ops.entries()) {
-    if (!op.cue) continue;
+  for (
+    let opIndex = 0;
+    opIndex < step.ops.length;
+    opIndex += 1 + (followers.get(opIndex)?.length ?? 0)
+  ) {
+    const op = step.ops[opIndex]!;
+    if (!op.cue) {
+      pending.push(opIndex);
+      continue;
+    }
     const sentenceIndex = positions.get(op.cue.sentenceId)!;
     if (sentenceIndex < firstSentence) {
       throw new WhiteboardTimelineBuildError('timeline', [
@@ -61,13 +90,12 @@ function distributeStepOps(step: WhiteboardProgramStep, stepIndex: number): numb
         },
       ]);
     }
-    distributeBefore(opIndex, sentenceIndex);
+    distributeBefore(sentenceIndex);
     assigned[sentenceIndex]!.push(opIndex);
     firstSentence = sentenceIndex;
-    nextOpIndex = opIndex + 1;
   }
 
-  distributeBefore(step.ops.length, step.sentences.length - 1);
+  distributeBefore(step.sentences.length - 1);
   return assigned;
 }
 
@@ -75,16 +103,24 @@ function distributeStepOps(step: WhiteboardProgramStep, stepIndex: number): numb
 // stroke sequence, even when only the sentence duration is available.
 function operationStarts(
   step: WhiteboardProgramStep,
+  stepIndex: number,
   sentenceIndex: number,
   assigned: number[],
   timing: WhiteboardSentenceTiming,
+  guided: boolean,
+  extensions: ReadonlyMap<number, string>,
   report?: (index: number, source: string) => void,
 ) {
   const { startMs, words } = timing;
   const endMs = timing.speechEndMs ?? timing.endMs;
   const fallback = assigned.map((_, i) => startMs + (endMs - startMs) * (i / assigned.length));
-  // Without a word map, preserve sentence timing. Only coalesce explicitly
-  // repeated cues, never claim their interpolated starts as measured.
+  // A lone write has no other stroke to displace. Never replace a partial
+  // word map, estimate from an estimated sentence, or move a lone effect.
+  const lone = assigned.length === 1 ? step.ops[assigned[0]!] : undefined;
+  const loneFallback =
+    !words?.length &&
+    timing.source !== 'approximate' &&
+    (lone?.op === 'write' || lone?.op === 'equation');
   const sharedFallback =
     !words?.length &&
     assigned.some((index, i) => {
@@ -92,13 +128,17 @@ function operationStarts(
       const b = i > 0 ? step.ops[assigned[i - 1]!]!.cue : undefined;
       return a && b && a.text === b.text && a.occurrence === b.occurrence;
     });
-  if (!words?.length && !sharedFallback) return fallback;
+  const hasGesture = assigned.some((i) => gestureIds(step.ops[i]!).length);
+  const hasExtension = assigned.some((i) => extensions.has(i));
+  if (!words?.length && !loneFallback && !sharedFallback && !hasGesture && !hasExtension)
+    return fallback;
   const text = step.sentences[sentenceIndex]!.text;
+  const estimate = (offset: number) => startMs + ((endMs - startMs) * offset) / text.length;
   const starts = [...fallback];
   const groups: { at: number; first: number; last: number; sources: Map<number, string> }[] = [];
   const effect = (i: number) => {
     const kind = step.ops[assigned[i]!]!.op;
-    return kind === 'spotlight' || kind === 'laser';
+    return kind === 'spotlight' || (kind === 'laser' && !guided);
   };
   for (const [i, opIndex] of assigned.entries()) {
     const cue = step.ops[opIndex]!.cue;
@@ -107,26 +147,37 @@ function operationStarts(
     if (!cue.occurrence && spans.length !== 1) continue;
     const span = spans[(cue.occurrence ?? 1) - 1];
     if (!span) continue;
-    const word = sharedFallback
-      ? {
-          source: 'estimated',
-          startMs: startMs + ((endMs - startMs) * span.start) / text.length,
-          endMs,
-        }
-      : words?.find((w) => {
-          if (w.start === span.start && w.end <= span.end) return true;
-          // Providers may include quotes or a colon in the timed token. Keep
-          // the authored offsets and never absorb adjacent words or maths.
-          return (
-            w.start <= span.start &&
-            w.end >= span.end &&
-            /^[«“‘"'([]*$/u.test(text.slice(w.start, span.start)) &&
-            /^[»”’"')\]:،؛؟,.!?]*$/u.test(text.slice(span.end, w.end))
-          );
-        });
+    if (loneFallback) {
+      // Leading punctuation is not spoken lead-in. Keep the original end
+      // and leave enough room to write, without using a trailing pause.
+      if (!/[\p{L}\p{N}]/u.test(text.slice(0, span.start)) || !/[\p{L}\p{N}]/u.test(cue.text))
+        return fallback;
+      return [Math.max(startMs, Math.min(estimate(span.start), endMs - MIN_WRITING_MS))];
+    }
+    const word =
+      sharedFallback || (!words?.length && (hasGesture || hasExtension))
+        ? {
+            source: 'estimated',
+            startMs: estimate(span.start),
+            endMs,
+          }
+        : words?.find((w) => {
+            if (w.start === span.start && w.end <= span.end) return true;
+            // Providers may include quotes or a colon in the timed token. Keep
+            // the authored offsets and never absorb adjacent words or maths.
+            return (
+              w.start <= span.start &&
+              w.end >= span.end &&
+              /^[«“‘"'([]*$/u.test(text.slice(w.start, span.start)) &&
+              /^[»”’"')\]:،؛؟,.!?]*$/u.test(text.slice(span.end, w.end))
+            );
+          });
     if (
       !word ||
-      (!sharedFallback && word.source !== 'alignment' && word.source !== 'provider') ||
+      (!sharedFallback &&
+        !((hasGesture || hasExtension) && !words?.length) &&
+        word.source !== 'alignment' &&
+        word.source !== 'provider') ||
       word.endMs <= word.startMs
     )
       continue;
@@ -155,19 +206,39 @@ function operationStarts(
     let stroke = 0;
     const seen = new Set<string>();
     const offsets: number[] = [];
+    const fixedOffsets: number[] = [];
+    let fixed = 0;
+    const sharedGesture =
+      guided &&
+      group.last > group.first &&
+      assigned.slice(group.first, group.last + 1).some((k) => gestureIds(step.ops[k]!).length);
     for (let i = group.first; i <= group.last; i++) {
       const op = step.ops[assigned[i]!]!;
+      // A single phrase can include both writing and marking the result.
+      // Protect the camera lead and the minimum pen time before sharing
+      // the rest of that phrase. Never borrow time from the next cue.
+      if (sharedGesture && i > group.first) {
+        fixed += MIN_STROKE_MS;
+        if (gestureIds(op).length) fixed += GESTURE_LEAD_MS;
+      }
+      fixedOffsets.push(fixed);
       if (!effect(i) || seen.has(op.op)) {
         offset += stroke;
         seen.clear();
+        const added = extensions.get(assigned[i]!);
         stroke =
-          op.op === 'write'
-            ? Math.max(160, Math.min(1500, op.text.length * 62))
-            : op.op === 'line'
-              ? 180
-              : op.op === 'path'
-                ? 320
-                : 450;
+          guided && op.op === 'mark'
+            ? markWindowMs[op.style]
+            : added !== undefined
+              ? writingDuration(added)
+              : op.op === 'write'
+                ? Math.max(160, Math.min(1500, op.text.length * 62))
+                : op.op === 'line'
+                  ? 180
+                  : op.op === 'path'
+                    ? 320
+                    : 450;
+        if (sharedGesture) stroke = Math.max(0, stroke - MIN_STROKE_MS);
       }
       if (effect(i)) {
         seen.add(op.op);
@@ -175,18 +246,124 @@ function operationStarts(
       }
       offsets.push(offset);
     }
-    const scale = Math.min(1, available / (offset + stroke + 320 * (stop - group.last - 1)));
+    if (sharedGesture && available < fixed + MIN_STROKE_MS) {
+      throw new WhiteboardTimelineBuildError('timeline', [
+        {
+          path: '/program/steps/' + stepIndex + '/ops/' + assigned[group.last] + '/cue',
+          message: 'There is not enough time to share this cue without delaying the next stroke',
+        },
+      ]);
+    }
+    const flexible = sharedGesture ? available - fixed - MIN_STROKE_MS : available;
+    const scale = Math.min(
+      1,
+      flexible / Math.max(1, offset + stroke + 320 * (stop - group.last - 1)),
+    );
     for (const [j, value] of offsets.entries()) {
       const i = group.first + j;
-      starts[i] = group.at + value * scale;
+      starts[i] = group.at + value * scale + fixedOffsets[j]!;
       const source = group.sources.get(i);
-      if (source) report?.(i, value === 0 ? source : 'serialized');
+      if (source) report?.(i, value === 0 && fixedOffsets[j] === 0 ? source : 'serialized');
     }
     const last = starts[group.last]!;
     for (let i = group.last + 1; i < stop; i++)
       starts[i] = last + ((group.at + available - last) * (i - group.last)) / (stop - group.last);
   }
   return starts;
+}
+
+// Gesture preflight happens on the same media clock as ink. The runtime
+// measures only live targets 350 ms before the stroke. Shorten an adjacent
+// reveal, never change a spoken cue, overdraw another stroke or delay audio.
+function reserveGestureWindows(
+  content: WhiteboardEpisodeContent,
+  entries: WhiteboardOpTimelineEntry[],
+) {
+  const steps = new Map(content.program.steps.map((s) => [s.id, s]));
+  const painted = new Map<string, WhiteboardOpTimelineEntry>();
+  const leadMs = GESTURE_LEAD_MS;
+  const minStrokeMs = MIN_STROKE_MS;
+  let previousGesture: WhiteboardOpTimelineEntry | undefined;
+  for (const entry of entries) {
+    const op = steps.get(entry.stepId)!.ops[entry.opIndex]!;
+    const ids = gestureIds(op);
+    const conflict = (message: string): never => {
+      throw new WhiteboardTimelineBuildError('timeline', [
+        {
+          path:
+            '/program/steps/' +
+            content.program.steps.indexOf(steps.get(entry.stepId)!) +
+            '/ops/' +
+            entry.opIndex +
+            '/cue',
+          message,
+        },
+      ]);
+    };
+    if (ids.length) {
+      const prepareAt = entry.startMs - leadMs;
+      if (prepareAt < 0 || entry.endMs - entry.startMs < minStrokeMs)
+        conflict('There is not enough time to frame and draw the requested gesture at this cue');
+      if (previousGesture && previousGesture.endMs > prepareAt) {
+        if (prepareAt - previousGesture.startMs < minStrokeMs)
+          conflict('Two gestures conflict on the narration clock');
+        previousGesture.endMs = prepareAt;
+      }
+      for (const id of ids) {
+        const ink = painted.get(id);
+        if (!ink || ink.endMs <= prepareAt) continue;
+        if (prepareAt - ink.startMs < minStrokeMs)
+          conflict('The gesture target is not visible before the camera needs to frame it');
+        for (const sibling of entries)
+          if (
+            sibling.stepId === ink.stepId &&
+            sibling.startMs === ink.startMs &&
+            sibling.endMs === ink.endMs &&
+            sibling !== ink
+          )
+            sibling.endMs = prepareAt;
+        ink.endMs = prepareAt;
+      }
+      previousGesture = entry;
+    } else if ('id' in op) painted.set(op.id, entry);
+    else if (op.op === 'transform') painted.set(op.target, entry);
+    else if (op.op === 'erase') {
+      if ('ids' in op) op.ids.forEach((id) => painted.delete(id));
+      else if ('all' in op) painted.clear();
+    }
+  }
+}
+
+function writingDuration(latex: string) {
+  return Math.max(MIN_WRITING_MS, Array.from(latex.replace(/\\[a-z]+/gi, 'x')).length * 110);
+}
+
+// Match the player's prefix rule. A continuation is timed from its own spoken
+// cue, and only the appended terms consume writing time. The accumulated
+// expression remains on the transform for seek, reconstruction and export.
+function equationExtensions(step: WhiteboardProgramStep, live: Map<string, string>) {
+  const added = new Map<number, string>();
+  step.ops.forEach((op, index) => {
+    if (op.op === 'equation') live.set(op.id, op.latex);
+    else if (op.op === 'erase') {
+      if ('ids' in op) op.ids.forEach((id) => live.delete(id));
+      else live.clear();
+    } else if (op.op === 'transform' && op.kind !== 'geometric') {
+      const prior = live.get(op.target);
+      if (op.latex === undefined) live.delete(op.target);
+      else {
+        if (
+          prior &&
+          op.kind === 'representation' &&
+          op.latex.startsWith(prior) &&
+          op.latex.length > prior.length
+        )
+          added.set(index, op.latex.slice(prior.length));
+        live.set(op.target, op.latex);
+      }
+    }
+  });
+  return added;
 }
 
 export function buildWhiteboardEpisodeWindows(
@@ -206,18 +383,33 @@ export function buildWhiteboardEpisodeWindows(
   }
 
   const entries: WhiteboardOpTimelineEntry[] = [];
+  const frameMoves = createFrameMoveTracker();
+  const liveEquations = new Map<string, string>();
   for (const [stepIndex, step] of content.program.steps.entries()) {
+    const extensions = content.program.guidedBoard
+      ? equationExtensions(step, liveEquations)
+      : new Map<number, string>();
+    const followers = frameMoves(step);
     if (step.sentences.length === 0 || step.ops.length === 0) continue;
 
-    const assignedBySentence = distributeStepOps(step, stepIndex);
+    const assignedBySentence = distributeStepOps(step, stepIndex, followers);
     for (const [sentenceIndex, assigned] of assignedBySentence.entries()) {
       const sentenceId = step.sentences[sentenceIndex]!.id;
       const timing = timings.get(sentenceId)!;
       const speechEnd = timing.speechEndMs ?? timing.endMs;
       const sources: string[] = [];
-      const starts = operationStarts(step, sentenceIndex, assigned, timing, (i, source) => {
-        sources[i] = source;
-      });
+      const starts = operationStarts(
+        step,
+        stepIndex,
+        sentenceIndex,
+        assigned,
+        timing,
+        content.program.guidedBoard === true,
+        extensions,
+        (i, source) => {
+          sources[i] = source;
+        },
+      );
       assigned.forEach((opIndex, index) => {
         const op = step.ops[opIndex]!;
         const startMs = starts[index]!;
@@ -226,9 +418,15 @@ export function buildWhiteboardEpisodeWindows(
         let endMs = starts[next] ?? speechEnd;
         if (sources[index] && (op.op === 'write' || op.op === 'equation')) {
           const label = op.op === 'write' ? op.text : op.latex.replace(/\\[a-z]+/gi, 'x');
-          endMs = Math.min(endMs, startMs + Math.max(600, Array.from(label).length * 110));
+          endMs = Math.min(
+            endMs,
+            startMs + Math.max(MIN_WRITING_MS, Array.from(label).length * 110),
+          );
         }
+        const added = extensions.get(opIndex);
+        if (added !== undefined) endMs = Math.min(endMs, startMs + writingDuration(added));
         if (op.op === 'spotlight') endMs = speechEnd;
+        if (op.op === 'mark') endMs = Math.min(endMs, startMs + markWindowMs[op.style]);
         if (op.op === 'laser') endMs = Math.min(speechEnd, startMs + LASER_MAX_MS);
         const entry: WhiteboardOpTimelineEntry = {
           kind: 'op',
@@ -238,13 +436,19 @@ export function buildWhiteboardEpisodeWindows(
           startMs,
           endMs,
         };
-        entries.push(entry);
-        if (sources[index] === 'provider' || sources[index] === 'alignment')
-          onsetSources?.set(entry, sources[index]!);
+        const add = (item: WhiteboardOpTimelineEntry) => {
+          entries.push(item);
+          if (sources[index] === 'provider' || sources[index] === 'alignment')
+            onsetSources?.set(item, sources[index]!);
+        };
+        add(entry);
+        for (const member of followers.get(opIndex) ?? []) add({ ...entry, opIndex: member });
       });
     }
   }
 
+  if (content.program.steps.some((s) => s.ops.some((op) => gestureIds(op).length)))
+    reserveGestureWindows(content, entries);
   const timeline: WhiteboardTimeline = {
     formatVersion: WHITEBOARD_TIMELINE_FORMAT_VERSION,
     episodeId: content.program.episodeId,

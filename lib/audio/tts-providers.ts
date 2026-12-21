@@ -129,6 +129,8 @@ const log = createLogger('TTSProviders');
  * Result of TTS generation
  */
 export interface TTSGenerationResult {
+  /** Internal only. Set by the adapter that actually sent the timestamp request. */
+  wordTimingRequested?: true;
   words?: import('@openmaic/dsl').WhiteboardWordTiming[];
   audio: Uint8Array;
   format: string;
@@ -196,7 +198,7 @@ export class TTSInvalidResponseError extends Error {
  */
 const DEFAULT_TTS_REQUEST_TIMEOUT_MS = 30_000;
 
-function ttsRequestTimeoutMs(override?: number): number {
+export function ttsRequestTimeoutMs(override?: number): number {
   if (override !== undefined && Number.isFinite(override) && override > 0) return override;
   const raw = process.env.TTS_REQUEST_TIMEOUT_MS?.trim();
   const parsed = raw ? Number(raw) : NaN;
@@ -1090,7 +1092,7 @@ async function generateQwenAudioSynthesizerTTS(
       'Qwen',
       'mp3',
     );
-    return { ...validated, words };
+    return { ...validated, words, wordTimingRequested: true };
   }
   const data = await response.json().catch(() => null);
   const rawUrl = typeof data?.output?.audio?.url === 'string' ? data.output.audio.url.trim() : '';
@@ -1108,7 +1110,7 @@ async function generateQwenAudioSynthesizerTTS(
     'Qwen',
     format,
   );
-  return { audio: validated.audio, format };
+  return { audio: validated.audio, format, ...(timed && { wordTimingRequested: true as const }) };
 }
 
 const QWEN_AUDIO_SYNTHESIZER_PATH = '/services/audio/tts/SpeechSynthesizer';
@@ -1309,6 +1311,7 @@ async function generateCartesiaTTS(
     );
     return {
       ...validated,
+      wordTimingRequested: true,
       words: words?.map((word) => ({
         ...word,
         startMs: word.startMs + BOARD_MP3_DELAY_MS,

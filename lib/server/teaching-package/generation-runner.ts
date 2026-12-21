@@ -19,7 +19,20 @@
  */
 import { BoardMeasurementError, requireBoardRenderer } from './whiteboard-episode/measured-layout';
 import { WHITEBOARD_CHECKER_CODES } from './whiteboard-episode/checker-codes';
-import { openRecovery, cleanRecovery } from './whiteboard-episode/recovery';
+import {
+  boardAction,
+  pausedBoardFailure,
+  triedInstruction,
+} from './whiteboard-episode/pending-reason';
+import { failedBoardWindow, withBoardJob } from './whiteboard-episode/job-budget';
+import { retainedWhiteboardProfile } from './whiteboard-instruction-profile';
+import { placementOnlyUnitIds, whiteboardProfileCoverage } from './whiteboard-profile-coverage';
+import { WriterLimit } from '../teaching-model/whiteboard-dispatch';
+import {
+  openRecovery,
+  cleanRecovery,
+  transferredPlanForPause,
+} from './whiteboard-episode/recovery';
 import { createHash } from 'node:crypto';
 import { createLogger } from '@/lib/logger';
 import { describeErrorSafely } from '@/lib/server/teaching-package/safe-error';
@@ -150,6 +163,7 @@ import {
   bookPartMapFor,
   CHECK_BEFORE_ITS_PART,
   listedPartUnitIds,
+  markPlacementOnlyUnits,
   personPlacedOutlines,
   placeCandidate,
   placeWithGuard,
@@ -632,20 +646,22 @@ function createResumeRecovery(
     if (error instanceof Error && 'code' in error && error.code === 'EVALUATION_SPEND_REFUSED')
       return false;
     const fault =
-      error instanceof BoardMeasurementError
-        ? error.fault
-        : (error instanceof ContentResourceAcquisitionError ||
-              error instanceof TeachingModelUnavailableError) &&
-            error.retryable
-          ? error.code
-          : (lateInfrastructureFailure ||
-                error instanceof UnconfirmedStageSave ||
-                transientResumeFault(error)) &&
-              error instanceof Error &&
-              !(error instanceof TeachingPackageError) &&
-              !('retryable' in error && error.retryable === false)
-            ? 'WHITEBOARD_RESUME_INTERRUPTED'
-            : null;
+      error instanceof WriterLimit && error.code === 'WB_WRITER_TIME'
+        ? error.reasonCode
+        : error instanceof BoardMeasurementError
+          ? error.fault
+          : (error instanceof ContentResourceAcquisitionError ||
+                error instanceof TeachingModelUnavailableError) &&
+              error.retryable
+            ? error.code
+            : (lateInfrastructureFailure ||
+                  error instanceof UnconfirmedStageSave ||
+                  transientResumeFault(error)) &&
+                error instanceof Error &&
+                !(error instanceof TeachingPackageError) &&
+                !('retryable' in error && error.retryable === false)
+              ? 'WHITEBOARD_RESUME_INTERRUPTED'
+              : null;
     const { retainedDigest, persistedOnResume } = progress;
     const broken = retainedBoardFailure(error, retained);
     let sourceRefs = resume.sourceRefs;
@@ -699,6 +715,7 @@ function createResumeRecovery(
       const unresolved = new Set([...pending, outline.id]);
       pending = resume.outlines.filter((o) => unresolved.has(o.id)).map((o) => o.id);
     } else if (!fault) return false;
+    const failedBoard = pausedBoardFailure(error, resume.outlines);
     const { reservedStageId } = resume;
     const savePause = () =>
       pauseAttemptForCorrection(
@@ -717,9 +734,13 @@ function createResumeRecovery(
             pending,
             'WHITEBOARD_PARTIAL',
             (id) => {
-              if (!broken)
-                return 'تعذّر الاستكمال مؤقتًا. أعد المحاولة من المشاهد المحفوظة (' + fault + ')';
-              if (id === broken.outlineId) return broken.reason;
+              if (!broken && (!failedBoard || failedBoard.outlineId === id))
+                return (
+                  'تعذّر الاستكمال مؤقتًا. أعد المحاولة من المشاهد المحفوظة (' +
+                  (failedBoard?.code ?? fault) +
+                  ')'
+                );
+              if (id === broken?.outlineId) return broken.reason;
               return (
                 resume.diagnostics.find((d) => d.outlineId === id)?.message ??
                 'المشهد يحتاج استكمالًا'
@@ -843,6 +864,25 @@ async function runKafuoAttempt(
     ? (source as import('@/lib/server/teaching-package/normalized-content-resource').AcquiredNormalizedSource)
     : null;
   const previous = attemptRow?.inputSnapshot.resumeFailedAttemptId;
+  // The label admission stored. Every run of this attempt, a correction resume
+  // included, reads the same one: a release never changes a lesson midway.
+  const profileScope = {
+    teachingModel: kafuo.teachingModel,
+    subjectCode: kafuo.subjectCode,
+    teachingMode,
+    teachingFlow: kafuo.teachingFlow,
+  };
+  // Second review R2-05. What the lesson is required to teach and how its plan's order is
+  // read follow the attempt's retained data only, so a first run, a resume, a correction
+  // and Submit read one rule at any time. The instructions handed to the planner and the
+  // writer also need the approved Skill body to resolve now; when it does not they read
+  // the baseline (logged), and the required set is unchanged.
+  const coverageProfile = retainedWhiteboardProfile(
+    attemptRow?.inputSnapshot.whiteboardInstructionProfile,
+    profileScope,
+  );
+  // Carry eligibility, not a second registry observation. Each consumer checks
+  // its governed definitions before emitting any profile text.
   // Recovered admin-corrected plans must keep the exact selection facts
   // used before the scene failure. Never reapply an older outline revision.
   const priorCheckpoint =
@@ -974,8 +1014,15 @@ async function runKafuoAttempt(
   // everything else is withheld (fail closed) and the planner is told so. A
   // resumed attempt reuses the verdicts its checkpoint recorded (same bytes,
   // proven by sha256) instead of screening again.
+  const stop =
+    !resume && previous && teachingMode === 'whiteboard' && attemptRow?.requestDigest
+      ? await failedBoardWindow()
+      : undefined;
   let screenedVisuals: ScreenedSourceImages;
-  if (resume) {
+  if (stop) {
+    // Do not convert a refused screening call into a different recovery hash.
+    screenedVisuals = { approved: [], withheld: [] };
+  } else if (resume && !resume.sourceRefs.deferredBoardScreening) {
     const reused = reuseScreeningVerdicts(
       source.normalizedImages,
       resume.sourceRefs.visualVerdicts,
@@ -1051,18 +1098,6 @@ async function runKafuoAttempt(
     kafuo.learningObjectives,
     kafuo.teachingFlow,
   );
-  if (teachingMode === 'whiteboard' && bookPartMap && normalizedSource) {
-    for (const unit of normalizedSource.manifest.contentUnits) {
-      const placed = bookPartMap.units.get(String(unit.id));
-      if (
-        placed &&
-        unit.subtype === 'CORE_CONCEPT' &&
-        /^\s*\p{N}+\s*[-–−]\s*\p{N}+\s*$/u.test(unit.normalizedText ?? '')
-      ) {
-        placed.labelOnly = true;
-      }
-    }
-  }
   // g5.v12 (W1.6): every listed part unit and every essential section is required at
   // planning too (F10: 6752, F11: 6763, 6765 and 6770), so each gets a slide before any
   // Scene is paid for, or is named in what blocks the plan. Only a listed unit with
@@ -1081,10 +1116,47 @@ async function runKafuoAttempt(
   const listedUnitsWithoutText = unitsWithText
     ? listedUnitIds.filter((id) => !unitsWithText.has(id))
     : [];
+  // Mathematics whiteboard instruction profile only (D08, D09): ONE classification of
+  // label-only units and optional side notes, read by the planner's unit list, the
+  // required set below, repair and the pinned checkpoint set. Empty for every other
+  // attempt, and on a resume the pinned set is what a correction re-checks.
+  const profileCoverage = whiteboardProfileCoverage({
+    profile: coverageProfile,
+    book: kafuo.bookStructure,
+    units: normalizedSource
+      ? retainableContentUnits({ contentUnits: normalizedSource.manifest.contentUnits }).map(
+          (unit) => ({
+            id: unit.unitId,
+            role: unit.role,
+            subtype: unit.subtype,
+            text: unit.normalizedText,
+          }),
+        )
+      : [],
+    essentialUnitIds,
+  });
+  // The units that are cited but never place an episode: a printed section number on any
+  // whiteboard attempt, and under a profile the bare example references. Marked here and
+  // pinned on the checkpoint, so a correction judges the plan's order on the same map;
+  // Submit recomputes the same list from the retained units.
+  const placementOnlyIds = bookPartMap
+    ? placementOnlyUnitIds({
+        whiteboard: teachingMode === 'whiteboard',
+        units: (normalizedSource?.manifest.contentUnits ?? []).map((unit) => ({
+          id: String(unit.id),
+          subtype: unit.subtype,
+          text: unit.normalizedText,
+        })),
+        coverage: profileCoverage,
+      }).filter((id) => bookPartMap.units.has(id))
+    : [];
+  markPlacementOnlyUnits(bookPartMap, placementOnlyIds);
   const taughtUnitIds = bookPartMap
     ? [
         ...new Set([
-          ...listedUnitIds.filter((id) => !listedUnitsWithoutText.includes(id)),
+          ...listedUnitIds.filter(
+            (id) => !listedUnitsWithoutText.includes(id) && !profileCoverage.notRequiredIds.has(id),
+          ),
           ...(essentialUnitIds ?? []),
         ]),
       ]
@@ -1094,7 +1166,7 @@ async function runKafuoAttempt(
       `Teaching package attempt ${attemptId}: ${listedUnitsWithoutText.length} listed unit(s) of the lesson's parts have no text a slide could teach, so none is required: ${listedUnitsWithoutText.join(', ')}`,
     );
   }
-  const coverageBook = teacherParityBook(
+  const parityBook = teacherParityBook(
     taughtUnitIds
       ? requireTaughtUnits(
           requireEssentialUntypedUnits(kafuo.bookStructure, essentialUnitIds),
@@ -1108,6 +1180,11 @@ async function runKafuoAttempt(
     // g5.v13 MATH only (C1/C2): one-slide checks.
     kafuo.subjectCode,
   );
+  // Profile only: an explanation episode that also cites a check keeps its ideas' credit.
+  const coverageBook =
+    parityBook && profileCoverage.explanationKeepsIdeaCredit
+      ? { ...parityBook, explanationKeepsIdeaCredit: true as const }
+      : parityBook;
   // g5.v11 only (an explicit Teaching Model check): the approved guide answers, resolved
   // against OUR book items. Null for every other model, and without a book map or guide.
   const guideModel =
@@ -1120,7 +1197,7 @@ async function runKafuoAttempt(
   // Fail-soft: a drawing that fails any step is as if never sent; the run goes on. Only a
   // normalized source places guide answers (the guard needs its units), so only it fetches.
   let guideFigures: NormalizedSourceImage[] = [];
-  if (guideModel && normalizedSource) {
+  if (!stop && guideModel && normalizedSource) {
     const fetched = await acquireGuideAnswerFigures(guideModel.guide, {
       unitIds: new Set(
         guideModel.book.units
@@ -1210,7 +1287,7 @@ async function runKafuoAttempt(
       ...[policy.primary, policy.fallback].map((t) => [t.modelString, t.thinking]),
     ];
   const incremental =
-    teachingMode === 'whiteboard' && attemptRow?.requestDigest
+    !stop && teachingMode === 'whiteboard' && attemptRow?.requestDigest
       ? await openRecovery(
           pool,
           attemptRow,
@@ -1225,6 +1302,11 @@ async function runKafuoAttempt(
           ],
           previous,
           resume?.phase === 'scenes',
+          runClaimId,
+          (resume?.phase === 'scenes' && resume.sourceRefs.partialWhiteboard) ||
+            resume?.sourceRefs.deferredBoardScreening
+            ? (resume.resumedRevision ?? undefined)
+            : undefined,
         )
       : undefined;
   const sourceRefsFor = (run: number): GenerationCheckpointSourceRefs => ({
@@ -1242,6 +1324,11 @@ async function runKafuoAttempt(
     coverageGapUnitIds: [...coverageGaps],
     // g5.v12 only: the exact set the run required taught, for a correction's re-check.
     ...(taughtUnitIds ? { taughtContentUnitIds: taughtUnitIds } : {}),
+    ...(profileCoverage.explanationKeepsIdeaCredit
+      ? { explanationKeepsIdeaCredit: true as const }
+      : {}),
+    // The run's placement-only units, so a correction's order re-check reads the run's map.
+    ...(placementOnlyIds.length > 0 ? { placementOnlyUnitIds: placementOnlyIds } : {}),
     ...(bookFacts ? { bookUnitFacts: bookFacts } : {}),
     contentUnits: normalizedSource
       ? normalizedSource.manifest.contentUnits.map((unit) => ({
@@ -1273,6 +1360,32 @@ async function runKafuoAttempt(
       ...(image.height !== undefined ? { height: image.height } : {}),
     })),
   });
+
+  // No Stage is required to retain a verified recovery plan. A paid resume
+  // from this pause follows the normal revision check and explicit renewal.
+  if (stop && attemptRow) {
+    const plan = await transferredPlanForPause(pool, attemptRow, runClaimId);
+    const first = plan.outlines.find((o) => o.type === 'whiteboard-episode') ?? plan.outlines[0]!;
+    await pauseAttemptForCorrection(
+      pool,
+      attemptId,
+      {
+        ...plan,
+        phase: 'outline',
+        repairs: [],
+        diagnostics: sceneRegenerationDiagnostics(
+          plan.outlines,
+          [first.id],
+          'WHITEBOARD_PARTIAL',
+          () => `المشهد يحتاج إصلاحًا (${stop})`,
+        ),
+      },
+      { ...sourceRefsFor(1), deferredBoardScreening: true },
+      [],
+      { runClaimId },
+    );
+    return;
+  }
 
   // A `scenes` checkpoint resumes on its retained, unbound Stage: every valid
   // Scene is kept and only the pending outlines are generated again.
@@ -1329,6 +1442,7 @@ async function runKafuoAttempt(
       regenerateOutlineIds: (resume.pendingOutlineIds ?? []).filter(
         (id) => !persistedOnResume.has(id),
       ),
+      sectionRevisions: resume.sourceRefs.sectionRevisions,
       completedSections: new Map(
         resume.sourceRefs.partialWhiteboard?.map((r) => [r.outlineId, r.completedSections]),
       ),
@@ -1511,23 +1625,28 @@ async function runKafuoAttempt(
           },
         )
       : 0;
-  const lessonParts = bookPartMap
-    ? bookPartsRequirement(
-        bookPartMap,
-        kafuo.teachingFlow,
-        unitsWithText,
-        unitParagraphs,
-        isLessonBudget
-          ? {
-              lessonBudget: true,
-              ...(isMathLessonBudget ? { oneSlideChecks: true } : {}),
-              ...(isMathV5Depth ? { mathV5Depth: true } : {}),
-              reservedAttemptQuizzes,
-              maxScenes: lessonBudgetCaps.maxScenes,
-            }
-          : {},
-      )
-    : '';
+  const lessonParts = (profiled: boolean) =>
+    bookPartMap
+      ? bookPartsRequirement(bookPartMap, kafuo.teachingFlow, unitsWithText, unitParagraphs, {
+          ...(isLessonBudget
+            ? {
+                lessonBudget: true,
+                ...(isMathLessonBudget ? { oneSlideChecks: true } : {}),
+                ...(isMathV5Depth ? { mathV5Depth: true } : {}),
+                reservedAttemptQuizzes,
+                maxScenes: lessonBudgetCaps.maxScenes,
+              }
+            : {}),
+          // Profile only: the planner sees which listed units are optional. This is text
+          // the planner reads, so it follows the instructions actually in effect.
+          ...(profiled && profileCoverage.notRequiredIds.size > 0
+            ? {
+                labelOnlyUnitIds: profileCoverage.labelOnlyIds,
+                optionalSideNoteUnitIds: profileCoverage.optionalSideNoteIds,
+              }
+            : {}),
+        })
+      : '';
   // g5.v12 (fact coverage): the retained units' approved text, read once, for the facts
   // the plan's slides must carry.
   let factTexts: Map<string, string> | null = null;
@@ -1585,10 +1704,15 @@ async function runKafuoAttempt(
   }
   // Whiteboard Teaching Mode plan v1.2 S1 (WB-C01): the mode used, when admission knows it.
   // No mode, or an `automatic` not yet resolved (PPD-08), gives none.
+  const requirementFor = (parts: string) =>
+    kafuo.normalizedContentResource
+      ? `${requirement}${parts}${exerciseBlock}\n\nFor every outline, return a non-empty machine-readable sourceContentUnitIds array copied exactly from the [[CONTENT_UNIT]] identifiers in the authoritative normalized source.${withheldVisualsNote}`
+      : `${requirement}${parts}${exerciseBlock}${withheldVisualsNote}`;
   const execution: GenerationExecutionInput = {
-    requirement: kafuo.normalizedContentResource
-      ? `${requirement}${lessonParts}${exerciseBlock}\n\nFor every outline, return a non-empty machine-readable sourceContentUnitIds array copied exactly from the [[CONTENT_UNIT]] identifiers in the authoritative normalized source.${withheldVisualsNote}`
-      : `${requirement}${lessonParts}${exerciseBlock}${withheldVisualsNote}`,
+    requirement: requirementFor(lessonParts(false)),
+    ...(coverageProfile && profileCoverage.notRequiredIds.size > 0
+      ? { whiteboardProfileRequirement: requirementFor(lessonParts(true)) }
+      : {}),
     pdfContent: {
       // g5.v7: markers carry each unit's book kind and part; unchanged otherwise.
       // g5.v10 (D-6 A): the parser's figure descriptions are left out first.
@@ -1625,11 +1749,15 @@ async function runKafuoAttempt(
     // stamps it on the Stage when it is a known code, so narration can later
     // pick subject-aware pronunciation without guessing from text.
     subjectCode: kafuo.subjectCode,
+    learnerLevel: kafuo.learnerLevel,
     // The superadmin-configured narration route (validated at acceptance):
     // generation freezes it on the Stage so the lesson keeps one voice.
     ...(kafuo.ttsRoute ? { ttsRoute: kafuo.ttsRoute } : {}),
     // The mode used (WB-C01): generation stamps it on the Stage, as it does the route above.
     ...(teachingMode ? { teachingMode } : {}),
+    ...(coverageProfile && governedByTeachingSkills
+      ? { whiteboardInstructionProfile: coverageProfile }
+      : {}),
     // The prompt contract itself, not just prose on the requirement: this is
     // what makes the outline templates render `sourceContentUnitIds` into the
     // scene schema, the field table, and the closing reminders.
@@ -2784,17 +2912,57 @@ async function runKafuoAttempt(
         const missing = new Map(result.pendingWhiteboard.map((p) => [p.outlineId, p]));
         phase = 'checkpoint';
         const pending = [...missing.keys()];
+        // The persisted stage deliberately omits private staff requests. Keep the
+        // still-pending request and the exact inputs of each saved section here.
+        const sectionRevisions: NonNullable<GenerationCheckpointSourceRefs['sectionRevisions']> =
+          [];
+        const checkpointOutlines = result.outlines.map((o) => {
+          const gap = missing.get(o.id);
+          if (
+            !gap ||
+            o.type !== 'whiteboard-episode' ||
+            !resumeScenes?.regenerateOutlineIds.includes(o.id)
+          )
+            return o;
+          const prior = resume?.outlines.find((row) => row.id === o.id) as
+            | (SceneOutline & { recoveryInstruction?: string })
+            | undefined;
+          const recoveryInstruction = prior?.recoveryInstruction;
+          for (const section of gap.completedSections ?? []) {
+            const instruction = resumeScenes.completedSections?.get(o.id)?.includes(section)
+              ? resumeScenes.sectionRevisions?.find(
+                  (r) => r.outlineId === o.id && r.section === section,
+                )?.instruction
+              : recoveryInstruction;
+            if (instruction) sectionRevisions.push({ outlineId: o.id, section, instruction });
+          }
+          return recoveryInstruction ? { ...o, recoveryInstruction } : o;
+        });
         const partialWhiteboard = result.outlines.flatMap((o) => {
           const scene = result.scenes.find((s) => s.outlineId === o.id);
           const gap = missing.get(o.id);
           if (!scene && !gap) return [];
+          const prior = resume?.outlines.find((r) => r.id === o.id);
+          const tried =
+            gap &&
+            boardAction(gap.reason) === 'instruction' &&
+            resumeScenes?.regenerateOutlineIds.includes(o.id) &&
+            prior &&
+            'recoveryInstruction' in prior &&
+            typeof prior.recoveryInstruction === 'string' &&
+            prior.recoveryInstruction.trim();
           return [
             {
               outlineId: o.id,
               title: o.title,
               pending: !!gap,
               completedSections: gap?.completedSections ?? [],
-              notes: gap ? [gap.reason] : (scene?.generationIssues ?? []).map((i) => i.message),
+              notes: gap
+                ? [
+                    gap.reason,
+                    ...(tried ? ['WB_INSTRUCTION_RETRIED', triedInstruction(tried)] : []),
+                  ]
+                : (scene?.generationIssues ?? []).map((i) => i.message),
               speech:
                 gap?.sectionSpeech ??
                 (scene?.content.type === 'whiteboard-episode'
@@ -2811,7 +2979,7 @@ async function runKafuoAttempt(
             attemptId,
             {
               phase: 'scenes',
-              outlines: result.outlines,
+              outlines: checkpointOutlines,
               courseTitle: result.stage.name ?? null,
               languageDirective: result.stage.languageDirective ?? '',
               diagnostics: sceneRegenerationDiagnostics(
@@ -2827,6 +2995,7 @@ async function runKafuoAttempt(
             {
               ...sourceRefsFor(run),
               partialWhiteboard,
+              ...(sectionRevisions.length && { sectionRevisions }),
               retainedReports: result.scientificIssueReports,
             },
             planFixes.slice(-MAX_PLAN_FIXES),
@@ -3561,6 +3730,19 @@ export function runGenerationAttempt(
         const run = () =>
           runKafuoAttempt(attemptId, runClaimId, kafuo, pool, reportProgress, checkpoint, recovery);
         if (!isolated) {
+          if (resolvedTeachingModeOf(kafuo.teachingMode) === 'whiteboard') {
+            await withBoardJob(
+              {
+                db: pool,
+                tenant: claimed.tenantId,
+                id: attemptId,
+                claim: runClaimId,
+                clock: Date.now,
+              },
+              run,
+            );
+            return;
+          }
           await run();
           return;
         }

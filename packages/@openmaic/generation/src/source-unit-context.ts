@@ -42,6 +42,8 @@ const SOURCE_CONTEXT_ROLES: ReadonlySet<string> = new Set([
 export interface SceneSourceContext {
   hasSourceContext: boolean;
   sourceContextText: string;
+  /** Same bounded whiteboard excerpt, with internal headings kept apart from book text. */
+  bookSections?: readonly { header: string; text: string }[];
   /** Units (ids) that did not fit the budget in full; empty when nothing was cut. */
   clippedUnitIds: string[];
   shownUnitIds: string[];
@@ -71,6 +73,7 @@ export function buildSceneSourceContext(
     sourceUnits,
     null,
     options.includeCitations,
+    outline.type === 'whiteboard-episode',
   );
 }
 
@@ -146,6 +149,7 @@ function renderCitedUnits(
   sourceUnits: readonly SourceUnitText[],
   only: ReadonlySet<string> | null,
   includeCitations = false,
+  separateBook = false,
 ): SceneSourceContext {
   const byId = new Map(sourceUnits.map((unit) => [String(unit.id), unit]));
   const cited = [...new Set((citedIds ?? []).map(String))]
@@ -161,6 +165,7 @@ function renderCitedUnits(
   const sections: string[] = [];
   const clippedUnitIds: string[] = [];
   const shownUnitIds: string[] = [];
+  const bookSections: { header: string; text: string }[] = [];
   for (const [index, unit] of cited.entries()) {
     const heading = `Source section ${index + 1}${unit.title?.trim() ? `: ${unit.title.trim()}` : ''}`;
     const text = unit.text.trim();
@@ -173,21 +178,24 @@ function renderCitedUnits(
       ? `\n[[CONTENT_UNIT id=${JSON.stringify(String(unit.id))}${unit.contentRevisionId ? ` revision=${JSON.stringify(unit.contentRevisionId)}` : ''}]]`
       : '';
     shownUnitIds.push(String(unit.id));
+    const header = heading + citation;
     if (text.length > budget) {
       clippedUnitIds.push(String(unit.id));
       const lastCompleteLine = text.lastIndexOf('\n', budget);
-      sections.push(
-        `${heading}${citation}\n${text.slice(0, lastCompleteLine > 0 ? lastCompleteLine : budget)}\n[the rest of this section is not shown: length limit]`,
-      );
+      const excerpt = text.slice(0, lastCompleteLine > 0 ? lastCompleteLine : budget);
+      sections.push(`${header}\n${excerpt}\n[the rest of this section is not shown: length limit]`);
+      if (separateBook) bookSections.push({ header, text: excerpt });
       budget = 0;
       continue;
     }
-    sections.push(`${heading}${citation}\n${text}`);
+    sections.push(`${header}\n${text}`);
+    if (separateBook) bookSections.push({ header, text });
     budget -= text.length;
   }
   return {
     hasSourceContext: true,
     sourceContextText: sections.join('\n\n'),
+    ...(separateBook && { bookSections }),
     clippedUnitIds,
     shownUnitIds,
   };

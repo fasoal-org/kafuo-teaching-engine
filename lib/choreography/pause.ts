@@ -14,6 +14,13 @@ import type { PauseAction } from '@openmaic/dsl';
 /** Longest authored pause (ms): a pause is an interval, never a stall. */
 export const MAX_PAUSE_MS = 30_000;
 
+/** Optional thinking time uses a learner release in signed playback, with a local deadline. */
+export function optionalThinkingMs(action: PauseAction): number {
+  return action.purpose === 'thinking' && action.allowContinue === true
+    ? authoredPauseMs(action)
+    : 0;
+}
+
 export function authoredPauseMs(action: Pick<PauseAction, 'resume' | 'durationMs'>): number {
   if (action.resume !== 'auto') return 0;
   const ms = action.durationMs;

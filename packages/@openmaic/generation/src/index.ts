@@ -133,6 +133,7 @@ export {
   OUTLINE_TEACHING_FLOW_ERROR,
   analyzeOutlines,
   QUIZ_OPEN_ANSWER_REMOVED,
+  QUIZ_BOARD_FIGURES_REMOVED,
   applyOutlineFallbacks,
   blockingOutlineDiagnostics,
   resolveImageTextPolicyText,
@@ -377,10 +378,19 @@ export type {
 export * from './prompts/index.js';
 export {
   writeWhiteboardEpisode,
+  buildNativeRecoveryPrompt,
+  buildR3RecoveryPrompt,
+  buildUnselectedRecoveryPrompt,
   buildWhiteboardRecoveryPrompt,
   type WhiteboardWriterModelCall,
   type WhiteboardWriterOptions,
 } from './whiteboard-writer.js';
+export { whiteboardLanguagePolicy } from './whiteboard-language.js';
+export {
+  whiteboardInstructionFeatures,
+  whiteboardInstructionProfiles,
+  type WhiteboardInstructionFeatures,
+} from './whiteboard-instruction-profile.js';
 export {
   compileSpokenInk,
   parseWhiteboardEpisodeResponse,

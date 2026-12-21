@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { PAUSE_PURPOSES } from '@openmaic/dsl';
 import type { ActivityAction, PauseAction } from '@openmaic/dsl';
-import { MAX_PAUSE_MS } from '@/lib/choreography/pause';
+import { MAX_PAUSE_MS, optionalThinkingMs } from '@/lib/choreography/pause';
 import {
   isWhiteboardRuntimeDigest,
   WHITEBOARD_EPISODE_CAPABILITY,
@@ -557,9 +557,20 @@ export function startSignedWhiteboardAutoPause(
   learnerKey: string,
   reached: boolean,
   recheck: (advancedCursor?: number) => void,
+  continueThinking?: () => void,
 ): () => void {
   if (pause.action.resume !== 'auto' || (!reached && pause.autoPauseRemainingMs === null))
     return () => {};
+  const optionalMs = optionalThinkingMs(pause.action);
+  if (optionalMs) {
+    // The signed cursor is learner-controlled for this interval. Never prefetch the
+    // solution or start the deadline before both narration and ink have finished.
+    if (!reached || !continueThinking) return () => {};
+    const deadline = setTimeout(() => {
+      if (readGrantLearnerKeyCookie() === learnerKey) continueThinking();
+    }, optionalMs);
+    return () => clearTimeout(deadline);
+  }
   const request = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const current = () => !request.signal.aborted && readGrantLearnerKeyCookie() === learnerKey;

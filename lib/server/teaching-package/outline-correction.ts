@@ -32,6 +32,7 @@ import {
 } from '@openmaic/generation';
 
 import { teachingFigureIdsOf, teachingRoleOf } from '@/lib/server/teaching-package/teaching-scene';
+import { pendingBoardMessage, boardResumeRequirements } from './whiteboard-episode/pending-reason';
 import { resolveBoardFigureReferences } from './whiteboard-episode/figure-references';
 import {
   buildEpisodeDependencyGraph,
@@ -66,12 +67,12 @@ import {
   lessonBudgetLimitsForBook,
 } from '@/lib/server/teaching-package/lesson-budget';
 import {
+  bookOrderFindingsOfBothReadings,
   bookPartMapFor,
   CHECK_BEFORE_ITS_PART,
-  findBookOrderDiagnostics,
   listedPartUnitIds,
+  markPlacementOnlyUnits,
   SLIDE_OUT_OF_BOOK_ORDER,
-  taughtAloneUnits,
   type BookPartMap,
 } from '@/lib/server/teaching-package/book-part-placement';
 import {
@@ -160,6 +161,7 @@ export interface OutlineDiagnosisContext {
   contentUnitIds: readonly string[] | null;
   /** The approved source visuals offered to the planner (metadata suffices). */
   sourceImages: readonly PdfImage[];
+  deferredBoardScreening?: boolean;
   /** Governed by Teaching Skills: Skill selections are checked. */
   governed: boolean;
   /** Test seam for the canonical Skill registry directory. */
@@ -175,6 +177,14 @@ export interface OutlineDiagnosisContext {
    * and when the request cannot carry the parts; then no slide is checked for order.
    */
   bookParts?: BookPartMap;
+  /**
+   * Second review R2-04 (Option B). Only on the context a checkpoint pins, and only when
+   * its run marked placement-only units: the same parts with no unit marked, the reading
+   * a correction used before the marks existed. The order gate then reports a slide only
+   * when both readings hold it out of place (`bookOrderFindingsOfBothReadings`). Never
+   * set by the run itself, which keeps its own reading.
+   */
+  bookPartsAsPrinted?: BookPartMap;
   /**
    * g5.v13 only (W3, decision D-4): allow slide outlines to carry
    * `narrationPoints: string[]`. Absent/false → v12 and older reject them.
@@ -289,12 +299,14 @@ export function appOutlineDiagnostics(
   // so the placement runs before anything blocks on it and an edit re-checks it too.
   if (context.bookParts) {
     // Experiment C5.4: the run's own back-reference rule, so an edit re-checks it alike.
+    // R2-04: a correction of a run that marked bare labels reports a slide only when the
+    // book as printed holds it out of place too; the run passes no second reading.
     diagnostics.push(
-      ...findBookOrderDiagnostics(
+      ...bookOrderFindingsOfBothReadings(
         outlines,
         context.bookParts,
+        context.bookPartsAsPrinted,
         context.flow,
-        taughtAloneUnits(outlines, context.bookParts),
       ),
     );
   }
@@ -398,7 +410,9 @@ export function diagnoseCandidateOutlines(
   const analysis = analyzeOutlines(planned, {
     ...(whiteboard ? { teachingMode: 'whiteboard' as const } : {}),
     teachingFlow: context.flow,
-    sourceImages: context.sourceImages,
+    // A spent failed run has no verdicts yet. The worker screens the bytes
+    // and verifies the full recovery scope before it can use any figure.
+    sourceImages: whiteboard && context.deferredBoardScreening ? undefined : context.sourceImages,
     // Correction exists only for Kafuo attempts: Kafuo Release 1 defers games,
     // so an edit that plans one is reported and blocks the resume.
     prohibitedWidgetTypes: KAFUO_DEFERRED_WIDGET_TYPES,
@@ -496,7 +510,12 @@ function episodeDependencyDiagnostics(outlines: readonly SceneOutline[]): Outlin
  */
 export function correctionCoverageBook(
   sourceRefs: Pick<GenerationCheckpointSourceRefs, 'essentialContentUnitIds' | 'bookUnitFacts'> &
-    Partial<Pick<GenerationCheckpointSourceRefs, 'contentUnits' | 'taughtContentUnitIds'>>,
+    Partial<
+      Pick<
+        GenerationCheckpointSourceRefs,
+        'contentUnits' | 'taughtContentUnitIds' | 'explanationKeepsIdeaCredit'
+      >
+    >,
   bookStructure: KafuoBookStructure | undefined,
   teachingModel: { key: string; version: string } | undefined,
   /** g5.v11: the attempt's pinned guide items, so the re-check selects the run's set. */
@@ -531,13 +550,17 @@ export function correctionCoverageBook(
         ],
       )
     : requireEssentialUntypedUnits(book, essential);
-  return teacherParityBook(
+  const coverage = teacherParityBook(
     required,
     teachingModel,
     sourceRefs.bookUnitFacts,
     teacherGuide,
     subjectCode,
   );
+  // The run's own eligibility rule, pinned by a mathematics whiteboard profile attempt.
+  return coverage && sourceRefs.explanationKeepsIdeaCredit === true
+    ? { ...coverage, explanationKeepsIdeaCredit: true }
+    : coverage;
 }
 
 /**
@@ -562,20 +585,32 @@ export function diagnosisContextFromCheckpoint(
   /** Experiment (1 Dec 2026): the run's subject (see {@link correctionCoverageBook}). */
   subjectCode?: string | null,
 ): OutlineDiagnosisContext {
-  const parts = bookPartMapFor(
-    teachingModel,
-    // The same typed book the coverage book reads, so both hold the same units.
-    isGuideAnswerModel(teachingModel)
-      ? withTypedPracticeUnits(
-          bookStructure,
-          checkpoint.sourceRefs.contentUnits ?? [],
-          teachingModel,
-          checkpoint.sourceRefs,
-        )
-      : bookStructure,
-    learningObjectives,
-    flow,
+  const partsOfBook = () =>
+    bookPartMapFor(
+      teachingModel,
+      // The same typed book the coverage book reads, so both hold the same units.
+      isGuideAnswerModel(teachingModel)
+        ? withTypedPracticeUnits(
+            bookStructure,
+            checkpoint.sourceRefs.contentUnits ?? [],
+            teachingModel,
+            checkpoint.sourceRefs,
+          )
+        : bookStructure,
+      learningObjectives,
+      flow,
+    );
+  const parts = markPlacementOnlyUnits(
+    partsOfBook(),
+    // The run's own placement-only units, so the order is judged on the run's map. A
+    // checkpoint written before they were pinned marks none, as before.
+    checkpoint.sourceRefs.placementOnlyUnitIds,
   );
+  // R2-04: the book as printed, beside the run's map, when the run marked a unit of it.
+  const printed =
+    parts && (checkpoint.sourceRefs.placementOnlyUnitIds ?? []).some((id) => parts.units.has(id))
+      ? partsOfBook()
+      : null;
   const coverageBook = correctionCoverageBook(
     checkpoint.sourceRefs,
     bookStructure,
@@ -587,10 +622,12 @@ export function diagnosisContextFromCheckpoint(
   return {
     ...(coverageBook ? { bookStructure: coverageBook } : {}),
     ...(parts && checkpoint.phase !== 'scenes' ? { bookParts: parts } : {}),
+    ...(parts && printed && checkpoint.phase !== 'scenes' ? { bookPartsAsPrinted: printed } : {}),
     ...(isLessonBudgetModel(teachingModel) ? { allowNarrationPoints: true } : {}),
     ...(checkpoint.phase ? { phase: checkpoint.phase } : {}),
     flow,
     contentUnitIds: checkpoint.sourceRefs.contentUnitIds,
+    deferredBoardScreening: checkpoint.sourceRefs.deferredBoardScreening,
     sourceImages: checkpoint.sourceRefs.sourceImages.map((image) => ({
       id: image.id,
       src: '',
@@ -1387,6 +1424,8 @@ export interface CorrectionView {
   state: GenerationCheckpoint['state'];
   revision: number;
   canResume: boolean;
+  resumeRequiresSuperadmin?: boolean;
+  resumeNeedsInstruction?: boolean;
   pausedAt: number;
   updatedAt: number;
   pendingOutlineIds: string[] | null;
@@ -1523,6 +1562,22 @@ export function buildCorrectionView(
           ignoredIssueKeys(checkpoint.editLog),
         )
       : checkpoint.diagnostics;
+  // Translate only at the staff boundary. Preserve private checkpoint reasons,
+  // diagnostic identities and the server's resume decision.
+  const rows = checkpoint.sourceRefs.partialWhiteboard;
+  const requirements = boardResumeRequirements(checkpoint);
+  const boardMessages = new Map(
+    diagnostics.flatMap((d) => {
+      if (d.code !== 'WHITEBOARD_PARTIAL' || !d.outlineId) return [];
+      const previous = rows?.find((r) => r.pending && r.outlineId === d.outlineId)?.notes;
+      return [
+        [
+          d.outlineId,
+          pendingBoardMessage(d.message, previous?.[0], previous?.[1] === 'WB_INSTRUCTION_RETRIED'),
+        ] as const,
+      ];
+    }),
+  );
   return {
     attemptId: attempt.id,
     attemptStatus: attempt.status,
@@ -1534,7 +1589,9 @@ export function buildCorrectionView(
     // finding is resolved by the resume regenerating that Scene, and a missing
     // visual teaching note by the resume re-planning that slide's visual. Never
     // while the plan review is still working on the plan (P3).
+    ...requirements,
     canResume:
+      !requirements.resumeNeedsInstruction &&
       checkpoint.state === 'awaiting' &&
       attempt.status === 'awaiting_admin_correction' &&
       reviewStatus !== 'reviewing' &&
@@ -1543,7 +1600,19 @@ export function buildCorrectionView(
     updatedAt: checkpoint.updatedAt,
     pendingOutlineIds: checkpoint.pendingOutlineIds,
     ...(checkpoint.state === 'awaiting' && checkpoint.sourceRefs.partialWhiteboard
-      ? { partialWhiteboard: checkpoint.sourceRefs.partialWhiteboard }
+      ? {
+          partialWhiteboard: checkpoint.sourceRefs.partialWhiteboard.map((row) => {
+            if (!row.pending || !row.notes.length) return row;
+            const current =
+              boardMessages.get(row.outlineId) ??
+              pendingBoardMessage(
+                row.notes[0]!,
+                undefined,
+                row.notes[1] === 'WB_INSTRUCTION_RETRIED',
+              );
+            return { ...row, notes: [current] };
+          }),
+        }
       : {}),
     editableFields: [
       ...(checkpoint.phase === 'scenes'
@@ -1579,7 +1648,18 @@ export function buildCorrectionView(
     })),
     blockingIssues: diagnostics.map((diagnostic) => ({
       ...diagnostic,
-      key: diagnosticKey(diagnostic),
+      ...(diagnostic.code === 'WHITEBOARD_PARTIAL'
+        ? {
+            message:
+              boardMessages.get(diagnostic.outlineId ?? '') ??
+              pendingBoardMessage(diagnostic.message),
+          }
+        : {}),
+      key: diagnosticKey(
+        diagnostic.code === 'WHITEBOARD_PARTIAL' && !diagnostic.outlineId
+          ? { ...diagnostic, message: pendingBoardMessage(diagnostic.message) }
+          : diagnostic,
+      ),
       // The ignore op's own rule (g5.v12: a gap Submit refuses again is not ignorable),
       // so the page never offers an ignore the server refuses.
       ignorable: isIgnorableIssueOnPlan(diagnostic, {

@@ -19,7 +19,9 @@
  *
  * A paused candidate is never bound: binding still requires `running`.
  */
+import { boardResumeRequirements } from './whiteboard-episode/pending-reason';
 import { createHash } from 'node:crypto';
+import { renewBoardWindow } from './whiteboard-episode/job-budget';
 import { isLesson214EvaluationLane } from '@/lib/server/teaching-package/evaluation-admission';
 import {
   assertEvaluationSpendNotStopped,
@@ -850,6 +852,7 @@ async function finishPlanReviewUnchanged(
 // ---------------------------------------------------------------------------
 
 export interface ResumeCorrectionCommand {
+  isSuperadmin?: boolean;
   tenantId: string;
   actorRef: string;
   expectedRevision: number;
@@ -933,6 +936,18 @@ export async function resumeGenerationAttempt(
         'the re-sent generation request is not the request this attempt was started with',
       );
     }
+    const requirements = boardResumeRequirements(checkpoint);
+    if (
+      requirements.resumeNeedsInstruction ||
+      (requirements.resumeRequiresSuperadmin && command.isSuperadmin !== true)
+    ) {
+      throw new TeachingPackageError(
+        'CORRECTION_INCOMPLETE',
+        requirements.resumeRequiresSuperadmin
+          ? 'يلزم تدخل المشرف العام قبل الاستكمال'
+          : 'عدّل تعليمات المشهد واحفظها قبل الاستكمال',
+      );
+    }
     // Revalidate at the boundary — never trust stored diagnostics alone.
     const flow = flowOf(attempt);
     const diagnosis = diagnoseCandidateOutlines(
@@ -990,6 +1005,18 @@ export async function resumeGenerationAttempt(
     if (!requeued) {
       throw new TeachingPackageError('STALE_STATE', 'the attempt changed concurrently; reload it');
     }
+    // Staff actor references are opaque. The agent endpoint enforces the agent:
+    // namespace, while worker and reviewer actions are system-owned.
+    const snapshot = attempt.inputSnapshot as {
+      resolvedTeachingMode?: string;
+      teachingMode?: string;
+    };
+    if (
+      (snapshot.resolvedTeachingMode ?? snapshot.teachingMode) === 'whiteboard' &&
+      !/^(?:agent|system):/i.test(actorRef) &&
+      !isLesson214EvaluationLane()
+    )
+      await renewBoardWindow(tx, attemptId, attempt.tenantId, checkpoint.revision, now);
     committing = true;
     return { attempt: requeued, resumed: true };
   }).catch(async (error: unknown) => {

@@ -154,6 +154,8 @@ export interface PauseAction extends ActionBase {
   purpose: PausePurpose;
   durationMs?: number;
   resume: PauseResumeMode;
+  /** Only optional thinking intervals may end early on the learner's request. */
+  allowContinue?: boolean;
 }
 
 /** The in-slide participation patterns (GTP DG5-WP4, FR-E8-01). */

@@ -269,16 +269,51 @@ describe('Whiteboard-Only draft surface', () => {
         ),
       );
       const warning = host.querySelector<HTMLElement>('[role="status"]')!;
-      expect(warning.textContent).toBe(issue.message);
-      const timingWarning = host.querySelectorAll<HTMLElement>('[role="status"]')[1]!;
-      expect(timingWarning.textContent).toBe(timing.message);
-      act(() => timingWarning.click());
+      expect(warning.textContent).toContain(issue.message);
+      expect(warning.textContent).toContain('2');
+      expect(host.querySelectorAll('[role="status"]')).toHaveLength(1);
+      act(() => warning.click());
       expect(open).toHaveBeenCalledWith(scene.id);
     } finally {
       act(() => root.unmount());
     }
   });
 
+  it('groups independent saved findings by step and jumps to the right operation without guessed audio', async () => {
+    const target = { stepId: 'step-native', opIndex: 1 };
+    const issue = {
+      code: 'WHITEBOARD_TIMING_REVIEW',
+      message: 'راجع الرسم',
+      boardTargets: [{ ...target, opIndex: 0 }, target, target],
+    };
+    const scene = {
+      ...native,
+      generationIssues: [issue, { code: 'WHITEBOARD_REGISTER_REVIEW', message: 'راجع اللهجة' }],
+    };
+    resetSource(scene);
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root = createRoot(host);
+    try {
+      await act(async () => root.render(mounted(scene)));
+      const list = host.querySelector('aside[aria-label="Warnings"]')!;
+      expect(list.querySelectorAll('details')).toHaveLength(2);
+      expect(list.querySelectorAll('li')).toHaveLength(3);
+      expect(list.textContent).toContain('راجع اللهجة');
+      expect(list.textContent).not.toContain('0:00');
+      const jump = list.querySelectorAll('button')[1]!;
+      expect(jump.textContent).toContain('Operation 2');
+      act(() => jump.click());
+      const controls = host.querySelectorAll<HTMLSelectElement>(
+        'section[aria-label="Board sequence and timing"] select',
+      );
+      expect(controls[1]?.value).toBe('1');
+      expect(document.activeElement).toBe(controls[0]);
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  });
   it('round-trips typed text, equation, geometry and styles through the shared scene validator', () => {
     edit().seed(native);
     edit().select(first);

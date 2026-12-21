@@ -2,6 +2,8 @@ import { isWhiteboardEpisodeContent, type WhiteboardOp } from '@openmaic/dsl';
 
 import { whiteboardEpisodeCompatibility } from '@/lib/delivery/whiteboard-episode-capability';
 import { boardSpeechCue } from './participation-speech';
+import { gestureIds } from './pen-members';
+import { GUIDED_PAGE_HEIGHT } from './guided-page-layout';
 import {
   isRecord,
   WHITEBOARD_EPISODE_LEARNER_REFUSAL,
@@ -54,6 +56,11 @@ function learnerOp(
   allowedImageRefs: ReadonlySet<string>,
   imageRefs?: ReadonlyMap<string, string>,
 ): WhiteboardOp | undefined {
+  if (op.op === 'mark' || (op.op === 'laser' && op.part)) {
+    if (!gestureIds(op).every((id) => disclosed.has(id))) return undefined;
+    if (op.op === 'mark' && op.persistence === 'persistent') disclosed.add(op.id);
+    return op;
+  }
   if (op.op === 'image') {
     const ref = imageRefs?.get(op.src) ?? (allowedImageRefs.has(op.src) ? op.src : undefined);
     if (!ref) {
@@ -86,6 +93,28 @@ function learnerOp(
   }
   if ('id' in op) disclosed.add(op.id);
   return op;
+}
+
+/** Never disclose future page origins through a step or sentence hold. */
+export function visibleBoardProgram(
+  program: WhiteboardBridgeProgram,
+  steps: WhiteboardBridgeProgram['steps'],
+): WhiteboardBridgeProgram {
+  const { guidedViewTops: tops, ...rest } = program;
+  if (!tops) return { ...rest, steps };
+  const visible = new Set<number>();
+  for (const step of steps)
+    for (const op of step.ops)
+      if (op.op === 'write' || op.op === 'equation')
+        visible.add(Math.floor((op.y - tops[0]!) / GUIDED_PAGE_HEIGHT));
+  const origins = tops.filter((_, i) => visible.has(i));
+  // A non-contiguous projection can still follow measured ink without page anchors.
+  if (
+    !origins.length ||
+    origins.some((top, i) => Math.abs(top - origins[0]! - i * GUIDED_PAGE_HEIGHT) >= 1e-6)
+  )
+    return { ...rest, steps };
+  return { ...rest, steps, guidedViewTops: origins };
 }
 
 /**
@@ -149,7 +178,7 @@ export function projectWhiteboardEpisodeForLearner(
   });
   const delivery = parseWhiteboardHostMessage(
     whiteboardHostMessage('load', {
-      episodes: [{ episodeId: program.episodeId, program: { ...program, steps } }],
+      episodes: [{ episodeId: program.episodeId, program: visibleBoardProgram(program, steps) }],
     }),
   );
   if (delivery?.kind !== 'load' || !delivery.episodes[0]) return unavailable;
@@ -355,9 +384,11 @@ export function authorizedWhiteboardSceneProjections(
               : undefined;
           return {
             ...step,
-            ops: step.ops.map(({ cue, ...drawing }) =>
-              cue && cueSentences?.has(cue.sentenceId) ? { ...drawing, cue } : drawing,
-            ),
+            ops: step.ops
+              .filter((op) => isCurrent || op.op !== 'mark' || op.persistence === 'persistent')
+              .map(({ cue, ...drawing }) =>
+                cue && cueSentences?.has(cue.sentenceId) ? { ...drawing, cue } : drawing,
+              ),
           };
         }),
       });

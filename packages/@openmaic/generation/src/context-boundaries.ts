@@ -48,9 +48,29 @@ export function contextBoundariesFor(contentRole: string | null | undefined): st
 }
 
 // The episode Writer places this after the stable Skill text.
-export function episodeContextBoundaries(role: string | undefined, math: boolean): string {
+export function episodeContextBoundaries(
+  role: string | undefined,
+  math: boolean,
+  legacy = false,
+  // Natural humor has its own guidance, separate from academic illustrations.
+  separateHumor = false,
+): string {
   const [history, otherSubjects, humor] = EVERY_ROLE;
-  return [BY_ROLE[role ?? ''], history, math ? '' : otherSubjects, humor, FIXED]
+  const context =
+    role === 'practice' || role === 'check_understanding'
+      ? 'After the solution allow at most one sentence recalling an existing thread or one qualitative real use.'
+      : BY_ROLE[role ?? ''];
+  const rules = legacy
+    ? [BY_ROLE[role ?? ''], history, math ? '' : otherSubjects, humor, FIXED]
+    : [
+        context,
+        math ? '' : otherSubjects,
+        separateHumor ? '' : humor,
+        separateHumor
+          ? 'Never invent dialogue with a real scientist.'
+          : 'Never invent dialogue with a real scientist. Nothing playful or imagined beside a Quran verse or hadith.',
+      ];
+  return rules
     .filter(Boolean)
     .join(' ')
     .replace('this slide role', "this episode's role")

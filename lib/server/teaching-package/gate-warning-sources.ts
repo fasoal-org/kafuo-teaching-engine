@@ -62,6 +62,7 @@ import {
   holdsExpandableBoard,
 } from '@/lib/server/teaching-package/lecture-board-validation-screen';
 import { readStageScenesOn } from '@/lib/server/teaching-package/package-review-freshness';
+import { openReviewFindingsWarnings } from '@/lib/server/teaching-package/review-findings-warning';
 import { scenePlayPositions } from '@/lib/server/teaching-package/scene-position';
 import { listInconclusiveScientificIssueReports } from '@/lib/server/teaching-package/scientific-issue-reports';
 import {
@@ -523,6 +524,8 @@ export const WARNING_SOURCES: Record<WarningGate, WarningSource[]> = {
     whiteboardRenderedEvidenceWarnings,
     boardIssueWarnings,
     whiteboardPredecessorWarnings,
+    // Owner, 17 Dec 2026: the teacher's approval approves the package, so Submit raises it too.
+    openReviewFindingsWarnings,
   ],
   approve: [
     inconclusiveScientificIssueReportsSource,
@@ -532,6 +535,8 @@ export const WARNING_SOURCES: Record<WarningGate, WarningSource[]> = {
     whiteboardRenderedEvidenceWarnings,
     boardIssueWarnings,
     whiteboardPredecessorWarnings,
+    // Decision 5 (owner, 28 Nov and 17 Dec 2026).
+    openReviewFindingsWarnings,
   ],
 };
 
@@ -597,8 +602,10 @@ async function resolveGate(
     if (failed) throw failed.error;
   }
   // The gate a source serves is the gate its warnings belong to, whatever it wrote.
+  // Owner, 17 Dec 2026: the teacher at Submit and the reviewer at Approve confirm a gate's
+  // warnings in one step ("approve anyway"), so no warning asks for a reason at either gate.
   return resolveGateWarnings(
-    raised.map((warning) => ({ ...warning, gate })),
+    raised.map((warning) => ({ ...warning, gate, reasonRequired: false })),
     acceptances,
   );
 }

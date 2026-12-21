@@ -107,6 +107,25 @@ describe('generateMediaForClassroom model fallback', () => {
     vi.useRealTimers();
   });
 
+  test('skips unbounded optional media generation inside a timed board job', async () => {
+    const { withBoardJob } =
+      await import('@/lib/server/teaching-package/whiteboard-episode/job-budget');
+    const { generateMediaForClassroom } = await import('@/lib/server/classroom-media-generation');
+    const fetchStub = vi.fn().mockRejectedValue(new Error('unexpected'));
+    vi.stubGlobal('fetch', fetchStub);
+    expect(
+      await withBoardJob(
+        { tenant: 't', id: 'a', claim: 'test', clock: Date.now, db: {} as never },
+        () =>
+          generateMediaForClassroom(
+            [{ mediaGenerations: [{ type: 'video', elementId: 'optional' }] }] as never,
+            'test',
+            '',
+          ),
+      ),
+    ).toEqual({});
+    expect(fetchStub).not.toHaveBeenCalled();
+  });
   test('gracefully skips media when every configured provider is force-disabled', async () => {
     // The generic key enables OpenAI's image fallback. This test owns only the
     // explicitly force-disabled providers below, so keep shell credentials out

@@ -1,12 +1,28 @@
 import { teacherSpeech, type ReadingSource } from '../../speech/book-readings';
-import { whiteboardCueSpans } from '@openmaic/dsl';
+import {
+  BOARD_GROUP_ID,
+  whiteboardCueSpans,
+  WHITEBOARD_UPSTREAM_OP_KINDS,
+  WHITEBOARD_EXTENSION_OP_KINDS,
+} from '@openmaic/dsl';
 import { stripPause } from './questions';
 import { boardSpeechCue } from './participation-speech';
 import { bindWriterAnchors, schedulePointers, selectedCue, spokenWords } from './writer-anchors';
 import { explanationTokens, formalPassages } from '@/lib/server/speech/whiteboard-saudi';
-import { compileSpokenInk, WhiteboardWriterError } from '@openmaic/generation';
+import {
+  compileSpokenInk,
+  WhiteboardWriterError,
+  type GenerationLogger,
+} from '@openmaic/generation';
 import { isRenderableText } from '@/lib/server/teaching-model/renderability';
 import { boardContract, type BoardFormat } from './writer-output';
+import { PLACEMENT_REASONS } from './layout-engine';
+import { PROGRESSIVE_TABLE_REASONS } from './progressive-table';
+import { FIGURE_REASONS } from './figure-engine';
+import { PEN_REASONS } from './pen-targets';
+import { GUIDED_REASONS } from './guided-board-authoring';
+import { cleanWriterFields } from './writer-fields';
+import { createLogger } from '@/lib/logger';
 
 import { timingInstructions, timingSystem } from './timing-repair';
 
@@ -35,13 +51,53 @@ const episodeOutput = {
   },
 };
 
-export function bindEpisodeAnchors(raw: string) {
-  if (!raw.includes('"cue"') && !raw.includes('"parts"')) return raw;
+const writerLog = createLogger('WhiteboardWriter');
+
+export function bindEpisodeAnchors(
+  raw: string,
+  context?:
+    | {
+        scene: number;
+        attempt: number;
+        reports: boolean;
+        logger?: Pick<GenerationLogger, 'warn'>;
+        /** A relational reply keeps place and role for the layout engine. */
+        placed?: boolean;
+        blockLayout?: boolean;
+        semanticMarks?: boolean;
+        guidedBoard?: boolean;
+      }
+    | 'patch',
+) {
   let root: Record<string, unknown>;
   try {
     root = episodeOutput.validate(raw);
   } catch {
     return raw;
+  }
+  // An applied patch already passed the narrower correction contract. Never
+  // turn a malformed patch into a valid one by dropping its extra fields.
+  if (context !== 'patch') {
+    const cleaned = cleanWriterFields(
+      root,
+      context?.reports === true,
+      (summary) => {
+        (context?.logger ?? writerLog).warn(
+          JSON.stringify({
+            event: 'whiteboard.writer.ignored_fields',
+            scene: context?.scene,
+            attempt: context?.attempt,
+            ...summary,
+          }),
+        );
+      },
+      context?.placed === true,
+      context?.blockLayout === true,
+      context?.semanticMarks === true,
+      context?.guidedBoard === true,
+    );
+    if (!record(cleaned)) return raw;
+    root = cleaned;
   }
   if (!record(root.program) || !Array.isArray(root.program.steps)) return raw;
   const reserved = new Set<string>();
@@ -116,10 +172,44 @@ const knownReasons = new Set([
   'a transform result is one text or one latex',
   'step must be an object',
   'sentence must be an object',
+  // The relational layout engine's fixed reasons (math-board-8).
+  ...Object.values(PLACEMENT_REASONS),
+  ...Object.values(PROGRESSIVE_TABLE_REASONS),
+  ...Object.values(FIGURE_REASONS),
+  ...Object.values(PEN_REASONS),
+  ...Object.values(GUIDED_REASONS),
 ]);
+
+/** Gesture errors never consume another paid Writer request. */
+export function isPenRejection(error: unknown): boolean {
+  return (
+    error instanceof WhiteboardWriterError &&
+    ((Object.values(PEN_REASONS) as string[]).includes(error.message) ||
+      error.path === '/program/penGestures' ||
+      (!!error.failure &&
+        'operation' in error.failure &&
+        (error.failure.operation === 'mark' || error.failure.operation === 'laser')))
+  );
+}
+export function hasPenOperations(raw: string): boolean {
+  try {
+    const contains = (value: unknown): boolean => {
+      if (Array.isArray(value)) return value.some(contains);
+      return (
+        record(value) &&
+        (value.op === 'mark' || value.op === 'laser' || Object.values(value).some(contains))
+      );
+    };
+    return contains(decode(raw));
+  } catch {
+    return false;
+  }
+}
 
 function rejectionReason(error: WhiteboardWriterError, path: string) {
   const message = error.message;
+  if (message === 'groupId must be a string matching ' + BOARD_GROUP_ID.source)
+    return 'Use groupId wbg_ followed by digits, or null for an ungrouped object';
   if (knownReasons.has(message) || /^missing (?:id|text|target|d|src|latex)$/.test(message))
     return message;
   if (message.startsWith('unknown op ')) return 'unknown operation';
@@ -146,7 +236,7 @@ function rejectionReason(error: WhiteboardWriterError, path: string) {
 }
 
 // Only parser-owned vocabulary and bounded numeric indexes can reach the ledger.
-export function describeRejection(error: WhiteboardWriterError) {
+export function rejectionPolicy(error: WhiteboardWriterError) {
   const path = error.path
     .split('/')
     .slice(1, 12)
@@ -165,24 +255,120 @@ export function describeRejection(error: WhiteboardWriterError) {
   const reason = numeric ? 'expected finite number' : rejectionReason(error, path);
   return { code: error.code, path: '/' + path, reason, field: numeric };
 }
+// Keep retry identity and single-coordinate eligibility independent of explanations.
+type Failure = NonNullable<WhiteboardWriterError['failure']>;
+const areaForm =
+  'Use exactly x, y, w, h as finite numbers with x,y >= 0, w,h >= 0.001, x+w <= 1 and y+h <= 1';
+const expected = {
+  NUMBER_NOT_FINITE: 'Use a finite number',
+  SIZE_NONPOSITIVE: 'Use a finite number greater than zero',
+  GROUP_ID_FORMAT: 'Use groupId wbg_ followed by digits, or null for an ungrouped object',
+  GROUP_ID_NOT_ALLOWED: 'Omit groupId on this operation',
+  COLOR_INVALID: 'Use one of ink, blue, red, green, gray',
+  FILL_INVALID: 'Use one of ink, blue, red, green, gray',
+  ARROW_INVALID: 'Use true, false or "both"',
+  STYLE_BOOLEAN_INVALID: 'Use true or false',
+  ANCHOR_INVALID: 'Use start or middle',
+  EFFECT_FIELDS_INVALID: 'Use only the effect name, target and optional focus inside a spoken part',
+  STEP_SHAPE_INVALID: 'Each step must be an object with a title and sentences',
+  TEXT_REQUIRED: 'Use a nonempty string',
+  CROP_NULL_PLACEHOLDER:
+    'Use null for no crop in a complete schema-conforming response. For a crop, ' + areaForm,
+  CROP_OUT_OF_RANGE: areaForm,
+  FOCUS_OUT_OF_RANGE: areaForm,
+  AREA_SHAPE_INVALID: areaForm,
+  TABLE_SHAPE_INVALID: 'Use a nonempty array of nonempty rows of strings',
+  TABLE_ROW_WIDTH_MISMATCH: 'Use the same number of cells in every row',
+  PATCH_INDEX_NOT_EDITABLE: 'Use only zero-based row indexes marked edit=true',
+  PATCH_DUPLICATE_INDEX: 'Submit each editable row index only once',
+  PATCH_PROTECTED_VALUE_CHANGED: 'Preserve all protected values and operators in order',
+  PATCH_ANCHOR_COUNT_CHANGED:
+    'Keep every anchor verbatim with the same occurrence count in its original row',
+  PATCH_SHAPE_INVALID: 'Return nonempty edits with an editable index and nonempty text',
+  UNKNOWN_FIELD_FAILURE: '',
+} satisfies Record<Failure['subReason'], string>;
+
+function boundedIndex(index?: number) {
+  return index !== undefined && Number.isInteger(index) && index >= 0 && index <= 999999
+    ? index
+    : undefined;
+}
+
+export function describeRejection(error: WhiteboardWriterError) {
+  const base = rejectionPolicy(error);
+  const failure = error.failure;
+  const subReason =
+    failure && Object.hasOwn(expected, failure.subReason)
+      ? failure.subReason
+      : base.reason === 'invalid program field'
+        ? 'UNKNOWN_FIELD_FAILURE'
+        : undefined;
+  const operation =
+    failure && 'operation' in failure
+      ? [...WHITEBOARD_UPSTREAM_OP_KINDS, ...WHITEBOARD_EXTENSION_OP_KINDS].find(
+          (k) => k === failure.operation,
+        )
+      : undefined;
+  const field =
+    failure?.field &&
+    /^(?:x|y|x1|y1|x2|y2|w|h|cx|cy|rx|ry|dx|dy|size|width|rotate|groupId|color|fill|arrow|anchor|crop|focus|rows|steps|text|latex|op|index|edits|dash|underline)$/.test(
+      failure.field,
+    )
+      ? failure.field
+      : base.field;
+  const row = boundedIndex(failure?.row);
+  const column = failure && 'column' in failure ? boundedIndex(failure.column) : undefined;
+  const reason = (subReason && expected[subReason]) || base.reason;
+  return {
+    ...base,
+    reason,
+    field,
+    subReason,
+    operation,
+    row,
+    column,
+    stage: subReason?.startsWith('PATCH_')
+      ? ('speech_patch' as const)
+      : error.message === 'Invalid field correction'
+        ? ('field_patch' as const)
+        : failure
+          ? ('parser' as const)
+          : ('unknown' as const),
+  };
+}
+
+export function correctionDetail(issue: ReturnType<typeof describeRejection>) {
+  return [
+    issue.operation,
+    issue.field,
+    issue.row !== undefined ? 'row ' + issue.row : '',
+    issue.column !== undefined ? 'column ' + issue.column : '',
+    issue.reason,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
 // A valid empty timing result is a routing signal, not a malformed program.
 export class TimingRepairUnavailable extends Error {
   constructor(readonly original: WhiteboardWriterError) {
     super('Timing correction unavailable');
   }
 }
-export type WriterDiagnostic = Omit<ReturnType<typeof describeRejection>, 'code'> & {
-  code:
-    | ReturnType<typeof describeRejection>['code']
-    | 'FORMAL_NARRATION'
-    | 'MSA_ONLY_NARRATION'
-    | 'WHITEBOARD_TIMING_REWRITE_REQUESTED'
-    | 'WHITEBOARD_TIMING_REPAIR_UNRESOLVED';
-  speechOnly?: true;
-  attempt: number;
-  mode: 'episode' | 'patch';
-  next: 'patch' | 'rewrite' | 'stop' | 'review';
-};
+export type WriterDiagnostic = Omit<ReturnType<typeof rejectionPolicy>, 'code'> &
+  Partial<Omit<ReturnType<typeof describeRejection>, keyof ReturnType<typeof rejectionPolicy>>> & {
+    code:
+      | ReturnType<typeof describeRejection>['code']
+      | 'FORMAL_NARRATION'
+      | 'MSA_ONLY_NARRATION'
+      | 'WHITEBOARD_SPEECH_EDIT_REJECTED'
+      | 'WHITEBOARD_TIMING_REWRITE_REQUESTED'
+      | 'WHITEBOARD_TIMING_REPAIR_UNRESOLVED';
+    speechOnly?: true;
+    attempt: number;
+    mode: 'episode' | 'patch';
+    next: 'patch' | 'rewrite' | 'stop' | 'review';
+  };
 export type WriterIssues = (
   codes: readonly string[],
   diagnostic?: WriterDiagnostic,
@@ -263,7 +449,7 @@ export function preparePatch(
     error.path,
   );
   if (!match) return;
-  const { reason, field } = describeRejection(error);
+  const { reason, field } = rejectionPolicy(error);
   if (
     !field &&
     !match[3] &&
@@ -387,7 +573,7 @@ export function preparePatch(
   const op: unknown = step.ops[index];
   if (!record(op)) return;
   const context = field
-    ? { operation: op }
+    ? { operation: { ...op, [field]: undefined } }
     : {
         operation: op,
         sentences: step.sentences,
@@ -398,7 +584,11 @@ export function preparePatch(
     format: field ? ('coordinate' as const) : ('cue' as const),
     user: [
       'Episode ID: ' + episodeId,
-      error.code + ' at ' + error.path + ' — ' + reason,
+      error.code +
+        ' at ' +
+        error.path +
+        ' — ' +
+        (field ? correctionDetail(describeRejection(error)) : reason),
       field
         ? 'Correct only ' + field + '. Return {"value":number} in board coordinates.'
         : 'Correct only the cue of operation ' +
@@ -505,11 +695,12 @@ export function saudiSpeechPatch(
       }),
     ].join('\n'),
     apply(text: string) {
-      const invalid = () =>
+      const invalid = (failure: Failure = { subReason: 'PATCH_SHAPE_INVALID', field: 'edits' }) =>
         new WhiteboardWriterError(
           'WHITEBOARD_WRITER_INVALID_PROGRAM',
           '/program/steps',
           'Invalid field correction',
+          failure,
         );
       let answer: unknown;
       try {
@@ -523,15 +714,18 @@ export function saudiSpeechPatch(
         const seen = new Set<number>();
         if (!answer.edits.length) throw invalid();
         for (const edit of answer.edits) {
-          if (
-            !record(edit) ||
-            Object.keys(edit).length !== 2 ||
-            typeof edit.index !== 'number' ||
-            !editable.has(edit.index) ||
-            seen.has(edit.index) ||
-            typeof edit.text !== 'string'
-          )
+          if (!record(edit) || Object.keys(edit).length !== 2 || typeof edit.index !== 'number')
             throw invalid();
+          if (!editable.has(edit.index))
+            throw invalid({
+              subReason: 'PATCH_INDEX_NOT_EDITABLE',
+              field: 'index',
+              row: boundedIndex(edit.index),
+            });
+          if (seen.has(edit.index))
+            throw invalid({ subReason: 'PATCH_DUPLICATE_INDEX', field: 'index', row: edit.index });
+          if (typeof edit.text !== 'string')
+            throw invalid({ subReason: 'PATCH_SHAPE_INVALID', field: 'text', row: edit.index });
           seen.add(edit.index);
           replacements[edit.index] = edit.text;
         }
@@ -557,17 +751,19 @@ export function saudiSpeechPatch(
         );
       for (const [i, row] of rows.entries()) {
         const next = replacements[i];
+        if (typeof next !== 'string' || !next.trim())
+          throw invalid({ subReason: 'PATCH_SHAPE_INVALID', field: 'text', row: i });
+        if (fixed(next) !== fixed(row.text))
+          throw invalid({ subReason: 'PATCH_PROTECTED_VALUE_CHANGED', field: 'text', row: i });
+        if (!editable.has(i) && next !== row.text)
+          throw invalid({ subReason: 'PATCH_INDEX_NOT_EDITABLE', field: 'index', row: i });
         if (
-          typeof next !== 'string' ||
-          !next.trim() ||
-          fixed(next) !== fixed(row.text) ||
-          (!editable.has(i) && next !== row.text) ||
           row.anchors.some(
             (word) =>
               whiteboardCueSpans(next, word).length !== whiteboardCueSpans(row.text, word).length,
           )
         )
-          throw invalid();
+          throw invalid({ subReason: 'PATCH_ANCHOR_COUNT_CHANGED', field: 'text', row: i });
         if (editable.has(i)) sentences[i]!.text = next;
       }
       return JSON.stringify(root);

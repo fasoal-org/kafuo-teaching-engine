@@ -394,6 +394,37 @@ function spoken(actions: readonly NarrationAction[]): string[] {
     .filter(Boolean);
 }
 
+// Staff review can locate all affected rows without changing the validator's verdict.
+export function* symbolReadingMatches(
+  lines: readonly string[],
+  elements: readonly NarrationCanvasElement[],
+): Generator<{ index: number; evidence: string }, void> {
+  const letters = canvasLatinLetters(elements);
+  if (letters.size > 0) {
+    const forbidden = new Set(
+      [...letters].flatMap((letter) => [...(ARABIC_NAME_OF[letter] ?? [])]),
+    );
+    const arabicItems = canvasArabicItemLetters(elements);
+    const arabicSymbols = canvasArabicSymbols(elements);
+    const canvasHasThousands = elements.some((element) =>
+      /[0-9٠-٩]{4,}|[0-9٠-٩]{1,3}[,٬][0-9٠-٩]{3}/u.test(element.text),
+    );
+    for (const [index, line] of lines.entries()) {
+      const run =
+        NAME_RUN.exec(line)?.[1] ??
+        SYMBOL_CUED_NAME.exec(line)?.[1] ??
+        NUMBER_CUED_NAME.exec(line)?.[1];
+      if (run && run.split(/\s+/).some((name) => forbidden.has(name))) {
+        yield { index, evidence: run };
+        continue;
+      }
+      // W3: one letter name alone («سين أصغر من سالب ثلاثة»).
+      const lone = loneLetterName(line, forbidden, arabicItems, arabicSymbols, canvasHasThousands);
+      if (lone) yield { index, evidence: lone };
+    }
+  }
+}
+
 /** Every learner-first issue of one slide's narration, against its canvas. */
 export function validateLearnerFirstNarration(
   actions: readonly NarrationAction[],
@@ -435,33 +466,9 @@ export function validateLearnerFirstNarration(
     }
   }
 
-  const letters = canvasLatinLetters(elements);
-  if (letters.size > 0) {
-    const forbidden = new Set(
-      [...letters].flatMap((letter) => [...(ARABIC_NAME_OF[letter] ?? [])]),
-    );
-    const arabicItems = canvasArabicItemLetters(elements);
-    const arabicSymbols = canvasArabicSymbols(elements);
-    const canvasHasThousands = elements.some((element) =>
-      /[0-9٠-٩]{4,}|[0-9٠-٩]{1,3}[,٬][0-9٠-٩]{3}/u.test(element.text),
-    );
-    for (const line of lines) {
-      const run =
-        NAME_RUN.exec(line)?.[1] ??
-        SYMBOL_CUED_NAME.exec(line)?.[1] ??
-        NUMBER_CUED_NAME.exec(line)?.[1];
-      if (run && run.split(/\s+/).some((name) => forbidden.has(name))) {
-        issues.push({ code: 'SYMBOL_READING_ARABIC_NAME', evidence: run });
-        break;
-      }
-      // W3: one letter name alone («سين أصغر من سالب ثلاثة»).
-      const lone = loneLetterName(line, forbidden, arabicItems, arabicSymbols, canvasHasThousands);
-      if (lone) {
-        issues.push({ code: 'SYMBOL_READING_ARABIC_NAME', evidence: lone });
-        break;
-      }
-    }
-  }
+  // Validation and correction still stop at the first symbol finding.
+  const first = symbolReadingMatches(lines, elements).next().value;
+  if (first) issues.push({ code: 'SYMBOL_READING_ARABIC_NAME', evidence: first.evidence });
 
   // W3: a clock time the canvas prints, read as a number («ثمانية وثلاثين» for 8:30).
   // Only the hour and minutes of a time the canvas prints count, so a duration

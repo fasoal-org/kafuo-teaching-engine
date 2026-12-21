@@ -131,6 +131,22 @@ function isUnitArea(value: unknown): value is { x: number; y: number; w: number;
 }
 type UnitArea = { x: number; y: number; w: number; h: number };
 // native-regions:end
+// semantic-marks:begin
+export interface WhiteboardBridgeMarkTarget {
+  id: string;
+  text?: string;
+  math?: string;
+  occurrence?: number;
+  row?: number;
+  column?: number;
+  region?: string;
+  members?: string[];
+  area?: { x: number; y: number; w: number; h: number };
+  path?: { x: number; y: number }[];
+}
+export type WhiteboardBridgeMarkStyle = 'circle' | 'underline' | 'double_underline' | 'arrow' | 'box' | 'trace' | 'cancel';
+export type WhiteboardBridgeMark = BridgeOpBase & { op:'mark';id:string;style:WhiteboardBridgeMarkStyle;persistence:'temporary'|'persistent';target:WhiteboardBridgeMarkTarget;to?:WhiteboardBridgeMarkTarget;sourceStep?:string };
+// semantic-marks:end
 export type WhiteboardBridgeOp =
   | (BridgeObjectOpBase & {
       op: 'write';
@@ -249,6 +265,10 @@ export type WhiteboardBridgeOp =
   // native-regions:end
   | (BridgeOpBase & { op: 'spotlight' | 'laser'; target: string })
   // native-effects:end
+  // semantic-marks:begin
+  | WhiteboardBridgeMark
+  | (BridgeOpBase & { op: 'laser'; target: string; part: WhiteboardBridgeMarkTarget })
+  // semantic-marks:end
   | (BridgeOpBase & {
       op: 'refer';
       ids: string[];
@@ -276,6 +296,15 @@ export interface WhiteboardBridgeProgram {
   title: string;
   lang: string;
   steps: WhiteboardBridgeStep[];
+  // semantic-marks:begin
+  penGestures?: true;
+  // semantic-marks:end
+  // guided-board:begin
+  guidedBoard?: true;
+  // host-camera:begin
+  guidedViewTops?: number[];
+  // host-camera:end
+  // guided-board:end
 }
 
 /** One op-timing entry of a timeline on the bridge (C2 `WhiteboardOpTimelineEntry`). */
@@ -515,6 +544,9 @@ export type WhiteboardHostMessage =
   | (Envelope<'load'> & { episodes: WhiteboardBridgeEpisode[] })
   /** Rebuild the board to the start of a sentence (`null`: the episode's start). */
   | (Envelope<'seek'> & { episodeId: string; sentenceId: string | null })
+  // semantic-marks:begin
+  | (Envelope<'seek'> & { episodeId: string; sentenceId: string | null; episodeTimeMs: number })
+  // semantic-marks:end
   /** A sentence starts at this episode time. */
   | (Envelope<'sentence'> & { episodeId: string; sentenceId: string; episodeTimeMs: number })
   /** A periodic clock reading. */
@@ -565,6 +597,10 @@ export type WhiteboardRuntimeMessage =
       opIndex: number;
       height: number;
       boxes: WhiteboardMeasuredBox[];
+      // semantic-marks:begin
+      phase?: 'before' | 'after';
+      targetBoxes?: WhiteboardMeasuredBox[];
+      // semantic-marks:end
     })
   /** The height of the board's content, in board units (vertical growth). */
   | (Envelope<'size'> & { height: number })
@@ -911,6 +947,44 @@ function parseOptionalObjectFields(
   return out;
 }
 
+// semantic-marks:begin
+const SEMANTIC_MARK_STYLES = new Set(['circle','underline','double_underline','arrow','box','trace','cancel']);
+function parseMarkTarget(raw: unknown): WhiteboardBridgeMarkTarget | null {
+  if (!isPlainObject(raw) || !isId(raw.id) || Object.keys(raw).some(key=>!['id','text','math','occurrence','row','column','region','members','area','path'].includes(key))) return null;
+  const out: WhiteboardBridgeMarkTarget = { id: raw.id };
+  for (const selector of ['text','math','region'] as const) {
+    if (raw[selector] !== undefined) {
+      if (!isNonBlankProgramString(raw[selector])) return null;
+      out[selector] = raw[selector] as string;
+    }
+  }
+  if (out.text && out.math || out.region && (out.text || out.math || raw.row !== undefined || raw.column !== undefined)) return null;
+  if (raw.occurrence!==undefined) {
+    if (!isNonNegInt(raw.occurrence,WHITEBOARD_BRIDGE_PROGRAM_TEXT_MAX) || raw.occurrence===0 || !(out.text||out.math)) return null;
+    out.occurrence=raw.occurrence;
+  }
+  if (raw.row!==undefined) { if(!isNonNegInt(raw.row,WHITEBOARD_BRIDGE_MAX_TABLE_ROWS-1)) return null; out.row=raw.row; }
+  if (raw.column!==undefined) { if(!isNonNegInt(raw.column,WHITEBOARD_BRIDGE_MAX_TABLE_COLS-1)) return null; out.column=raw.column; }
+  if (raw.members!==undefined) {
+    const members=ids(raw.members,WHITEBOARD_BRIDGE_MAX_IDS);
+    if(!members||!members.length||new Set(members).size!==members.length) return null;
+    out.members=members;
+  }
+  if(raw.area!==undefined) { if(!isUnitArea(raw.area)) return null; out.area=raw.area; }
+  if(raw.path!==undefined) {
+    if(!Array.isArray(raw.path)||raw.path.length<2||raw.path.length>WHITEBOARD_BRIDGE_MAX_OPS) return null;
+    const path: {x:number;y:number}[]= [];
+    for(const point of raw.path) {
+      if(!isPlainObject(point)||Object.keys(point).length!==2||!isFiniteNumber(point.x)||!isFiniteNumber(point.y)||point.x<0||point.x>1||point.y<0||point.y>1) return null;
+      path.push({x:point.x,y:point.y});
+    }
+    if(path.every(point=>point.x===path[0]!.x&&point.y===path[0]!.y)) return null;
+    out.path=path;
+  }
+  if(out.region&&!out.area&&!out.path || out.path && !out.region || out.area&&(out.text||out.math)) return null;
+  return out;
+}
+// semantic-marks:end
 function parseOp(raw: unknown): WhiteboardBridgeOp | null {
   if (!isPlainObject(raw) || typeof raw.op !== 'string') return null;
   const kind = raw.op;
@@ -922,6 +996,31 @@ function parseOp(raw: unknown): WhiteboardBridgeOp | null {
     cue = parsedCue;
   }
 
+  // semantic-marks:begin
+  if(kind==='mark') {
+    if(!isId(raw.id)||!SEMANTIC_MARK_STYLES.has(String(raw.style))||!(raw.persistence==='temporary'||raw.persistence==='persistent')||Object.keys(raw).some(key=>!['op','id','style','target','to','persistence','sourceStep','cue'].includes(key))) return null;
+    const target=parseMarkTarget(raw.target);
+    if(!target) return null;
+    const base={op:'mark' as const,id:raw.id,target,persistence:raw.persistence as 'temporary'|'persistent',...(cue?{cue}:{})};
+    if(raw.style==='arrow') {
+      const to=parseMarkTarget(raw.to);
+      if(!to||raw.sourceStep!==undefined) return null;
+      return {...base,style:'arrow',to};
+    }
+    if(raw.style==='cancel') {
+      if(!isId(raw.sourceStep)||raw.to!==undefined) return null;
+      return {...base,style:'cancel',sourceStep:raw.sourceStep};
+    }
+    if(raw.to!==undefined||raw.sourceStep!==undefined) return null;
+    return {...base,style:raw.style as Exclude<WhiteboardBridgeMarkStyle,'arrow'|'cancel'>};
+  }
+  if(kind==='laser'&&raw.part!==undefined) {
+    if(!isId(raw.target)||!cue||Object.keys(raw).some(key=>!['op','target','part','cue'].includes(key))) return null;
+    const part=parseMarkTarget(raw.part);
+    if(!part||part.id!==raw.target) return null;
+    return {op:'laser',target:raw.target,part,cue};
+  }
+  // semantic-marks:end
   if (kind === 'erase') {
     const hasIds = raw.ids !== undefined;
     const hasRegion = raw.region !== undefined;
@@ -1306,11 +1405,39 @@ function parseProgram(value: unknown, expectedEpisodeId: string): WhiteboardBrid
     seenStepIds.add(parsed.id);
     steps.push(parsed);
   }
+  // semantic-marks:begin
+  if(value.penGestures!==undefined&&value.penGestures!==true) return null;
+  if(value.penGestures!==true&&steps.some(step=>step.ops.some(op=>op.op==='mark'||op.op==='laser'&&'part' in op))) return null;
+  // semantic-marks:end
+  // guided-board:begin
+  if(value.guidedBoard!==undefined&&(value.guidedBoard!==true||value.penGestures!==true))return null;
+  // host-camera:begin
+  const tops = value.guidedViewTops;
+  if (tops !== undefined) {
+    if (value.guidedBoard !== true || !Array.isArray(tops) || !tops.length || !Number.isFinite(tops[0])) return null;
+    const pages = new Set<number>();
+    for (const step of steps) for (const op of step.ops) {
+      if (op.op === 'write' || op.op === 'equation') pages.add(Math.floor((op.y - tops[0]) / 900));
+    }
+    if (tops.length !== pages.size || !Array.from(tops).every((top, i) =>
+      Number.isFinite(top) && top >= 0 && Math.abs(top - tops[0] - i * 900) < 1e-6 && pages.has(i))) return null;
+  }
+  // host-camera:end
+  // guided-board:end
   return {
     episodeId: expectedEpisodeId,
     title: value.title,
     lang: value.lang,
     steps,
+    // semantic-marks:begin
+    ...(value.penGestures===true?{penGestures:true as const}:{}),
+    // semantic-marks:end
+    // guided-board:begin
+    ...(value.guidedBoard===true?{guidedBoard:true as const}:{}),
+    // host-camera:begin
+    ...(tops ? { guidedViewTops: [...tops] } : {}),
+    // host-camera:end
+    // guided-board:end
   };
 }
 
@@ -1666,12 +1793,18 @@ const HOST_FIELDS: Record<WhiteboardHostMessageKind, FieldReader> = {
       seen.add(checked.episodeId);
       episodes.push(checked);
     }
+    // semantic-marks:begin
+    if(episodes.some((episode,ei)=>episode.program.steps.some((step,si)=>step.ops.some(op=>op.op==='mark'&&!op.cue&&(op.persistence!=='persistent'||(ei===episodes.length-1&&si===episode.program.steps.length-1)))))) return null;
+    // semantic-marks:end
     // native-rasters:begin
     if (!validRasterLoad(episodes)) return null;
     // native-rasters:end
     return { episodes };
   },
   seek: (m) =>
+    // semantic-marks:begin
+    m.episodeTimeMs !== undefined ? (isId(m.episodeId) && (m.sentenceId===null||isId(m.sentenceId)) && isTime(m.episodeTimeMs) ? {episodeId:m.episodeId,sentenceId:m.sentenceId,episodeTimeMs:m.episodeTimeMs} : null) :
+    // semantic-marks:end
     isId(m.episodeId) && (m.sentenceId === null || isId(m.sentenceId))
       ? { episodeId: m.episodeId, sentenceId: m.sentenceId }
       : null,
@@ -1758,6 +1891,15 @@ const RUNTIME_FIELDS: Record<WhiteboardRuntimeMessageKind, FieldReader> = {
       seen.add(measured.id);
       boxes.push(measured);
     }
+    // semantic-marks:begin
+    if(m.phase!==undefined||m.targetBoxes!==undefined){
+      if(m.phase==='after'&&m.targetBoxes===undefined) return {requestId,episodeId,stepId,opIndex,height,boxes,phase:'after'};
+      if(m.phase!=='before'||!Array.isArray(m.targetBoxes)||!m.targetBoxes.length||m.targetBoxes.length>WHITEBOARD_BRIDGE_MAX_BOXES) return null;
+      const targetBoxes: WhiteboardMeasuredBox[]=[];
+      for(const raw of m.targetBoxes){const measured=box(raw);if(!measured||!Number.isFinite(measured.x+measured.w)||!Number.isFinite(measured.y+measured.h)) return null;targetBoxes.push(measured);}
+      return {requestId,episodeId,stepId,opIndex,height,boxes,phase:'before',targetBoxes};
+    }
+    // semantic-marks:end
     return { requestId, episodeId, stepId, opIndex, height, boxes };
   },
   size: (m) => (isFiniteNumber(m.height) && m.height > 0 ? { height: m.height } : null),
@@ -1839,7 +1981,8 @@ export function parseWhiteboardRuntimeMessage(data: unknown): WhiteboardRuntimeM
   return parse<WhiteboardRuntimeMessage>(data, RUNTIME_FIELDS);
 }
 
-type FieldsOf<M, K> = Omit<Extract<M, { kind: K }>, 'channel' | 'v' | 'kind'>;
+// Distribute over each variant so a precise seek retains its media time.
+type FieldsOf<M, K> = M extends { kind: K } ? Omit<M, 'channel' | 'v' | 'kind'> : never;
 
 /** Build a host → runtime message with its envelope. */
 export function whiteboardHostMessage<K extends WhiteboardHostMessageKind>(

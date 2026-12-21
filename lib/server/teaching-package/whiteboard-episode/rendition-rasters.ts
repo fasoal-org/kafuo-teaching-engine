@@ -74,7 +74,15 @@ export async function readRenditionRasterDelivery(
         }
         // Keep the learner's drawing and discard any dangling dependencies.
         // An exact proof must never drop a current instruction.
-        if ('target' in op && omitted.has(op.target)) {
+        if (
+          op.op === 'mark' &&
+          [op.target, op.to].some((t) => t && (t.members ?? [t.id]).some((k) => omitted.has(k)))
+        ) {
+          if (id === current.id && mode !== 'preview') return null;
+          omitted.add(op.id);
+          continue;
+        }
+        if ('target' in op && typeof op.target === 'string' && omitted.has(op.target)) {
           if (id === current.id && mode !== 'preview') return null;
           continue;
         }

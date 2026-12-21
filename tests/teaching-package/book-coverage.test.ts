@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -8,6 +10,8 @@ import {
   findBookCoverageGaps,
   plannerVisibleRequiredUnitIds,
   requireEssentialUntypedUnits,
+  requireTaughtUnits,
+  teacherParityBook,
 } from '@/lib/server/teaching-package/book-coverage';
 import {
   buildKafuoStartRequest,
@@ -466,5 +470,99 @@ describe('W4: g5.v13 same-part concept consolidation and check-slide rules', () 
         (g) => g.kind === 'solution_before_try_it',
       ),
     ).toBe(false);
+  });
+});
+
+// Plan P0-T04 (mathematics teaching experience, 20 Dec 2026). The stored lesson 225 plan
+// and book map: ids, kinds and roles only (`tests/fixtures/whiteboard-math-225`).
+describe('lesson 225 coverage baseline', () => {
+  const fixture = JSON.parse(
+    readFileSync('tests/fixtures/whiteboard-math-225/coverage.json', 'utf8'),
+  ) as { book: KafuoBookStructure; taughtContentUnitIds: string[]; outlines: SceneOutline[] };
+  const book = teacherParityBook(
+    requireTaughtUnits(fixture.book, fixture.taughtContentUnitIds),
+    { key: 'g5', version: 'g5.v16' },
+    null,
+    null,
+    'MATH',
+  )!;
+  const untaught = (outlines: readonly SceneOutline[]) =>
+    findBookCoverageGaps(outlines, book)
+      .filter((gap) => gap.kind === 'missing_teaching')
+      .map((gap) => gap.unit.contentUnitId);
+  const repaired = 'opposite-parts-book-missing_teaching-6719-r1';
+
+  it('reads the stored plan as the run did', () => {
+    expect(book.bookPartPlacement).toBe(true);
+    expect(fixture.outlines).toHaveLength(26);
+    expect(fixture.outlines.find((outline) => outline.id === 'opposite-parts')).toMatchObject({
+      teachingRole: 'explanation',
+      sourceContentUnitIds: ['6717', '6718', '6719', '6720'],
+    });
+  });
+
+  it('reports idea 6719 as untaught while its explanation also cites the check unit 6717', () => {
+    const planned = fixture.outlines.filter((outline) => outline.id !== repaired);
+    expect(untaught(planned)).toContain('6719');
+    // The inserted episode is what closed the gap in the stored package.
+    expect(untaught(fixture.outlines)).not.toContain('6719');
+  });
+
+  it('requires the label 6729 and the side notes 6728 and 6736 today', () => {
+    const required = new Set(
+      book.units.filter((unit) => unit.required).map((unit) => unit.contentUnitId),
+    );
+    for (const id of ['6719', '6728', '6729', '6736']) expect(required.has(id), id).toBe(true);
+  });
+
+  // Review of 27 Nov 2026: unit 6758 was cited only on a check's solution slide.
+  it('never counts an idea cited only on a solution slide as taught', () => {
+    const solutionBook = teacherParityBook(
+      {
+        templateVersionId: '5',
+        rules: [],
+        units: [
+          {
+            contentUnitId: '6757',
+            kind: 'WORKED_EXAMPLE',
+            element: 'worked_example',
+            required: true,
+            partIndex: 1,
+          },
+          { contentUnitId: '6758', kind: null, element: null, required: true, partIndex: 1 },
+          {
+            contentUnitId: '6759',
+            kind: 'UNDERSTANDING_CHECK',
+            element: 'try_it',
+            required: true,
+            partIndex: 1,
+            pairedExampleUnitId: '6757',
+          },
+        ],
+      } as KafuoBookStructure,
+      { key: 'g5', version: 'g5.v16' },
+      null,
+      null,
+      'MATH',
+    )!;
+    const episode = (id: string, teachingRole: string, units: string[]) =>
+      ({
+        id,
+        type: 'whiteboard-episode',
+        title: id,
+        order: 1,
+        teachingRole,
+        sourceContentUnitIds: units,
+      }) as SceneOutline;
+    const gaps = findBookCoverageGaps(
+      [
+        episode('example', 'worked_example', ['6757']),
+        episode('solution', 'worked_example', ['6759', '6758']),
+      ],
+      solutionBook,
+    );
+    expect(
+      gaps.filter((gap) => gap.kind === 'missing_teaching').map((gap) => gap.unit.contentUnitId),
+    ).toEqual(['6758']);
   });
 });

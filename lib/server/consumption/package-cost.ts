@@ -10,17 +10,20 @@ export async function packageCostReport(db: Queryable, tenant: string, id: strin
     learning_item_id: string;
     produced_stage_id: string | null;
     parent: string | null;
+    mode: string | null;
   }>(
     `WITH RECURSIVE lineage AS (
-    SELECT id, status, version_id, learning_item_id, learning_item_type, produced_stage_id,
-      input_snapshot->>'resumeFailedAttemptId' AS parent
+    SELECT id, status, version_id, learning_item_id, learning_item_type, produced_stage_id, kind,request_digest,
+      input_snapshot->>'resumeFailedAttemptId' AS parent,coalesce(input_snapshot->>'resolvedTeachingMode',input_snapshot->>'teachingMode') AS mode
     FROM teaching_package_generation_attempts WHERE tenant_id=$1 AND id=$2
     UNION
-    SELECT a.id,a.status,a.version_id,a.learning_item_id,a.learning_item_type,a.produced_stage_id,
-      a.input_snapshot->>'resumeFailedAttemptId'
+    SELECT a.id,a.status,a.version_id,a.learning_item_id,a.learning_item_type,a.produced_stage_id,a.kind,a.request_digest,
+      a.input_snapshot->>'resumeFailedAttemptId',coalesce(a.input_snapshot->>'resolvedTeachingMode',a.input_snapshot->>'teachingMode')
     FROM teaching_package_generation_attempts a JOIN lineage l ON a.id=l.parent
     WHERE a.tenant_id=$1 AND a.learning_item_id=l.learning_item_id AND a.learning_item_type=l.learning_item_type
-      AND a.version_id IS NOT DISTINCT FROM l.version_id
+      AND (a.version_id IS NOT DISTINCT FROM l.version_id OR
+        (l.kind='initial' AND a.kind='initial' AND a.status='failed' AND a.version_id IS NULL
+         AND a.request_digest=l.request_digest))
   ) SELECT * FROM lineage`,
     [tenant, id],
   );
@@ -37,6 +40,7 @@ export async function packageCostReport(db: Queryable, tenant: string, id: strin
       SELECT generation_attempt_id,stage,scene_id,model_string,attempt_index,role,cost_usd,accounting_status,
         input_tokens_total,cache_read_tokens,output_tokens_total,row_number() OVER (PARTITION BY stage,scene_id ORDER BY started_at,id) AS seq
       FROM teaching_model_attempts WHERE tenant_id=$1 AND generation_attempt_id=ANY($2::text[])
+        AND ttft_unavailable_reason IS DISTINCT FROM 'not_called'
     )
     SELECT generation_attempt_id,stage,model_string,count(*)::int AS calls,
       count(*) FILTER(WHERE attempt_index>1)::int AS retries,
@@ -63,7 +67,7 @@ export async function packageCostReport(db: Queryable, tenant: string, id: strin
       sum(characters)::float8 AS characters,sum(seconds)::float8 AS generated_seconds,
       sum(images)::float8 AS images,sum(credits)::float8 AS credits
     FROM generation_usage_events WHERE tenant_id=$1 AND generation_attempt_id=ANY($2::text[])
-      AND category='production' GROUP BY 1,2,3,4 ORDER BY 1,2,3,4`,
+      AND category='production' AND status<>'not_called' GROUP BY 1,2,3,4 ORDER BY 1,2,3,4`,
     [tenant, ids],
   );
   // Measure delivered audio once, even when a provider synthesized a sentence twice.
@@ -110,6 +114,17 @@ export async function packageCostReport(db: Queryable, tenant: string, id: strin
   const total = complete ? subtotal : null;
   return {
     generation_attempt_id: id,
+    // Compare recorded work only. Missing prices never imply a zero bill.
+    ...(current.mode === 'whiteboard'
+      ? {
+          whiteboard_cost_comparison: {
+            reference_usd: 5,
+            scope: 'attributed_work',
+            enforced: false,
+            status: subtotal > 5 ? 'above' : total === null ? 'incomplete' : 'within',
+          },
+        }
+      : {}),
     version_id: current.version_id,
     learning_item_id: current.learning_item_id,
     status: current.status,

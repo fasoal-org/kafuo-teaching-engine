@@ -189,7 +189,7 @@ export function buildSceneSkillContext(
 type TeachingRuleOptions = Pick<
   SceneActionsOptions,
   'ctx' | 'flowContext' | 'resolvedSkills' | 'sacredText' | 'spokenLanguagePolicy' | 'spokenScript'
->;
+> & { subjectCode?: string | null };
 
 /** Teaching and source policy shared by the action and episode Writers. */
 export function buildTeachingRuleVariables(
@@ -199,7 +199,7 @@ export function buildTeachingRuleVariables(
   log: GenerationLogger,
 ): Record<string, unknown> {
   const version = options.flowContext?.teachingModelVersion;
-  const teacherIdentity = kafuoTeacherIdentityFor(version);
+  const teacherIdentity = kafuoTeacherIdentityFor(version, options.subjectCode);
 
   return {
     ...(teacherIdentity

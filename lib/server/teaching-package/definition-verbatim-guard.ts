@@ -390,6 +390,7 @@ export const WHITEBOARD_PREDECESSOR_CHANGED = 'WHITEBOARD_PREDECESSOR_CHANGED';
 const ADVISORY_SCENE_ISSUE_CODES: ReadonlySet<string> = new Set([
   DEFINITION_NOT_VERBATIM,
   'WHITEBOARD_DIALECT_NOTE',
+  'WHITEBOARD_TOPIC_REVIEW',
   // Experiment C5.17 (owner, 2 Dec 2026): a narration that never names its key concept
   // (`key-concept-titles.ts`) is a note too.
   'KEY_CONCEPT_TITLE_NOT_SAID',

@@ -30,7 +30,8 @@ describe('routedCallOptions', () => {
       expect(routedCallOptions('scene-actions', input, true)).toEqual({
         ...(input ? { images: input } : {}),
         timeoutMs: 120_000,
-        primaryTimeoutMs: 60_000,
+        primaryTimeoutMs: 120_000,
+        primaryOnly: true,
       });
     }
     expect(routedCallOptions('scene-actions', undefined, false)).toEqual({});

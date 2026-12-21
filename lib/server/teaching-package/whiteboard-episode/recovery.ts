@@ -1,3 +1,4 @@
+import type { SaveDispatch } from '../../teaching-model/whiteboard-dispatch';
 import type { TimingReview } from './timing-repair';
 import type { WriterDiagnostic } from './writer-repair';
 import { createHash, randomUUID } from 'node:crypto';
@@ -5,6 +6,7 @@ import type { Queryable } from '@openmaic/storage/document/pg';
 import type { GenerationAttempt } from '@/lib/types/teaching-package';
 import type { SceneOutline } from '@/lib/types/generation';
 import { TeachingPackageError } from '../errors';
+import { boardHistoryExpiry } from './job-budget';
 import { createLogger } from '@/lib/logger';
 
 const log = createLogger('WhiteboardRecovery');
@@ -15,6 +17,7 @@ export type RecoveryPlan = {
   languageDirective: string;
 };
 export interface WhiteboardRecovery {
+  reserveWriter?: (index: number) => SaveDispatch;
   read(part: string): Promise<string | null>;
   save(part: string, payload: string): Promise<void>;
   discard(part: string): Promise<void>;
@@ -38,8 +41,10 @@ export async function recoverySummary(db: Queryable, id: string) {
     [id, Date.now()],
   );
   const r = rows[0];
-  return r?.expires
-    ? { scenes: Number(r.scenes), audio: Number(r.audio), expiresAt: Number(r.expires) }
+  if (!r?.expires) return;
+  const expiresAt = Math.min(Number(r.expires), await boardHistoryExpiry(db, id));
+  return expiresAt > Date.now()
+    ? { scenes: Number(r.scenes), audio: Number(r.audio), expiresAt }
     : undefined;
 }
 // Called in the admission transaction, after inserting the new queued row.
@@ -60,11 +65,45 @@ export async function transferRecovery(db: Queryable, previous: string, id: stri
  AND r.expires_at>$3 RETURNING r.part`,
     [id, previous, Date.now()],
   );
-  if (!result.rows.some((r) => r.part === 'plan'))
+  if (
+    !result.rows.some((r) => r.part === 'plan') ||
+    (await boardHistoryExpiry(db, id)) <= Date.now()
+  )
     throw new TeachingPackageError(
       'INVALID_REQUEST',
       'Recovery unavailable or inputs changed. Start a fresh build.',
     );
+}
+
+// Only for displaying the transferred plan to its own staff before screening.
+// The worker still has to match the full recovery scope after confirmation.
+// No scene, asset or approval can be read through this access path.
+export async function transferredPlanForPause(
+  db: Queryable,
+  attempt: GenerationAttempt,
+  claim: string,
+): Promise<RecoveryPlan> {
+  const { rows } = await db.query<Row>(
+    `SELECT r.payload,r.checksum,r.scope_hash FROM teaching_package_generation_attempts a
+     JOIN teaching_whiteboard_recovery r ON r.attempt_id=a.id AND r.part='plan' AND r.expires_at>$4
+     WHERE a.id=$1 AND a.tenant_id=$2 AND a.run_claim_id=$3 AND a.status='running'
+     AND a.input_snapshot->>'resumeFailedAttemptId' IS NOT NULL`,
+    [attempt.id, attempt.tenantId, claim, Date.now()],
+  );
+  return parsePlan(verified(rows[0], 'plan'), attempt.id);
+}
+
+function parsePlan(saved: string | null, id: string): RecoveryPlan {
+  try {
+    const candidate = saved && JSON.parse(saved);
+    if (!candidate || !Array.isArray(candidate.outlines) || !candidate.outlines.length)
+      throw new Error();
+    const { outlines, courseTitle, languageDirective } = candidate;
+    return { outlines, courseTitle, languageDirective };
+  } catch {
+    log.warn('WB_RECOVERY_PLAN_INVALID', { attemptId: id });
+    throw new TeachingPackageError('INVALID_REQUEST', 'Recovery plan failed integrity checks');
+  }
 }
 
 export async function openRecovery(
@@ -73,6 +112,8 @@ export async function openRecovery(
   inputs: unknown,
   previous?: string,
   resumeCurrent = false,
+  runClaimId: string | null = null,
+  paidResumeRevision?: number,
 ) {
   const scope = recoveryHash([
     'whiteboard-recovery-v1',
@@ -84,13 +125,68 @@ export async function openRecovery(
     inputs,
   ]);
   const id = attempt.id;
+  // A successor may resume the same attempt. Lock its owner row for each
+  // mutation, keeping the claim out of the reusable content fingerprint.
+  const owner = `SELECT id FROM teaching_package_generation_attempts
+    WHERE id=$1 AND status='running' AND run_claim_id IS NOT DISTINCT FROM $2::uuid`;
+  function requireOwner(result: { rows: unknown[] }) {
+    if (!result.rows.length)
+      throw new TeachingPackageError('STALE_STATE', 'Whiteboard generation ownership changed');
+  }
   const recovery: WhiteboardRecovery = {
+    // Unlike a cached answer this history must also be read on the very
+    // first run. Compare the previous checksum under the active owner lock
+    // so concurrent sections cannot both spend the last retry.
+    reserveWriter: (index) => async (update) => {
+      // A confirmed staff resume is a new paid action. Reclaiming its worker
+      // or retrying the run keeps the same revision and the same allowance.
+      const part =
+        'dispatch:' +
+        index +
+        (paidResumeRevision === undefined ? '' : ':resume:' + paidResumeRevision);
+      for (;;) {
+        const { rows } = await db.query<Row & { expires_at: string }>(
+          'SELECT payload,checksum,scope_hash,expires_at FROM teaching_whiteboard_recovery WHERE attempt_id=$1 AND part=$2',
+          [id, part],
+        );
+        const row = rows[0];
+        const previous = verified(row, part);
+        if (row && (!previous || row.scope_hash !== scope || Number(row.expires_at) <= Date.now()))
+          throw new TeachingPackageError('STALE_STATE', 'Whiteboard dispatch history unavailable');
+        const payload = JSON.stringify(update(previous ? JSON.parse(previous) : undefined));
+        const result = await db.query(
+          `WITH active AS (${owner} FOR UPDATE), written AS (
+            INSERT INTO teaching_whiteboard_recovery(attempt_id,scope_hash,part,payload,checksum,expires_at)
+            SELECT id,$3,$4,$5,$6,$7 FROM active
+            ON CONFLICT (attempt_id,part) DO UPDATE SET payload=EXCLUDED.payload,
+              checksum=EXCLUDED.checksum, expires_at=EXCLUDED.expires_at
+            WHERE teaching_whiteboard_recovery.scope_hash=$3 AND teaching_whiteboard_recovery.checksum=$8
+            RETURNING attempt_id)
+           SELECT id, EXISTS(SELECT 1 FROM written) AS saved FROM active`,
+          [
+            id,
+            runClaimId,
+            scope,
+            part,
+            payload,
+            recoveryHash([scope, part, payload]),
+            Date.now() + ttl,
+            row?.checksum ?? null,
+          ],
+        );
+        requireOwner(result);
+        if (result.rows[0]?.saved) return;
+      }
+    },
     async read(part) {
-      if (!previous && !resumeCurrent) return null;
       const { rows } = await db.query<Row>(
-        'SELECT payload,checksum,scope_hash FROM teaching_whiteboard_recovery WHERE attempt_id=$1 AND part=$2 AND scope_hash=$3 AND expires_at>$4',
-        [id, part, scope, Date.now()],
+        `WITH active AS (${owner} FOR SHARE)
+         SELECT r.payload,r.checksum,r.scope_hash FROM active LEFT JOIN teaching_whiteboard_recovery r
+           ON r.attempt_id=active.id AND r.part=$3 AND r.scope_hash=$4 AND r.expires_at>$5 AND $6::boolean`,
+        [id, runClaimId, part, scope, Date.now(), !!previous || resumeCurrent],
       );
+      requireOwner({ rows });
+      if (rows[0]?.payload == null) return null;
       const payload = verified(rows[0], part);
       if (rows.length && payload === null) {
         log.warn('WB_CHECKPOINT_CHECKSUM_FAILED', { attemptId: id, kind: part.split(':')[0] });
@@ -98,33 +194,38 @@ export async function openRecovery(
       return payload;
     },
     async save(part, payload) {
-      await db.query(
-        `INSERT INTO teaching_whiteboard_recovery(attempt_id,scope_hash,part,payload,checksum,expires_at)
- SELECT id,$2,$3,$4,$5,$6 FROM teaching_package_generation_attempts WHERE id=$1 AND status='running'
- ON CONFLICT (attempt_id,part) DO UPDATE SET payload=EXCLUDED.payload,checksum=EXCLUDED.checksum,
- scope_hash=EXCLUDED.scope_hash,expires_at=EXCLUDED.expires_at`,
-        [id, scope, part, payload, recoveryHash([scope, part, payload]), Date.now() + ttl],
+      const result = await db.query(
+        `WITH active AS (${owner} FOR UPDATE)
+         INSERT INTO teaching_whiteboard_recovery(attempt_id,scope_hash,part,payload,checksum,expires_at)
+         SELECT id,$3,$4,$5,$6,$7 FROM active
+         ON CONFLICT (attempt_id,part) DO UPDATE SET payload=EXCLUDED.payload,checksum=EXCLUDED.checksum,
+           scope_hash=EXCLUDED.scope_hash,expires_at=EXCLUDED.expires_at RETURNING attempt_id`,
+        [
+          id,
+          runClaimId,
+          scope,
+          part,
+          payload,
+          recoveryHash([scope, part, payload]),
+          Date.now() + ttl,
+        ],
       );
+      requireOwner(result);
     },
     async discard(part) {
-      await db.query('DELETE FROM teaching_whiteboard_recovery WHERE attempt_id=$1 AND part=$2', [
-        id,
-        part,
-      ]);
+      const result = await db.query(
+        `WITH active AS (${owner} FOR UPDATE), discarded AS (
+           DELETE FROM teaching_whiteboard_recovery r USING active
+           WHERE r.attempt_id=active.id AND r.part=$3 AND r.scope_hash=$4
+         ) SELECT id FROM active`,
+        [id, runClaimId, part, scope],
+      );
+      requireOwner(result);
     },
   };
   let plan: RecoveryPlan | undefined;
   if (previous && !resumeCurrent) {
-    const saved = await recovery.read('plan');
-    try {
-      const candidate = saved && JSON.parse(saved);
-      if (!candidate || !Array.isArray(candidate.outlines) || !candidate.outlines.length)
-        throw new Error();
-      plan = candidate;
-    } catch {
-      log.warn('WB_RECOVERY_PLAN_INVALID', { attemptId: id });
-      throw new TeachingPackageError('INVALID_REQUEST', 'Recovery plan failed integrity checks');
-    }
+    plan = parsePlan(await recovery.read('plan'), id);
   }
   return { recovery, plan };
 }

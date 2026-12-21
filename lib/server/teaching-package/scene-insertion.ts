@@ -69,6 +69,7 @@ import {
   type BookPartBlocks,
 } from '@/lib/server/teaching-package/book-part-placement';
 import { guideAnswerContextOf } from '@/lib/server/teaching-package/guide-answer-context';
+import { boardPlannerDirective } from '@/lib/server/speech/whiteboard-saudi';
 import { resolveSpeechRegisterPolicy } from '@/lib/server/speech/register-policy';
 import { validateSceneActionStructure } from '@/lib/server/teaching-package/action-validation';
 import { buildSceneAlignmentBaseline } from '@/lib/server/teaching-package/alignment';
@@ -170,6 +171,7 @@ import type {
 } from '@/lib/types/teaching-package';
 import type { AppScene } from '@/lib/types/stage';
 import { createLogger } from '@/lib/logger';
+import { retainedWhiteboardProfile } from '@/lib/server/teaching-package/whiteboard-instruction-profile';
 
 const log = createLogger('SceneInsertion');
 
@@ -1139,6 +1141,15 @@ export async function insertGeneratedSlide(
     const flowEntry = flow[request.teachingStage.flowIndex]!;
     const ordered = orderedScenes(stageDocument.scenes);
     const chosenUnits = context.units.filter((unit) => request.unitIds.includes(unit.unitId));
+    const whiteboardInstructionProfile = retainedWhiteboardProfile(
+      retained?.inputSnapshot.whiteboardInstructionProfile,
+      {
+        teachingModel: context.version.teachingModel,
+        subjectCode: stage.subjectCode ?? subjectCode,
+        teachingMode: stage.teachingMode,
+        teachingFlow: retained?.inputSnapshot.teachingFlow,
+      },
+    );
     const planned = await (deps.plan ?? planInsertedSlide)({
       ...(native
         ? {
@@ -1169,7 +1180,10 @@ export async function insertGeneratedSlide(
       previousTitle: position.after?.title ?? null,
       nextTitle: position.before?.title ?? null,
       language: stage.language ?? 'ar-SA',
-      languageDirective: registerPolicy?.directive ?? stage.languageDirective ?? '',
+      languageDirective:
+        native && registerPolicy
+          ? boardPlannerDirective(registerPolicy, whiteboardInstructionProfile)
+          : (registerPolicy?.directive ?? stage.languageDirective ?? ''),
       eligibleVisuals: eligible.map((visual) => ({
         id: visual.entry.id,
         ...(visual.entry.description ? { description: visual.entry.description } : {}),
@@ -1310,6 +1324,8 @@ export async function insertGeneratedSlide(
         }
       },
       registerPolicy,
+      // A package is edited with the instructions of its own producing attempt.
+      whiteboardInstructionProfile,
       ...(governedContext ? { governed: governedContext } : {}),
       teachingModel: context.version.teachingModel,
       // GTP DG2-WP4 W4: the stored plan (read only on g5.v16, for its live intents).

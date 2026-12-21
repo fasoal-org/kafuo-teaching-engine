@@ -91,6 +91,35 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
+it.each(['read', 'write', 'reclaimed'])(
+  'counts a checkpoint %s failure only once',
+  async (failure) => {
+    vi.stubEnv('SCIENTIFIC_TTS_MODE', 'on');
+    const { generateTTSForClassroom } = await import('@/lib/server/classroom-media-generation');
+    const scenes = [scene()];
+    const result = await generateTTSForClassroom(scenes, 'stage-1', 'http://host', {
+      stage: { language: 'en', subjectCode: 'CHEMISTRY' },
+      recovery: {
+        read: async () => {
+          if (failure === 'read') throw new Error('storage unavailable');
+          return null;
+        },
+        save: async () => {
+          throw Object.assign(new Error('storage unavailable'), {
+            code: failure === 'reclaimed' ? 'STALE_STATE' : 'unavailable',
+          });
+        },
+        discard: async () => {},
+      },
+    });
+    expect(mocks.generateTTS).toHaveBeenCalledTimes(failure === 'read' ? 0 : 1);
+    expect(result).toMatchObject(
+      failure === 'write' ? { generated: 1, failed: 0 } : { generated: 0, failed: 1 },
+    );
+    expect('audioUrl' in scenes[0]!.actions![0]!).toBe(failure === 'write');
+  },
+);
+
 describe.each(['off', 'on'])('batch and agent agree (SCIENTIFIC_TTS_MODE=%s)', (mode) => {
   beforeEach(() => vi.stubEnv('SCIENTIFIC_TTS_MODE', mode));
 

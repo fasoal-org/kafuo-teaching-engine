@@ -107,7 +107,7 @@ export interface WhiteboardClockBridge {
   /** Send a validated `sentence` boundary message at `episodeTimeMs` (or current clock). */
   emitSentence(sentenceId: string, episodeTimeMs?: number): boolean;
   /** Send a validated `seek` message (`sentenceId: null` = episode start). */
-  emitSeek(sentenceId: string | null): boolean;
+  emitSeek(sentenceId: string | null, episodeTimeMs?: number): boolean;
   /** Send a `pause` message. */
   emitPause(): void;
   /** Send a `resume` message followed immediately by a `clock` reading. */
@@ -226,9 +226,14 @@ export function buildSentenceMessage(
 export function buildSeekMessage(
   episodeId: string,
   sentenceId: string | null,
+  episodeTimeMs?: number,
 ): WhiteboardSeekHostMessage | null {
   const parsed = parseWhiteboardHostMessage(
-    whiteboardHostMessage('seek', { episodeId, sentenceId }),
+    whiteboardHostMessage('seek', {
+      episodeId,
+      sentenceId,
+      ...(episodeTimeMs !== undefined ? { episodeTimeMs } : {}),
+    }),
   );
   return parsed && parsed.kind === 'seek' ? parsed : null;
 }
@@ -329,9 +334,9 @@ export function createWhiteboardClockBridge(
       options.send(message);
       return true;
     },
-    emitSeek(sentenceId: string | null): boolean {
+    emitSeek(sentenceId: string | null, episodeTimeMs?: number): boolean {
       if (destroyed) return false;
-      const message = buildSeekMessage(episodeId, sentenceId);
+      const message = buildSeekMessage(episodeId, sentenceId, episodeTimeMs);
       if (!message) return false;
       options.send(message);
       return true;
@@ -671,6 +676,12 @@ export function validateWhiteboardWebRun(
 /** Playback is audio-led. Visual acknowledgments and failures never block narration. */
 export function createWhiteboardWebPlayer(options: WhiteboardWebPlayerOptions) {
   const { audio, episode, run, profile, send, onPlayback, onSentence, onAudioFailure } = options;
+  const gesturePlayback =
+    episode.program.penGestures === true ||
+    episode.program.steps.some(({ ops }) =>
+      ops.some((op) => op.op === 'mark' || (op.op === 'laser' && 'part' in op)),
+    );
+
   let rate = whiteboardEpisodePlaybackRate(profile, options.initialRate);
   audio.setPlaybackRate(rate);
   const clock = createWhiteboardClockBridge({
@@ -753,6 +764,7 @@ export function createWhiteboardWebPlayer(options: WhiteboardWebPlayerOptions) {
       index === 0 && run.stepId === undefined && run.startSentenceId === undefined
         ? null
         : window.sentenceId,
+      gesturePlayback ? window.startMs : undefined,
     );
     setMode('playing');
     audio.onEnded(() => {
@@ -804,9 +816,12 @@ export function createWhiteboardWebPlayer(options: WhiteboardWebPlayerOptions) {
         }
         setMode('paused');
       } else if (mode === 'paused' && active && awaitingIndex < nextIndex) {
+        // Restore the learner's taught camera before the runtime receives
+        // resume, without delaying or modifying the decoded audio clock.
+        if (gesturePlayback) setMode('playing');
         audio.resume();
         clock.emitResume();
-        setMode('playing');
+        if (!gesturePlayback) setMode('playing');
         interval = setInterval(tick, WHITEBOARD_CLOCK_DEFAULT_INTERVAL_MS);
       } else {
         void start(mode === 'paused' ? awaitingIndex : 0);
@@ -867,14 +882,20 @@ export function createWhiteboardWebPlayer(options: WhiteboardWebPlayerOptions) {
       clock.emitRate(rate);
       const last = run.windows[lastPlayed];
       if (last) {
-        clock.emitSeek(last.sentenceId);
         const mediaMs = mode === 'finished' ? last.endMs : clock.readClock().episodeTimeMs;
+        clock.emitSeek(
+          last.sentenceId,
+          gesturePlayback ? Math.max(last.startMs, mediaMs) : undefined,
+        );
         if (mode === 'playing') clock.emitResume();
         else send(buildResumeMessage());
         clock.emitSentence(last.sentenceId, Math.max(last.startMs, mediaMs));
         if (mode !== 'playing') clock.emitPause();
       } else if (run.stepId !== undefined || run.startSentenceId !== undefined) {
-        clock.emitSeek(run.windows[0]!.sentenceId);
+        clock.emitSeek(
+          run.windows[0]!.sentenceId,
+          gesturePlayback ? run.windows[0]!.startMs : undefined,
+        );
       }
     },
     destroy() {

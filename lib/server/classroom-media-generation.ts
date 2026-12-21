@@ -7,6 +7,8 @@
 
 import { matchesEpisodeAudioDuration } from './speech/episode-alignment';
 import { randomUUID } from 'node:crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { boardJobActive } from './teaching-package/whiteboard-episode/job-budget';
 import { observeMediaCall, type UsageScope } from '@/lib/persistence/generation-usage';
 import { promises as fs } from 'fs';
 import path from 'path';
@@ -35,6 +37,7 @@ import { readSpeechConfig } from '@/lib/server/speech/config';
 import {
   assessNarrationAudio,
   loggableErrorMessage,
+  handleAudioCheckpointWriteFailure,
   planEpisodeSentenceSegments,
   recordReuse,
   synthesizeEpisodeNarrationRun,
@@ -154,6 +157,12 @@ export async function generateMediaForClassroom(
   // Collect all media generation requests from outlines
   const requests = outlines.flatMap((o) => o.mediaGenerations ?? []);
   if (requests.length === 0) return {};
+  // Optional generated media adapters cannot cancel a running poll. Whiteboard
+  // source figures have already been resolved via the approved manifest.
+  if (boardJobActive()) {
+    log.warn('WB_OPTIONAL_MEDIA_UNBOUNDED', { count: requests.length });
+    return {};
+  }
 
   // Resolve providers, excluding operator force-disabled ones (server
   // precedence, #665 — mirror the TTS listing's disabled flag).
@@ -398,7 +407,12 @@ export function processProviderLimiter(providerId: string, cap: number | undefin
   if (!cap) return null;
   const key = `${providerId}:${cap}`;
   let limiter = processProviderLimiters.get(key);
-  if (!limiter) processProviderLimiters.set(key, (limiter = createConcurrencyLimiter(cap)));
+  if (!limiter) {
+    const shared = createConcurrencyLimiter(cap);
+    // A slot may be released by another tenant or a slide build.
+    limiter = { run: <T>(fn: () => Promise<T>) => shared.run(AsyncLocalStorage.bind(fn)) };
+    processProviderLimiters.set(key, limiter);
+  }
   return limiter;
 }
 
@@ -849,7 +863,7 @@ export async function generateTTSForClassroom(
           }
         }
         const part = 'audio:action:' + plan.fingerprint;
-        const saved = await options.recovery?.read(part).catch(() => null);
+        const saved = await options.recovery?.read(part);
         if (saved && speechConfig.mode !== 'off') {
           const { bytes, format, durationSeconds, provenance } = JSON.parse(saved);
           const audio = { bytes: Buffer.from(bytes, 'base64'), format };
@@ -902,6 +916,22 @@ export async function generateTTSForClassroom(
           );
           return;
         }
+        const provenance = options.recordMeasuredDuration
+          ? withMeasuredDuration(outcome.provenance, outcome.audio?.durationSeconds)
+          : outcome.provenance;
+        if (options.recovery && outcome.audio && provenance && speechConfig.mode !== 'off') {
+          await options.recovery
+            .save(
+              part,
+              JSON.stringify({
+                bytes: Buffer.from(outcome.audio.bytes).toString('base64'),
+                format: outcome.audio.format,
+                durationSeconds: outcome.audio.durationSeconds,
+                provenance,
+              }),
+            )
+            .catch(handleAudioCheckpointWriteFailure);
+        }
         summary.generated += 1;
         if (
           typeof outcome.audio?.durationSeconds === 'number' &&
@@ -915,31 +945,12 @@ export async function generateTTSForClassroom(
         const subPath = outcome.audioRef.split(`/api/classroom-media/${classroomId}/`)[1]!;
         speechAction.audioId = audioId;
         speechAction.audioUrl = mediaServingUrl(baseUrl, classroomId, subPath);
-        speechAction.audioProvenance = options.recordMeasuredDuration
-          ? withMeasuredDuration(outcome.provenance, outcome.audio?.durationSeconds)
-          : outcome.provenance;
-        if (
-          options.recovery &&
-          outcome.audio &&
-          speechAction.audioProvenance &&
-          speechConfig.mode !== 'off'
-        ) {
-          await options.recovery
-            .save(
-              part,
-              JSON.stringify({
-                bytes: Buffer.from(outcome.audio.bytes).toString('base64'),
-                format: outcome.audio.format,
-                durationSeconds: outcome.audio.durationSeconds,
-                provenance: speechAction.audioProvenance,
-              }),
-            )
-            .catch(() => log.warn('Could not checkpoint action audio'));
-        }
+        speechAction.audioProvenance = provenance;
         log.info(`Generated TTS: ${subPath} (${outcome.audio?.bytes.length ?? 0} bytes)`);
       } catch (err) {
         summary.failed += 1;
-        log.warn(`TTS generation failed for action ${speechAction.id}:`, err);
+        if (options.recovery) log.warn('WB_AUDIO_ACTION_FAILED');
+        else log.warn(`TTS generation failed for action ${speechAction.id}:`, err);
       }
     },
   );

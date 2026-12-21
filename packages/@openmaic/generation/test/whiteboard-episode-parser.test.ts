@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { whiteboardEpisodeIssues } from '@openmaic/dsl';
 import type { SceneOutline } from '../src/outline-types.js';
+import { kafuoTeacherIdentityFor } from '../src/teacher-identity.js';
 import { withActionsCorrection } from '../src/scene-generator.js';
 import {
   parseWhiteboardEpisodeResponse,
@@ -62,6 +63,50 @@ const outline: SceneOutline = {
 };
 
 describe('native episode response', () => {
+  const image = { op: 'image', id: 'image', x: 0, y: 0, w: 40, h: 20, src: 'figure' };
+  const overflow = { x: 0.9, y: 0.8, w: 0.2, h: 0.3 };
+  it.each([
+    [{ ...write, groupId: 'private' }, 'GROUP_ID_FORMAT', 'groupId'],
+    [{ op: 'refer', ids: ['id'], groupId: 'wbg_3' }, 'GROUP_ID_NOT_ALLOWED', 'groupId'],
+    [{ ...write, color: 'private' }, 'COLOR_INVALID', 'color'],
+    [{ ...shape, fill: 'private' }, 'FILL_INVALID', 'fill'],
+    [{ op: 'line', x1: 0, x2: 1, y1: 0, y2: 1, arrow: 'private' }, 'ARROW_INVALID', 'arrow'],
+    [{ ...write, x: 'private', color: 'private' }, 'NUMBER_NOT_FINITE', 'x'],
+    [{ ...write, size: 0 }, 'SIZE_NONPOSITIVE', 'size'],
+    [{ ...image, crop: null }, 'CROP_NULL_PLACEHOLDER', 'crop'],
+    [{ ...image, crop: overflow }, 'CROP_OUT_OF_RANGE', 'crop'],
+    [{ op: 'laser', target: 'label', focus: overflow }, 'FOCUS_OUT_OF_RANGE', 'focus'],
+    [{ op: 'table', x: 0, y: 0, rows: [['a'], [42]] }, 'TABLE_SHAPE_INVALID', 'rows'],
+    [{ op: 'table', x: 0, y: 0, rows: [['a'], ['b', 'c']] }, 'TABLE_ROW_WIDTH_MISMATCH', 'rows'],
+  ] as const)(
+    'attributes the first rule without changing the public rejection %s',
+    (bad, subReason, field) => {
+      expect(() =>
+        parseWhiteboardEpisodeResponse(JSON.stringify(response([write, bad])), options),
+      ).toThrowError(
+        expect.objectContaining({
+          code: 'WHITEBOARD_WRITER_INVALID_PROGRAM',
+          path: '/program/steps/0/ops/1',
+          failure: expect.objectContaining({ subReason, field, operation: bad.op }),
+        }),
+      );
+    },
+  );
+  it('keeps a malformed step distinct from an operation', () => {
+    const input = response();
+    expect(() =>
+      parseWhiteboardEpisodeResponse(
+        JSON.stringify({ ...input, program: { ...input.program, steps: ['private'] } }),
+        options,
+      ),
+    ).toThrowError(
+      expect.objectContaining({
+        path: '/program/steps/0',
+        failure: { subReason: 'STEP_SHAPE_INVALID', field: 'steps' },
+      }),
+    );
+  });
+
   function parsePart(ops: unknown[], text = 'الطرفين.') {
     const input = response();
     const steps = [{ title: 'الميزان', sentences: [{ id: 'teacher', parts: [{ text, ops }] }] }];
@@ -368,6 +413,124 @@ describe('one native Writer attempt', () => {
     expect(user.indexOf(encoded)).toBeGreaterThan(0);
     expect(user.indexOf(encoded)).toBeLessThan(user.indexOf('Episode ID:'));
     expect(user).toContain('needsMeasurement');
+  });
+
+  it('keeps one teacher across subjects and varies only the expertise in the native prompt', async () => {
+    async function persona(subjectCode?: string, version = 'g5.v16') {
+      const call = vi.fn().mockResolvedValue(JSON.stringify(response()));
+      await writeWhiteboardEpisode(outline, call, {
+        ...options,
+        subjectCode,
+        flowContext: {
+          teachingModelKey: 'g5',
+          teachingModelVersion: version,
+          stageKey: 'outcome_visual_explanations',
+          flowIndex: 1,
+          instructions: 'Teach the concept.',
+        },
+      });
+      const system: string = call.mock.calls[0]![1];
+      return system.split('Your mission is')[0]!;
+    }
+    const math = await persona('MATH');
+    const mathField = 'Mathematics and Mathematics Education';
+    expect(math).toContain('You specialize in ' + mathField);
+    for (const [code, field] of Object.entries({
+      PHYSICS: 'Physics and Physics Education',
+      BIOLOGY: 'Biology and Biology Education',
+      CHEMISTRY: 'Chemistry and Chemistry Education',
+      ENGLISH: 'English and English Language Education',
+      ARABIC: 'Arabic and Arabic Language Education',
+      SOCIAL_STUDIES: 'Social Studies and Social Studies Education',
+    })) {
+      expect(await persona(code)).toBe(math.replace(mathField, field));
+    }
+    for (const phrase of [
+      'Subject Matter Knowledge (SMK)',
+      'General Pedagogical Knowledge (GPK)',
+      'Pedagogical Content Knowledge (PCK)',
+      'established research in learning science and your subject’s educational discipline',
+      'charismatic, naturally funny, witty, playful, passionate, curious, expressive, spontaneous and confident',
+      'Actively notice and create funny moments in what you teach',
+      'warm, patient, supportive, empathetic, approachable and encouraging',
+      'Vary your energy, emotion and delivery',
+      'Saudi cultural context',
+      'professional, scientifically accurate and intellectually honest',
+      'Base every teaching decision on',
+      'Ground academic claims in approved sources within the assigned curriculum',
+      'Non-instructional humor and imagined situations need no source',
+    ])
+      expect(math.split(phrase), phrase).toHaveLength(2);
+    expect(await persona(' math ')).toBe(math);
+    expect(await persona('unknown')).toBe(await persona());
+    expect(await persona()).toBe(math.replace(mathField, 'the subject you teach and its pedagogy'));
+    expect(await persona('MATH', 'g5.v15')).not.toContain('the same teacher across lessons');
+  });
+
+  it('keeps the voice inside the standalone persona only for the selected spoken register', () => {
+    const speech = { language: 'arabic', register: 'saudi-white-spoken' } as const;
+    const curriculum = { name: 'Saudi National Curriculum' };
+    const forGrade = (name: string) =>
+      kafuoTeacherIdentityFor('g5.v16', 'MATH', speech, { curriculum, level: { name } })!.core;
+    const math = forGrade('Grade 10');
+    expect(forGrade('Grade 8')).toBe(math.replace('Grade 10', 'Grade 8'));
+    expect(kafuoTeacherIdentityFor('g5.v16', 'MATH', speech, { curriculum })!.core).toBe(
+      math.replace('Grade 10', 'the assigned grade'),
+    );
+    expect(math).not.toMatch(/genuinely amusing moment|each suitable explanation|\(SMK\) for/);
+    expect(math.split('اللهجة النجدية المعاصرة')).toHaveLength(2);
+    expect(math.match(/calculations, and proofs/g)).toHaveLength(1);
+    expect(math).not.toMatch(
+      /Board operations|Teaching Model Flow|Delivery examples only|written whiteboard|شقق مفروشة|مربّعين جنب بعض/,
+    );
+    for (const phrase of [
+      'Mathematics and Mathematics Education',
+      'the official Saudi Ministry of Education curriculum for Grade 10',
+      'Subject Matter Knowledge (SMK)',
+      'General Pedagogical Knowledge (GPK)',
+      'Pedagogical Content Knowledge (PCK)',
+      'Learning Science and Mathematics Education',
+      'professional judgment',
+      'magnetic classroom presence',
+      'naturally funny, witty, and playful',
+      'emerge naturally as a coherent whole, without trying to demonstrate every trait',
+      'personification, comic exaggeration, self-deprecating humor, imagined situations, and callbacks',
+      'Never mock learners or make their mistakes the target of humor, joke about religion, or reveal or hint at protected answers.',
+      'Distinguish rhetorical questions, thinking questions, and interactive assessments.',
+      'genuine thinking time before revealing permitted answers',
+      'acknowledge students’ efforts, reassure anyone still unsure',
+      'Respond to actual student input when available, without inventing responses or assuming understanding.',
+      'Avoid scripted transitions, repetitive patterns, artificial hesitation, and unnecessary filler.',
+      'Saudi cultural context',
+      'modern Najdi Saudi Arabic',
+      'Address students collectively using natural, inclusive plural forms appropriate for both boys and girls.',
+      'Maintain your natural personality, spontaneity, student engagement, and Najdi speech even during complex technical explanations, calculations, and proofs, while keeping every step accurate and clear.',
+      'natural Najdi grammar, vocabulary, and sentence structure',
+      'Never imitate Najdi by adding Saudi words to formal Arabic.',
+      'official textbook definitions and authorized quotations verbatim, then immediately resume natural Najdi speech',
+      'Ground academic claims in approved sources within the assigned curriculum',
+      'creative freedom in humor, storytelling, and imagined situations',
+      'Respect assessment boundaries and student dignity',
+    ])
+      expect(math, phrase).toContain(phrase);
+    for (const identity of [
+      kafuoTeacherIdentityFor('g5.v16', 'MATH'),
+      kafuoTeacherIdentityFor('g5.v16', 'MATH', { ...speech, register: 'msa' }),
+      kafuoTeacherIdentityFor('g5.v16', 'PHYSICS', speech),
+    ]) {
+      expect(identity!.core).not.toContain('magnetic classroom presence');
+      expect(identity!.core).not.toContain('Never imitate Najdi');
+    }
+    expect(kafuoTeacherIdentityFor('g5.v16', 'MATH')!.core).not.toContain('Najdi');
+    const english = kafuoTeacherIdentityFor('g5.v16', 'ENGLISH', { language: 'other' })!.core;
+    expect(english).not.toMatch(/Najdi|اللهجة النجدية/);
+    const arabic = kafuoTeacherIdentityFor('g5.v16', 'ARABIC', {
+      ...speech,
+      register: 'msa',
+    })!.core;
+    expect(arabic).toContain('Modern Standard Arabic');
+    expect(arabic).not.toMatch(/Najdi|اللهجة النجدية/);
+    expect(kafuoTeacherIdentityFor('g5.v15', 'MATH', speech)).toBeNull();
   });
 
   it('uses the actual native prompt with the scene-actions route and no fallback model call', async () => {

@@ -60,7 +60,7 @@ describe('createRegenerationRoute', () => {
     const execute = vi
       .fn()
       .mockResolvedValueOnce({ text: 'first', attemptIds: ['a'], captureBoardRejection: capture })
-      .mockResolvedValueOnce({ text: 'fallback', attemptIds: ['b', 'c'] });
+      .mockResolvedValueOnce({ text: 'repaired', attemptIds: ['b'] });
     const route = await createRegenerationRoute({ ...base, execute });
     const call = route.aiCallFor('scene-actions', true);
     await call('system', 'user', undefined, 'episode_checks_reports');
@@ -80,7 +80,11 @@ describe('createRegenerationRoute', () => {
     route.captureBoardRejection?.();
     expect(capture).toHaveBeenCalledOnce();
     for (const args of execute.mock.calls) {
-      expect(args[3]).toMatchObject({ primaryTimeoutMs: 60_000, timeoutMs: 120_000 });
+      expect(args[3]).toMatchObject({
+        primaryTimeoutMs: 120_000,
+        timeoutMs: 120_000,
+        primaryOnly: true,
+      });
     }
   });
 

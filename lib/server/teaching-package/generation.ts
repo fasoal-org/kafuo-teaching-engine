@@ -13,7 +13,9 @@
  * marks the attempt succeeded — or fails the attempt and tombstones the orphan
  * Stage when the version side cannot complete.
  */
+import { seedBoardBudget } from './whiteboard-episode/job-budget';
 import { recoverySummary, transferRecovery } from './whiteboard-episode/recovery';
+import { admittedWhiteboardProfile } from './whiteboard-instruction-profile';
 import { createHash, randomBytes } from 'node:crypto';
 
 import type { Queryable } from '@openmaic/storage/document/pg';
@@ -446,6 +448,12 @@ export async function startGenerationAttempt(
       // every later statement); the savepoint keeps it usable for the
       // race-recovery read below, so a refused admission surfaces as
       // GENERATION_IN_PROGRESS / a replay instead of a 25P02.
+      // The instruction profile is fixed here, once, for the attempt's whole life.
+      // Written only when it is not the baseline, so an unlabelled snapshot is today's.
+      const profile = await admittedWhiteboardProfile(tx, request);
+      const labelled: GenerationInputSnapshot = profile
+        ? { ...snapshot, whiteboardInstructionProfile: profile }
+        : snapshot;
       await tx.query('SAVEPOINT tpa_admission_insert');
       try {
         const inserted = await insertAttempt(tx, {
@@ -460,11 +468,23 @@ export async function startGenerationAttempt(
           skillPolicyDigest: request.skillPolicyDigest ?? null,
           requestedByActorRef: request.actorRef.trim(),
           teachingModel: request.teachingModel,
-          inputSnapshot: snapshot,
+          inputSnapshot: labelled,
           now: Date.now(),
         });
         if (request.resumeFailedAttemptId) {
           await transferRecovery(tx, request.resumeFailedAttemptId, inserted.id);
+        }
+        if (
+          !evaluation &&
+          (request.teachingMode === 'whiteboard' || request.resolvedTeachingMode === 'whiteboard')
+        ) {
+          await seedBoardBudget(
+            tx,
+            inserted.id,
+            inserted.tenantId,
+            inserted.createdAt,
+            request.resumeFailedAttemptId,
+          );
         }
         await tx.query('RELEASE SAVEPOINT tpa_admission_insert');
         committingId = inserted.id;

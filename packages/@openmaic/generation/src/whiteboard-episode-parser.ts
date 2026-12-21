@@ -2,7 +2,8 @@ import {
   isWhiteboardEpisodeContent,
   whiteboardCueOrderViolations,
   whiteboardCueSpans,
-  whiteboardEpisodeIssues,
+  diagnoseWhiteboardEpisode,
+  type WhiteboardFieldFailure,
   type WhiteboardProgramStep,
   type WhiteboardEpisodeContent,
   type WhiteboardOp,
@@ -30,6 +31,18 @@ export class WhiteboardWriterError extends Error {
     readonly code: WhiteboardWriterFailureCode,
     readonly path: string,
     detail: string,
+    readonly failure?:
+      | WhiteboardFieldFailure
+      | {
+          subReason:
+            | 'PATCH_ANCHOR_COUNT_CHANGED'
+            | 'PATCH_PROTECTED_VALUE_CHANGED'
+            | 'PATCH_INDEX_NOT_EDITABLE'
+            | 'PATCH_DUPLICATE_INDEX'
+            | 'PATCH_SHAPE_INVALID';
+          field: 'text' | 'index' | 'edits';
+          row?: number;
+        },
   ) {
     super(detail);
     this.name = 'WhiteboardWriterError';
@@ -39,6 +52,10 @@ export class WhiteboardWriterError extends Error {
 export interface WhiteboardEpisodeParseOptions {
   readonly episodeId: string;
   readonly language: string;
+  /** Set only after the server-owned semantic-mark compiler runs. */
+  readonly penGestures?: boolean;
+  /** Set only after the trusted guided-board placement step. */
+  readonly guidedBoard?: boolean;
   readonly predecessorObjectIds?: readonly string[];
   readonly approvedSourceRefs?: ReadonlySet<string>;
   readonly allowedReportUnitIds?: ReadonlySet<string>;
@@ -72,11 +89,12 @@ const OP_FIELDS = {
   image: ['id', 'x', 'y', 'w', 'h', 'src', 'alt', 'crop'],
   refer: ['ids'],
   spotlight: ['target', 'focus'],
-  laser: ['target', 'focus'],
+  laser: ['target', 'focus', 'part'],
+  mark: ['id', 'style', 'target', 'to', 'persistence', 'sourceStep'],
 } as const satisfies Record<WhiteboardOpKind, readonly string[]>;
 
-function invalid(path: string, detail: string): never {
-  throw new WhiteboardWriterError('WHITEBOARD_WRITER_INVALID_PROGRAM', path, detail);
+function invalid(path: string, detail: string, failure?: WhiteboardFieldFailure): never {
+  throw new WhiteboardWriterError('WHITEBOARD_WRITER_INVALID_PROGRAM', path, detail, failure);
 }
 
 function checkKeys(row: Fields, keys: readonly string[], path: string): void {
@@ -294,7 +312,7 @@ function hydrateProgram(program: Fields, options: WhiteboardEpisodeParseOptions)
 function checkProgramFields(content: WhiteboardEpisodeContent): void {
   checkKeys(
     content.program as unknown as Fields,
-    ['episodeId', 'title', 'lang', 'steps'],
+    ['episodeId', 'title', 'lang', 'steps', 'penGestures', 'guidedBoard', 'guidedViewTops'],
     '/program',
   );
   for (const [i, step] of content.program.steps.entries()) {
@@ -308,7 +326,11 @@ function checkProgramFields(content: WhiteboardEpisodeContent): void {
       const path = stepPath + '/ops/' + oi;
       const fields = OP_FIELDS[op.op];
       const row = op as unknown as Fields;
-      checkKeys(row, ['op', 'cue', ...('id' in op ? ['groupId'] : []), ...fields], path);
+      checkKeys(
+        row,
+        ['op', 'cue', ...('id' in op && op.op !== 'mark' ? ['groupId'] : []), ...fields],
+        path,
+      );
       if (op.cue)
         checkKeys(op.cue as unknown as Fields, ['sentenceId', 'text', 'occurrence'], path + '/cue');
       if (op.op === 'erase') {
@@ -322,13 +344,25 @@ function checkProgramFields(content: WhiteboardEpisodeContent): void {
       }
       for (const key of ['dash', 'underline']) {
         if (row[key] !== undefined && typeof row[key] !== 'boolean')
-          invalid(path, 'Expected a boolean drawing style');
+          invalid(path, 'Expected a boolean drawing style', {
+            subReason: 'STYLE_BOOLEAN_INVALID',
+            field: key,
+            operation: op.op,
+          });
       }
       if (op.op === 'ellipse' && op.rotate !== undefined && !Number.isFinite(op.rotate))
-        invalid(path, 'Expected a finite angle');
+        invalid(path, 'Expected a finite angle', {
+          subReason: 'NUMBER_NOT_FINITE',
+          field: 'rotate',
+          operation: op.op,
+        });
       for (const key of ['color', 'fill']) {
         if (row[key] !== undefined && typeof row[key] !== 'string')
-          invalid(path, 'Expected a named colour');
+          invalid(path, 'Expected a named colour', {
+            subReason: key === 'color' ? 'COLOR_INVALID' : 'FILL_INVALID',
+            field: key,
+            operation: op.op,
+          });
       }
       if (
         op.op === 'widget' &&
@@ -389,6 +423,17 @@ function normalizeBoardOp(
         );
       }
       if (op.alt !== undefined) op.alt = text(op.alt);
+      break;
+    case 'mark':
+      for (const target of [op.target, op.to]) {
+        if (!target) continue;
+        if (target.text !== undefined) checkText(target.text, path);
+        if (target.math !== undefined) checkText(target.math, path);
+      }
+      break;
+    case 'laser':
+      if (op.part?.text !== undefined) checkText(op.part.text, path);
+      if (op.part?.math !== undefined) checkText(op.part.math, path);
       break;
     case 'widget': {
       const values = (value: unknown): void => {
@@ -474,8 +519,8 @@ export function parseWhiteboardEpisodeResponse(
   const { scientificIssueReports, ...content } = envelope;
   if (record(content.program)) hydrateProgram(content.program, options);
   if (!isWhiteboardEpisodeContent(content)) {
-    const issue = whiteboardEpisodeIssues(content)[0]!;
-    return invalid(issue.path, issue.message);
+    const issue = diagnoseWhiteboardEpisode(content)[0]!;
+    return invalid(issue.path, issue.message, issue.failure);
   }
   if (
     content.program.episodeId !== options.episodeId ||
@@ -488,6 +533,17 @@ export function parseWhiteboardEpisodeResponse(
     );
   }
 
+  if (content.program.guidedBoard && options.guidedBoard !== true)
+    invalid('/program/guidedBoard', 'Only the trusted placement step may enable guided board');
+  if (content.program.penGestures && options.penGestures !== true)
+    invalid('/program/penGestures', 'Only the trusted placement step may enable pen gestures');
+  if (
+    options.penGestures !== true &&
+    content.program.steps.some((step) =>
+      step.ops.some((op) => op.op === 'mark' || (op.op === 'laser' && op.part)),
+    )
+  )
+    invalid('/program', 'Semantic marks require an enabled server profile');
   checkProgramFields(content);
   checkText(content.program.title, '/program/title');
   for (const [i, step] of content.program.steps.entries()) {

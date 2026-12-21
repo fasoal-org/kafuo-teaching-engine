@@ -178,6 +178,11 @@ export function authorizedWhiteboardStateExport({
         if (drawn.get(op.id)?.step !== atStep) continue;
         if (occurrences.has(op.id)) return null;
         occurrences.add(op.id);
+        if (op.op === 'mark') {
+          if (op.persistence === 'persistent')
+            allowed.set(op.id, { id: op.id, type: 'mark', step: atStep, color: 'red' });
+          continue;
+        }
         const text = op.op === 'write' ? op.text : op.op === 'equation' ? op.latex : undefined;
         allowed.set(op.id, {
           id: op.id,

@@ -22,6 +22,9 @@ vi.mock('@/lib/media/resolve-audio-bytes', () => ({
   resolveAudioBlob: resolveAudioBlobMock,
 }));
 
+import type { WhiteboardEpisodeContent } from '@openmaic/dsl';
+import { episodeSentenceTimeMap } from '@/lib/server/speech/episode-alignment';
+import { buildWhiteboardEpisodeWindows } from '@/lib/server/teaching-package/whiteboard-episode/timeline-windows';
 import { AudioPlayer } from '@/lib/utils/audio-player';
 import * as bridgeImplementation from '@/lib/playback/whiteboard-episode-bridge';
 import {
@@ -825,6 +828,107 @@ describe.each(bridgeImplementations)('WB-AU05 clock projection on %s', (_name, b
 // ---------------------------------------------------------------------------
 // Fixture timing probe reports onset and end error per cue on the media clock
 // ---------------------------------------------------------------------------
+
+// Synthetic two-run control. Sample clock crossings, not paint frames or real word onsets.
+it.each([0.75, 1, 1.5])('tracks the second Arabic cue after a hold at %sx', async (rate) => {
+  const text = 'نكتب المعطيات، وبعد المقارنة نكتب النتيجة';
+  const cue = { sentenceId: 'answer', text: 'نكتب', occurrence: 2 };
+  const sentences = [
+    { id: 'question', text: 'كم الناتج؟' },
+    { id: 'answer', text },
+  ];
+  const content: WhiteboardEpisodeContent = {
+    type: 'whiteboard-episode',
+    formatVersion: 1,
+    program: {
+      episodeId: 'control',
+      title: 'قياس',
+      lang: 'ar-SA',
+      steps: [
+        {
+          id: 'step',
+          title: 'حل',
+          say: sentences.map((s) => s.text).join(' '),
+          sentences,
+          ops: [
+            { op: 'write', id: 'answer-ink', x: 200, y: 220, text: '٦', cue },
+            { op: 'spotlight', target: 'answer-ink', cue },
+            { op: 'write', id: 'unit', x: 300, y: 220, text: 'سم', cue },
+          ],
+        },
+      ],
+    },
+  };
+  const map = episodeSentenceTimeMap(content, [
+    { durationMs: 1200, segments: [{ startMs: 0, endMs: 1200, sentenceIds: ['question'] }] },
+    {
+      durationMs: 7200,
+      segments: [{ startMs: 0, endMs: 7200, speechEndMs: 6600, sentenceIds: ['answer'] }],
+    },
+  ])!;
+  const answer = map.runs[1]!.sentences[0]!;
+  const start = text.lastIndexOf(cue.text);
+  const sources = new WeakMap<object, string>();
+  const build = () =>
+    buildWhiteboardEpisodeWindows(content, map, undefined, sources).timeline.entries;
+  const estimated = build();
+  expect(estimated[0]!.startMs).toBeCloseTo((6600 * start) / text.length);
+  expect(estimated.every((e) => !sources.has(e))).toBe(true);
+  const lone = structuredClone(content);
+  lone.program.steps[0]!.ops.splice(1);
+  const [loneWrite] = buildWhiteboardEpisodeWindows(lone, map, undefined, sources).timeline.entries;
+  expect(loneWrite!.startMs).toBe(estimated[0]!.startMs);
+  expect(loneWrite!.endMs).toBe(6600);
+  expect(sources.has(loneWrite!)).toBe(false);
+  answer.words = [
+    { start: 0, end: 4, startMs: 0, endMs: 400, source: 'alignment' },
+    { start, end: start + 4, startMs: 5700, endMs: 6100, source: 'alignment' },
+  ];
+  const entries = build();
+  // The spotlight shares the first stroke and reserves 320 ms for its effect.
+  expect(entries.map((e) => e.startMs)).toEqual([5700, 5700, 6020]);
+  expect(entries.every((e) => e.sentenceId === 'answer' && e.endMs <= 6600)).toBe(true);
+  expect(entries.map((e) => sources.get(e))).toEqual(['alignment', 'alignment', undefined]);
+  const offset = map.runs[0]!.durationMs;
+  installAudioStub(7.2);
+  const player = new AudioPlayer();
+  await player.play('answer-run');
+  player.setPlaybackRate(rate);
+  const clocks: number[] = [];
+  const bridge = bridgeImplementation.createWhiteboardClockBridge({
+    episodeId: 'control',
+    clock: player,
+    send: () => {},
+    runOffsetMs: offset,
+    intervalMs: 10,
+    onClockReading: (reading) => clocks.push(reading.episodeTimeMs),
+  });
+  try {
+    bridge.start();
+    player.pause();
+    bridge.emitPause();
+    expect(player.seek(4500)).toBe(true);
+    expect(bridge.emitSeek('answer')).toBe(true);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(bridge.readClock().episodeTimeMs).toBe(offset + 4500);
+    expect(clocks.every((ms) => ms < offset + loneWrite!.startMs)).toBe(true);
+    player.resume();
+    bridge.emitResume();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(bridge.readClock().episodeTimeMs).toBeCloseTo(offset + 4500 + 1000 * rate, 0);
+    // Advance through the last aligned stroke at every rate without reaching clip end.
+    await vi.advanceTimersByTimeAsync(Math.ceil(1600 / rate) - 1000);
+    for (const entry of [loneWrite!, ...entries]) {
+      const target = offset + entry.startMs;
+      const crossing = clocks.find((ms) => ms >= target);
+      expect(crossing).toBeDefined();
+      expect(crossing! - target).toBeLessThanOrEqual(ONE_FRAME_MS);
+    }
+  } finally {
+    bridge.destroy();
+    player.destroy();
+  }
+});
 
 describe.each(bridgeImplementations)('WB-AU05 timing probe on %s', (_name, bridgeMod) => {
   it('samples visible cue onset and end on the media clock (unaffected by pauses and stalls)', async () => {

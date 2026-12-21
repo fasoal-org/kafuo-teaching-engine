@@ -128,6 +128,7 @@ it.each(['signed step', 'author playback', 'pause during authorization'])(
               value: {
                 artifact: { html: 'invalid runtime document', sha256: '0'.repeat(64) },
                 authorPlayback,
+                thinkingOverlay: createElement('div', { 'data-test-thinking': true }),
                 run: {
                   audioId,
                   startSentenceId: 'first',
@@ -153,6 +154,10 @@ it.each(['signed step', 'author playback', 'pause during authorization'])(
         'whiteboard.episodeUnavailable',
       );
       expect(host.querySelector('iframe')).toBeNull();
+      const overlay = host.querySelector('[data-test-thinking]')!;
+      expect(overlay.parentElement?.className).toContain('relative');
+      expect(overlay.parentElement?.contains(host.querySelector('[role="status"]'))).toBe(true);
+      expect(overlay.parentElement?.contains(button('Play')!)).toBe(false);
       expect(button('Play')).toHaveProperty('disabled', false);
       expect(button('Restart')).toHaveProperty('disabled', false);
       expect(button('Finish')).toBeUndefined();

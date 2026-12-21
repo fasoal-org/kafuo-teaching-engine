@@ -28,6 +28,12 @@ export interface WhiteboardAuthorPlayback {
   readonly presentHold: (
     action: ActivityAction | PauseAction,
     resume: (options?: { recheck?: boolean }) => void,
+    /**
+     * Where the hold sits: how many sentences were heard before it and the last of them,
+     * from the runs before the hold's own boundary. Zero and absent at the initial
+     * boundary. Nothing after the hold is named or counted.
+     */
+    hold?: { lastSentenceId?: string; sentenceCount: number },
   ) => () => void;
 }
 
@@ -118,7 +124,12 @@ export function createWhiteboardAuthorPlayer(
         if (action.type === 'activity') armedRecheck = options?.recheck ? action.id : undefined;
         resume();
       };
-      const hide = presentHold(action, proceed);
+      // Only the runs already played are read: what has been heard, never what follows.
+      const heard = plan.timeMap.runs.slice(0, Math.max(0, entry.runBoundary));
+      const hide = presentHold(action, proceed, {
+        lastSentenceId: heard.at(-1)?.sentences.at(-1)?.sentenceId,
+        sentenceCount: heard.reduce((total, run) => total + run.sentences.length, 0),
+      });
       if (author.resumeHoldOnPlay && action.type === 'pause') resumeHold = proceed;
       const deadline =
         action.type === 'pause' && action.resume === 'auto'

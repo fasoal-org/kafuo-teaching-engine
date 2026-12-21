@@ -481,6 +481,26 @@ describe('PATCH …/correction', () => {
 });
 
 describe('POST …/resume', () => {
+  it.each([true, 'true', false])(
+    'only forwards a strict staff role assertion (%s)',
+    async (value) => {
+      mocks.resumeGenerationAttempt.mockResolvedValue({
+        attempt: attempt({ status: 'queued' }),
+        resumed: false,
+      });
+      const response = await send(
+        resumePost,
+        '/resume',
+        'POST',
+        resumeBody({ isSuperadmin: value }),
+      );
+      expect(response.status).toBe(202);
+      expect(mocks.resumeGenerationAttempt.mock.calls[0]![2].isSuperadmin).toBe(
+        value === true ? true : undefined,
+      );
+    },
+  );
+
   it('schedules exactly one resume run with the fresh URL in memory only (resumed=true)', async () => {
     const resumed = attempt({ status: 'queued' });
     mocks.resumeGenerationAttempt.mockResolvedValue({ attempt: resumed, resumed: true });

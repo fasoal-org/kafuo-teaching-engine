@@ -286,7 +286,13 @@ export function whiteboardEvidenceInput(
     prefix.some(({ content }) =>
       content.program.steps.some(({ ops }) =>
         ops.some(
-          ({ op }) => op === 'transform' || op === 'write' || op === 'equation' || op === 'table',
+          (op) =>
+            op.op === 'transform' ||
+            op.op === 'write' ||
+            op.op === 'equation' ||
+            op.op === 'table' ||
+            op.op === 'mark' ||
+            (op.op === 'laser' && !!op.part),
         ),
       ),
     );
@@ -363,7 +369,9 @@ function coversVisibleInk(
       // Ambiguous prefixes use the pinned browser replay and its stored stamp.
       // Ordinary authored programs have an exact, synchronous visibility set.
       if (!input.dynamicVisibility) {
-        if (board.size !== measured.size || snapshot.widgets.length) return false;
+        const marks = new Set([...board.values()].flatMap((o) => o.marks?.map((m) => m.id) ?? []));
+        if (board.size + marks.size !== measured.size || snapshot.widgets.length) return false;
+        for (const mark of marks) if (measured.get(mark)?.type !== 'mark') return false;
         for (const { id, drawing, replacement } of board.values()) {
           const type = replacement ? ('latex' in replacement ? 'equation' : 'write') : drawing.op;
           if (measured.get(id)?.type !== type) return false;
@@ -522,6 +530,12 @@ function checkedEvidence(input: EvidenceInput, evidence: WhiteboardEvidenceReply
     for (const [index, step] of content.program.steps.entries()) {
       absoluteStep += 1;
       for (const op of step.ops) {
+        if (op.op === 'mark') {
+          if (op.persistence === 'persistent') objects.add(op.id);
+          for (const t of [op.target, op.to])
+            if (t) for (const id of t.members ?? [t.id]) referenceIds.add(id);
+          continue;
+        }
         if ('id' in op) {
           if (op.op === 'widget') widgets.set(op.id, op.kind);
           else objects.add(op.id);

@@ -1,3 +1,5 @@
+import { createLogger } from '@/lib/logger';
+import { boardLayoutIssue } from '@/lib/whiteboard/review-details';
 import { timingWarning } from './timing-repair';
 import { attemptReviewContext } from '../attempt-quizzes';
 import { episodeActions, nativeQuestionScope } from './questions';
@@ -15,6 +17,7 @@ import {
 import type { AppDocumentOutline, AppStage } from '@/lib/document-store/persistence-types';
 import { validateAppScene } from '@/lib/document-store/validators';
 import {
+  boardSpeechReviews,
   foldWhiteboardWriterBoard,
   generateClassroomWhiteboardEpisode,
   preservesWhiteboardPrefix,
@@ -74,6 +77,8 @@ import {
 import type { SourceVisualManifestEntry, TeachingModelLineage } from '@/lib/types/teaching-package';
 import { retainsMeasuredObservationForLineColor } from './held-style-repair';
 
+const log = createLogger('WhiteboardEdit');
+
 interface NativeSceneWriterInput {
   outline: SceneOutline;
   outlines: readonly SceneOutline[];
@@ -89,6 +94,8 @@ interface NativeSceneWriterInput {
   teachingModel?: TeachingModelLineage | null;
   governed?: GovernedRegenerationContext;
   registerPolicy: SpeechRegisterPolicy | null;
+  /** The package's own instruction profile, from its retained attempt snapshot. */
+  whiteboardInstructionProfile?: string;
   aiCallFor: (stage: string, whiteboardWriter?: boolean) => BoardAICall;
   assertRouteAvailable?: () => void;
   onNarrationIssues?: WriterIssues;
@@ -168,6 +175,10 @@ function referenceEvidence(id: string, board: WriterBoard, seen = new Set<string
 
 function operationEvidence(op: WhiteboardOp, board: WriterBoard, updated: WriterBoard): unknown {
   switch (op.op) {
+    case 'mark':
+      return [op.target, op.to].flatMap((t) =>
+        t ? (t.members ?? [t.id]).map((id) => referenceEvidence(id, board)) : [],
+      );
     case 'refer':
       return op.ids.map((id) => referenceEvidence(id, board));
     case 'connector':
@@ -345,7 +356,7 @@ export async function writeEditedWhiteboardEpisode(input: NativeSceneWriterInput
   ]
     .filter(Boolean)
     .join('\n\n');
-  const sceneIssues: NonNullable<AppScene['generationIssues']> = [];
+  const reviews = boardSpeechReviews(sourceUnits);
   const call = input.aiCallFor('scene-actions', true);
   let answer: Awaited<ReturnType<typeof generateClassroomWhiteboardEpisode>>;
   try {
@@ -354,6 +365,9 @@ export async function writeEditedWhiteboardEpisode(input: NativeSceneWriterInput
       (_route, system, user, format) => call(system, user, undefined, format),
       {
         questions: nativeQuestionScope(safe, guide, sourceUnits, stage.subjectCode),
+        whiteboardInstructionProfile: input.whiteboardInstructionProfile,
+        // A safe fallback on an edit or a repair is said in the log too (review fix CR-09).
+        logger: log,
         episodeId: safe.id,
         language: language!,
         languageDirective: stage.languageDirective ?? '',
@@ -384,26 +398,42 @@ export async function writeEditedWhiteboardEpisode(input: NativeSceneWriterInput
         predecessorBoard: prefix,
         correctiveContext,
         sectionAssets: new Map(visuals.map(({ id, servingPath }) => [id, servingPath])),
+        reviewedMarkSource: { sourceUnits, visuals },
         approvedSourceAssets: visuals.map((entry) => ({
           ref: entry.servingPath,
           alt: entry.caption ?? entry.description,
+          width: entry.width,
+          height: entry.height,
         })),
         digitStyle: detectLessonDigitStyle(sourceTexts, language),
         onAttemptIssues: input.onNarrationIssues,
-        onDialectReview: (issue) => sceneIssues.push(issue),
-        onLearnerFirstUnresolved: (issues) =>
-          sceneIssues.push(
-            ...issues.map(({ code, evidence }) => ({
-              code,
-              message: 'learner-first narration check: ' + evidence,
-            })),
-          ),
+        ...reviews.callbacks,
       },
     );
     input.assertRouteAvailable?.();
   } catch (error) {
     input.assertRouteAvailable?.();
     throw error;
+  }
+  // A static edit cannot silently remove the saved teacher-pen capability,
+  // even when changed skill bytes now select the historical writer.
+  if (
+    previous?.content.type === 'whiteboard-episode' &&
+    previous.content.program.penGestures &&
+    (!answer.content.program.penGestures ||
+      (previous.content.program.guidedBoard && !answer.content.program.guidedBoard))
+  ) {
+    answer = {
+      ...answer,
+      content: {
+        ...answer.content,
+        program: {
+          ...answer.content.program,
+          penGestures: true,
+          ...(previous.content.program.guidedBoard && { guidedBoard: true as const }),
+        },
+      },
+    };
   }
   // Exact replays and style-only updates to interactive scenes must keep their
   // coordinates. Fresh Arabic episodes use the full-generation layout path.
@@ -472,8 +502,10 @@ export async function writeEditedWhiteboardEpisode(input: NativeSceneWriterInput
   }
   const now = (input.now ?? Date.now)();
   const generationIssues = [
-    ...(answer.timingReview ? [timingWarning(answer.timingReview)] : []),
-    ...sceneIssues,
+    ...(answer.timingReview
+      ? [timingWarning(answer.timingReview, answer.content.program.steps)]
+      : []),
+    ...reviews.forBoard(answer),
     ...(heldStyleSource
       ? (heldStyleSource.generationIssues ?? []).filter(
           (issue) =>
@@ -483,7 +515,7 @@ export async function writeEditedWhiteboardEpisode(input: NativeSceneWriterInput
       : answer.questionWarning
         ? [answer.questionWarning]
         : []),
-    ...checked.findings.map(({ code, message }) => ({ code, message })),
+    ...checked.findings.map((f) => boardLayoutIssue(f, answer.content)),
   ];
   let scene: AppScene;
   if (heldStyleSource) {

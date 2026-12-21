@@ -1,0 +1,142 @@
+--- a/player/index.html
++++ b/player/index.html
+@@ -274,20 +274,22 @@
+   }
+   return edge;
+ }
+-function build(op,parent,step,hide,boardObjects=objs){
++function build(op,parent,step,hide,boardObjects=objs,guidedSource=op){
+   const g=mk('g',{'data-id':op.id},parent);
+   const o={id:op.id,op:op.op,spec:op,step,g,texts:[],strokes:[],ready:!hide};
+   const col=COLORS[op.color||'ink'];
+-  if(EXT?.builders[op.op]){
++  const guided=guidedBuilder(op,step,guidedSource),builder=guided??EXT?.builders[op.op];
++  if(builder){
+     o.extension=true;
+     try{
+-      EXT.builders[op.op](op,{
++      const plan=builder(op,{
+         group:g,color:col,raster:HOST_RASTER,boxOf:id=>boardObjects.get(id)?.bb,
+         write:(text,x,y,size,anchor='start')=>appendBoardText(o,text,x,y,size,anchor,col),
+         stroke:(d,w,options={})=>addStroke(o,d,col,w,options,hide),
+         reveal:(el,ms)=>{el._duration=ms;o.texts.push(el);}
+       });
+-      o.texts.forEach(t=>measureBoardText(t,hide));
++      if(guided)o.guidedPlan=plan;
++      o.texts.forEach(t=>measureBoardText(t,guided?false:hide));
+     }catch(err){g.remove();throw err;}
+   }else if(op.op==='write'){
+     const size=op.size||40,lines=String(op.text).split('\n'),anchor=op.anchor||'start';
+@@ -317,6 +319,7 @@
+   });
+   o.bb=x0>x1?{x:0,y:0,w:0,h:0}:{x:x0,y:y0,w:x1-x0,h:y1-y0};
+   if(parent===layer&&isExpandableBoard())growBoard(o);
++  if(o.guidedPlan)guidedInitialize(o,hide);
+   return o;
+ }
+ function eraseTargets(op,map){
+@@ -348,14 +351,15 @@
+ }
+ const wait=(ms,tok)=>anim(ms,()=>{},tok);
+ async function gate(tok){while(paused){await frame();if(tok!==TOKEN)throw CANCEL;}}
+-function pen(x,y,col){const p=$('#pen');p.style.display='';p.setAttribute('transform',`translate(${x},${y})`);p.querySelectorAll('rect,circle').forEach(e=>e.setAttribute('fill',col));}
+-const hidePen=()=>{$('#pen').style.display='none';};
++function pen(x,y,col){if(guidedPenProfile()){guidedPenDraw(x,y,col);return;}guidedResetPen();const p=$('#pen');p.style.display='';p.setAttribute('transform',`translate(${x},${y})`);p.querySelectorAll('rect,circle').forEach(e=>e.setAttribute('fill',col));}
++const hidePen=()=>{guidedHidePen();};
+
+ function textRevealMs(t){
+   return t._duration??Math.max(280,t.textContent.length*(/[㐀-鿿]/.test(t.textContent)?110:62));
+ }
+ function strokeRevealMs(s){return s.dash?450:Math.min(2200,Math.max(260,s.len*1.7));}
+ async function reveal(o,tok,timing){
++  if(o.guidedPlan){guidedBegin(o,timing);return;}
+   if(INSTANT){o.ready=true;return;}
+   if(timing&&o.extension){
+     const textMs=o.texts.reduce((sum,t)=>sum+textRevealMs(t),0);
+@@ -459,7 +463,7 @@
+   paintNativeEffects();
+ }
+ function resetBoard(){
+-  clearNativeEffects();semanticClear();
++  clearNativeEffects();semanticClear();guidedClear();
+   TOKEN++;runningFlag=false;inStep=false;finished=false;stepOnce=false;
+   HOST_CLOCK?.clock.notify();
+   layer.innerHTML='';defs.innerHTML='';objs.clear();hidePen();resetWidgets();
+@@ -492,6 +496,7 @@
+   }
+   const current=map.get(op.target);
+   if(!current)throw new Error('Undrawn transform target: '+op.target);
++  if(guidedExtensions.has(op)&&guidedSetStage(current,op,hide)){refreshConnectors(map,current.id,parent);return current;}
+   const {spec,bb}=current;
+   const dx=current.dx||0,dy=current.dy||0;
+   if(op.kind==='geometric'){
+@@ -508,7 +513,7 @@
+     id:current.id,box:bb,groupId:spec.groupId,color:spec.color,anchor:spec.anchor,size:spec.size,
+     x:typeof spec.x==='number'?spec.x+dx:bb.x,y:typeof spec.y==='number'?spec.y+dy:bb.y,
+   });
+-  const next=build(replacement,parent,current.step,hide,map);
++  const next=build(replacement,parent,current.step,hide,map,op);
+   next.extension=true;
+   if(map===objs){try{semanticValidateMutation(current.id,next);}catch(error){next.g.remove();if(INSTANT)throw error;semanticReport(error);return null;}}
+   current.g.replaceWith(next.g);map.set(next.id,next);
+@@ -534,7 +539,7 @@
+   if(op.op==='erase'){await doErase(op,tok,timing);return;}
+   if(op.op==='refer'||op.op==='transform'){
+     const o=applyExtensionMutation(op,layer,objs,!INSTANT);
+-    if(o){await reveal(o,tok,timing);semanticRefresh(new Set([o.id]));}
++    if(o){await reveal(o,tok,timing);if(!o.guidedPlan||o.ready)semanticRefresh(new Set([o.id]));}
+     return;
+   }
+   if(op.op==='widget'){
+@@ -938,7 +943,7 @@
+ async function loadEpisodes(episodes){
+   HOST_RASTER=NEXT_RASTER;NEXT_RASTER=null;
+   if(EXT)await EXT.fontReady;
+-  HOST_EPISODES=episodes.slice();prepareSemanticWindows();
++  HOST_EPISODES=episodes.slice();prepareSemanticWindows();guidedPreparePlans();
+   HOST_CLOCK?.clock.setTimelines(HOST_EPISODES);
+   HOST_CLOCK?.clock.reset();
+   HOST_SCRIPTS.clear();
+@@ -989,13 +994,13 @@
+   INSTANT=true;
+   let committed=false;
+   try{
+-    for(let i=0;i<boundary.stepIndex;i++)for(const [index,op] of (S.steps[i].ops||[]).entries()){if(isSemanticOp(op))semanticReplay(op,i+1,index,preciseAt);else await doOp(op,i+1,tok);}
++    for(let i=0;i<boundary.stepIndex;i++)for(const [index,op] of (S.steps[i].ops||[]).entries()){if(isSemanticOp(op))semanticReplay(op,i+1,index,preciseAt);else await guidedReplay(op,i+1,index,preciseAt,tok);}
+     cursor=boundary.stepIndex;
+     if(boundary.prefixOpIndices.length){
+       DRAWN_STEP=boundary.stepIndex;
+       const ops=S.steps[boundary.stepIndex].ops;
+       for(const index of boundary.prefixOpIndices){
+-        if(isSemanticOp(ops[index]))semanticReplay(ops[index],boundary.stepIndex+1,index,preciseAt);else await doOp(ops[index],boundary.stepIndex+1,tok);
++        if(isSemanticOp(ops[index]))semanticReplay(ops[index],boundary.stepIndex+1,index,preciseAt);else await guidedReplay(ops[index],boundary.stepIndex+1,index,preciseAt,tok);
+         DRAWN_OPS.add(index);
+       }
+     }
+@@ -1031,7 +1036,7 @@
+     for(const [index,op] of step.ops.entries()){
+       if(HOST_STATE.whiteboardOpSentenceId(step,index,boundary.episode.timeline)!==sentenceId)continue;
+       const window=HOST_CLOCK?.clock.getOpWindow(episodeId,step.id,index);
+-      if(window&&((isSemanticOp(op)&&window.startMs<=episodeTimeMs)||window.endMs<=episodeTimeMs))indices.add(index);
++      if(window&&(((isSemanticOp(op)||guidedReplayable(op,boundary.stepIndex+1))&&window.startMs<=episodeTimeMs)||window.endMs<=episodeTimeMs))indices.add(index);
+     }
+     boundary.prefixOpIndices=[...indices].sort((a,b)=>a-b);
+   }
+@@ -1067,7 +1072,8 @@
+   const wanted=new Set(names);
+   const boxes=[];
+   const include=(o)=>{
+-    boxes.push({id:o.id,x:o.bb.x,y:o.bb.y,w:o.bb.w,h:o.bb.h});
++    const box=o.guidedCueBox&&(op.op==='equation'&&op.id===o.id||op.op==='transform'&&op.target===o.id||op.op==='write'&&op.id===o.id)?o.guidedCueBox:o.bb;
++    boxes.push({id:o.id,x:box.x,y:box.y,w:box.w,h:box.h});
+     return boxes.length<=limit;
+   };
+   if(sharedGroup){
+@@ -1296,6 +1302,7 @@
+ <script src="kafuo-katex.js"></script>
+ <script src="kafuo-extensions.js"></script>
+ <script src="kafuo-semantic-marks.js"></script>
++<script src="kafuo-guided-board.js"></script>
+ <script src="kafuo-bridge.js"></script>
+ </body>
+ </html>

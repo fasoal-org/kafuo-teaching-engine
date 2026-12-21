@@ -1,3 +1,4 @@
+import { exhaustedWriterReason } from './whiteboard-episode/pending-reason';
 import type { BoardAICall } from './whiteboard-episode/writer-output';
 import { boardOutput } from './whiteboard-episode/writer-repair';
 /**
@@ -151,7 +152,7 @@ export async function createInsertionRoute(input: InsertionRouteInput): Promise<
             ],
           },
           {
-            ...(board ? WHITEBOARD_TIMEOUTS : {}),
+            ...(board ? { ...WHITEBOARD_TIMEOUTS, primaryOnly: true } : {}),
             ...(withImages ? { images } : {}),
             ...(input.queryable ? { queryable: input.queryable } : {}),
           },
@@ -162,6 +163,8 @@ export async function createInsertionRoute(input: InsertionRouteInput): Promise<
         return result.text;
       } catch (error) {
         if (error instanceof TeachingModelUnavailableError) {
+          // The caller may keep a previously validated board on a stopped optional edit.
+          if (board && exhaustedWriterReason(error)) throw error;
           failure ??= new TeachingPackageError('TEACHING_MODEL_UNAVAILABLE', error.message, {
             subjectCode: policy.subjectCode,
             attemptIds: error.attemptIds,

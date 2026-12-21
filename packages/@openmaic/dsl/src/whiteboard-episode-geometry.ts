@@ -29,9 +29,10 @@ export interface WhiteboardEpisodeGeometry {
   objects: ReadonlyMap<string, WhiteboardEpisodeGeometryObject>;
 }
 
-type Drawing = Extract<WhiteboardOp, { id: string }>;
+type Drawing = Exclude<Extract<WhiteboardOp, { id: string }>, {op:'mark'}>;
 
 function rememberDrawing(drawings: Map<string, Drawing>, op: WhiteboardOp): void {
+  if (op.op === 'mark') return;
   if ('id' in op) {
     const previous = drawings.get(op.id);
     // Repeated widget ops update the same widget; an omitted group leaves it unchanged.

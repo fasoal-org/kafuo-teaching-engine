@@ -2560,6 +2560,61 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
     },
   );
 
+  it('delivers a timed optional thinking pause without the next ink or speech', async () => {
+    const mediaRoot = await realpath(await mkdtemp(join(tmpdir(), 'thinking-hold-')));
+    try {
+      vi.stubEnv('OPENMAIC_CLASSROOMS_DIR', mediaRoot);
+      vi.stubEnv(gate, 'true');
+      const before = measuredStepRun('thinking-before', firstSentence);
+      const after = measuredStepRun('thinking-after', laterSentence);
+      const hold = {
+        id: 'think',
+        type: 'pause',
+        purpose: 'thinking',
+        resume: 'auto',
+        durationMs: 5000,
+        allowContinue: true,
+      } as const;
+      const { cookie, caps, current, stageRevision } = await nativeFixture(
+        undefined,
+        true,
+        (scene) => {
+          scene.actions = [before.action, hold, after.action];
+        },
+      );
+      const directory = join(mediaRoot, target.stageId, 'audio');
+      await mkdir(directory, { recursive: true });
+      for (const run of [before, after])
+        await writeFile(join(directory, run.fileName), fixtureWav(run.durationMs, 71));
+      const base = await acceptNarrationStep(current, stageRevision, 'step-current');
+      kafuo.nativeStepCheckpoint = {
+        ...base,
+        kind: 'native-step-v2',
+        nativeEpisode: {
+          ...base.nativeEpisode,
+          lastVisibleSentenceId: firstSentence.id,
+          activeHoldActionId: hold.id,
+          activePauseResume: 'learner',
+          cursorVersion: 2,
+        },
+      };
+      const response = await readScene(
+        target,
+        current.id,
+        cookie,
+        caps + ',' + WHITEBOARD_SENTENCE_HOLD_CAPABILITY,
+      );
+      expect(response.status).toBe(200);
+      const limited = await response.json();
+      expect(limited.content.narration.activeHold).toMatchObject({ kind: 'pause', action: hold });
+      expect(limited.content.program.steps).toHaveLength(1);
+      expect(JSON.stringify(limited)).not.toContain(laterSentence.text);
+      expect((await fetchNarration(after.audioUrl, cookie)).status).toBe(404);
+    } finally {
+      await rm(mediaRoot, { recursive: true, force: true });
+    }
+  });
+
   it('WB-DL02 issues and redeems only the single authorized current-step narration run', async () => {
     const mediaRoot = await realpath(await mkdtemp(join(tmpdir(), 'dl02-native-step-media-')));
     try {
