@@ -55,6 +55,8 @@ export interface QuestionScope {
    * that comparison only, never read by the model.
    */
   printedByTask?: ReadonlyMap<string, readonly string[]>;
+  /** Exact multi-line ink, used only to distinguish supplied relations from new ones. */
+  printedChecks?: readonly string[];
   /**
    * An explanation that cites no learner task of any kind: the only episode an optional
    * prediction stop may be invited in. False or absent everywhere else, and whenever the
@@ -230,6 +232,9 @@ export function nativeQuestionScope(
     ...(taskLines.length > 0 ? { taskLines } : {}),
     ...(taskGivens.length > 0 ? { taskGivens, givensByTask } : {}),
     ...(printedByTask.size > 0 ? { printedByTask } : {}),
+    ...(subject?.toUpperCase() === 'MATH' && tasks.length === 1 && required
+      ? { printedChecks: tasks.map((task) => task.text) }
+      : {}),
     ...(optionalStop ? { optionalStop } : {}),
   };
 }
@@ -860,6 +865,9 @@ const writtenText = (step: BoardStep) =>
     op.op === 'write' || (op.op === 'transform' && op.text !== undefined) ? [op.text ?? ''] : [],
   );
 
+// Layout wraps text at a space. Never remove a boundary between tokens.
+const printedSpacing = (text: string) => text.trim().replace(/\s+/gu, ' ');
+
 const relation = /=|<|>|\\(?:lt|gt|le|ge)\b/u;
 
 interface MathToken {
@@ -937,6 +945,7 @@ function hasNewRelation(
   stated: readonly string[] = [],
   /** The lines the source prints with the task, as printed. */
   print: readonly string[] = [],
+  copiedCheck?: string,
 ) {
   const ink = [
     ...writtenText(step),
@@ -948,6 +957,9 @@ function hasNewRelation(
     if (!relation.test(raw) || /[؟?]/u.test(raw)) return false;
     const compact = foldTask(raw).replace(/\s/g, '');
     if (compact && stated.some((line) => line.replace(/\s/g, '').includes(compact))) return false;
+    // Keep signs, powers, part numbers and the order of the printed lines.
+    // An extra relation in a separate op must still be checked independently.
+    if (copiedCheck && printedSpacing(raw) === copiedCheck) return false;
     // Supplied data: the book prints this very relation with the task.
     if (isPrinted(raw, print)) return false;
     // A single comparison of named sides can illustrate a printed side-length
@@ -1012,7 +1024,18 @@ function locatedTasks(steps: WhiteboardProgram['steps'], scope: QuestionScope): 
       const answered = after.some(statesValue);
       const stated = sentences.filter((text) => givens.includes(text));
       // Ink the source prints with the task is its supplied data, not an answer.
-      const mixed = after.some(discloses) || hasNewRelation(steps[i]!, [line, ...stated], print);
+      const copy = scope.printedChecks?.find((text) => {
+        if (!text.includes('\n') || !taskLinesOf(text).includes(line)) return false;
+        // Only a relation in the givens before an explicit request can be
+        // exempted. A source unit can continue with a printed answer.
+        const request = text.search(/(?:[فوأ]?[أا]وجد|احسب|[أا]ثبت|برهن)/u);
+        if (request < 0 || relation.test(text.slice(request)) || clauses(text).some(discloses))
+          return false;
+        return writtenText(steps[i]!).some((raw) => printedSpacing(raw) === printedSpacing(text));
+      });
+      const mixed =
+        after.some(discloses) ||
+        hasNewRelation(steps[i]!, [line, ...stated], print, copy && printedSpacing(copy));
       // A repeated request supersedes a quote, not a separate solved occurrence.
       if (!match || asked || !match.asked) {
         if (

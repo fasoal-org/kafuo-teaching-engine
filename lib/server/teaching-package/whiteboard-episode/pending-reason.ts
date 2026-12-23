@@ -98,6 +98,20 @@ function planOfCode(code: string): BoardPlanIssue | undefined {
 // Only match verified codes. Never interpolate exception text or provider payloads.
 export function pendingBoardReason(code: string): PendingReason {
   switch (code) {
+    case 'WB_CUE_TIMING':
+      return 'cueTiming';
+    case 'WB_PEN_TARGET':
+      return 'penTarget';
+    case 'WB_EXTEND_TARGET':
+      return 'extendTarget';
+    case 'WB_INLINE_MATH':
+      return 'inlineMath';
+    case 'WB_SOURCE_REVIEW':
+      return 'sourceReview';
+    case 'WB_SOURCE_LINK':
+      return 'sourceLink';
+    case 'WB_GUIDED_FIELD':
+      return 'guidedField';
     case 'WB_WRITER_EXHAUSTED':
       return 'exhausted';
     case 'WB_WRITER_IMAGE':
@@ -211,7 +225,12 @@ function pendingParts(message: string) {
 // A saved edit can replace the diagnostics, but the original row survives.
 export function boardAction(message: string) {
   const reasons = pendingParts(message)?.[2]?.split('، ').map(pendingBoardReason) ?? [];
-  if (reasons.some((reason) => reason === 'unavailable' || reason === 'cost')) return 'superadmin';
+  if (
+    reasons.some(
+      (reason) => reason === 'sourceReview' || reason === 'unavailable' || reason === 'cost',
+    )
+  )
+    return 'superadmin';
   if (reasons.some((reason) => ['image', 'refusal', 'tooLarge', 'invalidRequest'].includes(reason)))
     return 'instruction';
 }

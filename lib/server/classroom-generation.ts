@@ -1,4 +1,8 @@
 import {
+  boardCorrectionCode,
+  recoverInkCue,
+} from './teaching-package/whiteboard-episode/board-correction';
+import {
   boardAction,
   boardPlanCode,
   exhaustedWriterReason,
@@ -216,6 +220,7 @@ import {
   isBankedCheckQuiz,
   keyedQuestionCount,
   keyCorrection,
+  completeVerifiedQuiz,
   quizUnitsNotTested,
   referenceDirective,
   verifyCheckQuizKeys,
@@ -2718,6 +2723,15 @@ export interface GenerateClassroomInput {
    * reads it. Absent → today's planning request.
    */
   mathPlannerV3?: MathPlannerV3Input;
+  /** Private scheduling exclusions, never included in model inputs. */
+  pendingMathSourceUnitIds?: readonly string[];
+  /** Recheck a recoverable learner turn before creating speech actions. */
+  restorePlannerTurn?: (
+    episode: InteractiveEpisode,
+    sceneId: string,
+    outlineId: string,
+    outlines: readonly SceneOutline[],
+  ) => InteractiveEpisode;
   /** With `mathPlannerV3`: what the caller finds wrong with the plan it just filled. */
   planProblems?: (outlines: readonly SceneOutline[]) => string[];
   /**
@@ -5530,8 +5544,18 @@ export async function generateClassroom(
               assertRouteAvailable();
               if (again && 'questions' in again) {
                 const second = verifyCheckQuizKeys(again.questions, keyReferences, keyVerification);
-                if (second.verified.length >= checked.verified.length) {
-                  checked = second;
+                // Reuse the existing final audit only when it would already run.
+                const preferred =
+                  second.verified.length >= checked.verified.length ? second : checked;
+                const combined =
+                  mathQuiz &&
+                  contentCall &&
+                  preferred.verified.length &&
+                  auditedQuestions !== fingerprint(preferred.verified)
+                    ? completeVerifiedQuiz(checked, second, keyReferences, keyVerification)
+                    : undefined;
+                if (combined || preferred === second) {
+                  checked = combined ?? second;
                   content = again;
                   untested = quizUnitsNotTested(checked, keyReferences);
                 }
@@ -5801,11 +5825,26 @@ export async function generateClassroom(
       timedOutQuizzes.set(index, error);
       return true;
     };
+    const sourceReview = new Set<string>();
+    if (input.pendingMathSourceUnitIds?.length) {
+      if (!allowPartial || !whiteboardGraph) throw new Error('WB_SOURCE_REVIEW');
+      const { pendingMathScenes } = await import('./teaching-package/math-source-resolution');
+      const active = outlines.filter(
+        (o) => !droppedGuideOutlines.has(o.id) && !keptCheckQuizDrops.has(o.id),
+      );
+      for (const id of pendingMathScenes(
+        input.pendingMathSourceUnitIds,
+        active,
+        whiteboardGraph.predecessorsByEpisodeId,
+      ))
+        sourceReview.add(id);
+    }
     const sceneContents = lazyBoundedMap(
       outlines,
       sceneContentConcurrency(),
       async (outline, index) => {
         const ready = prepared[index];
+        if (sourceReview.has(outline.id)) return null;
         // g5.v11: an outline already dropped is never paid for.
         if (droppedGuideOutlines.has(outline.id)) return null;
         if (!ready || (whiteboardOnly && ready.safeOutline.type === 'whiteboard-episode'))
@@ -6102,6 +6141,13 @@ export async function generateClassroom(
         )
         .map((unit) => unit.text);
       const writerOutline = whiteboardSolutionWriterOutline(safeOutline, input.guideAnswerGuard);
+      const flow = prepared[index]!.flowContext;
+      const profile = episodeWhiteboardProfile(retainedProfile, {
+        teachingModelKey: flow?.teachingModelKey,
+        teachingModelVersion: flow?.teachingModelVersion,
+        subjectCode: input.subjectCode,
+        resolvedSkills,
+      });
       const result = await contentRefusalScopes.run(holder, () =>
         generateClassroomWhiteboardEpisode(
           writerOutline,
@@ -6109,7 +6155,10 @@ export async function generateClassroom(
             writerPool.run(
               AsyncLocalStorage.bind(async () => {
                 assertWriterRunning();
-                return actionsCall(system, user, undefined, format);
+                const answer = await actionsCall(system, user, undefined, format);
+                return whiteboardInstructionFeatures(profile)?.semanticMarks
+                  ? recoverInkCue(answer)
+                  : answer;
               }),
             ),
           {
@@ -6258,7 +6307,7 @@ export async function generateClassroom(
     // Count root causes, not downstream gaps or writers skipped by the silence guard.
     let hasWriterTimeout = false;
     let hasOtherFailure = false;
-    let hasPlanFailure = false;
+    let hasBoardCorrection = false;
     const blockedEpisodes = new Set<string>();
     const pendingWhiteboard: NonNullable<GenerateClassroomResult['pendingWhiteboard']> = [];
     const retainQuizGap = (index: number) => {
@@ -6321,6 +6370,7 @@ export async function generateClassroom(
       const { members, prefix } = wave;
       const indices: number[] = [];
       for (const index of members.slice(first - prefix.first)) {
+        if (sourceReview.has(outlines[index]!.id)) continue;
         if (retainedByOutline.has(outlines[index]!.id)) break;
         indices.push(index);
       }
@@ -6353,6 +6403,13 @@ export async function generateClassroom(
       for (const [index, outline] of outlines.entries()) {
         loopSceneId = null;
         if (droppedGuideOutlines.has(outline.id) || keptCheckQuizDrops.has(outline.id)) continue;
+        if (sourceReview.has(outline.id)) {
+          pendingWhiteboard.push({
+            outlineId: outline.id,
+            reason: 'المشهد يحتاج إصلاحًا (WB_SOURCE_REVIEW)',
+          });
+          continue;
+        }
         if (blockedEpisodes.has(outline.id)) {
           log.warn('WB_DEPENDENCY_PENDING', {
             attemptId: input.attribution?.generationAttemptId,
@@ -6490,7 +6547,11 @@ export async function generateClassroom(
 
             phase = 'actions';
             const program = result.content.program;
-            const actions = episodeActions(sceneId, result);
+            const playable =
+              input.restorePlannerTurn?.(result, sceneId, safeOutline.id, outlines) ?? result;
+            if (playable.questionWarning && !result.questionWarning)
+              sceneIssues.push(playable.questionWarning);
+            const actions = episodeActions(sceneId, playable);
             if (
               input.sacredText &&
               actions.some(
@@ -6549,9 +6610,12 @@ export async function generateClassroom(
             const preserveWriter = measurement?.preserveWriter;
             const isolated = !contentStopped && !narrationStopped && isolatedDefect(error);
             const plan = boardPlanIssue(error);
+            const correction =
+              retainedProfile || retainedCapability ? boardCorrectionCode(error) : undefined;
             const code =
               measurement?.fault ??
               (plan && boardPlanCode(plan)) ??
+              correction ??
               (error instanceof TeachingModelUnavailableError
                 ? exhaustedWriterReason(error)
                 : undefined) ??
@@ -6575,7 +6639,7 @@ export async function generateClassroom(
             });
             if (!isolated) throw error;
             failedWriter = preferredDefect(failedWriter, error);
-            if (plan) hasPlanFailure = true;
+            if (plan || correction) hasBoardCorrection = true;
             if (
               code === 'WB_WRITER_TIMEOUT' &&
               (error instanceof TeachingModelUnavailableError
@@ -7259,7 +7323,7 @@ export async function generateClassroom(
         (!allowPartial ||
           (!store.getState().scenes.length &&
             !onlyTimeouts &&
-            !hasPlanFailure &&
+            !hasBoardCorrection &&
             !pendingWhiteboard.some((p) => p.completedSections?.length || boardAction(p.reason))))
       )
         throw failedWriter;

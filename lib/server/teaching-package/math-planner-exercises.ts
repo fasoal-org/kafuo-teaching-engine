@@ -10,6 +10,8 @@ import {
   ATTEMPT_MAX_QUESTIONS,
   ATTEMPT_OUTLINE_SUFFIX,
   exerciseAttemptQuestions,
+  exerciseStatementEntries,
+  keyedExercisePartsOf,
 } from '@/lib/server/teaching-package/attempt-quizzes';
 import { recordConflict } from '@/lib/server/teaching-package/math-planner-agreement';
 import {
@@ -82,6 +84,8 @@ export interface AttemptReading {
   others: KeyedGuideItem[];
   /** Graded turns without a unique, current and correctly explained guide answer. */
   invalid?: number;
+  /** The question is in the assignment, but its guide has no key for the teacher to compare. */
+  forReview?: number;
 }
 
 /**
@@ -133,7 +137,38 @@ export function readAttempt(
   );
   const numbers = new Set(listed.map(numberBefore));
   const cited = new Set((outline?.sourceContentUnitIds ?? []).map(String));
-  const items = (evidence.guide?.keyed ?? []).flatMap((item) => {
+  // Reproduce the exact source statements used by insertAttemptQuizzes, including
+  // a single numbered exercise split into separately keyed lettered parts.
+  const keyed = evidence.guide?.keyed ?? [];
+  const statements = exerciseStatementEntries(
+    [...cited],
+    {
+      unitTexts: evidence.unitTexts,
+      inlineQuestions: true,
+      keyedParts: keyedExercisePartsOf(keyed),
+    },
+    undefined,
+  );
+  const printedMatch = (stem: string) => {
+    const text = flat(stem);
+    if (!text || text.endsWith('…') || listed.filter((point) => point === text).length !== 1)
+      return;
+    const [one, ...others] = statements.filter((s) => flat(s.statement) === text);
+    if (!one || others.length) return;
+    const matches = keyed.filter(
+      (item) =>
+        String(item.contentUnitId) === one.unitId &&
+        (item.number === one.number ||
+          (item.number === null &&
+            new Set(statements.filter((s) => s.unitId === one.unitId).map((s) => s.number)).size ===
+              1)) &&
+        (item.letter ?? '').toLowerCase() === (one.letter ?? '').toLowerCase(),
+    );
+    if (matches.length !== 1) return;
+    const item = matches[0]!;
+    return { item, isOwn: true, reference: { item, question: one.statement } };
+  };
+  const items = keyed.flatMap((item) => {
     const printed = printedOf(item, evidence);
     if (!printed) return [];
     const isOwn =
@@ -147,13 +182,58 @@ export function readAttempt(
   const others: KeyedGuideItem[] = [];
   let turns = 0;
   let invalid = 0;
+  let forReview = 0;
+  const reviewed = new Set<string>();
+  // An absent answer is not a contradiction. Only relax the decision for an exact,
+  // unique exercise in this assignment. Never infer a right answer from its position.
+  const lacksKey = (stem: string, question: Parameters<typeof keyedOnReference>[0]) => {
+    if (!cited.size || stem.trim().endsWith('…')) return false;
+    if (question.answer?.length) {
+      const keys = question.answer.map(String);
+      if (!keys.length || keys.some((k) => !k.trim()) || keys.length !== new Set(keys).size)
+        return false;
+      if (question.type === 'single' || question.type === 'multiple' || question.options?.length) {
+        const options = question.options ?? [];
+        const values = new Set(options.map((o) => String(o.value ?? '')));
+        const labels = new Set(options.map((o) => flat(String(o.label ?? ''))));
+        if (
+          options.length < 2 ||
+          values.size !== options.length ||
+          values.has('') ||
+          labels.size !== options.length ||
+          labels.has('') ||
+          keys.some((k) => !values.has(k)) ||
+          (question.type === 'single' && keys.length !== 1)
+        )
+          return false;
+      }
+    }
+    const text = flat(stem);
+    const [point, ...more] = listed.filter((line) => line === text);
+    if (!point || more.length || reviewed.has(point) || !withoutNumber(point).trim()) return false;
+    const number = numberBefore(point);
+    const relevant = (unit: string, label: string) =>
+      cited.has(unit) && (number === null || Number.parseInt(westernDigits(label), 10) === number);
+    if (
+      keyed.some((item) => relevant(String(item.contentUnitId), item.label)) ||
+      evidence.guideItems.some(
+        (row) =>
+          relevant(String(row.contentUnitId), row.label) &&
+          (row.status !== 'missing' || row.answer != null),
+      )
+    )
+      return false;
+    reviewed.add(point);
+    return true;
+  };
   for (const entry of questions) {
     const stem = String((entry as { question?: unknown } | null)?.question ?? '');
     if (stem.trim() === '') {
       if ((entry as { answer?: unknown[] } | null)?.answer?.length) invalid++;
       continue;
     }
-    const read = known.filter(({ reference }) => asks(stem, reference, evidence));
+    const exact = printedMatch(stem);
+    const read = exact ? [exact] : known.filter(({ reference }) => asks(stem, reference, evidence));
     const own = read.filter(({ isOwn }) => isOwn);
     if (own.length === 0 && read.length > 0) {
       others.push(read[0]!.item);
@@ -165,7 +245,9 @@ export function readAttempt(
     const question = entry as Parameters<typeof keyedOnReference>[0];
     // A learner turn without a verified key may stay ungraded. Never grade a guess
     // based on a question's position, its exercise number or a shared answer.
-    if (question.answer?.length) {
+    if (read.length === 0 && lacksKey(stem, question)) {
+      forReview++;
+    } else if (question.answer?.length) {
       if (
         own.length !== 1 ||
         !open ||
@@ -189,7 +271,13 @@ export function readAttempt(
     needsFigure(withoutNumber(point)),
   ).length;
   const lost = Math.max(0, due - turns);
-  return { lost, pictured, others, ...(invalid > 0 && { invalid }) };
+  return {
+    lost,
+    pictured,
+    others,
+    ...(invalid > 0 && { invalid }),
+    ...(forReview > 0 && { forReview }),
+  };
 }
 
 /**

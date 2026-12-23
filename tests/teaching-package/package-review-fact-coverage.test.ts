@@ -995,7 +995,15 @@ describe('F-W3: the review job on lesson 309', () => {
     it('takes no engine attempt for a quiz of the plan', async () => {
       const attempt = { ...quiz, id: 'q3', outlineId: 'o-x-attempt', order: 6 } as AppScene;
       const origins = { planned: ['o-q2'], inserted: { 'o-x-attempt': 'attempt' } };
-      expect(await statedOf([quiz, attempt], { mathPlannerCounts: { origins } })).toEqual([]);
+      // This copy claims graded answers but has no assigned exercise or evidence.
+      // It must not count as a planned quiz or invalidate the genuine one.
+      const findings = await statedOf([quiz, attempt], { mathPlannerCounts: { origins } });
+      expect(findings).toMatchObject([{
+        targetId: 'q3',
+        severity: 'high',
+        teacherReason: 'REGENERATION_REFUSED',
+        whatIsWrong: expect.stringContaining('لم نتحقق من إجابته'),
+      }]);
     });
 
     it('is read as before in a lesson without the label, whatever its attempt holds', async () => {

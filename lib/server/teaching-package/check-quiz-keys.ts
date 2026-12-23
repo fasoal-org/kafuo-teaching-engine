@@ -743,6 +743,36 @@ export function verifyCheckQuizKeys(
   };
 }
 
+/** A correction can fix one reference and lose another. Keep a union only
+ * when the ordinary identity and key verifier proves every required item.
+ * Question ids remain unique even when both replies used q1 for different items. */
+export function completeVerifiedQuiz(
+  first: CheckQuizVerification,
+  retry: CheckQuizVerification,
+  references: readonly CheckQuizReference[],
+  verification: Parameters<typeof verifyCheckQuizKeys>[2],
+): CheckQuizVerification | undefined {
+  if (
+    !verification?.identityOf ||
+    first.unprovenTags?.length ||
+    retry.unprovenTags?.length ||
+    Math.max(first.verified.length, retry.verified.length) >= references.length
+  )
+    return;
+  const byTag = new Map<string, QuizQuestion>();
+  for (const read of [first, retry])
+    read.verifiedTags.forEach((tag, i) => byTag.set(tag, read.verified[i]!));
+  if (byTag.size !== references.length || !references.every(({ tag }) => byTag.has(tag))) return;
+  const ordered = references.map(({ tag }, i) => ({
+    ...byTag.get(tag)!,
+    id: 'q' + (i + 1),
+    [REFERENCE_FIELD]: tag,
+  }));
+  if (new Set(ordered.map((q) => q.question.trim())).size !== ordered.length) return;
+  const checked = verifyCheckQuizKeys(ordered, references, verification);
+  return checked.failed.length || checked.unprovenTags?.length ? undefined : checked;
+}
+
 /**
  * «ITEM_1», «book item 3أ»: the directive's internal tags, never for a learner. A scheme
  * no textbook prints (a physics book names resistors R1 and R2: re-review).

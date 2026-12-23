@@ -981,6 +981,26 @@ describe('the finished board shows it', () => {
     expect([record!.outlineId, record!.alternative]).toEqual(['g2', undefined]);
   });
 
+  it('requires both comparison figures together at a single learner stop', () => {
+    const second = { ...picture('src_5_9f3ac27e.png'), id: 'other' };
+    const seen = (erase: boolean) =>
+      taskFigureRecords(
+        plan,
+        [
+          board(
+            [
+              step('a', [picture()]),
+              step('b', [...(erase ? [{ op: 'erase', ids: ['fig'] }] : []), second]),
+              step('c'),
+            ],
+            ['a', 'b'],
+          ),
+        ],
+        [{ unitId: 'u1', figures: [PICTURE, { ...PICTURE, id: 'src-5' }], attempt: true }],
+      )[0]!.shown;
+    expect(seen(true)).toBe(false);
+    expect(seen(false)).toBe(true);
+  });
   it('for a check, during a turn of the learner', () => {
     const erase = { op: 'erase', ids: ['fig'] };
     const asked = [step('intro'), step('ask', [picture()]), step('solve')];

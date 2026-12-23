@@ -20,6 +20,7 @@ import {
   quizUnitsNotTested,
   quizUnitsNotTestedOf,
   referenceDirective,
+  completeVerifiedQuiz,
   verifyCheckQuizKeys,
 } from '@/lib/server/teaching-package/check-quiz-keys';
 import type { KeyedGuideItem } from '@/lib/server/teaching-package/guide-answers';
@@ -122,6 +123,29 @@ describe('verifyCheckQuizKeys', () => {
   const statement = (labels: string[], key: string, stem = `صح أم خطأ: ${STATEMENT}`) =>
     question(T2, labels, [key], 'single', stem);
 
+  it('combines only complete independently verifiable quiz items across a correction', () => {
+    const bound = { identityOf: () => 'bound' as const };
+    const first = verifyCheckQuizKeys(
+      [question(T1, ['150 Pa', '300 Pa'], ['B'], 'single', 'ما الضغط؟')],
+      references,
+      bound,
+    );
+    const second = verifyCheckQuizKeys(
+      [
+        statement(['صحيحة', 'خاطئة'], 'A'),
+        question(T3, ['الحجم', 'الكتلة'], ['B'], 'single', 'ما الكمية؟'),
+      ],
+      references,
+      bound,
+    );
+    const whole = completeVerifiedQuiz(first, second, references, bound);
+    expect(whole?.verifiedTags).toEqual([T1, T2, T3]);
+    expect(new Set(whole!.verified.map((q) => q.id)).size).toBe(3);
+    expect(completeVerifiedQuiz(first, first, references, bound)).toBeUndefined();
+    expect(
+      completeVerifiedQuiz(first, second, references, { identityOf: () => 'other' }),
+    ).toBeUndefined();
+  });
   it('keeps a question whose key states the approved answer, without its tag', () => {
     const result = verifyCheckQuizKeys(
       [

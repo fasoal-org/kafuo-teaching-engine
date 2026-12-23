@@ -176,7 +176,9 @@ describe('the contract screen: generation never stores what the write boundary r
       'wb_refer',
       'spotlight',
     ].entries()) {
-      expect(lines[index]).toMatch(new RegExp(`${BOARD_CONTRACT_SCREENED} type=${type}$`));
+      const line = lines[index]!;
+      const message = line.startsWith('{') ? JSON.parse(line).message : line;
+      expect(message).toMatch(new RegExp(`${BOARD_CONTRACT_SCREENED} type=${type}$`));
     }
     expect(lines.join('\n')).not.toMatch(/graph1|eq1|نبدأ|el_1/);
   });

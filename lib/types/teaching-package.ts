@@ -514,6 +514,16 @@ export interface GenerationInputSnapshot {
   };
   /** Planner V3 only: authored, added and delivered outlines, counted apart. Never a gate. */
   mathPlannerCounts?: import('@/lib/server/teaching-package/math-planner-counts').MathPlannerCounts;
+  /** Source review obligations and offsets. No textbook words or answers. */
+  mathSourceReview?: {
+    digest: string;
+    pendingUnitIds: string[];
+    pendingTaskIds: string[];
+    questions: NonNullable<
+      import('@/lib/server/teaching-package/math-planner-projection').MathPlannerProjection['questionSources']
+    >;
+    figures: { unitId: string; taskId?: string; reason: string }[];
+  };
   /** True when any teaching-call ledger row of this attempt did not reach `complete`. */
   ledgerIncomplete?: boolean;
   /**

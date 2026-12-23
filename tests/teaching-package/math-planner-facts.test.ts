@@ -7,6 +7,8 @@ import { conceptConflict, factConflict } from '@/lib/server/teaching-package/mat
 
 it('checks the request after a condition and subtraction from a fact', () => {
   const passage = ['للمستقيمات المتوازية الميل نفسه.'];
+  expect(conceptConflict('إذا كان المستقيمان متوازيين، فأي عبارة صحيحة؟', passage)).toBe(false);
+  expect(conceptConflict('إذا كان المستقيمان متوازيين، فأي مدينة عاصمة فرنسا؟', passage)).toBe(true);
   expect(
     conceptConflict('إذا كان للمستقيمات المتوازية الميل نفسه، فأين تقع مدينة طنجة؟', passage),
   ).toBe(true);

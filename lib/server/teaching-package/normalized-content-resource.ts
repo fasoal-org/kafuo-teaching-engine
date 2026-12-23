@@ -115,6 +115,7 @@ interface ManifestVisual {
 }
 
 export interface NormalizedLessonManifest {
+  mathResolution?: unknown;
   schemaVersion: typeof NORMALIZED_CONTENT_SCHEMA;
   packageId: string;
   learningItem: { type: 'lesson' | 'section'; id: string };
@@ -591,6 +592,9 @@ export async function acquireNormalizedContentResource(
       height: facts.height,
       ...(visual.description || visual.caption
         ? { description: visual.description ?? visual.caption }
+        : {}),
+      ...(visual.id.startsWith('math-crop-') || visual.role === 'math_reviewed_crop'
+        ? { recoveredMathCrop: true as const }
         : {}),
       providerImageId: visual.providerVisualId ?? visual.id,
       normalizedPackageId: manifest.packageId,

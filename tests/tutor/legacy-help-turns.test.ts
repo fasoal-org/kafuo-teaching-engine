@@ -1053,7 +1053,9 @@ describe('Help grounding of a quiz slide (O-3)', () => {
         { pool: pool as never, loadStageDocument: (id) => store.loadDocument(id) },
         { tenantId: '1', versionId: 'tpv-quiz', sceneId: 'scene-quiz' },
       );
-      expect(read.sceneTitle).toBe('اختبار الكسور');
+      // The title can give the answer away before grading, even when this one is safe.
+      expect(read.sceneTitle).toBe('');
+      expect(read.sceneText).not.toContain('اختبار الكسور');
       expect(read.sceneText).toContain('Question: أي الكسور التالية يكافئ ١/٢؟');
       expect(read.sceneText).toContain('- A ٢/٤');
       expect(read.sceneText).toContain('- B ٢/٣');

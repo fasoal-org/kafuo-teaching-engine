@@ -65,6 +65,16 @@ describe('the unit map', () => {
     });
   });
 
+  it.each([
+    'تحقق من فهمك\n3A) استعمل الجدول لإيجاد القيم.\n(3D 3y + 6x = 18',
+    'تحقق من فهمك\n(1B\n(1A',
+  ])('keeps a check with missing parts or only pictured labels for source review: %s', (text) => {
+    const from = mathLesson({ units: withUnit('check-1', text), guide: null });
+    const projection = projectMathPlannerInput({ ...from.input, layout: [] });
+    expect(projection.unboundHoldUnitIds).toContain('check-1');
+    expect(projection.input.unitMap.find((u) => u.id === 'check-1')?.required).toBe(true);
+  });
+
   it('ties a heading printed apart to the unit that prints its task', () => {
     expect(mapped('heading-3')).toMatchObject({
       assignedRole: 'heading',
@@ -256,6 +266,26 @@ describe('a check printed inside another unit', () => {
     });
   });
 
+  it('retains the other learner attempt when one question in an example is unresolved', () => {
+    const text = [
+      example,
+      'تحقق من فهمك',
+      task,
+      'الميل الأفقي',
+      'ميل المستقيم الأفقي يساوي صفرًا.',
+      'تحقق من فهمك',
+      '2) أوجد ميل المستقيم',
+      'المستقيم الأفقي ميله صفر.',
+    ].join('\n');
+    const { projection } = inside(text);
+    expect(projection.unboundHoldTaskIds).toEqual(['example-1-check-2']);
+    expect(printedInside(embeddedHoldsOf(projection)).map((t) => t.taskId)).toEqual([
+      'example-1-check-1',
+    ]);
+    expect(
+      projection.input.unitMap.find((u) => u.id === 'example-1')?.teachingAfterTask?.startsWith,
+    ).toContain('الميل الأفقي');
+  });
   it('is not bound when nothing shows where its words end', () => {
     const open = inside(
       `${example}\nتحقق من فهمك\n1) أوجد ميل المستقيم\nالمستقيم الأفقي ميله صفر.`,

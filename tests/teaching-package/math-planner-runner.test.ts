@@ -34,6 +34,7 @@ import {
   mathLesson,
   teachingModel,
 } from '../fixtures/math-planner-lesson';
+import { auditedQuestionDigest } from '@/lib/server/teaching-package/math-planner-counts';
 import { quizFrom, v3PlanFor } from '../fixtures/math-planner-replies';
 import { whiteboardEpisodeContent } from '../fixtures/whiteboard-episode/episode-scene';
 
@@ -488,18 +489,20 @@ describe('a mathematics attempt at the runner', () => {
                 answer: ['A'],
               },
             ];
+    // Simulate the finished scene, including its independent quiz audit.
+    // The practice fixture has no approved key for its placeholder choices.
+    const practice = outline.id.endsWith('-attempt');
+    const questions = written.map((question) => ({
+      ...question,
+      ...(practice ? { answer: [], hasAnswer: false } : {}),
+      options: question.options.map((label, index) => ({
+        label,
+        value: String.fromCharCode(65 + index),
+      })),
+    }));
     return {
-      content: {
-        type: 'quiz',
-        // As a finished Scene holds them: each option with its own letter.
-        questions: written.map((question) => ({
-          ...question,
-          options: question.options.map((label, index) => ({
-            label,
-            value: String.fromCharCode(65 + index),
-          })),
-        })),
-      },
+      content: { type: 'quiz', questions },
+      ...(!practice && { auditedQuestions: questions.map(auditedQuestionDigest) }),
     } as unknown as Partial<AppScene>;
   };
 
@@ -1044,7 +1047,11 @@ describe('a mathematics attempt at the runner', () => {
                         PAUSE,
                         'نرجع لقاعدة الدرس ونطبقها على المعطيات.',
                       )
-                    : board(outline, 'نشرح الفكرة.'),
+                    : board(
+                        outline,
+                        lesson.units.find((u) => String(u.id) === outline.id.slice(2))?.text ??
+                          'نشرح الفكرة.',
+                      ),
           );
         },
       });

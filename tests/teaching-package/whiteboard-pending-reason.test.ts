@@ -1,5 +1,12 @@
 import { it, expect } from 'vitest';
 import { WhiteboardWriterError } from '@openmaic/generation';
+import {
+  boardCorrectionCode,
+  recoverInkCue,
+} from '@/lib/server/teaching-package/whiteboard-episode/board-correction';
+import { GUIDED_REASONS } from '@/lib/server/teaching-package/whiteboard-episode/guided-board-authoring';
+import { LINK_REASONS } from '@/lib/server/teaching-package/whiteboard-episode/board-links';
+import { PEN_REASONS } from '@/lib/server/teaching-package/whiteboard-episode/pen-targets';
 import { pendingBoardNote } from '@/lib/i18n/whiteboard-partial-ar';
 import { BOARD_PLAN_REASONS } from '@/lib/server/teaching-package/whiteboard-episode/layout-engine';
 import {
@@ -16,6 +23,52 @@ import {
 } from '@/lib/server/teaching-package/whiteboard-episode/pending-reason';
 import { buildCorrectionView } from '@/lib/server/teaching-package/outline-correction';
 
+it('repairs only a unique ordinary ink cue without moving the gesture', () => {
+  const raw = (op: string, phrase: string, gesture: string) =>
+    JSON.stringify({
+      program: {
+        steps: [
+          {
+            sentences: [{ id: 's', text: 'نكتب الميل ثم نشير إلى الميل' }],
+            ops: [
+              { op, cue: { text: phrase, sentenceId: 'missing' } },
+              { op: gesture, cue: { text: 'نشير', sentenceId: 's' } },
+            ],
+          },
+        ],
+      },
+    });
+  for (const pen of ['mark', 'laser']) {
+    const input = raw('write', 'نكتب', pen);
+    expect(recoverInkCue(input)).toBe(input.replace('missing', 's'));
+    for (const unchanged of [
+      raw(pen, 'نكتب', pen),
+      raw('write', 'الميل', pen),
+      raw('write', 'غير موجود', pen),
+      'broken',
+    ])
+      expect(recoverInkCue(unchanged)).toBe(unchanged);
+  }
+});
+it('keeps local board defects actionable without disclosing parser text', () => {
+  for (const [reason, code] of [
+    [LINK_REASONS.source, 'WB_SOURCE_LINK'],
+    [GUIDED_REASONS.extend, 'WB_EXTEND_TARGET'],
+    [GUIDED_REASONS.inline, 'WB_INLINE_MATH'],
+    [PEN_REASONS.target, 'WB_PEN_TARGET'],
+    ['cue invalid', 'WB_CUE_TIMING'],
+  ] as const) {
+    expect(
+      boardCorrectionCode(
+        new WhiteboardWriterError('WHITEBOARD_WRITER_INVALID_PROGRAM', '/x', reason),
+      ),
+    ).toBe(code);
+    const note = pendingBoardMessage('المشهد يحتاج إصلاحًا (' + code + ')');
+    expect(note).not.toEqual(pendingBoardNote('unknown'));
+    expect(JSON.stringify(note)).not.toContain(reason);
+    expect(boardCorrectionCode(new Error(reason))).toBeUndefined();
+  }
+});
 it('isolates only verified scene outcomes and keeps service failures global', () => {
   const failure = (outcomes: string[]) =>
     Object.assign(new Error('private'), {

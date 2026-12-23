@@ -138,6 +138,7 @@ export class SourceVisualProcessingError extends Error {
 }
 
 export interface NormalizedSourceImage {
+  recoveredMathCrop?: true;
   /** TE-minted stable logical id: `src-<n>` in encounter order. */
   id: string;
   /** Decoded bytes (memory only; never persisted). */

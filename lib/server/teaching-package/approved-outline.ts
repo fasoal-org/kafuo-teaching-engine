@@ -329,7 +329,27 @@ export async function readApprovedOutline(
   // The same held set as the learner's own delivery. Without it nothing is said to be public.
   const held = holdsAttempts(scenes, version.teachingModel?.version ?? null)
     ? await cachedStageReleaseContext(pool, version.id, request.tenantId).then(
-        (release) => stageHeldSet(scenes, release, document.stage?.subjectCode ?? null).held,
+        (release) =>
+          stageHeldSet(
+            // The boundary reader accepts open records. Retain the typed
+            // actions and canvas elements, including their optional fields.
+            scenes.map((scene) => ({
+              ...scene,
+              actions: scene.actions?.map((action) => ({ ...action })),
+              content:
+                scene.type === 'slide'
+                  ? {
+                      ...scene.content,
+                      canvas: {
+                        ...scene.content?.canvas,
+                        elements: scene.content?.canvas?.elements?.map((element) => ({ ...element })),
+                      },
+                    }
+                  : scene.content,
+            })),
+            release,
+            document.stage?.subjectCode ?? null,
+          ).held,
         () => undefined,
       )
     : [];

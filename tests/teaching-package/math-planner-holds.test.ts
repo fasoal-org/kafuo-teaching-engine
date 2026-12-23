@@ -1935,7 +1935,9 @@ describe('a check with an episode of its own', () => {
         outlineId: 'ask',
         status: 'stopped',
         unproved: true,
+        evidenceGap: 'wrong_task',
       });
+      expect(record).not.toHaveProperty('problem');
       // Inside an example the same: one rule for both kinds.
       const embedded = { ...own(PERCENT), own: undefined };
       const [strict] = embeddedHoldRecords(
@@ -2776,6 +2778,43 @@ describe('what the review of round 3 found', () => {
     const TOLD = [['e1', 'not_held', 'revealed_early', 'e0']];
     const SOUND = [['e1', 'stopped', undefined, undefined]];
 
+    it('distinguishes a shared answer, an intermediate equation and a later Arabic disclosure', () => {
+      const q = '4x + 7 = 31',
+        task = 'حل المعادلة ' + q;
+      const text = 'تحقق من فهمك\n2) ' + task;
+      const turn = played(
+        [
+          asks(write('q', task)),
+          step('solve', 'نشوف الحل.', [equation('one', '4x = 24'), equation('two', 'x = 6')]),
+        ],
+        { ask: [pause] },
+      );
+      const after = (...lines: string[]) =>
+        embeddedHoldRecords(
+          [episode('e0', 'worked_example', ['u0']), outline],
+          [
+            ...lines.map((line) => board(step('a', 'نشوف.', [write('prior', line)]))),
+            turn,
+          ] as never,
+          [{ ...OWN, text }],
+          unitTextOf(text + '\nلحل معادلة من خطوتين نبدأ بالجمع أو الطرح'),
+          undefined,
+          [
+            {
+              contentUnitId: 'u1',
+              label: '2',
+              status: 'approved',
+              answer: { type: 'number', value: 6 },
+            },
+          ],
+        )[0];
+      expect(after('4x + 7 + 4 = 35\n4x = 24\nx = 6')?.status).toBe('stopped');
+      expect(after('4x + 7 + 4 = 35\n4x + 7 = 31\n4x = 24\nx = 6')).toMatchObject({
+        problem: 'revealed_early',
+        intermediate: true,
+      });
+      expect(after(q, 'تذكير', 'الحل هو x = 6')).toMatchObject({ problem: 'revealed_early' });
+    });
     it('R3-core reveals a check it answers or works, and none whose number it only has', () => {
       for (const earlier of [
         board(ask, step('a', 'الجواب 65.')),

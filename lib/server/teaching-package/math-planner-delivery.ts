@@ -244,6 +244,7 @@ export type PlannerDefectCode =
   /** A Scene shows a private reference of the lesson. */
   | 'PRIVATE_REFERENCE_SHOWN'
   /** The attempt's record of its checks and figures is not the one its run wrote. */
+  | 'MATH_SOURCE_REVIEW'
   | 'LESSON_RECORD_CHANGED';
 
 /** What keeps a V3 lesson from being accepted as delivered. */
@@ -273,7 +274,13 @@ export interface PlannerDefect {
    * The turn itself is right, and this earlier Scene gives its answer. `ahead`: how many places
    * it stands before the turn.
    */
-  revealedIn?: { outlineId: string; sceneId?: string; quiz?: true; ahead: number };
+  revealedIn?: {
+    outlineId: string;
+    sceneId?: string;
+    quiz?: true;
+    intermediate?: true;
+    ahead: number;
+  };
   /** The printed check has an episode of its own: it stands inside no example. */
   own?: true;
   /** The figure is an example's, which the teacher solves, and no check's. */
@@ -288,6 +295,7 @@ export interface PlannerDeliveryInput {
   /** `bookStructure` tells which units are exercises: without it a group is not recognized. */
   plan: Pick<
     GenerationInputSnapshot,
+    | 'mathSourceReview'
     | 'mathPlannerAssessment'
     | 'mathPlannerCounts'
     | 'learningObjectives'
@@ -426,7 +434,7 @@ function questionDefects(
  */
 function attemptDefects(
   attemptId: string,
-  { lost, pictured, others, invalid = 0 }: AttemptReading,
+  { lost, pictured, others, invalid = 0, forReview = 0 }: AttemptReading,
   removed: number,
 ): Pick<PlannerDefect, 'code' | 'message' | 'blocking'>[] {
   return [
@@ -436,6 +444,11 @@ function attemptDefects(
       code: 'ATTEMPT_QUESTION_MISSING' as const,
       message: `attempt ${attemptId} has no question for an exercise it was made for`,
       blocking: index >= pictured + removed,
+    })),
+    ...Array.from({ length: forReview }, () => ({
+      code: 'ATTEMPT_KEY_UNVERIFIED' as const,
+      message: `attempt ${attemptId} lacks a guide answer for this exercise. Teacher verification required`,
+      blocking: false,
     })),
     ...Array.from({ length: invalid }, () => ({
       code: 'ATTEMPT_KEY_UNVERIFIED' as const,
@@ -505,11 +518,15 @@ function untaughtBefore(
       (unitId, index) =>
         scores[index] === best &&
         (pending.has(unitId) ||
-          teaching.some(
-            ({ units, shown }) =>
-              units.includes(unitId) &&
-              teachingOverlap(passage(unitId), shown) >= Math.min(2, Math.max(1, best)),
-          )),
+          // The same passage may be introduced on one board and explained on the next.
+          // Count distinct terms once, across only its own earlier teaching boards.
+          teachingOverlap(
+            passage(unitId),
+            teaching
+              .filter(({ units }) => units.includes(unitId))
+              .map(({ shown }) => shown)
+              .join('\n'),
+          ) >= Math.min(2, Math.max(1, best))),
     );
     return isTaught || unitIds.length === 0 ? [] : [unitIds];
   }
@@ -593,7 +610,8 @@ export function plannerDefects(input: PlannerDeliveryInput): PlannerDefect[] {
             0,
           ),
         );
-        if (found.length === 0) whole.add(outlineId);
+        if (found.every((entry) => !entry.blocking && entry.code === 'ATTEMPT_KEY_UNVERIFIED'))
+          whole.add(outlineId);
         return found.map((entry) => ({ ...defect, ...rewritten(outlineId), ...entry }));
       }
       return [
@@ -791,15 +809,24 @@ export function plannerDefects(input: PlannerDeliveryInput): PlannerDefect[] {
             outlineId: revealedIn,
             ...sceneIdOf(revealedIn),
             ...(isQuiz ? { quiz: true as const } : {}),
+            ...(turn.intermediate ? { intermediate: true as const } : {}),
             ahead: placeOf(outlineId) - at,
           },
           // The episode of the turn is right. Only the Scene that tells the answer can settle it.
-          ...(isQuiz
-            ? rewritten(revealedIn)
-            : planned.has(revealedIn)
-              ? { rewriteOutlineId: revealedIn }
-              : {}),
-          message: `scene ${revealedIn} gives the answer of ${printed}, before the learner's turn on it in episode ${outlineId}`,
+          ...(turn.intermediate
+            ? {}
+            : isQuiz
+              ? rewritten(revealedIn)
+              : planned.has(revealedIn)
+                ? { rewriteOutlineId: revealedIn }
+                : {}),
+          message: turn.intermediate
+            ? 'Earlier worked example ' +
+              revealedIn +
+              ' reaches the equation of ' +
+              printed +
+              '. Review the overlap before submission'
+            : `scene ${revealedIn} gives the answer of ${printed}, before the learner's turn on it in episode ${outlineId}`,
           blocking: true,
         },
       ];
@@ -943,6 +970,15 @@ export function plannerDefects(input: PlannerDeliveryInput): PlannerDefect[] {
           blocking: true,
         },
       ];
+  if (plan.mathSourceReview?.pendingUnitIds.length) {
+    unknown.push({
+      code: 'MATH_SOURCE_REVIEW',
+      outlineId: null,
+      unitIds: plan.mathSourceReview.pendingUnitIds,
+      message: 'The source still has unresolved questions or diagrams.',
+      blocking: true,
+    });
+  }
   return [
     ...onStage,
     ...absent,
@@ -1165,7 +1201,7 @@ export function plannerStatementsOf(
     const others = group.filter((defect) => defect.code === 'ATTEMPT_OTHER_ITEM').length;
     const questions = [
       group.some(({ code }) => code === 'ATTEMPT_KEY_UNVERIFIED') &&
-        `${quiz} فيه تمرين لم نتحقق من إجابته أو شرحه من الدليل.`,
+        `${quiz} فيه تمرين لم نتحقق من إجابته أو شرحه من الدليل. راجع السؤال والإجابة والشرح قبل اعتمادها.`,
       missing.length > 0 &&
         (printed
           ? `${quiz} لا يسأل عن ما يطبعه الكتاب: ${listed(missing)}.`
@@ -1208,9 +1244,13 @@ export function plannerStatementsOf(
       QUIZ_SECOND_SCENE: `${quiz} مكرر: خطة الدرس فيها اختبار واحد بهذه الأسئلة.`,
       QUIZ_EVIDENCE_CHANGED: `${quiz} مربوط بأسئلة تغيّر نصها أو إجابتها المعتمدة، فلا يمكن التحقق منه.`,
       QUIZ_GATE_NOT_DELIVERED: `${episode} تنتظر اختبارًا لا يصل إلى الطالب كاملًا قبلها.`,
-      EMBEDDED_CHECK_NOT_HELD: revealedIn
-        ? `${episode} فيها ${checkNamed(own)}، لكن حله يظهر للطالب قبلها في ${told}. التعديل مطلوب هناك.`
-        : `${episode} ${unheld(first!.problem ?? 'missing_pause', own)}`,
+      EMBEDDED_CHECK_NOT_HELD: revealedIn?.intermediate
+        ? 'تظهر معادلة السؤال ضمن خطوات مثال آخر في ' +
+          told +
+          '. راجع الخطوات وعدّلها حتى لا يرى الطالب الحل قبل المحاولة.'
+        : revealedIn
+          ? `${episode} فيها ${checkNamed(own)}، لكن حله يظهر للطالب قبلها في ${told}. التعديل مطلوب هناك.`
+          : `${episode} ${unheld(first!.problem ?? 'missing_pause', own)}`,
       EMBEDDED_CHECK_UNGRADED: `${episode} تتوقف عند ${checkNamed(own)} من غير تصحيح إجابة الطالب.`,
       PRINTED_CHECK_NOT_PROVED: `${episode} تتوقف ليحاول الطالب، ولم يتأكد أن المعروض عند الوقفة هو ${checkNamed(own)} كما في الكتاب. راجعها.`,
       TASK_FIGURE_NOT_SHOWN: !first!.example
@@ -1219,6 +1259,8 @@ export function plannerStatementsOf(
           ? `${episode} لا تعرض شكل الكتاب الذي تعتمد عليه المسألة ولا رسمًا بديلًا له.`
           : // One drawing stands for every task of its board, so nobody knows whose it is.
             `${episode} لا تعرض شكل الكتاب الذي تعتمد عليه المسألة. راجع ما تعرضه مكانه لكل مسألة فيها على حدة.`,
+      MATH_SOURCE_REVIEW:
+        'بعض أسئلة الدرس أو رسومها في انتظار مراجعة المصدر. راجع السؤال والرسم ومحاولة الطالب قبل النشر.',
       LESSON_RECORD_CHANGED:
         'سجل أسئلة «تحقق من فهمك» وأشكال الكتاب المطلوبة في الدرس ناقص أو تغيّر، فلا يمكن التحقق منها.',
     };

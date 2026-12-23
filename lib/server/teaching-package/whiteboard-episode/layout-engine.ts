@@ -2468,9 +2468,14 @@ async function placeClear<T extends { readonly shown: WhiteboardProgram }>(
   const roomier = new Map<string, number>();
   for (let round = 0; ; round++) {
     let report: BoardPlanReport | undefined;
+    let stopped: WhiteboardWriterError | undefined;
     const placed = await placeBoard(raw, {
       ...context,
       roomier,
+      // A discarded spacing trial must not cut the accepted layout.
+      onStop: (reason) => {
+        stopped = reason;
+      },
       onBoardPlan: (next) => {
         report = next;
       },
@@ -2482,6 +2487,7 @@ async function placeClear<T extends { readonly shown: WhiteboardProgram }>(
       roomier.set(line, (roomier.get(line) ?? 0) + LAYOUT.size.step);
       continue;
     }
+    if (stopped) context.onStop?.(stopped);
     if (report) context.onBoardPlan?.(report);
     return { placed, board, blocked };
   }

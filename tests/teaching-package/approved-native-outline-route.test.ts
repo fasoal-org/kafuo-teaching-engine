@@ -151,6 +151,7 @@ describe('approved native episode step metadata service handoff', () => {
     });
     expect(scenes[1]).toEqual({
       sceneId: 'check-scene',
+      heldActivityIds: [],
       order: 2,
       type: 'quiz',
       title: 'Check',

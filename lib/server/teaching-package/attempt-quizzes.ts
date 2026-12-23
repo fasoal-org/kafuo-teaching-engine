@@ -457,7 +457,7 @@ function exercisePartText(
  * statement per numbered question, holding its continuation lines up to the next one,
  * after its shared task («<task> — <statement>»).
  */
-function exerciseStatementEntries(
+export function exerciseStatementEntries(
   cited: readonly string[],
   context: AttemptQuizContext,
   questions: Record<string, number[]> | undefined,

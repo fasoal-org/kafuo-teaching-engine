@@ -13,6 +13,13 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
+import {
+  boardAfter,
+  boardSteps,
+  stopsOf,
+  visible,
+  type HeldAction,
+} from '@/lib/server/teaching-package/math-planner-board';
 import { MATH_PLANNER_V3 } from '@openmaic/generation';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
@@ -40,6 +47,7 @@ import {
   episodeIn,
   lessonBoard,
   lessonReply,
+  taskBoard,
   quizRequestKind,
   referencesIn,
   v3PlanFor,
@@ -115,6 +123,8 @@ interface Run {
 type StandIn = readonly [unitId: string, label?: string];
 
 interface Given extends LessonWriters {
+  reviewUnit?: string;
+  replaySource?: ReturnType<typeof sourceOf>;
   standIns?: readonly StandIn[];
 }
 
@@ -290,7 +300,33 @@ async function runLesson(lesson: SavedLesson, given: Given = {}): Promise<Run> {
       },
     };
   });
-  const source = sourceOf(lesson, given.standIns ?? []);
+  const source = given.replaySource ?? sourceOf(lesson, given.standIns ?? []);
+  if (given.reviewUnit) {
+    const unit = source.manifest.contentUnits.find((u) => u.id === given.reviewUnit)!;
+    Object.assign(unit.blocks[0]!, { page: 1, disposition: 'included' });
+    Object.assign(source.manifest, {
+      contentSource: { id: 'cs-1', checksumSha256: 'd'.repeat(64) },
+      parseRunId: 'run-1',
+      mathResolution: {
+        version: 'math-layout-1',
+        inputDigest: 'a'.repeat(64),
+        contentRevisionId: 'rev-1',
+        sourceSha256: 'd'.repeat(64),
+        parseRunId: 'run-1',
+        tasks: [
+          {
+            unitId: unit.id,
+            blockId: unit.blocks[0]!.id,
+            page: 1,
+            kind: 'check',
+            key: '1',
+            status: 'review',
+            visualIds: [],
+          },
+        ],
+      },
+    });
+  }
   vi.doMock('@/lib/server/teaching-package/source-visual-compliance', async (original) => ({
     ...(await original<object>()),
     screenSourceImages: async (images: unknown[]) => ({ approved: images, withheld: [] }),
@@ -455,6 +491,28 @@ describe('an invented lesson, to its end', () => {
         ])
       : lessonBoard(episodeId, execution);
 
+  it('keeps an unresolved source and its turn out of a recoverable draft', async () => {
+    const written: string[] = [];
+    const run = await runLesson(invented(), {
+      reviewUnit: 'example-2',
+      board: (id, execution) => {
+        written.push(id);
+        return board(id, execution);
+      },
+    });
+    expect(run.unanswered).toEqual([]);
+    expect(run.execution?.pendingMathSourceUnitIds).toContain('example-2');
+    expect(written).not.toContain('u-example-2');
+    expect(written.length).toBeGreaterThan(0);
+    expect(run.result?.pendingWhiteboard).toContainEqual(
+      expect.objectContaining({
+        outlineId: 'u-example-2',
+        reason: expect.stringContaining('WB_SOURCE_REVIEW'),
+      }),
+    );
+    expect(run.status, run.error ?? '').toBe('awaiting_admin_correction');
+    expect(run.checkpoint?.phase).toBe('scenes');
+  });
   it('delivers every quiz whole: a book item, a printed fact and the one conceptual question', async () => {
     const run = await runLesson(invented(), { board });
     const episode = sceneOf(run, 'u-example-2')?.content;
@@ -534,6 +592,28 @@ describe('an invented lesson, to its end', () => {
         outlineId: 'u-example-2',
         status: 'stopped',
       }),
+    );
+  }, 120_000);
+
+  it('restores a missing pause through the real action assembly without another board request', async () => {
+    let requests = 0;
+    const run = await runLesson(invented(), {
+      board: (id, execution) => {
+        if (id !== 'u-example-2') return lessonBoard(id, execution);
+        requests++;
+        return boardReply(id, [
+          { id: 'ask', say: 'والحين دوركم، حاولوا في هذا السؤال.', write: CHECK },
+          { id: 'solve', say: 'خلونا نتأكد من الحل مع بعض.', write: SOLUTION },
+        ]);
+      },
+    });
+    expect(requests).toBe(1);
+    expect(run.status).toBe('succeeded');
+    const scene = sceneOf(run, 'u-example-2')!;
+    expect(scene.actions!.map((a) => a.type)).toEqual(['speech', 'pause', 'speech']);
+    expect(scene.actions![1]).toMatchObject({ resume: 'learner', purpose: 'thinking' });
+    expect(run.snapshot.mathPlannerAssessment!.embeddedHoldStatus).toContainEqual(
+      expect.objectContaining({ unitId: 'example-2', status: 'stopped' }),
     );
   }, 120_000);
 
@@ -1026,7 +1106,41 @@ function evidenceIn(run: Run, lesson: SavedLesson, substitutions: string[]) {
               figureIds: figureIds ?? [],
             })),
           })),
-          embeddedHolds: snapshot.mathPlannerAssessment.embeddedHoldStatus ?? [],
+          embeddedHolds: (snapshot.mathPlannerAssessment.embeddedHoldStatus ?? []).map((record) => {
+            const scene = record.outlineId ? sceneOf(run, record.outlineId) : undefined;
+            if (!scene || !record.unproved) return record;
+            const steps = boardSteps(scene);
+            const stops = stopsOf(steps, (scene.actions ?? []) as unknown as HeldAction[]);
+            const firstAfterWriting = stops.find((stop) => stop.after >= 0);
+            const after = firstAfterWriting?.after;
+            const plainText = (text: string) => visible(text).replace(/\s+/gu, '');
+            const printed =
+              run.projection?.embeddedHolds.find((h) => h.taskId === record.taskId)?.text ?? '';
+            const ink =
+              after === undefined
+                ? ''
+                : boardAfter(steps, after)
+                    .map((o) => o.ink)
+                    .join(' ');
+            const board = plainText(ink);
+            const words = plainText(printed);
+            return {
+              ...record,
+              pauseCount: stops.length,
+              after,
+              exact: !!words && board === words,
+              includesCheck: !!words && board.includes(words),
+              printedLength: words.length,
+              boardLength: board.length,
+              genericReply:
+                after !== undefined &&
+                steps.slice(after + 1).some((s) => s.ink.join(' ').includes('نرجع لقاعدة الدرس')),
+              positions: stops.map((stop) => stop.after),
+              marker: firstAfterWriting?.action.type,
+              sameNumbers:
+                (board.match(/\d+/gu) ?? []).join(',') === (words.match(/\d+/gu) ?? []).join(','),
+            };
+          }),
           counts: snapshot.mathPlannerCounts,
           scenes: result?.scenes.map(({ outlineId, type, content, generationIssues }) => ({
             outlineId,
@@ -1076,6 +1190,9 @@ describe('the saved textbook lessons', () => {
         ...(blindPlan ? { plan: withoutPictures } : {}),
       });
       keep(name, evidenceIn(run, lesson, substitutions));
+      // A checkpoint can contain every requested scene and still be a stalled run.
+      if (!refused && !blindPlan)
+        expect([run.status, run.checkpoint]).toEqual(['succeeded', undefined]);
       expect(run.unanswered).toEqual([]);
       if (blindPlan) {
         // Every picture its work needs is on a board all the same.
@@ -1168,3 +1285,212 @@ describe('the saved textbook lessons', () => {
     240_000,
   );
 });
+
+// Offline only. The source snapshot and the historical request use different unit ids.
+// Verify the real archive first, then project the reference tasks onto the saved request.
+const replayDir = process.env.KAFUO_MATH_LOCAL_REPLAY_DIR;
+it.skipIf(!replayDir || !present)(
+  'replays the reviewed geometry archive against lesson 212',
+  async () => {
+    const dir = replayDir!;
+    const bytes = readFileSync(join(dir, 'actual.zip'));
+    const lineage = JSON.parse(readFileSync(join(dir, 'lineage.json'), 'utf8'));
+    const { reference } = JSON.parse(readFileSync(join(dir, 'replay.json'), 'utf8')) as {
+      reference: {
+        kind: string;
+        key: string;
+        unitId: string;
+        requiresReview: boolean;
+        referenceId: number | null;
+      }[];
+    };
+    const { acquireNormalizedContentResource } = await vi.importActual<
+      typeof import('@/lib/server/teaching-package/normalized-content-resource')
+    >('@/lib/server/teaching-package/normalized-content-resource');
+    const { readMathResolution } =
+      await import('@/lib/server/teaching-package/math-source-resolution');
+    const { toVisionPdfImages } = await import('@/lib/server/teaching-package/source-images');
+    const actual = await acquireNormalizedContentResource(
+      {
+        ...lineage,
+        url: 'https://r2.example.test/n.zip?sig=secret',
+        mimeType: 'application/zip',
+        schemaVersion: 'kafuo.normalized-content.v1',
+      },
+      { type: 'lesson', id: '313' },
+      {
+        secureFetch: (async () =>
+          new Response(new Uint8Array(bytes), {
+            status: 200,
+            headers: { 'content-type': 'application/zip', 'content-length': String(bytes.length) },
+          })) as never,
+        dispatcher: {} as never,
+      },
+    );
+    const { manifest, normalizedImages } = actual;
+    const layout = readMathResolution(manifest, normalizedImages);
+    expect(layout).toBeDefined();
+    const found = saved.find((l) => String(l.lesson) === '212')!;
+    const lesson = { ...found, flow: v3Flow(found.objectives.length) };
+    const local = sourceOf(lesson, []);
+    expect(reference).toHaveLength(17);
+    const rows = reference.map(({ unitId, kind, key, requiresReview, referenceId }, i) => {
+      const task = layout!.tasks.find(
+        (t) => t.unitId === unitId && t.kind === kind && t.key === key,
+      )!;
+      expect(task.status).toBe('linked');
+      expect(task.figureIds).toHaveLength(1);
+      const at = normalizedImages.findIndex((im) => im.id === task.figureIds[0]);
+      const image = normalizedImages[at]!;
+      const v = manifest.visuals[at]!;
+      expect(!!image.recoveredMathCrop).toBe(requiresReview);
+      if (!requiresReview) expect(Number(v.candidateId)).toBe(referenceId);
+      const [target] = LABELLED['212']![i]!;
+      const block = local.manifest.contentUnits.find((u) => u.id === target)!.blocks[0]!;
+      Object.assign(block, { page: v.pageNumber, disposition: 'included' });
+      return {
+        image: {
+          ...image,
+          id: 'src-' + (i + 1),
+          sourceContentUnitIds: [target],
+          sourceBlockIds: [block.id],
+        },
+        visual: { ...v, contentUnitIds: [target], sourceBlockId: block.id, blockIds: [block.id] },
+        row: {
+          unitId: target,
+          blockId: block.id,
+          page: v.pageNumber,
+          kind,
+          key,
+          status: 'linked',
+          visualIds: [v.id],
+          ...(requiresReview ? { crop: { sha256: image.sha256 } } : {}),
+        },
+      };
+    });
+    const selected = rows.map((r) => r.image);
+    const { MemoryVerdictStore, screenVisualWithDefaults, resolveMoeBrandProfile } =
+      await import('@/lib/server/visual-compliance');
+    const { screenSourceImages } = await vi.importActual<
+      typeof import('@/lib/server/teaching-package/source-visual-compliance')
+    >('@/lib/server/teaching-package/source-visual-compliance');
+    const store = new MemoryVerdictStore();
+    const offline = (pictures: typeof selected) =>
+      screenSourceImages(pictures, (bytes, options) =>
+        screenVisualWithDefaults(bytes, options, { store, vision: undefined }),
+      );
+    const crops = selected.filter((i) => i.recoveredMathCrop);
+    expect(crops).toHaveLength(3);
+    expect((await offline(crops)).approved).toHaveLength(0);
+    for (const image of selected)
+      await store.put({
+        checksum: image.sha256,
+        profileId: resolveMoeBrandProfile().id,
+        method: 'operator',
+        confirmedBy: 'local-test-only',
+        reasons: [],
+        screenedAt: Date.now(),
+        verdict: 'approved',
+      });
+    const screened = await offline(selected);
+    expect(screened.withheld).toHaveLength(0);
+    const visionImages = toVisionPdfImages(screened.approved);
+    Object.assign(local, {
+      normalizedImages: screened.approved,
+      visionImages,
+      images: visionImages.map((i) => i.src),
+      visionMapping: Object.fromEntries(visionImages.map((i) => [i.id, i.src])),
+    });
+    Object.assign(local.manifest, {
+      contentSource: manifest.contentSource,
+      parseRunId: 'run-1',
+      visuals: rows.map((r) => r.visual),
+      mathResolution: {
+        ...(manifest.mathResolution as object),
+        contentRevisionId: 'rev-1',
+        parseRunId: 'run-1',
+        tasks: rows.map((r) => r.row),
+      },
+    });
+    expect(readMathResolution(local.manifest as never, selected)?.tasks).toHaveLength(17);
+    const solutions: Record<string, string> = {
+      'u-6344': String.raw`بجمع الزوايا وقياس القائمة، m\angle 3 = 131 - 23 - 90 = 18^\circ`,
+      'u-6347': String.raw`لأنهما متكاملتان، 5x + 12 + 3x + 32 = 180، إذن x = 17، وبالتعويض m\angle 6 = 83^\circ و m\angle 7 = 97^\circ`,
+      'u-6353': String.raw`بطرح قياس الزاوية المشتركة من القائمتين، m\angle ABD = 90^\circ - m\angle DBE = m\angle EBC، إذن \angle ABD \cong \angle EBC`,
+      'u-6358': String.raw`بالتقابل بالرأس 6x + 2 = 8x - 14، إذن x = 8، وبالتعويض m\angle 3 = m\angle 4 = 50^\circ`,
+    };
+    // Simulate a compact Planner reply. No cross-objective joins or dropped citations.
+    const compactPlan: NonNullable<LessonWriters['plan']> = (input) => {
+      const plan = v3PlanFor(input);
+      for (const [host, ...related] of [
+        ['6339', '6338', '6342'],
+        ['6344', '6343'],
+        ['6346', '6345'],
+        ['6351', '6348', '6349', '6350'],
+        ['6356', '6355', '6357'],
+        ['6361', '6359', '6360'],
+        ['6363', '6366'],
+      ]) {
+        const merged = plan.outlines.filter((o) =>
+          [host, ...related].some((id) => o.id === 'u-' + id),
+        );
+        const target = merged.find((o) => o.id === 'u-' + host)!;
+        target.sourceContentUnitIds = merged.flatMap((o) => o.sourceContentUnitIds as string[]);
+        const figures = merged.flatMap((o) => (o.sourceFigureIds as string[] | undefined) ?? []);
+        if (figures.length) target.sourceFigureIds = [...new Set(figures)];
+        plan.outlines = plan.outlines.filter((o) => !merged.includes(o) || o === target);
+      }
+      return plan;
+    };
+    const run = await runLesson(lesson, {
+      replaySource: local,
+      plan: compactPlan,
+      board: (id, execution, show) => {
+        if (id === 'u-6339' || id === 'u-6361') {
+          const write =
+            id === 'u-6339'
+              ? 'تستعمل المنقلة للربط بين قياس زاوية وعدد حقيقي من صفر إلى مئة وثمانين درجة.'
+              : 'يتقاطع المستقيمان المتعامدان ويكونان أربع زوايا قائمة. جميع الزوايا القائمة متطابقة.';
+          return boardReply(id, [{ id: 'teach', say: write, write, show }]);
+        }
+        if (id === 'u-6353' || id === 'u-6358') {
+          const unit = execution.sourceUnits!.find((u) => 'u-' + u.id === id)!;
+          return taskBoard(id, unit.text.split('\n').slice(0, 2).join('\n'), solutions[id], show);
+        }
+        return lessonBoard(id, execution, show, solutions[id]);
+      },
+    });
+    keep(
+      '212-local-archive',
+      evidenceIn(run, lesson, [
+        'offline simulated review and model responses',
+        'historical unit ids',
+      ]),
+    );
+    expect(run.unanswered).toEqual([]);
+    expect([run.status, run.code, run.error]).toEqual(['succeeded', null, null]);
+    expect(run.projection?.input?.unprovenFigureTasks ?? []).toEqual([]);
+    const turns = run.snapshot.mathPlannerAssessment!.embeddedHoldStatus!;
+    expect(turns).toHaveLength(4);
+    for (const turn of turns) {
+      expect(turn.status).toBe('stopped');
+      expect(turn.unproved).toBeFalsy();
+      const scene = sceneOf(run, turn.outlineId!)!;
+      expect(
+        stopsOf(boardSteps(scene), scene.actions as unknown as HeldAction[]).map(
+          (stop) => stop.after,
+        ),
+      ).toEqual([0]);
+    }
+    const delivered = run.snapshot.mathPlannerCounts!.delivered!;
+    expect(delivered).toMatchObject({ authored: 18, attempts: 2, scenes: 20 });
+    expect(delivered.assessments.map((a) => a.status)).toEqual([
+      'delivered',
+      'delivered',
+      'delivered',
+    ]);
+    const rendered = evidenceIn(run, lesson, []).planned!.scenes!.flatMap((s) => s.pictures);
+    expect(new Set(rendered).size).toBe(17);
+  },
+  120000,
+);

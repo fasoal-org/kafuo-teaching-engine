@@ -600,6 +600,41 @@ describe('a prediction beside an assigned book task', () => {
     }) as never;
   const source = [{ id: 'task', subtype: 'CHECK_UNDERSTANDING', text: 'تحقق من فهمك\n' + TASK }];
   const assigned = nativeQuestionScope(outline('check_understanding'), undefined, source, 'MATH');
+  it('does not add an initial stop for an exact multiline check, while guarding an extra solution', () => {
+    const text =
+      'تحقق من فهمك\nإذا كانت f(x) = 3x + 1، فأوجد قيمة الدالة في كل حالة مما يأتي:\nf(2) (4B\nf(12) (4A';
+    const own = nativeQuestionScope(
+      outline('check_understanding'),
+      undefined,
+      [{ ...source[0]!, text }],
+      'MATH',
+    );
+    const read = (ink: string, scope = own) =>
+      checkedQuestions(
+        lesson([
+          { ...step('a', 'حاولوا في هذا السؤال.'), ops: [{ op: 'write', id: 'copy', text: ink }] },
+          step('b', 'نبدأ الحل.', 'f(2)=7'),
+        ]),
+        [{ afterStepId: 'a', think: true }],
+        scope,
+        false,
+        'math-board-32',
+      );
+    expect(read(text).initialPause).toBeUndefined();
+    expect(read(text.replace('3x + 1', '3x +\n1')).initialPause).toBeUndefined();
+    // Keep the task sentence intact so it can still be located.
+    expect(read(text.replace('f(2) (4B', 'f(2) = -7 (4B')).initialPause).toBeDefined();
+    expect(read(text).checks.get('a')).toMatchObject({ type: 'pause', resume: 'learner' });
+    const leaked = text + '\nf(2)=7';
+    expect(read(leaked).initialPause).toBeDefined();
+    const contaminated = nativeQuestionScope(
+      outline('check_understanding'),
+      undefined,
+      [{ ...source[0]!, text: leaked }],
+      'MATH',
+    );
+    expect(read(leaked, contaminated).initialPause).toBeDefined();
+  });
   const think = (id: string) => ({ afterStepId: id, think: true });
   /** Reads one reply under exactly the label given: none when it is left out. */
   const read = (rows: unknown[], scope = assigned, program = lesson(), profile?: string) => {
@@ -2999,12 +3034,28 @@ describe('math-board-32 worked example learner turns', () => {
     for (const result of [
       checkedQuestions(program(), rows, explanation, false, 'math-board-31', true),
       checkedQuestions(program(), rows, explanation, false, 'math-board-32'),
-      checkedQuestions(program(), rows, { ...explanation, required: true }, false, 'math-board-32', true),
-      checkedQuestions(program(), [{ afterStepId: 'result', think: 'prediction' }], explanation, false, 'math-board-32', true),
+      checkedQuestions(
+        program(),
+        rows,
+        { ...explanation, required: true },
+        false,
+        'math-board-32',
+        true,
+      ),
+      checkedQuestions(
+        program(),
+        [{ afterStepId: 'result', think: 'prediction' }],
+        explanation,
+        false,
+        'math-board-32',
+        true,
+      ),
       checkedQuestions(program(), [...rows, rows[1]], explanation, false, 'math-board-32', true),
     ]) {
       expect(result.checks.size).toBeGreaterThan(0);
-      expect([...result.checks.values()].every((h) => h.type === 'pause' && h.resume === 'learner')).toBe(true);
+      expect(
+        [...result.checks.values()].every((h) => h.type === 'pause' && h.resume === 'learner'),
+      ).toBe(true);
     }
   });
 });

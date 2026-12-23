@@ -189,6 +189,8 @@ describe('OpenAI board transport', () => {
               .rows,
           ).toEqual([{ failure_text: raw }]);
         }
+        if (mode === 'truncated')
+          expect(row).toMatchObject({ outcome: 'unusable_output', error_code: 'truncated' });
         if (mode === 'failed') {
           expect(diagnostic).toMatchObject({
             failure_text: raw.slice(0, 10),
@@ -210,7 +212,9 @@ describe('OpenAI board transport', () => {
               ? 'succeeded'
               : mode === 'stalled' || mode === 'partial'
                 ? 'timeout'
-                : 'provider_error',
+                : mode === 'truncated'
+                  ? 'unusable_output'
+                  : 'provider_error',
           );
           if (mode === 'complete')
             expect(row).toMatchObject({
@@ -292,23 +296,32 @@ describe('Qwen board transport', () => {
           thinkingLabel: thinking ? 'on' : 'off',
           counterKind: 'proxy',
         };
-        const request = executeTeachingCall(
-          {
-            subjectCode: 'MATH',
-            policyVersion: 'fixture',
-            primary,
-            fallback: { ...primary, role: 'fallback' },
-          },
-          {
-            tenantId: '1',
-            capability: 'package_generation',
-            stage: 'scene-actions',
-            origin: 'openmaic_runtime',
-            association: { kind: 'generation', generationAttemptId: 'ga-1', generationRun: 1 },
-          },
-          { prompt: 'Return JSON', output: boardOutput('episode_checks_reports') },
-          { queryable: db as never, workerId: 'w', idFactory: () => 'tma-1', primaryOnly: true },
-        );
+        const dispatch = (generation: boolean) =>
+          executeTeachingCall(
+            {
+              subjectCode: 'MATH',
+              policyVersion: 'fixture',
+              primary,
+              fallback: { ...primary, role: 'fallback' },
+            },
+            {
+              tenantId: '1',
+              capability: generation ? 'package_generation' : 'free_chat',
+              stage: 'scene-actions',
+              origin: 'openmaic_runtime',
+              association: generation
+                ? { kind: 'generation', generationAttemptId: 'ga-1', generationRun: 1 }
+                : { kind: 'turn', turnId: 'adapter-test' },
+            },
+            { prompt: 'Return JSON', output: boardOutput('episode_checks_reports') },
+            { queryable: db as never, workerId: 'w', idFactory: () => 'tma-1', primaryOnly: true },
+          );
+        // The generation policy rejects this provider before dispatch. Exercise the
+        // underlying SDK contract separately with a synthetic non-generation context.
+        await expect(dispatch(true)).rejects.toMatchObject({ code: 'WB_WRITER_UNAVAILABLE' });
+        expect(fetchImpl).not.toHaveBeenCalled();
+        expect((await db.query('SELECT * FROM teaching_model_attempts')).rows).toEqual([]);
+        const request = dispatch(false);
         if (malformed) {
           await expect(request).rejects.toMatchObject({
             outcomes: [{ outcome: 'unusable_output' }],

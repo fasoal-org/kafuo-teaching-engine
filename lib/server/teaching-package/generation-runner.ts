@@ -17,6 +17,7 @@
  *   retry; exhausted: the attempt fails. Regeneration failure leaves the
  *   previous usable Stage untouched.
  */
+import { readMathResolution, bindMathImage } from './math-source-resolution';
 import { BoardMeasurementError, requireBoardRenderer } from './whiteboard-episode/measured-layout';
 import { WHITEBOARD_CHECKER_CODES } from './whiteboard-episode/checker-codes';
 import {
@@ -53,6 +54,7 @@ import {
 } from './math-planner-holds';
 import { askedReference, asksConcept, isRefused } from './math-planner-identity';
 import { continueMathGuidance, mathGuidanceSourcesOf } from './math-planner-guidance';
+import { restoreLearnerTurn } from './math-planner-recovery';
 import { plannerGuideOf } from './math-planner-pin';
 import { plannerPlanIssues } from './math-planner-plan';
 import { askableFacts } from './math-planner-pools';
@@ -1132,13 +1134,27 @@ async function runKafuoAttempt(
   } else {
     screenedVisuals = await screenSourceImages(source.normalizedImages);
   }
-  const approvedVisualIds = new Set(screenedVisuals.approved.map((image) => image.id));
+  const mathLayout =
+    mathPlanner.version && normalizedSource
+      ? readMathResolution(normalizedSource.manifest, source.normalizedImages)
+      : undefined;
+  const offered = (image: (typeof source.normalizedImages)[number]) =>
+    !mathLayout?.excluded.has(image.id) &&
+    (!image.recoveredMathCrop || !!mathLayout?.owners.has(image.id));
+  // Keep the original screening ledger complete for replay. Narrow only the offered media.
+  screenedVisuals.approved = screenedVisuals.approved.map((image) =>
+    bindMathImage(image, mathLayout),
+  );
+  const approvedVisualIds = new Set(
+    screenedVisuals.approved.filter(offered).map((image) => image.id),
+  );
   // g5.v10 (learner-first plan, an explicit Teaching Model check): the source
   // fixes of `learner-first-source.ts` — the parser's English figure
   // descriptions never reach a prompt (D-6 A). Off for every earlier version.
   const learnerFirst = isLearnerFirstModel(kafuo.teachingModel);
   const approvedVisionImages = source.visionImages
     .filter((image) => approvedVisualIds.has(image.id))
+    .map((image) => bindMathImage(image, mathLayout))
     .map((image) =>
       learnerFirst && image.description !== undefined
         ? { ...image, description: providerSafeImageDescription(image.description, kafuo.language) }
@@ -1840,14 +1856,17 @@ async function runKafuoAttempt(
     const blocksOf = new Map(
       normalizedSource.manifest.contentUnits.map((unit) => [
         String(unit.id),
-        (unit.blocks ?? []).map(({ id, orderIndex, text }) => ({
+        (unit.blocks ?? []).map(({ id, orderIndex, text, page, blockType }) => ({
           id,
+          page,
+          blockType,
           order: orderIndex,
           ...(text !== undefined ? { text } : {}),
         })),
       ]),
     );
     const projection = projectMathPlannerInput({
+      layout: mathLayout?.tasks,
       lesson: kafuo.lesson ?? { title: '' },
       subjectCode: kafuo.subjectCode ?? '',
       language: kafuo.language,
@@ -1882,7 +1901,8 @@ async function runKafuoAttempt(
       // is evidence nobody has seen, so it counts as withheld.
       figures,
       withheldFigures: [
-        ...screenedVisuals.withheld.map(({ image }) => image),
+        ...screenedVisuals.withheld.map(({ image }) => bindMathImage(image, mathLayout)),
+        ...screenedVisuals.approved.filter((image) => !offered(image) && !image.recoveredMathCrop),
         ...approvedVisionImages
           .filter(({ id }) => !attachedFigureIds.has(id))
           .map((image) => ({ ...image, approved: true as const })),
@@ -1897,6 +1917,29 @@ async function runKafuoAttempt(
     });
     // A resumed plan keeps the bindings it was made with. When the plan is a failed
     // predecessor's, admission copied them to this row with its label.
+    const unresolved = new Set([
+      ...projection.unboundHoldUnitIds,
+      ...(projection.input.unprovenFigureTasks ?? []).map((t) => t.unitId),
+      ...(mathLayout?.tasks ?? [])
+        .filter((t) => t.status === 'review' && t.kind !== 'question')
+        .map((t) => t.unitId),
+    ]);
+    // Keep a cited continuation with its unresolved task. Headings have no scene of their own.
+    if (mathLayout && unresolved.size) {
+      for (const unit of projection.input.unitMap) {
+        if (unit.required && unit.continues && unresolved.has(unit.continues))
+          unresolved.add(unit.id);
+      }
+    }
+    const pendingSource =
+      mathLayout &&
+      incremental &&
+      recovery &&
+      plansAfresh &&
+      unresolved.size &&
+      projection.input.unitMap.some((unit) => unit.required && !unresolved.has(unit.id))
+        ? [...unresolved]
+        : [];
     const assessments = createMathPlannerAssessments(
       projection.pools,
       plansAfresh ? null : attemptRow?.inputSnapshot.mathPlannerAssessment,
@@ -1931,7 +1974,15 @@ async function runKafuoAttempt(
           ? { headingTasks: projection.headingTasks }
           : {}),
       },
-      input: { ...projection.input, guidance: guided.guidance },
+      pendingSource,
+      unresolved,
+      // Keep the original obligations in projection. Only a recoverable draft may
+      // schedule unaffected scenes. These units are quarantined before any scene work.
+      input: {
+        ...projection.input,
+        guidance: guided.guidance,
+        ...(pendingSource.length ? { unprovenFigureTasks: [] } : {}),
+      },
       guidance: guided.record,
       assessments,
       evidence,
@@ -1977,7 +2028,15 @@ async function runKafuoAttempt(
     await refuseMathPlanner('lesson_data');
     return;
   }
-  if (plannerV3 && plannerV3.projection.unboundHoldUnitIds.length > 0) {
+  if (plannerV3 && mathLayout && plannerV3.unresolved.size && !plannerV3.pendingSource.length) {
+    await refuseMathPlanner('source_review: ' + [...plannerV3.unresolved].join(', '));
+    return;
+  }
+  if (
+    plannerV3 &&
+    !plannerV3.pendingSource.length &&
+    plannerV3.projection.unboundHoldUnitIds.length > 0
+  ) {
     // Its exact words or its figure could not be proved, so nothing would hold the learner's
     // attempt on it. One that is proved is held natively (`math-planner-holds.ts`). A plan
     // taken up again is held to the same: a saved plan proves nothing the lesson lost.
@@ -2024,6 +2083,17 @@ async function runKafuoAttempt(
     await patchSnapshot(pool, attemptId, (snapshot) => ({
       ...snapshot,
       mathPlannerGuidance: guidance,
+      ...(mathLayout
+        ? {
+            mathSourceReview: {
+              digest: mathLayout.inputDigest,
+              pendingUnitIds: [...plannerV3.unresolved],
+              pendingTaskIds: plannerV3.projection.unboundHoldTaskIds ?? [],
+              questions: plannerV3.projection.questionSources ?? [],
+              figures: plannerV3.projection.input.unprovenFigureTasks ?? [],
+            },
+          }
+        : {}),
     }));
   }
   // Experiment C5.9 (owner, 2 Dec 2026): where the server assigns `teachingStage` (the
@@ -2057,7 +2127,10 @@ async function runKafuoAttempt(
         kafuo.bookStructure,
         unitParagraphs,
       ),
-      images: source.images,
+      images:
+        mathLayout || source.normalizedImages.some((image) => image.recoveredMathCrop)
+          ? approvedVisionImages.map((image) => image.src)
+          : source.images,
       // Only screened-and-approved source visuals are ever offered.
       pdfImages: approvedVisionImages,
     },
@@ -2100,6 +2173,9 @@ async function runKafuoAttempt(
     ...(plannerV3
       ? {
           mathPlannerV3: plannerV3.input,
+          ...(plannerV3.pendingSource.length
+            ? { pendingMathSourceUnitIds: plannerV3.pendingSource }
+            : {}),
           planProblems: (outlines: readonly SceneOutline[]) =>
             plannerV3.assessments
               .problemsOf(outlines)
@@ -2109,6 +2185,16 @@ async function runKafuoAttempt(
               ),
           ...(plannerV3.embeddedHolds.length > 0
             ? {
+                restorePlannerTurn: (episode, sceneId, outlineId, outlines) =>
+                  restoreLearnerTurn(
+                    episode,
+                    sceneId,
+                    outlineId,
+                    outlines,
+                    plannerV3.embeddedHolds,
+                    (id) => checkQuizUnitTexts().get(id),
+                    kafuo.teacherGuide?.items,
+                  ),
                 embeddedCheckUnitsOf: (outline: SceneOutline, outlines: readonly SceneOutline[]) =>
                   embeddedCheckUnitsOf(outline, outlines, plannerV3.embeddedHolds),
               }
@@ -3328,9 +3414,10 @@ async function runKafuoAttempt(
           materialize: async (stageId, selected) => {
             // The guide's answer drawings are stored the same way (owner, 17 Nov 2026),
             // in a call of their own that leaves the book's visual summary as it is.
-            const selectedNormalized = [...screenedVisuals.approved, ...guideFigures].filter(
-              (image) => selected.some((pdfImage) => pdfImage.id === image.id),
-            );
+            const selectedNormalized = [
+              ...screenedVisuals.approved.filter(offered),
+              ...guideFigures,
+            ].filter((image) => selected.some((pdfImage) => pdfImage.id === image.id));
             const { servingMapping, manifest } = await materializeSourceImages(
               selectedNormalized,
               stageId,

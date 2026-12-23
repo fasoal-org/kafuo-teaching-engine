@@ -171,7 +171,10 @@ function formsOf(word: string): string[] {
 }
 
 const wordsIn = (text: string) => text.match(/[\u0621-\u064A]{2,}/gu) ?? [];
-const isFrame = (word: string) => formsOf(word).some((form) => FRAME.has(form));
+// A conjunction can introduce a two-letter question word («فأي», «فما»).
+// formsOf retains three letters to avoid stripping a real noun.
+const isFrame = (word: string) =>
+  /^[وف](?:اي|ما|هل|كم|من)$/u.test(word) || formsOf(word).some((form) => FRAME.has(form));
 /** What a text is about: its Arabic words but those of any question. */
 const contentOf = (text: string) => wordsIn(text).filter((word) => !isFrame(word));
 const sameWord = (one: string, other: string) => {

@@ -701,6 +701,7 @@ export function figurePassages(
 
 /** A unit with every figure of the lesson that is tied to it. */
 export interface UnitFigures {
+  layout?: readonly import('./math-source-resolution').LayoutTask[];
   id: string;
   text: string;
   blocks?: readonly { id: string; order: number; text?: string }[];
@@ -888,6 +889,20 @@ function standsWith(
  * The figures proved to be one passage's own, or why none is. `keys` narrows a check or a
  * question to one lettered item of it.
  */
+function evidenceFor(unit: UnitFigures, passage: FigurePassage) {
+  if (!unit.layout?.length) return;
+  const ordinal =
+    passage.kind === 'check'
+      ? String(checkHeadingsOf(unit.text).filter((h) => h.from <= passage.from).length || 1)
+      : '';
+  return unit.layout.find(
+    (row) =>
+      row.unitId === unit.id &&
+      row.kind === passage.kind &&
+      (passage.kind === 'question' ? passage.keys.includes(row.key) : row.key === ordinal),
+  );
+}
+
 export function figuresOf(
   passage: FigurePassage,
   passages: readonly FigurePassage[],
@@ -897,11 +912,23 @@ export function figuresOf(
   isWhole = false,
 ): { figureIds: string[] } | { reason: FigureProblem } {
   const task = { ...passage, keys: [...keys] };
-  const judged = unit.figures.map((figure) => ({
-    figure,
-    says: saysOf(figure, task, passages),
-    stands: standsWith(figure, passage, unit),
-  }));
+  const evidence = evidenceFor(unit, passage);
+  if (evidence) {
+    if (evidence.status !== 'linked') return { reason: 'figure_unverified' };
+    const matched = evidence.figureIds.map((id) => unit.figures.find((f) => f.id === id));
+    if (matched.some((f) => f?.rejected)) return { reason: 'figure_rejected' };
+    if (!matched.length || matched.some((f) => !f?.sha256 || saysOf(f, task, passages) === 'other'))
+      return { reason: 'figure_unverified' };
+    return { figureIds: evidence.figureIds };
+  }
+  // A neighbouring task cannot borrow an already attributed or quarantined figure.
+  const judged = unit.figures
+    .filter((f) => !unit.layout?.some((t) => t.figureIds.includes(f.id)))
+    .map((figure) => ({
+      figure,
+      says: saysOf(figure, task, passages),
+      stands: standsWith(figure, passage, unit),
+    }));
   const isOfUnitAlone = ({ sourceContentUnitIds: ids }: AssessmentFigure) =>
     ids?.length === 1 && String(ids[0]) === unit.id;
   const own = judged.filter(
@@ -976,7 +1003,7 @@ export function taskFigures(
     const words = from >= 0 ? unit.text.slice(from, until) : read;
     const pictured = kind === 'check' ? picturedItems(words) : 0;
     const inherited = kind === 'question' ? unit.pairInstruction : undefined;
-    const isOwn = !!inherited || pictured > 0 || needsFigure(read);
+    const isOwn = !!inherited || pictured > 0 || needsFigure(read) || !!evidenceFor(unit, passage);
     const isOther = needsFigure(other);
     if (!isOwn && !isOther) continue;
     needs = true;
@@ -1019,6 +1046,7 @@ export function itemFigures(
     withheldFigureUnitIds: ReadonlySet<string>;
     /** The unit's source blocks: with them, where a figure stands can prove whose it is. */
     blocks?: UnitFigures['blocks'];
+    layout?: UnitFigures['layout'];
   },
 ): { figureIds: string[] } | { reason: 'figure_missing' | 'figure_unverified' } {
   if (!needsFigure(printed.text)) return { figureIds: [] };
@@ -1027,6 +1055,7 @@ export function itemFigures(
   const unit: UnitFigures = {
     id,
     text,
+    layout: lesson.layout,
     ...(lesson.blocks ? { blocks: lesson.blocks } : {}),
     figures: lesson.figures.filter((figure) =>
       figure.sourceContentUnitIds?.map(String).includes(id),
@@ -1204,9 +1233,19 @@ export function taskFigureRecords(
         : [];
       const seenAfter = stops.length > 0 ? stops.map(({ after }) => after) : [...steps.keys()];
       const boards = seenAfter.map((step) => boardAfter(steps, step));
-      const missing = figures
-        .filter((figure) => !boards.some((board) => board.some(({ src }) => isFigure(src, figure))))
-        .map(({ id }) => id);
+      // A comparison needs both diagrams at the same learner stop. Do not union
+      // two boards across an erase. Examples may still explain them in sequence.
+      const views = attempt && stops.length ? boards : [boards.flat()];
+      const missing = views
+        .map((board) =>
+          figures
+            .filter((figure) => !board.some(({ src }) => isFigure(src, figure)))
+            .map(({ id }) => id),
+        )
+        .reduce(
+          (best, ids) => (ids.length < best.length ? ids : best),
+          figures.map(({ id }) => id),
+        );
       return {
         unitId,
         ...(taskId ? { taskId } : {}),

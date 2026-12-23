@@ -244,6 +244,7 @@ const clip = (text: string, length: number) => {
 };
 
 export interface AssessmentPoolInput {
+  layout?: readonly import('./math-source-resolution').LayoutTask[];
   objectives: readonly Pick<
     MathPlannerObjective,
     'ref' | 'statement' | 'parts' | 'assessmentPosition' | 'teachingPosition'
@@ -499,6 +500,7 @@ export function buildAssessmentPools(input: AssessmentPoolInput): AssessmentPool
     if ('reason' in place) return place.reason;
     if (!input.quizShowsFigures && needsFigure(printed.text)) return 'figure_not_shown_in_quiz';
     const figures = itemFigures(item, printed, {
+      layout: input.layout,
       unitText: textOf(id),
       figures: input.figures,
       withheldFigureUnitIds: input.withheldFigureUnitIds,

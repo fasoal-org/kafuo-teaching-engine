@@ -59,6 +59,7 @@ import {
   type MathGuidanceRecord,
   type MathGuidanceSource,
 } from '@/lib/server/teaching-package/math-planner-guidance';
+import { resolveQuestions, hasMissingCheckParts, type LayoutTask } from './math-source-resolution';
 import {
   bareText,
   checkHeadingsOf,
@@ -87,7 +88,13 @@ export interface ProjectionUnit {
   subtype: string | null;
   text: string;
   /** The source blocks the text was printed from, in order: where a figure stands. */
-  blocks?: readonly { id: string; order: number; text?: string }[];
+  blocks?: readonly {
+    id: string;
+    order: number;
+    text?: string;
+    blockType?: string;
+    page?: number;
+  }[];
   /** The optional lesson metadata, as received. */
   mathGuidance?: unknown;
   /** What the metadata was written for, so a later change of the unit is seen. */
@@ -95,6 +102,7 @@ export interface ProjectionUnit {
 }
 
 export interface MathPlannerProjectionInput {
+  layout?: readonly LayoutTask[];
   lesson: { title: string; unitTitle?: string; curriculum?: string };
   subjectCode: string;
   language: string;
@@ -166,6 +174,14 @@ export interface MathPlannerProjection {
    * needs a figure nobody can prove is its own. Nothing would hold the learner's attempt.
    */
   unboundHoldUnitIds: string[];
+  unboundHoldTaskIds?: string[];
+  questionSources?: {
+    unitId: string;
+    taskId: string;
+    from: number;
+    end: number;
+    references: { blockId: string; page?: number }[];
+  }[];
   /**
    * Every assigned task whose figures are proved its own, in printed order. Private: the plan's
    * outlines select them (`withTaskFigures`), and the finished boards are read for them.
@@ -214,17 +230,19 @@ function teachingAfter(passage: string): MathPlannerRange | undefined {
 }
 
 /** The checks printed inside a unit that is not itself a check, and the passage before them. */
-function embeddedChecksOf(unitId: string, text: string) {
-  const headings = checkHeadingsOf(text);
+function embeddedChecksOf(
+  { id: unitId, text }: ProjectionUnit,
+  headings: ReturnType<typeof resolveQuestions>,
+) {
   let after: MathPlannerRange | undefined;
-  const found = headings.flatMap(({ from, to }, index) => {
-    const until = headings[index + 1]?.from ?? text.length;
-    const passage = text.slice(to, until);
-    const span = taskSpanOf(passage);
+  const found = headings.flatMap(({ from, to, until, passage, span, end, references }, index) => {
     // A title with no question under it here names a check another unit prints.
     if (!span) return [];
     // Whatever prose follows the finished task belongs to neither the example nor the check.
-    if (span.after !== undefined) after = rangeOf(passage.slice(span.after));
+    if (span.after !== undefined) {
+      const tail = rangeOf(passage.slice(span.after));
+      after = { startsWith: after?.startsWith ?? tail.startsWith, endsWith: tail.endsWith };
+    }
     const task = passage.slice(0, span.end).trim();
     const check: MathPlannerEmbeddedCheck = {
       taskId: `${unitId}-check-${index + 1}`,
@@ -240,6 +258,8 @@ function embeddedChecksOf(unitId: string, text: string) {
         heading: text.slice(from, to).trim(),
         text: text.slice(from, to + span.end),
         exact: span.exact,
+        end,
+        references,
       },
     ];
   });
@@ -310,7 +330,11 @@ function ownCheckOf(
   const heading = checkHeadingsOf(unit.text)[0];
   const from = isPlaced ? Math.min(heading?.from ?? Infinity, ...placed.map((one) => one.from)) : 0;
   const to = isPlaced ? Math.max(...placed.map((one) => one.to)) : unit.text.length;
-  const text = unit.text.slice(from, to).trim();
+  // A detached lettered subpart or table below a sentence is not trailing
+  // teaching. Keep the complete source span, and quarantine gaps separately.
+  const rest = unit.text.slice(to);
+  const hasMoreParts = /^\s*(?:\(\s*\d{1,3}[A-H]\b|\d{1,3}[A-H]\s*\))/mu.test(rest);
+  const text = unit.text.slice(from, hasMoreParts ? unit.text.length : to).trim();
   const proved = taskFigures(own, passages, tied);
   const figures = tied.figures
     .filter(({ id }) => proved.figureIds.includes(id))
@@ -332,10 +356,17 @@ function ownCheckOf(
 
 /** The checks whose exact words and figure are proved, as an attempt retains them. */
 export const embeddedHoldsOf = (
-  projection: Pick<MathPlannerProjection, 'embeddedHolds' | 'unboundHoldUnitIds'>,
+  projection: Pick<
+    MathPlannerProjection,
+    'embeddedHolds' | 'unboundHoldUnitIds' | 'unboundHoldTaskIds'
+  >,
 ): EmbeddedHold[] =>
   projection.embeddedHolds
-    .filter((hold) => !projection.unboundHoldUnitIds.includes(hold.unitId))
+    .filter((hold) =>
+      projection.unboundHoldTaskIds
+        ? !projection.unboundHoldTaskIds.includes(hold.taskId)
+        : !projection.unboundHoldUnitIds.includes(hold.unitId),
+    )
     .map(({ unitId, taskId, own, text, figures, guideAnswer }) => ({
       unitId,
       taskId,
@@ -398,6 +429,7 @@ export function projectMathPlannerInput(input: MathPlannerProjectionInput): Math
   const tiedFigures = (unit: ProjectionUnit): UnitFigures => ({
     id: unit.id,
     text: unit.text,
+    layout: input.layout?.filter((t) => t.unitId === unit.id),
     ...(unit.blocks ? { blocks: unit.blocks } : {}),
     figures: [
       ...figuresIn(input.figures, unit.id),
@@ -411,8 +443,10 @@ export function projectMathPlannerInput(input: MathPlannerProjectionInput): Math
   const embeddedHolds: EmbeddedCheckHold[] = [];
   const holdFigures = new Map<string, TaskFigures>();
   const unboundHoldUnitIds: string[] = [];
+  const unboundHoldTaskIds: string[] = [];
+  const questionSources: NonNullable<MathPlannerProjection['questionSources']> = [];
   const applicationUnitIds: string[] = [];
-  const unitMap = units.map((unit): MathPlannerUnit => {
+  const unitMap = units.map((unit, unitIndex): MathPlannerUnit => {
     const placed = book.get(unit.id);
     const element = placed?.element ?? undefined;
     const isExercise = element === 'exercise';
@@ -421,10 +455,39 @@ export function projectMathPlannerInput(input: MathPlannerProjectionInput): Math
     const owner = placed?.partIndex !== undefined ? ownerOfPart.get(placed.partIndex) : undefined;
     const figureIds = figuresIn(input.figures, unit.id).map((figure) => figure.id);
     const withheld = figuresIn(input.withheldFigures, unit.id).length;
-    const embedded =
-      element === 'try_it' || isExercise || NOT_ASSIGNED.has(element ?? '')
-        ? null
-        : embeddedChecksOf(unit.id, unit.text);
+    const checkable = !isExercise && !NOT_ASSIGNED.has(element ?? '');
+    const questions = checkable ? resolveQuestions(unit.text, unit.blocks) : [];
+    const embedded = element === 'try_it' || !checkable ? null : embeddedChecksOf(unit, questions);
+    if (
+      input.layout &&
+      element !== 'try_it' &&
+      !isExercise &&
+      !NOT_ASSIGNED.has(element ?? '') &&
+      !headingOf.has(unit.id)
+    ) {
+      // A second heading cannot disappear merely because its first sibling was readable.
+      for (const [i, q] of questions.entries()) {
+        if (q.span) continue;
+        const next = units[unitIndex + 1];
+        if (
+          !q.passage.trim() &&
+          next &&
+          book.get(next.id)?.element === 'try_it' &&
+          samePart(placed, book.get(next.id))
+        )
+          continue;
+        const taskId = unit.id + '-check-' + (i + 1);
+        unboundHoldTaskIds.push(taskId);
+        if (!unboundHoldUnitIds.includes(unit.id)) unboundHoldUnitIds.push(unit.id);
+        questionSources.push({
+          unitId: unit.id,
+          taskId,
+          from: q.from,
+          end: q.end,
+          references: q.references,
+        });
+      }
+    }
     if (embedded) {
       const passages = figurePassages(unit.text, 'example');
       const tied = tiedFigures(unit);
@@ -455,18 +518,45 @@ export function projectMathPlannerInput(input: MathPlannerProjectionInput): Math
         },
       );
       embeddedHolds.push(...holds);
-      if (
-        embedded.found.some(({ exact }) => !exact) ||
-        holds.some((hold) => hold.needsFigure && !hold.figureProven)
-      )
-        unboundHoldUnitIds.push(unit.id);
+      embedded.found.forEach(({ check, from, end, references, exact }, i) => {
+        questionSources.push({ unitId: unit.id, taskId: check.taskId, from, end, references });
+        const hold = holds[i]!;
+        if (!exact || (hold.needsFigure && !hold.figureProven)) {
+          unboundHoldTaskIds.push(check.taskId);
+          if (!unboundHoldUnitIds.includes(unit.id)) unboundHoldUnitIds.push(unit.id);
+        }
+      });
     } else if (
       element === 'try_it' &&
       required.has(unit.id) &&
       !headingOf.has(unit.id) &&
       !placementOnly.has(unit.id)
     ) {
-      embeddedHolds.push(ownCheckOf(unit, tiedFigures(unit), input.teacherGuide));
+      const own = ownCheckOf(unit, tiedFigures(unit), input.teacherGuide);
+      embeddedHolds.push(own);
+      if (input.layout) {
+        const checks = questions;
+        const q = checks[0];
+        const from = unit.text.indexOf(own.text);
+        questionSources.push({
+          unitId: unit.id,
+          taskId: own.taskId,
+          from,
+          end: from + own.text.length,
+          references: q?.references ?? [],
+        });
+        if (
+          (q && !q.span?.exact && !picturedItems(unit.text)) ||
+          (picturedItems(own.text) > 0 && !own.figureProven) ||
+          checks.length > 1 ||
+          hasMissingCheckParts(own.text) ||
+          from < 0 ||
+          (own.needsFigure && !own.figureProven)
+        ) {
+          unboundHoldTaskIds.push(own.taskId);
+          unboundHoldUnitIds.push(unit.id);
+        }
+      }
     } else if (
       // A title over nothing but labels: the check is there, and its words are on pictures.
       element !== 'try_it' &&
@@ -474,7 +564,7 @@ export function projectMathPlannerInput(input: MathPlannerProjectionInput): Math
       !NOT_ASSIGNED.has(element ?? '') &&
       checkHeadingsOf(unit.text).some(({ to }) => picturedItems(unit.text.slice(to)) > 0)
     ) {
-      unboundHoldUnitIds.push(unit.id);
+      if (!unboundHoldUnitIds.includes(unit.id)) unboundHoldUnitIds.push(unit.id);
     }
     // Numbered questions under a margin reference apply an earlier example, whatever the
     // source tagged the unit: they are no worked example of their own.
@@ -584,6 +674,7 @@ export function projectMathPlannerInput(input: MathPlannerProjectionInput): Math
     factUnits: input.factUnits,
     sourceRevision: input.sourceRevision ?? null,
     ...(input.quizShowsFigures ? { quizShowsFigures: true } : {}),
+    layout: input.layout,
     figures: input.figures,
     withheldFigureUnitIds: new Set(
       input.withheldFigures.flatMap((figure) => (figure.sourceContentUnitIds ?? []).map(String)),
@@ -750,6 +841,8 @@ export function projectMathPlannerInput(input: MathPlannerProjectionInput): Math
     guidance: record,
     embeddedHolds,
     unboundHoldUnitIds,
+    unboundHoldTaskIds,
+    questionSources,
     taskFigures: provedFigures,
     applicationUnitIds,
     applicationGroups: applicationGroupsOf(applicationUnitIds, input),

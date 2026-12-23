@@ -33,7 +33,7 @@ export async function screenSourceImages(
 
   const result: ScreenedSourceImages = { approved: [], withheld: [] };
   for (const image of images) {
-    const verdict = await screen(image.data, {
+    const options: Parameters<typeof screen>[1] = {
       origin: 'source',
       mimeType: image.mimeType,
       metadata: {
@@ -45,7 +45,11 @@ export async function screenSourceImages(
         height: image.height,
         occurrences: occurrences.get(image.sha256),
       },
-    });
+    };
+    // Never fund another model call for a recovered region. A missing verdict stays withheld.
+    const verdict = image.recoveredMathCrop
+      ? await screen(image.data, options, { vision: undefined })
+      : await screen(image.data, options);
     if (verdict.verdict === 'approved') result.approved.push(image);
     else result.withheld.push({ image, verdict });
   }

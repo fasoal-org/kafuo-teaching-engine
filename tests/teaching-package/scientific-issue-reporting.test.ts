@@ -326,6 +326,9 @@ function createFakeReportDb(
         }
         return { rows: updated as T[], rowCount: updated.length };
       }
+      if (text === 'SELECT * FROM teaching_package_reviews WHERE tenant_id = $1 AND version_id = $2 AND stage_id = $3 ORDER BY created_at DESC, id DESC LIMIT 1') {
+        return { rows: [] as T[], rowCount: 0 };
+      }
       if (text.startsWith('UPDATE teaching_package_scientific_issue_reports SET status = $3')) {
         const [id, tenantId, status, linkedFindingId, linkedReviewId, note, now] = params as [
           string,

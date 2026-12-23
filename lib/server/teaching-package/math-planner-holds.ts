@@ -126,6 +126,8 @@ export interface EmbeddedHoldRecord {
    * again settles nothing then.
    */
   revealedIn?: string;
+  /** Another worked example reaches the printed equation inside its derivation. */
+  intermediate?: true;
   /** Only for a check that is held and proved. A graded one is always `verified`. */
   solution?: HeldSolution;
   /**
@@ -133,6 +135,8 @@ export interface EmbeddedHoldRecord {
    * and nothing proves whether what stands there is this check, whole and solved.
    */
   unproved?: true;
+  /** Inconclusive evidence for review only, never a proven fault. */
+  evidenceGap?: EmbeddedHoldProblem;
 }
 
 export const EMBEDDED_CHECK_WITHOUT_EPISODE = 'EMBEDDED_CHECK_WITHOUT_EPISODE';
@@ -2031,6 +2035,8 @@ interface Turn {
   problem?: EmbeddedHoldProblem;
   solution?: HeldSolution;
   unproved?: true;
+  /** Inconclusive evidence for review only, never a proven fault. */
+  evidenceGap?: EmbeddedHoldProblem;
   /** The episode puts the whole check and stops after it, well or badly. */
   asked: boolean;
   /** The first steps where the whole question is proved to stand on the board. */
@@ -2076,11 +2082,32 @@ function playOf(scenes: readonly SceneLike[]): Play {
 }
 
 /** The turn on one question, whole and proved, or the first thing that is wrong with it. */
-function turnOf({ steps, stops, titlesAt }: Play, check: PrintedCheck, hold: EmbeddedHold): Turn {
+function turnOf(
+  { steps, stops, titlesAt }: Play,
+  check: PrintedCheck,
+  hold: EmbeddedHold,
+  printedText = hold.text,
+): Turn {
   const putBy = (from: number, to: number, last: number) => {
     const board = boardAfter(steps, last).filter(({ ink }) => ink !== '');
     const now = board.filter(({ step }) => step >= from && step <= to);
     const inkOf = (objects: readonly BoardObject[]) => objects.map(({ ink }) => ink);
+    // A check copied as one multi-line object can include a cases environment
+    // or several RTL labels. Match the full string before splitting its clauses.
+    // This establishes only the question. Figure, disclosure and solution checks
+    // are still mandatory below.
+    if (
+      hold.own &&
+      now.length === 1 &&
+      hold.text.includes('\n') &&
+      /[\p{L}]{2,}/u.test(check.task) &&
+      [hold.text, printedText].some(
+        (source) =>
+          visible(now[0]!.ink).trim().replace(/\s+/gu, ' ') ===
+          visible(withoutMathMarks(source)).trim().replace(/\s+/gu, ' '),
+      )
+    )
+      return true;
     if (putsCheck(inkOf(now), check)) return true;
     // A step with nothing but frames puts nothing, whatever still stands there from before.
     if (inkOf(now).every((ink) => isFrame(ink, check))) return false;
@@ -2806,7 +2833,9 @@ function turnFor(
   const rest = unitText.replace(printed.text, '\n');
   const hold = printed.own ? { ...printed, text: withoutDescriptions(printed.text) } : printed;
   const check = printedCheck(hold, unitText, guideItems, rest);
-  const whole = turnOf(play, check, hold);
+  // A provider description can be present on the source copy but must not
+  // supply an answer, a missing diagram or the actual task being judged.
+  const whole = turnOf(play, check, hold, printed.text);
   if (whole.solution) return whole;
 
   const cut = partsOf(hold);
@@ -2894,7 +2923,7 @@ function turnFor(
     faults.find((fault) => fault !== null) ??
     (!isSeen ? 'figure_not_shown' : isUnsolved() ? 'solution_missing' : null);
   if (problem) return { status: 'not_held', problem, asked };
-  return { status: 'stopped', unproved: true, asked };
+  return { status: 'stopped', unproved: true, asked, evidenceGap: whole.problem };
 }
 
 // ── An earlier Scene ────────────────────────────────────────────────────────────────
@@ -3123,10 +3152,19 @@ function equationDisclosure<Of extends SceneLike>(
     for (const step of steps) {
       for (const raw of [...step.lines, step.said].flatMap(stepsIn)) {
         const clauses = raw.split(/[،,]\s*(?=[^،,]*=)/u);
-        if (clauses.filter((t) => assignment.test(compact(t))).length > 1) continue;
+        // On a board the answer label belongs to the sentence. Strip only an
+        // affirmative prefix, never negation, a choice list or a question.
+        const equation = (line: string) =>
+          compact(
+            line.replace(
+              /^\s*(?:الحل|الجواب|الإجابة|الاجابة)(?:\s+الصحيح[ة]?)?\s*(?:هو|هي|:|=)?\s*(?=[a-z]\s*=)/u,
+              '',
+            ),
+          );
+        if (clauses.filter((t) => assignment.test(equation(t))).length > 1) continue;
         for (const line of clauses) {
           const text = folded(line);
-          const math = compact(line);
+          const math = equation(line);
           if (sets(line) && !assignment.test(math)) {
             open = true;
             continue;
@@ -3259,10 +3297,10 @@ export function embeddedHoldRecords(
     const read = (played: readonly SceneLike[], isElsewhere = false) =>
       turnFor(playOf(played), hold, unitText, guideItems, isElsewhere);
     const sceneOf = (id: string) => scenes.find(({ outlineId }) => outlineId === id);
-    const held = (host: string, { status, problem, solution, unproved }: Turn) => ({
+    const held = (host: string, { status, problem, solution, unproved, evidenceGap }: Turn) => ({
       ...record(host, status, problem),
       ...(solution ? { solution } : {}),
-      ...(unproved ? { unproved } : {}),
+      ...(unproved ? { unproved, evidenceGap } : {}),
     });
     // A sound turn is none when an earlier Scene gave the answer. What is wrong with the turn
     // itself is said first: writing its episode again settles that.
@@ -3274,8 +3312,32 @@ export function embeddedHoldRecords(
       const before = scenes.slice(0, Math.max(0, first));
       const teller = answeredBefore(before, hold, unitText, guideItems);
       if (!teller) return held(host, turn);
+      // Keep publication gated when a different worked example solves the
+      // equation as an intermediate step. Let a teacher edit the overlap.
+      const prior = outlines.find((o) => o.id === teller.outlineId);
+      const intermediate = () => {
+        if (
+          !prior ||
+          prior.teachingRole !== 'worked_example' ||
+          !prior.sourceContentUnitIds?.length ||
+          cites(prior, unitId)
+        )
+          return false;
+        const task = formulaOf(printedCheck(hold, unitText, guideItems).task)?.form;
+        if (!task?.includes('=')) return false;
+        const lines = boardSteps(teller).flatMap((step) => step.lines.flatMap(stepsIn));
+        const at = lines.findIndex((line) => compact(line) === task);
+        return (
+          at > 0 &&
+          lines.slice(0, at).some((line) => {
+            const form = formulaOf(line)?.form;
+            return form?.includes('=') && form !== task;
+          })
+        );
+      };
       return {
         ...record(host, 'not_held', 'revealed_early'),
+        ...(intermediate() ? { intermediate: true as const } : {}),
         ...(teller.outlineId || teller.id ? { revealedIn: teller.outlineId || teller.id } : {}),
       };
     };

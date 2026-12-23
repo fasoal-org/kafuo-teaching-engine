@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { restoreLearnerTurn } from '@/lib/server/teaching-package/math-planner-recovery';
+import {
+  episodeActions,
+  type InteractiveEpisode,
+} from '@/lib/server/teaching-package/whiteboard-episode/questions';
 import { readAttempt } from '@/lib/server/teaching-package/math-planner-exercises';
 import { insertAttemptQuizzes } from '@/lib/server/teaching-package/attempt-quizzes';
 import type { KeyedGuideItem } from '@/lib/server/teaching-package/guide-answers';
@@ -312,6 +317,21 @@ const OUTLINES = [
     prerequisiteQuizOutlineIds: ['q-1'],
   }),
 ];
+it('restores only a provable learner turn before the solution', () => {
+  const episode = { content: boardScene('host', false).content } as unknown as InteractiveEpisode;
+  const recover = (input: InteractiveEpisode, holds = [HOLD]) =>
+    restoreLearnerTurn(input, 'scene', 'host', OUTLINES, holds, () => HOLD.text, []);
+  const result = recover(episode);
+  expect(episodeActions('scene', result).map((a) => a.type)).toEqual(['speech', 'pause', 'speech']);
+  expect(result.checks?.get(ASK.id)).toMatchObject({ resume: 'learner', purpose: 'thinking' });
+  expect(result.content).toBe(episode.content);
+  expect(recover(result)).toBe(result);
+  expect(recover(episode, [HOLD, { ...HOLD, taskId: 'other' }])).toBe(episode);
+  const early = {
+    content: { type: 'whiteboard-episode', program: { steps: [SOLVE, ASK] } },
+  } as unknown as InteractiveEpisode;
+  expect(recover(early)).toBe(early);
+});
 /** The first episode also teaches the passage of the conceptual question. */
 const IDEA_TAUGHT = [
   { ...OUTLINES[0]!, sourceContentUnitIds: ['example-1', 'idea'] },
@@ -334,6 +354,24 @@ const judged = (change: Partial<PlannerDeliveryInput> = {}) =>
     evidence,
     ...change,
   });
+it('keeps unresolved source obligations at Submit even with every scene present', () => {
+  const result = judged({
+    plan: {
+      mathPlannerAssessment: recordOf([QUIZ], { embeddedHolds: [HOLD] }),
+      learningObjectives: [objective('lo-1')],
+      mathSourceReview: {
+        pendingUnitIds: ['unit-a'],
+        questions: [],
+        figures: [],
+        pendingTaskIds: [],
+        digest: 'a'.repeat(64),
+      },
+    } as never,
+  });
+  expect(result).toContainEqual(
+    expect.objectContaining({ code: 'MATH_SOURCE_REVIEW', blocking: true, unitIds: ['unit-a'] }),
+  );
+});
 const codes = (defects: readonly PlannerDefect[]) => defects.map(({ code }) => code);
 const blocking = (defects: readonly PlannerDefect[]) =>
   defects.filter((defect) => defect.blocking).map(({ code }) => code);
@@ -548,10 +586,10 @@ describe('a lesson changed after its run', () => {
   it('finds a conceptual question whose passage no episode before it teaches any more', () => {
     const teaching = (id: string, teachingRole = 'explanation') =>
       outline(id, 'whiteboard-episode', { teachingRole, sourceContentUnitIds: ['idea'] });
-    const board = (id: string) => ({
+    const board = (id: string, text = IDEA) => ({
       id: `scene-${id}`,
       outlineId: id,
-      content: { type: 'whiteboard-episode', program: { steps: [step('نشرح', IDEA)] } },
+      content: { type: 'whiteboard-episode', program: { steps: [step('نشرح', text)] } },
     });
     const asked = quizScene('q-1', [PARALLEL]);
     const plan = {
@@ -573,6 +611,10 @@ describe('a lesson changed after its run', () => {
       );
     // The whole lesson, and the passage taught by the second episode alone, in any role that does.
     expect(found([board('idea-1'), board('idea-2'), asked])).toEqual([]);
+    expect(found([board('idea-1', 'المستقيمات'), board('idea-2', 'المتوازية'), asked])).toEqual([]);
+    expect(
+      found([board('idea-1', 'المستقيمات'), board('idea-2', 'المستقيمات'), asked]),
+    ).toHaveLength(1);
     expect(found([board('idea-2'), asked, board('idea-1')])).toEqual([]);
     // Every one of them moved behind the quiz, or gone.
     const [moved, ...rest] = found([asked, board('idea-1'), board('idea-2')]);
@@ -920,6 +962,20 @@ describe('the attempt before a group of exercises', () => {
       ],
     }).filter(({ blocking: stops }) => stops);
 
+  it('asks the teacher about only an exact exercise without a key', () => {
+    const noGuide = { ...evidence, guide: null, guideItems: [] };
+    expect(readAttempt(made, ASKED, noGuide)).toEqual({
+      lost: 0,
+      pictured: 0,
+      others: [],
+      forReview: 3,
+    });
+    expect(readAttempt(made, [ASKED[0], ASKED[0]], noGuide)).toMatchObject({ invalid: 1 });
+    expect(readAttempt(made, [FRANCE], noGuide)).toMatchObject({ invalid: 1 });
+    expect(readAttempt(made, [{ ...ASKED[0], answer: ['Z'] }], noGuide)).toMatchObject({
+      invalid: 1,
+    });
+  });
   it('requires one approved raw record even if the resolved key is still present', () => {
     const record = evidence.guideItems.find(
       (row) => row.contentUnitId === 'practice-1' && row.label === '1',
