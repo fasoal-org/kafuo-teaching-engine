@@ -1,11 +1,18 @@
-import { isWhiteboardEpisodeContent, type WhiteboardOp } from '@openmaic/dsl';
+import {
+  isWhiteboardEpisodeContent,
+  type WhiteboardOp,
+  type WhiteboardProgram,
+} from '@openmaic/dsl';
 
 import { whiteboardEpisodeCompatibility } from '@/lib/delivery/whiteboard-episode-capability';
+import { visibleBoardLinks } from './visible-links';
+import { visibleBoardView } from './board-view';
 import { boardSpeechCue } from './participation-speech';
 import { gestureIds } from './pen-members';
 import { GUIDED_PAGE_HEIGHT } from './guided-page-layout';
 import {
   isRecord,
+  releasedBoardTitle,
   WHITEBOARD_EPISODE_LEARNER_REFUSAL,
 } from '@/lib/server/teaching-package/learner-quiz-delivery';
 import { canonicalJson } from '@/lib/server/teaching-package/package-review-input';
@@ -26,6 +33,8 @@ export interface WhiteboardLearnerPosition {
   readonly sentenceBoundary?: {
     readonly lastVisibleSentenceId: string;
     readonly allowedOpIndices: ReadonlySet<number>;
+    /** A stop after that sentence still waits for the learner. */
+    readonly holdOpen?: boolean;
   };
 }
 
@@ -46,6 +55,8 @@ type WhiteboardLearnerProjection =
       episode: WhiteboardBridgeEpisode;
       runtimeDigest: string;
       sourceStepOpIndices: readonly number[];
+      /** By step id: the authored index of each delivered operation. Server only. */
+      sourceOpIndices: ReadonlyMap<string, readonly number[]>;
       disclosedObjectIds: ReadonlySet<string>;
     }
   | typeof WHITEBOARD_EPISODE_LEARNER_REFUSAL;
@@ -99,8 +110,31 @@ function learnerOp(
 export function visibleBoardProgram(
   program: WhiteboardBridgeProgram,
   steps: WhiteboardBridgeProgram['steps'],
+  predecessorObjectIds?: ReadonlySet<string>,
+  sourceOps?: ReadonlyMap<string, readonly number[]>,
+  holdOpen = false,
 ): WhiteboardBridgeProgram {
-  const { guidedViewTops: tops, ...rest } = program;
+  const {
+    guidedViewTops: tops,
+    boardLinks: _all,
+    boardView: _view,
+    boardLayouts: _layouts,
+    ...shared
+  } = program;
+  // A link names a result and its sources. Deliver it only with all of them.
+  const boardLinks = visibleBoardLinks(program, steps, predecessorObjectIds);
+  const rest = {
+    ...shared,
+    ...(boardLinks && { boardLinks }),
+    ...(visibleBoardView(
+      program as unknown as WhiteboardProgram,
+      steps as unknown as WhiteboardProgram['steps'],
+      sourceOps,
+      predecessorObjectIds,
+    ) as Pick<WhiteboardBridgeProgram, 'boardView' | 'boardLayouts'>),
+    // No board names work that is still to come.
+    title: releasedBoardTitle(program.title, program, steps, holdOpen),
+  };
   if (!tops) return { ...rest, steps };
   const visible = new Set<number>();
   for (const step of steps)
@@ -152,18 +186,26 @@ export function projectWhiteboardEpisodeForLearner(
     : last.sentences.length - 1;
   if (boundary && (count !== visible + 1 || lastSentence < 0)) return unavailable;
 
+  // Without a sentence cursor, a step that ends at a held one ends at an open stop.
+  const holdOpen = boundary
+    ? boundary.holdOpen === true
+    : count === held && held < program.steps.length;
   const disclosed = new Set(options.predecessorObjectIds);
   const sourceStepOpIndices: number[] = [];
   const sourceOps: WhiteboardOp[] = [];
+  const deliveredOps = new Map<string, number[]>();
   const steps = program.steps.slice(0, count).map((step, index) => {
     const isLast = index === count - 1;
     const partial = isLast && lastSentence < step.sentences.length - 1;
     const sentences = (partial ? step.sentences.slice(0, lastSentence + 1) : step.sentences).map(
       ({ id, text }) => ({ id, text }),
     );
+    const indices: number[] = [];
+    deliveredOps.set(step.id, indices);
     return {
       id: step.id,
-      title: partial ? sentences[0]!.text : step.title,
+      // A title can say what the step comes to. It is out when nothing of the step is left.
+      title: partial || (isLast && holdOpen) ? sentences[0]!.text : step.title,
       say: partial ? sentences.map(({ text }) => text).join(' ') : step.say,
       sentences,
       ops: step.ops.flatMap((op, sourceIndex) => {
@@ -171,6 +213,7 @@ export function projectWhiteboardEpisodeForLearner(
         if (onSourceOps) sourceOps.push(op);
         const projected = learnerOp(op, disclosed, options.allowedImageRefs, options.imageRefs);
         if (!projected) return [];
+        indices.push(sourceIndex);
         if (isLast) sourceStepOpIndices.push(sourceIndex);
         return projected;
       }),
@@ -178,7 +221,18 @@ export function projectWhiteboardEpisodeForLearner(
   });
   const delivery = parseWhiteboardHostMessage(
     whiteboardHostMessage('load', {
-      episodes: [{ episodeId: program.episodeId, program: visibleBoardProgram(program, steps) }],
+      episodes: [
+        {
+          episodeId: program.episodeId,
+          program: visibleBoardProgram(
+            program,
+            steps,
+            options.predecessorObjectIds ?? new Set<string>(),
+            deliveredOps,
+            holdOpen,
+          ),
+        },
+      ],
     }),
   );
   if (delivery?.kind !== 'load' || !delivery.episodes[0]) return unavailable;
@@ -187,6 +241,7 @@ export function projectWhiteboardEpisodeForLearner(
     episode: delivery.episodes[0],
     runtimeDigest: runtime.runtimeDigest,
     sourceStepOpIndices,
+    sourceOpIndices: deliveredOps,
     disclosedObjectIds: disclosed,
   };
 }
@@ -265,7 +320,10 @@ function hasUnverifiedNativeBoundary(scene: Record<string, unknown>): boolean {
 export function authorizedWhiteboardSceneProjections(
   body: unknown,
   options: ScopedSceneProjectionOptions,
-  onCurrentProjection?: (sourceStepOpIndices: readonly number[]) => void,
+  onCurrentProjection?: (
+    sourceStepOpIndices: readonly number[],
+    sourceOpIndices: ReadonlyMap<string, readonly number[]>,
+  ) => void,
 ): ReadonlyMap<string, WhiteboardBridgeProgram> {
   const projections = new Map<string, WhiteboardBridgeProgram>();
   const { checkpoint, stageId, versionId } = options;
@@ -372,11 +430,31 @@ export function authorizedWhiteboardSceneProjections(
       const { program } = projected.episode;
       disclosed = projected.disclosedObjectIds;
       if (isCurrent) {
-        onCurrentProjection?.(projected.sourceStepOpIndices);
+        onCurrentProjection?.(projected.sourceStepOpIndices, projected.sourceOpIndices);
       }
       if (!deliver) continue;
+      // An earlier board keeps only its lasting marks. Its places on other widths follow.
+      const kept = new Map(
+        program.steps.map((step) => [
+          step.id,
+          step.ops.flatMap((op, i) =>
+            isCurrent || op.op !== 'mark' || op.persistence === 'persistent' ? [i] : [],
+          ),
+        ]),
+      );
       projections.set(id, {
         ...program,
+        ...(program.boardLayouts && {
+          boardLayouts: program.boardLayouts.map((layout) => ({
+            ...layout,
+            steps: Object.fromEntries(
+              Object.entries(layout.steps).map(([stepId, places]) => [
+                stepId,
+                kept.get(stepId)!.map((i) => places[i]!),
+              ]),
+            ),
+          })),
+        }),
         steps: program.steps.map((step) => {
           const cueSentences =
             isCurrent && options.includeCurrentCues
@@ -384,11 +462,10 @@ export function authorizedWhiteboardSceneProjections(
               : undefined;
           return {
             ...step,
-            ops: step.ops
-              .filter((op) => isCurrent || op.op !== 'mark' || op.persistence === 'persistent')
-              .map(({ cue, ...drawing }) =>
-                cue && cueSentences?.has(cue.sentenceId) ? { ...drawing, cue } : drawing,
-              ),
+            ops: kept.get(step.id)!.map((i) => {
+              const { cue, ...drawing } = step.ops[i]!;
+              return cue && cueSentences?.has(cue.sentenceId) ? { ...drawing, cue } : drawing;
+            }),
           };
         }),
       });

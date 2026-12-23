@@ -549,6 +549,91 @@ describe('settlement (owner, 17 Nov 2026: the approved answer is the truth, noth
     expect(pruned.content.questions).toHaveLength(1);
   });
 
+  // Third independent check of the mathematics Planner V3: a writer that gives the answer away in
+  // every reply. Losing its key took the item out of the plan the last check reads.
+  describe('an attempt whose every reply states the answer in the question', () => {
+    const plan: GuideOutlinePlan = {
+      role: 'attempt',
+      items: [EX11],
+      questionOf: { '6249|11': 0 },
+      questionCount: 2,
+    };
+    const TOLD = {
+      question: 'أسعار: 2، 4، 8، 16. ما العدد التالي؟ (الجواب 32)',
+      options: ['24', '32'],
+      answer: 'B',
+    };
+    const SOUND = { question: 'سؤال آخر؟', options: ['1', '2'], answer: 'A' };
+    const settledWith = async (strictAttempts: boolean, ...written: (typeof SOUND)[]) => {
+      const settled: GuideAnswerSettlement[] = [];
+      const instance = createGuideAnswerGuard({
+        unitTexts: UNIT_TEXTS,
+        onSettled: (settlement) => settled.push(settlement),
+        ...(strictAttempts ? { strictAttempts } : {}),
+      });
+      instance.usePlans(new Map([['ex-attempt', { ...plan, questionCount: written.length }]]));
+      const attempt = outline('ex-attempt', 'quiz');
+      const reply = quiz(...written);
+      const kept = await guardedSceneContent(instance, attempt, reply, async () => reply);
+      const pruned = instance.pruneAttempt(kept.outline, kept.content);
+      const left = 'drop' in pruned ? 0 : (pruned.content as typeof reply).questions.length;
+      return {
+        left,
+        records: settled.map(({ action, dropped, removedQuestions }) => ({
+          action,
+          dropped,
+          removedQuestions,
+        })),
+      };
+    };
+
+    it('loses that question in a V3 lesson, and the record says which', async () => {
+      const { left, records } = await settledWith(true, TOLD, SOUND);
+      expect(left).toBe(1);
+      expect(records.at(-1)).toEqual({
+        action: 'questions_removed',
+        dropped: [],
+        removedQuestions: [0],
+      });
+      const alone = await settledWith(true, TOLD);
+      expect(alone.left).toBe(0);
+      expect(alone.records.at(-1)).toMatchObject({
+        action: 'attempt_dropped',
+        dropped: ['ex-attempt'],
+      });
+      // A sound attempt keeps both and is recorded nowhere.
+      expect(await settledWith(true, { ...TOLD, question: 'ما العدد التالي؟' }, SOUND)).toEqual({
+        left: 2,
+        records: [],
+      });
+    });
+
+    // Last independent check: 4 is printed in the exercise too, so telling it was no leak.
+    it.each([
+      ['أسعار: 2، 32، 8، 16. ما العدد التالي؟ (الجواب: 32)', 1],
+      ['أسعار: 2، 4، 8، 16. ما العدد التالي؟ (الجواب اثنان وثلاثون)', 1],
+      ['أسعار: 2، 4، 8، 16. الإجابة هي 32. ما العدد التالي؟', 1],
+      // The number stands among the data, or the answer word asks and tells nothing.
+      ['أسعار: 2، 32، 8، 16. ما العدد التالي؟', 2],
+      ['أسعار: 2، 32، 8، 16. ما العدد التالي؟ اختر الإجابة الصحيحة.', 2],
+    ])('reads «%s» by what stands after the answer word', async (question, left) => {
+      const unitTexts = new Map([['6249', '11) أسعار: 2، 32، 8، 16. ما العدد التالي؟']]);
+      const instance = createGuideAnswerGuard({ unitTexts, strictAttempts: true });
+      instance.usePlans(new Map([['ex-attempt', plan]]));
+      const attempt = outline('ex-attempt', 'quiz');
+      const reply = quiz({ ...TOLD, question }, SOUND);
+      const kept = await guardedSceneContent(instance, attempt, reply, async () => reply);
+      const pruned = instance.pruneAttempt(kept.outline, kept.content);
+      expect('drop' in pruned ? 0 : (pruned.content as typeof reply).questions).toHaveLength(left);
+    });
+
+    it('is as it was in every other lesson', async () => {
+      const { left, records } = await settledWith(false, TOLD, SOUND);
+      expect(left).toBe(2);
+      expect(records.some(({ removedQuestions }) => removedQuestions.length > 0)).toBe(false);
+    });
+  });
+
   it('gives an attempt a model-free narration when it still states the answer', () => {
     const { instance } = guard({ 'ex-attempt': ATTEMPT });
     const findings = instance.checkNarration(outline('ex-attempt', 'quiz'), [

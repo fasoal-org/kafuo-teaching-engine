@@ -23,6 +23,7 @@ import {
   type WhiteboardHoldDock,
   type WhiteboardHoldHeading,
 } from '@/lib/playback/whiteboard-hold-card';
+import type { WhiteboardThinkingStop } from '@/lib/playback/thinking-stop';
 
 export interface HoldCardView {
   heading: WhiteboardHoldHeading;
@@ -85,19 +86,101 @@ function useRemainingSeconds(presentation: string, remainingMs: number): number 
   return seconds;
 }
 
+/**
+ * The time that is really left of an optional thinking stop, a way to keep it open and the
+ * way on. It never shows for a required answer, which has no such stop.
+ */
+export function ThinkingStopControls({
+  stop,
+  durationMs,
+  onContinue,
+}: {
+  stop: WhiteboardThinkingStop;
+  durationMs: number;
+  onContinue: () => void;
+}) {
+  const { t, locale } = useI18n();
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    const update = () => setTick((tick) => tick + 1);
+    const timer = setInterval(update, 200);
+    const leave = stop.subscribe(update);
+    return () => {
+      clearInterval(timer);
+      leave();
+    };
+  }, [stop]);
+  const { remainingMs, keptOpen } = stop;
+  const seconds = Math.ceil(remainingMs / 1000);
+  const fraction = Math.min(1, remainingMs / durationMs);
+  return (
+    <div className="flex min-w-0 items-center justify-center gap-2 whitespace-nowrap">
+      {!keptOpen && (
+        <>
+          <div
+            className="grid size-9 shrink-0 place-items-center rounded-full"
+            style={{ background: `conic-gradient(#087f71 ${fraction * 100}%, #e6edf0 0)` }}
+          >
+            <span
+              className="grid size-7 place-items-center rounded-full bg-white text-sm font-bold text-teal-900 tabular-nums"
+              role="timer"
+              aria-live="off"
+              aria-label={t('activity.hold.remaining', { seconds })}
+              data-testid="dg5-pause-remaining"
+            >
+              {seconds.toLocaleString(locale)}
+            </span>
+          </div>
+          <span aria-hidden="true" className="hidden text-sm text-slate-600 sm:inline">
+            {t('whiteboard.attemptTime')}
+          </span>
+          <button
+            type="button"
+            onClick={() => stop.keepOpen()}
+            className="min-h-11 rounded-full border border-teal-200 bg-white px-3 text-sm font-semibold text-teal-900 hover:bg-teal-50 focus-visible:outline-2 focus-visible:outline-teal-700"
+          >
+            {t('whiteboard.moreTime')}
+          </button>
+        </>
+      )}
+      <button
+        type="button"
+        onClick={onContinue}
+        className="min-h-11 rounded-full bg-teal-700 px-4 text-sm font-semibold text-white hover:bg-teal-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-700"
+      >
+        {t('whiteboard.continueLesson')}
+      </button>
+    </div>
+  );
+}
+
 /** The board viewport owns placement. Its playback controller owns the deadline. */
 export function BoardThinkingCountdown({
   presentation,
   durationMs,
   onContinue,
+  stop,
 }: {
   presentation: string;
   durationMs: number;
   onContinue: () => void;
+  /** The time the playback controller really counts. With it a learner can keep the stop open. */
+  stop?: WhiteboardThinkingStop | null;
 }) {
   const { t, locale } = useI18n();
   const seconds = useRemainingSeconds(presentation, durationMs);
   const fraction = Math.min(1, (seconds * 1000) / durationMs);
+  if (stop)
+    return (
+      <div
+        className="pointer-events-none absolute inset-x-0 bottom-3 z-30 flex justify-center px-3"
+        data-testid="board-thinking-countdown"
+      >
+        <div className="pointer-events-auto max-w-full rounded-full bg-white/95 px-3 py-1 shadow-lg ring-1 ring-slate-200">
+          <ThinkingStopControls stop={stop} durationMs={durationMs} onContinue={onContinue} />
+        </div>
+      </div>
+    );
   return (
     <div
       className="pointer-events-none absolute inset-0 z-30 grid place-items-center [container-type:size]"

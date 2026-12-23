@@ -146,6 +146,113 @@ export interface WhiteboardBridgeMarkTarget {
 }
 export type WhiteboardBridgeMarkStyle = 'circle' | 'underline' | 'double_underline' | 'arrow' | 'box' | 'trace' | 'cancel';
 export type WhiteboardBridgeMark = BridgeOpBase & { op:'mark';id:string;style:WhiteboardBridgeMarkStyle;persistence:'temporary'|'persistent';target:WhiteboardBridgeMarkTarget;to?:WhiteboardBridgeMarkTarget;sourceStep?:string };
+// linked-board:begin
+/** Marks over several exact parts. They exist only on a board that stores its links. */
+export type WhiteboardBridgeGroupMark = BridgeOpBase & {
+  op: 'mark';
+  id: string;
+  persistence: 'temporary' | 'persistent';
+} & (
+    | { style: 'brace'; targets: WhiteboardBridgeMarkTarget[] }
+    | {
+        style: 'distribution';
+        target: WhiteboardBridgeMarkTarget;
+        destinations: WhiteboardBridgeMarkTarget[];
+      }
+  );
+export type WhiteboardBridgeAnyMark = WhiteboardBridgeMark | WhiteboardBridgeGroupMark;
+/** The stored sources of new work, by object and content version (the DSL's shape). */
+export interface WhiteboardBridgeBoardLinks {
+  v: 1;
+  links: WhiteboardBridgeBoardLink[];
+}
+export interface WhiteboardBridgeBoardLink {
+  id: string;
+  version: number;
+  span?: { start: number; end: number };
+  sources: { target: WhiteboardBridgeMarkTarget; versions: number[] }[];
+}
+/** What a part of the board is for. The runtime owns the colour and the line of each. */
+export type WhiteboardBridgeTone = string;
+/** The room of one equation version that is wider than it. Only that equation moves in it. */
+export interface WhiteboardBridgeBoardWindow {
+  id: string;
+  version: number;
+  left: number;
+  width: number;
+}
+/**
+ * One table that is wider than the board: its frame, lines and cells by id, and where each
+ * authored column stands. It moves inside its room, where its first column stays, or stands in
+ * parts that repeat some of its ink.
+ */
+export interface WhiteboardBridgeBoardTable {
+  id: string;
+  lines: string[];
+  cells: { id: string; row: number; column: number }[];
+  columns: { left: number; top: number; width: number }[];
+  rowHeight: number;
+  room?: { left: number; width: number; side: 'left' | 'right'; scrollFirst?: true };
+  repeats?: { id: string; dx: number; dy: number }[];
+}
+/** One exact part and its tone: a whole version, its appended span, or a selected part. */
+export interface WhiteboardBridgeToneItem {
+  id: string;
+  version: number;
+  tone: WhiteboardBridgeTone;
+  part?: WhiteboardBridgeMarkTarget;
+}
+/** Presentation the server derived from checked structure. Never authored. */
+export interface WhiteboardBridgeBoardView {
+  v: 1;
+  /** Board width and page height, in board units. */
+  width: number;
+  height: number;
+  tones: WhiteboardBridgeToneItem[];
+  /** Where each view of the board safely starts, from the top down. */
+  tops: number[];
+  windows?: WhiteboardBridgeBoardWindow[];
+  tables?: WhiteboardBridgeBoardTable[];
+}
+/** The place of one operation on another board width: position and size only. */
+export type WhiteboardBridgePlace = Record<string, number | string | number[]>;
+/** The same operations placed for another board width. The host applies one before `load`. */
+export interface WhiteboardBridgeBoardLayout {
+  width: number;
+  height: number;
+  tops: number[];
+  windows?: WhiteboardBridgeBoardWindow[];
+  tables?: WhiteboardBridgeBoardTable[];
+  steps: Record<string, (WhiteboardBridgePlace | null)[]>;
+}
+/** One part of the visible board whose origin can be shown. */
+export interface WhiteboardTraceItem {
+  episodeId: string;
+  id: string;
+  version: number;
+  /** The rendered text of the part, for a control's name. */
+  label: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+export interface WhiteboardTraceSource {
+  id: string;
+  version: number;
+  label: string;
+  /** False when the source is no longer on the visible board. */
+  live: boolean;
+  /** Where a live source stands, in board units. */
+  x?: number;
+  y?: number;
+  w?: number;
+  h?: number;
+}
+export interface WhiteboardTraceSelection extends WhiteboardTraceItem {
+  sources: WhiteboardTraceSource[];
+}
+// linked-board:end
 // semantic-marks:end
 export type WhiteboardBridgeOp =
   | (BridgeObjectOpBase & {
@@ -267,6 +374,9 @@ export type WhiteboardBridgeOp =
   // native-effects:end
   // semantic-marks:begin
   | WhiteboardBridgeMark
+  // linked-board:begin
+  | WhiteboardBridgeGroupMark
+  // linked-board:end
   | (BridgeOpBase & { op: 'laser'; target: string; part: WhiteboardBridgeMarkTarget })
   // semantic-marks:end
   | (BridgeOpBase & {
@@ -305,6 +415,11 @@ export interface WhiteboardBridgeProgram {
   guidedViewTops?: number[];
   // host-camera:end
   // guided-board:end
+  // linked-board:begin
+  boardLinks?: WhiteboardBridgeBoardLinks;
+  boardView?: WhiteboardBridgeBoardView;
+  boardLayouts?: WhiteboardBridgeBoardLayout[];
+  // linked-board:end
 }
 
 /** One op-timing entry of a timeline on the bridge (C2 `WhiteboardOpTimelineEntry`). */
@@ -569,6 +684,29 @@ export type WhiteboardHostMessage =
       value: number;
     })
   // widget-input:end
+  // linked-board:begin
+  /**
+   * Show where a visible part came from. `list` names every traceable part, `at` picks the
+   * part under a point (`reach` is the touch allowance), `select` picks one by its content
+   * version and `clear` removes the student's overlay. `show` frames one stored `source`, the
+   * exact part and versions of it, for a review of the board as it was. `pan` moves the
+   * equation under a point inside its own room, when it is wider than it. `look` does it for
+   * one source of the picked part, by its place in the list. The teacher's ink never changes.
+   */
+  | (Envelope<'trace'> & {
+      requestId: string;
+      episodeId: string;
+      action: 'list' | 'at' | 'select' | 'show' | 'pan' | 'look' | 'clear';
+      x?: number;
+      y?: number;
+      dx?: number;
+      reach?: number;
+      id?: string;
+      version?: number;
+      index?: number;
+      source?: WhiteboardBridgeBoardLink['sources'][number];
+    })
+  // linked-board:end
   /** Reduced motion: final states without animation, with the same holds. */
   | (Envelope<'motion'> & { reduced: boolean })
   /** Ask for the board state (bounded to what was delivered). */
@@ -614,6 +752,18 @@ export type WhiteboardRuntimeMessage =
       lint: WhiteboardLintResult;
       snapshots: WhiteboardStepSnapshot[];
     })
+  // linked-board:begin
+  /**
+   * The answer to `trace`. `items` has every part for `list`, and the equally plausible
+   * parts for an unclear `at`: the host then asks the student which one.
+   */
+  | (Envelope<'traced'> & {
+      requestId: string;
+      episodeId: string;
+      items: WhiteboardTraceItem[];
+      selection?: WhiteboardTraceSelection;
+    })
+  // linked-board:end
   /** A student acted on a widget. */
   | (Envelope<'widget-event'> & { episodeId: string; event: WhiteboardWidgetEvent })
   /** The runtime failed; the host shows its unavailable state. */
@@ -636,6 +786,9 @@ export const WHITEBOARD_HOST_MESSAGE_KINDS = [
   // widget-input:begin
   'restore-widget-input',
   // widget-input:end
+  // linked-board:begin
+  'trace',
+  // linked-board:end
   'motion',
   'request-state',
   'request-evidence',
@@ -651,6 +804,9 @@ export const WHITEBOARD_RUNTIME_MESSAGE_KINDS = [
   'size',
   'state',
   'evidence',
+  // linked-board:begin
+  'traced',
+  // linked-board:end
   'widget-event',
   'error',
 ] as const satisfies readonly WhiteboardRuntimeMessageKind[];
@@ -984,6 +1140,205 @@ function parseMarkTarget(raw: unknown): WhiteboardBridgeMarkTarget | null {
   if(out.region&&!out.area&&!out.path || out.path && !out.region || out.area&&(out.text||out.math)) return null;
   return out;
 }
+// linked-board:begin
+function parseMarkTargets(raw: unknown, least: number): WhiteboardBridgeMarkTarget[] | null {
+  if (!Array.isArray(raw) || raw.length < least || raw.length > WHITEBOARD_BRIDGE_MAX_IDS) return null;
+  const out: WhiteboardBridgeMarkTarget[] = [];
+  for (const item of raw) {
+    const target = parseMarkTarget(item);
+    if (!target) return null;
+    out.push(target);
+  }
+  // Two equal parts cannot be told apart on the board.
+  return new Set(out.map((target) => JSON.stringify(target))).size === out.length ? out : null;
+}
+function parseGroupMark(raw: Fields, cue?: WhiteboardBridgeCue): WhiteboardBridgeGroupMark | null {
+  const brace = raw.style === 'brace';
+  const keys = ['op', 'id', 'style', 'persistence', 'cue', ...(brace ? ['targets'] : ['target', 'destinations'])];
+  if (!isId(raw.id) || Object.keys(raw).some((key) => !keys.includes(key))) return null;
+  if (raw.persistence !== 'temporary' && raw.persistence !== 'persistent') return null;
+  const parts = parseMarkTargets(brace ? raw.targets : raw.destinations, 2);
+  if (!parts) return null;
+  const persistence: 'temporary' | 'persistent' = raw.persistence;
+  const base = { op: 'mark' as const, id: raw.id, persistence, ...(cue ? { cue } : {}) };
+  if (brace) return { ...base, style: 'brace', targets: parts };
+  const target = parseMarkTarget(raw.target);
+  return target ? { ...base, style: 'distribution', target, destinations: parts } : null;
+}
+function parseBoardSource(raw: unknown): WhiteboardBridgeBoardLink['sources'][number] | null {
+  if (!isPlainObject(raw) || Object.keys(raw).length !== 2 || !Array.isArray(raw.versions)) return null;
+  const target = parseMarkTarget(raw.target);
+  if (!target || raw.versions.length !== (target.members ?? [target.id]).length) return null;
+  const versions: number[] = [];
+  for (const version of raw.versions) {
+    if (!isNonNegInt(version, WHITEBOARD_BRIDGE_MAX_TIMELINE_ENTRIES)) return null;
+    versions.push(version);
+  }
+  return { target, versions };
+}
+function parseBoardLinks(raw: unknown): WhiteboardBridgeBoardLinks | null {
+  if (!isPlainObject(raw) || raw.v !== 1 || !Array.isArray(raw.links)) return null;
+  if (Object.keys(raw).length !== 2 || raw.links.length > WHITEBOARD_BRIDGE_MAX_TIMELINE_ENTRIES) return null;
+  const links: WhiteboardBridgeBoardLink[] = [];
+  const seen = new Set<string>();
+  for (const item of raw.links) {
+    if (!isPlainObject(item) || !isId(item.id) || !isNonNegInt(item.version, WHITEBOARD_BRIDGE_MAX_TIMELINE_ENTRIES) || !item.version) return null;
+    if (Object.keys(item).some((key) => !['id', 'version', 'span', 'sources'].includes(key))) return null;
+    const key = item.version + ':' + item.id;
+    if (seen.has(key) || !Array.isArray(item.sources) || !item.sources.length || item.sources.length > WHITEBOARD_BRIDGE_MAX_IDS) return null;
+    seen.add(key);
+    const sources: WhiteboardBridgeBoardLink['sources'] = [];
+    for (const raw of item.sources) {
+      const source = parseBoardSource(raw);
+      if (!source) return null;
+      sources.push(source);
+    }
+    const link: WhiteboardBridgeBoardLink = { id: item.id, version: item.version, sources };
+    if (item.span !== undefined) {
+      const span = item.span;
+      if (!isPlainObject(span) || Object.keys(span).length !== 2) return null;
+      if (!isNonNegInt(span.start, WHITEBOARD_BRIDGE_PROGRAM_TEXT_MAX) || !isNonNegInt(span.end, WHITEBOARD_BRIDGE_PROGRAM_TEXT_MAX)) return null;
+      if (!span.start || span.end <= span.start) return null;
+      link.span = { start: span.start, end: span.end };
+    }
+    links.push(link);
+  }
+  return { v: 1, links };
+}
+/** Branches are named `a` to `z`, then `aa` and on. */
+const BRIDGE_TONE = /^(?:[a-z]{1,2}|result)$/;
+function parseBoardWindows(raw: unknown): WhiteboardBridgeBoardWindow[] | null {
+  if (!Array.isArray(raw) || raw.length > WHITEBOARD_BRIDGE_MAX_TIMELINE_ENTRIES) return null;
+  const windows: WhiteboardBridgeBoardWindow[] = [];
+  for (const item of raw) {
+    if (!isPlainObject(item) || Object.keys(item).length !== 4) return null;
+    const { id, version, left, width } = item;
+    if (!isId(id) || !isPosInt(version, WHITEBOARD_BRIDGE_MAX_TIMELINE_ENTRIES)) return null;
+    if (!isFiniteNumber(left) || left < 0 || !isFiniteNumber(width) || width <= 0 || left + width > 4096) return null;
+    windows.push({ id, version, left, width });
+  }
+  return windows;
+}
+/** Every item of a list read by `read`, or null when one is refused. */
+function parseList<T>(raw: unknown, limit: number, read: (item: Fields) => T | null): T[] | null {
+  if (!Array.isArray(raw) || raw.length > limit) return null;
+  const out: T[] = [];
+  for (const item of raw) {
+    const value = isPlainObject(item) ? read(item) : null;
+    if (value === null) return null;
+    out.push(value);
+  }
+  return out;
+}
+const hasOnly = (raw: Fields, keys: readonly string[]) => Object.keys(raw).every((key) => keys.includes(key));
+function parseBoardTables(raw: unknown, board: number): WhiteboardBridgeBoardTable[] | null {
+  return parseList(raw, WHITEBOARD_BRIDGE_MAX_OPS, (item) => {
+    if (!hasOnly(item, ['id', 'lines', 'cells', 'columns', 'rowHeight', 'room', 'repeats'])) return null;
+    const { id, rowHeight, room: space } = item;
+    if (!isId(id) || !isFiniteNumber(rowHeight) || rowHeight <= 0) return null;
+    if (!Array.isArray(item.lines) || item.lines.length > WHITEBOARD_BRIDGE_MAX_OPS || !item.lines.every(isId)) return null;
+    const lines = item.lines as string[];
+    const columns = parseList(item.columns, WHITEBOARD_BRIDGE_MAX_TABLE_COLS, (column) => {
+      const { left, top, width } = column;
+      if (!hasOnly(column, ['left', 'top', 'width'])) return null;
+      return isFiniteNumber(left) && isFiniteNumber(top) && isFiniteNumber(width) && width > 0 ? { left, top, width } : null;
+    });
+    if (!columns?.length) return null;
+    const cells = parseList(item.cells, WHITEBOARD_BRIDGE_MAX_OPS, (cell) => {
+      const { id, row, column } = cell;
+      if (!hasOnly(cell, ['id', 'row', 'column']) || !isId(id)) return null;
+      return isNonNegInt(row, WHITEBOARD_BRIDGE_MAX_TABLE_ROWS - 1) && isNonNegInt(column, columns.length - 1) ? { id, row, column } : null;
+    });
+    if (!cells) return null;
+    const own = new Set([id, ...lines, ...cells.map((cell) => cell.id)]);
+    if (own.size !== 1 + lines.length + cells.length) return null;
+    let room: WhiteboardBridgeBoardTable['room'];
+    if (space !== undefined) {
+      if (!isPlainObject(space) || !hasOnly(space, ['left', 'width', 'side', 'scrollFirst'])) return null;
+      if ('scrollFirst' in space && space.scrollFirst !== true) return null;
+      const { left, width, side } = space;
+      if (!isFiniteNumber(left) || left < 0 || !isFiniteNumber(width) || left + width > board) return null;
+      if (width <= (space.scrollFirst ? 0 : columns[0]!.width) || (side !== 'left' && side !== 'right')) return null;
+      room = { left, width, side, ...(space.scrollFirst === true && { scrollFirst: true as const }) };
+    }
+    const repeats = item.repeats === undefined ? undefined : parseList(item.repeats, WHITEBOARD_BRIDGE_MAX_OPS, (repeat) => {
+      const { id, dx, dy } = repeat;
+      if (!hasOnly(repeat, ['id', 'dx', 'dy']) || !isId(id) || !own.has(id)) return null;
+      return isFiniteNumber(dx) && isFiniteNumber(dy) ? { id, dx, dy } : null;
+    });
+    if (repeats === null) return null;
+    return { id, lines, cells, columns, rowHeight, ...(room ? { room } : {}), ...(repeats ? { repeats } : {}) };
+  });
+}
+/** The size of one board view and the safe start of each. */
+function parseViewSize(raw: Fields): { width: number; height: number; tops: number[] } | null {
+  const { width, height } = raw;
+  if (!isFiniteNumber(width) || width < 320 || width > 4096) return null;
+  if (!isFiniteNumber(height) || height < 320 || height > 8192) return null;
+  if (!Array.isArray(raw.tops) || !raw.tops.length || raw.tops.length > WHITEBOARD_BRIDGE_MAX_TIMELINE_ENTRIES) return null;
+  const tops: number[] = [];
+  for (const top of raw.tops) {
+    if (!isFiniteNumber(top) || top < 0 || (tops.length && top <= tops[tops.length - 1]!)) return null;
+    tops.push(top);
+  }
+  return { width, height, tops };
+}
+function parseBoardView(raw: unknown): WhiteboardBridgeBoardView | null {
+  if (!isPlainObject(raw) || raw.v !== 1 || Object.keys(raw).some((key) => !['v', 'width', 'height', 'tones', 'tops', 'bottom', 'opens', 'windows', 'tables'].includes(key))) return null;
+  const size = parseViewSize(raw);
+  if (!size) return null;
+  const windows = raw.windows === undefined ? undefined : parseBoardWindows(raw.windows);
+  const tables = raw.tables === undefined ? undefined : parseBoardTables(raw.tables, size.width);
+  if (windows === null || tables === null) return null;
+  if (!Array.isArray(raw.tones) || raw.tones.length > WHITEBOARD_BRIDGE_MAX_TIMELINE_ENTRIES) return null;
+  const tones: WhiteboardBridgeToneItem[] = [];
+  for (const item of raw.tones) {
+    if (!isPlainObject(item) || !isId(item.id) || typeof item.tone !== 'string' || !BRIDGE_TONE.test(item.tone)) return null;
+    if (!isPosInt(item.version, WHITEBOARD_BRIDGE_MAX_TIMELINE_ENTRIES)) return null;
+    if (Object.keys(item).some((key) => !['id', 'version', 'tone', 'part', 'links'].includes(key))) return null;
+    const part = item.part === undefined ? undefined : parseMarkTarget(item.part);
+    if (part === null) return null;
+    tones.push({ id: item.id, version: item.version, tone: item.tone, ...(part ? { part } : {}) });
+  }
+  return { v: 1, ...size, tones, ...(windows ? { windows } : {}), ...(tables ? { tables } : {}) };
+}
+const BRIDGE_PLACE_FIELDS: ReadonlySet<string> = new Set([
+  'x', 'y', 'w', 'h', 'x1', 'y1', 'x2', 'y2', 'cx', 'cy', 'rx', 'ry', 'dx', 'dy', 'size', 'width', 'd', 'text', 'columnWidths',
+]);
+function parsePlace(raw: unknown): WhiteboardBridgePlace | null {
+  if (!isPlainObject(raw)) return null;
+  for (const [key, value] of Object.entries(raw)) {
+    if (!BRIDGE_PLACE_FIELDS.has(key)) return null;
+    const list = key === 'columnWidths';
+    const words = key === 'd' || key === 'text';
+    if (list ? !Array.isArray(value) || !value.every(isFiniteNumber) : words ? typeof value !== 'string' || value.length > WHITEBOARD_BRIDGE_PROGRAM_TEXT_MAX : !isFiniteNumber(value)) return null;
+  }
+  return { ...raw } as WhiteboardBridgePlace;
+}
+function parseBoardLayouts(raw: unknown, steps: readonly { id: string; ops: readonly unknown[] }[]): WhiteboardBridgeBoardLayout[] | null {
+  if (!Array.isArray(raw) || raw.length > 4) return null;
+  const layouts: WhiteboardBridgeBoardLayout[] = [];
+  for (const item of raw) {
+    if (!isPlainObject(item) || !isPlainObject(item.steps)) return null;
+    if (Object.keys(item).some((key) => !['width', 'height', 'tops', 'bottom', 'opens', 'windows', 'tables', 'steps'].includes(key))) return null;
+    const size = parseViewSize(item);
+    if (!size || Object.keys(item.steps).length !== steps.length) return null;
+    const windows = item.windows === undefined ? undefined : parseBoardWindows(item.windows);
+    const tables = item.tables === undefined ? undefined : parseBoardTables(item.tables, size.width);
+    if (windows === null || tables === null) return null;
+    const places: WhiteboardBridgeBoardLayout['steps'] = {};
+    for (const { id, ops } of steps) {
+      const list = Object.hasOwn(item.steps, id) ? item.steps[id] : null;
+      if (!Array.isArray(list) || list.length !== ops.length) return null;
+      const parsed = list.map((place) => (place === null ? null : parsePlace(place)));
+      if (parsed.some((place, i) => !place && list[i] !== null)) return null;
+      places[id] = parsed;
+    }
+    layouts.push({ ...size, ...(windows ? { windows } : {}), ...(tables ? { tables } : {}), steps: places });
+  }
+  return layouts;
+}
+// linked-board:end
 // semantic-marks:end
 function parseOp(raw: unknown): WhiteboardBridgeOp | null {
   if (!isPlainObject(raw) || typeof raw.op !== 'string') return null;
@@ -997,6 +1352,11 @@ function parseOp(raw: unknown): WhiteboardBridgeOp | null {
   }
 
   // semantic-marks:begin
+  // linked-board:begin
+  if (kind === 'mark' && (raw.style === 'brace' || raw.style === 'distribution')) {
+    return parseGroupMark(raw, cue);
+  }
+  // linked-board:end
   if(kind==='mark') {
     if(!isId(raw.id)||!SEMANTIC_MARK_STYLES.has(String(raw.style))||!(raw.persistence==='temporary'||raw.persistence==='persistent')||Object.keys(raw).some(key=>!['op','id','style','target','to','persistence','sourceStep','cue'].includes(key))) return null;
     const target=parseMarkTarget(raw.target);
@@ -1424,6 +1784,18 @@ function parseProgram(value: unknown, expectedEpisodeId: string): WhiteboardBrid
   }
   // host-camera:end
   // guided-board:end
+  // linked-board:begin
+  const boardLinks = value.boardLinks === undefined ? undefined : parseBoardLinks(value.boardLinks);
+  if (boardLinks === null || (boardLinks && value.guidedBoard !== true)) return null;
+  const grouped = steps.some(({ ops }) =>
+    ops.some((op) => op.op === 'mark' && (op.style === 'brace' || op.style === 'distribution')),
+  );
+  if (grouped && !boardLinks) return null;
+  const boardView = value.boardView === undefined ? undefined : parseBoardView(value.boardView);
+  if (boardView === null || (boardView && value.guidedBoard !== true)) return null;
+  const boardLayouts = value.boardLayouts === undefined ? undefined : parseBoardLayouts(value.boardLayouts, steps);
+  if (boardLayouts === null || (boardLayouts && !boardView)) return null;
+  // linked-board:end
   return {
     episodeId: expectedEpisodeId,
     title: value.title,
@@ -1438,6 +1810,11 @@ function parseProgram(value: unknown, expectedEpisodeId: string): WhiteboardBrid
     ...(tops ? { guidedViewTops: [...tops] } : {}),
     // host-camera:end
     // guided-board:end
+    // linked-board:begin
+    ...(boardLinks ? { boardLinks } : {}),
+    ...(boardView ? { boardView } : {}),
+    ...(boardLayouts ? { boardLayouts } : {}),
+    // linked-board:end
   };
 }
 
@@ -1760,6 +2137,31 @@ function widgetEvent(value: unknown): WhiteboardWidgetEvent | null {
   };
 }
 
+// linked-board:begin
+function traceItem(value: unknown): WhiteboardTraceItem | null {
+  if (!isPlainObject(value) || !isId(value.episodeId)) return null;
+  const measured = box(value);
+  const label = text(value.label);
+  if (!measured || label === null) return null;
+  if (!isPosInt(value.version, WHITEBOARD_BRIDGE_MAX_TIMELINE_ENTRIES)) return null;
+  return { episodeId: value.episodeId, version: value.version, label, ...measured };
+}
+function traceSelection(value: unknown): WhiteboardTraceSelection | null {
+  const item = traceItem(value);
+  const raw = isPlainObject(value) ? value.sources : null;
+  if (!item || !Array.isArray(raw) || !raw.length || raw.length > WHITEBOARD_BRIDGE_MAX_IDS) return null;
+  const sources: WhiteboardTraceSource[] = [];
+  for (const source of raw) {
+    if (!isPlainObject(source) || !isId(source.id) || typeof source.live !== 'boolean') return null;
+    const label = text(source.label);
+    if (label === null || !isNonNegInt(source.version, WHITEBOARD_BRIDGE_MAX_TIMELINE_ENTRIES)) return null;
+    const at = source.x === undefined ? {} : box(source);
+    if (!at) return null;
+    sources.push({ ...at, id: source.id, version: source.version, label, live: source.live });
+  }
+  return { ...item, sources };
+}
+// linked-board:end
 /** The checked fields of one kind, or `null`. */
 type FieldReader = (message: Fields) => Fields | null;
 
@@ -1841,6 +2243,31 @@ const HOST_FIELDS: Record<WhiteboardHostMessageKind, FieldReader> = {
     return { episodeId, stepId, opIndex, widgetId, value };
   },
   // widget-input:end
+  // linked-board:begin
+  trace: (m) => {
+    const { requestId, episodeId, action, x, y, reach, id, version } = m;
+    if (!isId(requestId) || !isId(episodeId)) return null;
+    if (action === 'list' || action === 'clear') return { requestId, episodeId, action };
+    if (action === 'at')
+      return isFiniteNumber(x) && isFiniteNumber(y) && isFiniteNumber(reach) && reach >= 0 && reach <= 200
+        ? { requestId, episodeId, action, x, y, reach }
+        : null;
+    if (action === 'pan')
+      return isFiniteNumber(x) && isFiniteNumber(y) && isFiniteNumber(m.dx) && Math.abs(m.dx) <= 4096
+        ? { requestId, episodeId, action, x, y, dx: m.dx }
+        : null;
+    if (action === 'show') {
+      const source = parseBoardSource(m.source);
+      return source ? { requestId, episodeId, action, source } : null;
+    }
+    if (!isId(id) || !isPosInt(version, WHITEBOARD_BRIDGE_MAX_TIMELINE_ENTRIES)) return null;
+    if (action === 'look')
+      return isNonNegInt(m.index, WHITEBOARD_BRIDGE_MAX_OPS - 1)
+        ? { requestId, episodeId, action, id, version, index: m.index }
+        : null;
+    return action === 'select' ? { requestId, episodeId, action, id, version } : null;
+  },
+  // linked-board:end
   motion: (m) => (typeof m.reduced === 'boolean' ? { reduced: m.reduced } : null),
   'request-state': (m) => (isId(m.requestId) ? { requestId: m.requestId } : null),
   'request-evidence': (m) =>
@@ -1942,6 +2369,21 @@ const RUNTIME_FIELDS: Record<WhiteboardRuntimeMessageKind, FieldReader> = {
       snapshots,
     };
   },
+  // linked-board:begin
+  traced: (m) => {
+    if (!isId(m.requestId) || !isId(m.episodeId)) return null;
+    if (!Array.isArray(m.items) || m.items.length > WHITEBOARD_BRIDGE_MAX_BOXES) return null;
+    const items: WhiteboardTraceItem[] = [];
+    for (const raw of m.items) {
+      const item = traceItem(raw);
+      if (!item) return null;
+      items.push(item);
+    }
+    const selection = m.selection === undefined ? undefined : traceSelection(m.selection);
+    if (selection === null) return null;
+    return { requestId: m.requestId, episodeId: m.episodeId, items, ...(selection ? { selection } : {}) };
+  },
+  // linked-board:end
   'widget-event': (m) => {
     const event = widgetEvent(m.event);
     return isId(m.episodeId) && event ? { episodeId: m.episodeId, event } : null;

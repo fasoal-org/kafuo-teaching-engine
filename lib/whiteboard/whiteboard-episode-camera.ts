@@ -3,10 +3,13 @@ import {
   BOARD_BASE,
   whiteboardEpisodeGeometryAt,
   whiteboardEpisodeTeachingTarget,
+  whiteboardMarkSelectors,
   type TeachingTarget,
   type WhiteboardCue,
   type WhiteboardEpisodeMeasuredBox,
   type WhiteboardEpisodeOpPosition,
+  type WhiteboardMarkTarget,
+  type WhiteboardOp,
   type WhiteboardProgram,
 } from '@openmaic/dsl';
 import {
@@ -51,6 +54,8 @@ export interface WhiteboardEpisodeCameraCueTarget {
   liveInk?: readonly TeachingTarget['box'][];
   /** Saved page origins from the current and earlier delivered episodes. */
   guidedViewTops?: readonly number[];
+  /** Safe view starts of a measured board. A view stays while its work is still in it. */
+  boardTops?: readonly number[];
 }
 
 /** Resolve an authored cue against its own frame for the existing Camera to follow. */
@@ -72,7 +77,7 @@ export function resolveWhiteboardEpisodeCameraCue(
   const op = geometry.op;
   const semantic =
     op.op === 'mark'
-      ? [op.target, ...(op.to ? [op.to] : [])]
+      ? whiteboardMarkSelectors(op)
       : op.op === 'laser' && op.part
         ? [op.part]
         : null;
@@ -147,6 +152,11 @@ export function resolveWhiteboardEpisodeCameraCue(
         .slice(0, programs.indexOf(program!) + 1)
         .flatMap((entry) => entry.guidedViewTops ?? [])
     : [];
+  const boardTops = program?.boardView
+    ? programs
+        .slice(0, programs.indexOf(program) + 1)
+        .flatMap((entry) => entry.boardView?.tops ?? entry.guidedViewTops ?? [])
+    : [];
   const orderedTargets =
     target.elementIds.length > 1
       ? target.elementIds.map((id) => ({ elementIds: [id], box: geometry.objects.get(id)!.box }))
@@ -162,6 +172,7 @@ export function resolveWhiteboardEpisodeCameraCue(
           guidedContext,
           liveInk: [...geometry.objects.values()].map((o) => o.box),
           ...(guidedViewTops.length ? { guidedViewTops } : {}),
+          ...(boardTops.length ? { boardTops } : {}),
         }
       : {}),
   };
@@ -193,6 +204,34 @@ function guidedPageTop(
     if (y >= top && bottom <= top + height && (page === undefined || top > page)) page = top;
   }
   return page;
+}
+
+/**
+ * The space under the last line of a view, so the outline of a boxed answer is not cut in a
+ * low window. The planner leaves at least as much. The phone uses the same.
+ */
+const VIEW_FOOT = 10;
+
+/**
+ * The view of a measured board: the same one while the work is inside it, else the nearest
+ * safe start that shows all of it. The nearest one keeps the most of what was just taught in
+ * a window taller than the planned one. Undefined when no safe start shows it.
+ */
+export function boardViewTop(
+  start: number,
+  y: number,
+  bottom: number,
+  height: number,
+  tops: readonly number[],
+): number | undefined {
+  const last = height - VIEW_FOOT;
+  if (y >= start - 1 && bottom <= start + last) return start;
+  let nearest: number | undefined;
+  for (const top of tops) {
+    if (y < top || bottom > top + last) continue;
+    if (nearest === undefined || Math.abs(top - start) < Math.abs(nearest - start)) nearest = top;
+  }
+  return nearest;
 }
 
 function guidedTargets(
@@ -305,9 +344,11 @@ export function planWhiteboardEpisodeViews(
   if (target.guided) {
     let top = start;
     return guidedTargets(target, viewportHeight).map(({ box }) => {
-      const page = guidedPageTop(box.y, box.y + box.height, viewportHeight, target.guidedViewTops);
+      const page = target.boardTops
+        ? boardViewTop(top, box.y, box.y + box.height, viewportHeight, target.boardTops)
+        : guidedPageTop(box.y, box.y + box.height, viewportHeight, target.guidedViewTops);
       top =
-        page !== undefined && page + viewportHeight <= extent
+        page !== undefined && (target.boardTops || page + viewportHeight <= extent)
           ? page
           : guidedNativeView(
               top,
@@ -339,6 +380,70 @@ export function planWhiteboardEpisodeViews(
   });
 }
 
+type AuthoredBand = { y: number; h: number };
+
+/**
+ * Where an object of a measured board stands, by its own place. Its views follow from this alone,
+ * so a jump, for which nothing is measured yet, opens the view that teaching reaches. The `y` of
+ * a line is its top edge, and the numbers are what the runtime measures for one line of each kind.
+ */
+function authoredBand(op: WhiteboardOp): AuthoredBand | null {
+  switch (op.op) {
+    case 'write': {
+      const size = op.size ?? 40;
+      const rows = (op.text.split('\n').length - 1) * size * 1.3;
+      return op.text.includes('\\(')
+        ? { y: op.y, h: rows + size * 1.3 }
+        : { y: op.y - size * 0.29, h: rows + size * 1.67 };
+    }
+    case 'equation': {
+      const size = op.size ?? 40;
+      return op.latex.includes('frac')
+        ? { y: op.y + size * 0.11, h: size * 1.37 }
+        : { y: op.y + size * 0.2, h: size * 1.175 };
+    }
+    case 'table':
+      return { y: op.y, h: op.rows.length * (op.size ?? 40) * 1.7 };
+    case 'line':
+      return { y: Math.min(op.y1, op.y2), h: Math.abs(op.y2 - op.y1) };
+    case 'ellipse':
+      return { y: op.cy - op.ry, h: op.ry * 2 };
+    case 'rect':
+    case 'image':
+      return { y: op.y, h: op.h };
+    default:
+      return null;
+  }
+}
+
+/** The places after one operation: drawn, rewritten, moved or erased. */
+function placeInk(
+  ink: Map<string, { op: WhiteboardOp; band: AuthoredBand }>,
+  op: WhiteboardOp,
+): void {
+  if (op.op === 'erase') {
+    if ('all' in op) ink.clear();
+    if ('ids' in op) for (const id of op.ids) ink.delete(id);
+  } else if (op.op === 'transform') {
+    const held = ink.get(op.target);
+    if (!held) return;
+    const next = {
+      ...held.op,
+      ...(op.latex !== undefined && 'latex' in held.op && { latex: op.latex }),
+      ...(op.text !== undefined && 'text' in held.op && { text: op.text }),
+    } as WhiteboardOp;
+    const [was, now] = [authoredBand(held.op), authoredBand(next)];
+    if (!was || !now) return;
+    ink.set(op.target, {
+      op: next,
+      band: { y: now.y + (held.band.y - was.y) + (op.dy ?? 0), h: now.h },
+    });
+  } else if ('id' in op && op.op !== 'mark') {
+    const band = authoredBand(op);
+    if (band) ink.set(op.id, { op, band });
+  }
+}
+
 type CameraCueReply = Extract<WhiteboardRuntimeMessage, { kind: 'camera-cue' }>;
 type PaintedViewReply = Extract<WhiteboardRuntimeMessage, { kind: 'view-painted' }>;
 
@@ -347,11 +452,22 @@ export interface WhiteboardEpisodeViewState {
   maxTop: number;
 }
 
+/**
+ * Where a learner has scrolled to, by the line that stands there: the `line`th thing written,
+ * and how far from it the window starts. So it is the same place on a board of another width.
+ */
+export interface WhiteboardOwnView {
+  readonly line: number;
+  readonly offset: number;
+}
+
 interface EpisodeCameraOptions {
   episode: WhiteboardBridgeEpisode;
   programs: readonly WhiteboardProgram[];
   send: (message: WhiteboardHostMessage) => void;
   onView: (view: WhiteboardEpisodeViewState) => void;
+  /** The part of a measured board the window shows, in board units. */
+  viewHeight?: number;
 }
 
 /** Follow the measured runtime independently of the media clock's playback control. */
@@ -360,6 +476,7 @@ export function createWhiteboardEpisodeCamera({
   programs,
   send,
   onView,
+  viewHeight,
 }: EpisodeCameraOptions) {
   const identity = crypto.randomUUID();
 
@@ -392,7 +509,8 @@ export function createWhiteboardEpisodeCamera({
   // A title uses a baseline while a textbook figure uses its upper edge.
   // Fit the complete figure when it just exceeds the page. Long sections
   // still scroll at the regular scale instead of shrinking the whole lesson.
-  const base = WHITEBOARD_EPISODE_VIEW_HEIGHT;
+  const boardTops = programs.at(-1)?.boardView?.tops;
+  const base = (boardTops && viewHeight) || WHITEBOARD_EPISODE_VIEW_HEIGHT;
   const height =
     episode.program.penGestures === true
       ? base
@@ -406,7 +524,149 @@ export function createWhiteboardEpisodeCamera({
           base,
         );
   const pageTops = episode.program.guidedViewTops;
-  const authoredPageTop = (timeMs: number, review = false): number | undefined => {
+  const sentenceOrder = new Map(
+    episode.program.steps
+      .flatMap((step) => step.sentences ?? [])
+      .map(({ id }, index) => [id, index] as const),
+  );
+  /**
+   * Each recording starts its own clock at zero, so an earlier sentence is always over. A
+   * signed delivery times only its current step: earlier ink has no entry, and its own cue
+   * names its sentence.
+   */
+  const reached = (
+    op: WhiteboardOp,
+    entry: WhiteboardBridgeTimelineEntry | undefined,
+    timeMs: number,
+    sentenceId: string | null | undefined,
+  ) => {
+    const at = sentenceId ? sentenceOrder.get(sentenceId) : undefined;
+    const own = sentenceOrder.get(entry?.sentenceId ?? op.cue?.sentenceId ?? '');
+    return at === undefined || own === undefined || own === at
+      ? entry !== undefined && entry.startMs <= timeMs
+      : own < at;
+  };
+  const tables = new Map(
+    programs.flatMap(({ boardView }) =>
+      (boardView?.tables ?? []).map((table) => [table.id, table] as const),
+    ),
+  );
+  /**
+   * Where a row or a column of a table stands, from the table's own measures, as the page takes
+   * them. In parts a row has a place in each. Null for any other part of the board.
+   */
+  const tableBands = (
+    { id, members, row, column, text, math }: WhiteboardMarkTarget,
+    ink: ReadonlyMap<string, { op: WhiteboardOp; band: { y: number; h: number } }>,
+  ) => {
+    const table = tables.get(id);
+    const frame = ink.get(id);
+    if (!table || frame?.op.op !== 'rect' || (row === undefined && column === undefined))
+      return null;
+    // The frame stands for its cells. Words and single cells have ink of their own.
+    if (text !== undefined || math !== undefined || (members && members.join() !== id)) return null;
+    const { y } = frame.op;
+    const all = column === undefined ? table.columns : table.columns.slice(column, column + 1);
+    const tops = table.room && column === undefined ? [y] : all.map(({ top }) => top);
+    return [...new Set(tops)].map((top) => ({
+      y: top + frame.band.y - y + (row ?? 0) * table.rowHeight,
+      h: row === undefined ? frame.band.h : table.rowHeight,
+    }));
+  };
+  /**
+   * The views of a measured board, one operation after the other. `reaches` says whether the
+   * teaching has come to an operation. The last operation it did come to gives the views.
+   */
+  const boardViews = (
+    reaches: (stepId: string, opIndex: number, op: WhiteboardOp) => boolean,
+  ): number[] => {
+    const ink: Parameters<typeof placeInk>[0] = new Map();
+    // `boardTops` belong to the last program: the taught one, after the boards before it.
+    for (const { steps } of programs.slice(0, -1))
+      for (const { ops } of steps) for (const op of ops) placeInk(ink, op);
+    let top = boardTops![0]!;
+    let views = [top];
+    let bottom = top;
+    let shownTo = top + height;
+    let started = false;
+    for (const step of programs.at(-1)!.steps)
+      for (const [opIndex, op] of step.ops.entries()) {
+        if (started && !reaches(step.id, opIndex, op)) return views;
+        placeInk(ink, op);
+        const semantic =
+          op.op === 'mark'
+            ? whiteboardMarkSelectors(op)
+            : op.op === 'laser' && 'part' in op && op.part
+              ? [op.part]
+              : null;
+        if (op.op === 'erase' || op.op === 'spotlight' || (op.op === 'laser' && !semantic))
+          continue;
+        const box = (id: string) => {
+          const held = ink.get(id);
+          return held ? [{ id, x: 0, y: held.band.y, w: 1, h: held.band.h }] : [];
+        };
+        const position = { episodeId: episode.episodeId, stepId: step.id, opIndex };
+        const framed = resolveWhiteboardEpisodeCameraCue(programs, position, {
+          position,
+          boxes: [...ink.keys()].flatMap(box),
+          phase: semantic ? 'before' : 'after',
+          ...(semantic && {
+            targetBoxes: semantic.flatMap(
+              (target) =>
+                tableBands(target, ink)?.map((band) => ({ id: target.id, x: 0, w: 1, ...band })) ??
+                (target.members ?? [target.id]).flatMap(box),
+            ),
+          }),
+        });
+        if (!framed) continue;
+        started = true;
+        bottom = Math.max(bottom, framed.target.box.y + framed.target.box.height);
+        for (const { box } of guidedTargets(framed, height)) {
+          const page = boardViewTop(top, box.y, box.y + box.height, height, framed.boardTops ?? []);
+          if (page !== undefined) shownTo = Math.max(shownTo, page + height);
+        }
+        const extent = Math.max(shownTo, bottom + height * 0.4);
+        views = planWhiteboardEpisodeViews(top, framed, height, extent);
+        top = views.at(-1) ?? top;
+      }
+    return views;
+  };
+  /** The view uninterrupted teaching has reached on a measured board at one moment. */
+  const taughtBoardTop = (timeMs: number, review: boolean, sentenceId?: string | null) =>
+    boardViews(
+      (stepId, opIndex, op) =>
+        review || reached(op, windows.get(stepId)?.get(opIndex), timeMs, sentenceId),
+    ).at(-1)!;
+  /**
+   * The views of one live cue, by the same decisions as a jump to it. Null when one of them would
+   * leave the measured ink outside the window. Then what was measured decides.
+   */
+  const cueViews = (
+    stepId: string,
+    opIndex: number,
+    framed: WhiteboardEpisodeCameraCueTarget,
+  ): number[] | null => {
+    if (!framed.boardTops) return null;
+    const targets = guidedTargets(framed, height);
+    const at = stepOrder.get(stepId)!;
+    const views = boardViews((id, index) => {
+      const step = stepOrder.get(id)!;
+      return step < at || (step === at && index <= opIndex);
+    });
+    const shows = (top: number, { box }: TeachingTarget) =>
+      box.height > height || (box.y >= top - 1 && box.y + box.height <= top + height + 1);
+    return views.length === targets.length && targets.every((target, i) => shows(views[i]!, target))
+      ? views
+      : null;
+  };
+  const authoredPageTop = (
+    timeMs: number,
+    review = false,
+    sentenceId?: string | null,
+  ): number | undefined => {
+    if (boardTops?.length)
+      // Without a sentence, the lesson stands at the first one its timeline times.
+      return taughtBoardTop(timeMs, review, sentenceId ?? episode.timeline?.entries[0]?.sentenceId);
     if (!pageTops?.length) return undefined;
     let first: number | undefined;
     let active: number | undefined;
@@ -440,6 +700,7 @@ export function createWhiteboardEpisodeCamera({
   let currentMs = 0;
   let paused = false;
   let exploring = false;
+  let explored = 0;
   let disposed = false;
   let ordinal = -1;
   let serial = 0;
@@ -469,6 +730,8 @@ export function createWhiteboardEpisodeCamera({
 
   const nextId = () => 'camera-' + identity + '-' + ++serial;
   const maxTop = () => Math.max(0, availableExtent() - height);
+  const lines = () =>
+    programs.flatMap(({ steps }) => steps.flatMap(({ ops }) => ops.map(authoredBand)));
   const present = () => onView({ top: shown, maxTop: maxTop() });
   const clearPending = () => {
     if (pending) clearTimeout(pending.timer);
@@ -577,15 +840,26 @@ export function createWhiteboardEpisodeCamera({
     }
   }
 
+  function explore(top: number) {
+    if (disposed || !paused || !Number.isFinite(top)) return;
+    exploring = true;
+    explored = Math.min(maxTop(), Math.max(0, top));
+    setOverride(explored);
+    pump();
+  }
+
   return {
-    start(episodeTimeMs = 0) {
+    /** `sentenceId` tells which recording a seek time belongs to. */
+    start(episodeTimeMs = 0, sentenceId?: string | null) {
       if (disposed) return;
       const previousViewPending = pending !== null;
       clearPending();
       due = [];
       // A restart replaces any view a hold had queued. A hold still on screen is framed
       // again when its own step is measured.
-      const opening = exploring ? taught : (authoredPageTop(episodeTimeMs) ?? openingTop);
+      const opening = exploring
+        ? taught
+        : (authoredPageTop(episodeTimeMs, false, sentenceId) ?? openingTop);
       setOverride(opening);
       currentMs = 0;
       ordinal = -1;
@@ -597,7 +871,8 @@ export function createWhiteboardEpisodeCamera({
       send(
         whiteboardHostMessage('camera-follow', { episodeId: episode.episodeId, requestId: scope }),
       );
-      if (previousViewPending || height !== base) {
+      // A measured board has the window's own height, which the runtime cannot know.
+      if (previousViewPending || height !== base || boardTops) {
         issue(opening, true);
         setOverride(undefined);
       }
@@ -652,7 +927,9 @@ export function createWhiteboardEpisodeCamera({
       if (framed.guided) {
         guidedBottom = Math.max(guidedBottom, framed.target.box.y + framed.target.box.height);
         for (const { box } of guidedTargets(framed, height)) {
-          const page = guidedPageTop(box.y, box.y + box.height, height, framed.guidedViewTops);
+          const page = framed.boardTops
+            ? boardViewTop(taught, box.y, box.y + box.height, height, framed.boardTops)
+            : guidedPageTop(box.y, box.y + box.height, height, framed.guidedViewTops);
           if (page !== undefined) guidedExtent = Math.max(guidedExtent, page + height);
         }
       }
@@ -661,7 +938,11 @@ export function createWhiteboardEpisodeCamera({
         framed.target.box,
       );
       if (before) {
-        const top = planWhiteboardEpisodeViews(shown, framed, height, availableExtent())[0]!;
+        // Right after a jump the window still shows the old view. A measured board plans
+        // from the taught one, or the gesture would keep the old view.
+        const from = framed.boardTops ? taught : shown;
+        const top = (cueViews(stepId, opIndex, framed) ??
+          planWhiteboardEpisodeViews(from, framed, height, availableExtent()))[0]!;
         // Preflight is measured on the decoder clock ahead of a gesture. Its
         // view must be sent now, never queued for the gesture's spoken word.
         // Keep manual/hold exploration intact; replay can reframe on return.
@@ -675,7 +956,9 @@ export function createWhiteboardEpisodeCamera({
         present();
         return;
       }
-      const views = planWhiteboardEpisodeViews(taught, framed, height, availableExtent());
+      const views =
+        cueViews(stepId, opIndex, framed) ??
+        planWhiteboardEpisodeViews(taught, framed, height, availableExtent());
       // The runtime sampled this cue on the audio clock. Preserve the author's
       // order and distribute the remaining targets within that same C2 window.
       currentMs = Math.max(currentMs, timing.startMs);
@@ -729,7 +1012,7 @@ export function createWhiteboardEpisodeCamera({
     },
     frameReview() {
       if (disposed || !paused || exploring) return;
-      if (pageTops?.length) {
+      if (pageTops?.length || boardTops?.length) {
         if (ordinal < 0) {
           const reviewTop = authoredPageTop(0, true);
           if (reviewTop !== undefined) {
@@ -758,11 +1041,21 @@ export function createWhiteboardEpisodeCamera({
       setOverride(taught);
       pump();
     },
-    explore(top: number) {
-      if (disposed || !paused || !Number.isFinite(top)) return;
-      exploring = true;
-      setOverride(Math.min(maxTop(), Math.max(0, top)));
-      pump();
+    explore,
+    /** The learner's own place, or null while they see what the lesson shows. */
+    get ownView(): WhiteboardOwnView | null {
+      if (disposed || !exploring) return null;
+      let own: WhiteboardOwnView | null = null;
+      for (const [line, band] of lines().entries()) {
+        const offset = band && explored - band.y;
+        if (offset !== null && (!own || Math.abs(offset) < Math.abs(own.offset)))
+          own = { line, offset };
+      }
+      return own;
+    },
+    showOwnView({ line, offset }: WhiteboardOwnView) {
+      const band = lines()[line];
+      if (band) explore(band.y + offset);
     },
     /** The window's height in board units. The scale never changes. */
     get viewHeight() {

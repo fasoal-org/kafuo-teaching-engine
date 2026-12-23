@@ -1,7 +1,14 @@
 import { it, expect } from 'vitest';
+import { WhiteboardWriterError } from '@openmaic/generation';
 import { pendingBoardNote } from '@/lib/i18n/whiteboard-partial-ar';
+import { BOARD_PLAN_REASONS } from '@/lib/server/teaching-package/whiteboard-episode/layout-engine';
+import {
+  boardPlanIssue,
+  describeRejection,
+} from '@/lib/server/teaching-package/whiteboard-episode/writer-repair';
 import type { TeachingModelUnavailableError } from '@/lib/server/teaching-model/execute';
 import {
+  boardPlanCode,
   exhaustedWriterReason,
   pausedBoardFailure,
   recordPausedBoard,
@@ -53,6 +60,34 @@ it('isolates only verified scene outcomes and keeps service failures global', ()
       pendingBoardNote(reason),
     );
   }
+});
+it.each(Object.entries(BOARD_PLAN_REASONS))(
+  'tells staff where the planner stopped and why: %s',
+  (reason, message) => {
+    const error = new WhiteboardWriterError(
+      'WHITEBOARD_WRITER_INVALID_PROGRAM',
+      '/program/steps/1/ops/2/rows/0/1',
+      message,
+    );
+    expect(describeRejection(error).reason).toBe(message);
+    const issue = boardPlanIssue(error)!;
+    expect(issue).toEqual({ reason, step: 2, operation: 3 });
+    const template = (code: string) => 'الأجزاء المطلوب استكمالها 4، 5 (' + code + ')';
+    const note = pendingBoardMessage(template(boardPlanCode({ ...issue, part: 4 })));
+    expect(note).toContain('الأجزاء الناقصة 4، 5');
+    expect(note).toContain('الجزء 4، الخطوة 2، العملية 3: ');
+    expect(note).toContain('مدفوع عند التوليد');
+    expect(note).not.toMatch(/[A-Za-z_]/);
+    // The planner may name no step at all.
+    const lost = pendingBoardMessage(template(boardPlanCode({ reason: issue.reason })));
+    expect(lost).toContain('تعذّر ترتيب السبورة: ');
+    expect(lost).not.toMatch(/الخطوة|[A-Za-z_]/);
+  },
+);
+it('keeps an unknown planner code private', () => {
+  expect(pendingBoardMessage('المشهد يحتاج إصلاحًا (WB_PLAN_SECRET_S1_O1)')).toBe(
+    pendingBoardNote('unknown'),
+  );
 });
 it('distinguishes a worker clock fault from a spent job window on both correction paths', () => {
   for (const message of [

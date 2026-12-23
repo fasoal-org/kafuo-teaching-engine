@@ -150,6 +150,8 @@ export interface InsertOneSceneInput {
   registerPolicy: SpeechRegisterPolicy | null;
   /** The package's own whiteboard instruction profile (its retained attempt snapshot). */
   whiteboardInstructionProfile?: string;
+  /** The package's own board capability, from the same retained snapshot. */
+  whiteboardBoardCapability?: string;
   governed?: GovernedRegenerationContext;
   /**
    * The package version's Teaching Model: a g5.v8 (teacher-parity) package

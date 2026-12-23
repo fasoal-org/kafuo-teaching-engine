@@ -10,6 +10,7 @@ import {
   readApprovedOutline,
   readApprovedQuizzes,
 } from '@/lib/server/teaching-package/approved-outline';
+import { clearStageReleaseContextCache } from '@/lib/server/teaching-package/learner-attempt-hold';
 import type { AppScene } from '@/lib/types/stage';
 import type { AppDocumentOutline } from '@/lib/document-store/persistence-types';
 import type { TeachingPackageVersion } from '@/lib/types/teaching-package';
@@ -19,12 +20,14 @@ import { whiteboardEpisodeScene } from '../fixtures/whiteboard-episode/episode-s
 const mocks = vi.hoisted(() => ({
   readVersion: vi.fn(),
   readRetainedVersionContext: vi.fn(),
+  readAllContentUnitsForVersion: vi.fn(),
   loadDocument: vi.fn(),
 }));
 
 vi.mock('@/lib/persistence/teaching-package', () => ({
   readVersion: mocks.readVersion,
   readRetainedVersionContext: mocks.readRetainedVersionContext,
+  readAllContentUnitsForVersion: mocks.readAllContentUnitsForVersion,
 }));
 vi.mock('@/lib/server/agent-runtime/owner-scoped-documents', () => ({
   getOwnerScopedDocumentStore: async () => ({ loadDocument: mocks.loadDocument }),
@@ -161,6 +164,8 @@ describe('readApprovedOutline', () => {
     mocks.readVersion.mockReset();
     mocks.loadDocument.mockReset();
     mocks.readRetainedVersionContext.mockReset();
+    clearStageReleaseContextCache();
+    mocks.readAllContentUnitsForVersion.mockResolvedValue({ lineageStatus: 'exact', units: [] });
     mocks.loadDocument.mockResolvedValue({ scenes: scenes() });
     mocks.readRetainedVersionContext.mockResolvedValue({
       inputSnapshot: {
@@ -168,6 +173,35 @@ describe('readApprovedOutline', () => {
         teachingFlow: [{ stage: 'lesson_opener' }, { stage: 'lesson_learning_map' }],
       },
     });
+  });
+
+  it('names the held activities of each scene, and says when it does not know them', async () => {
+    const held = {
+      ...slide('s2', 2, 'outcome_visual_explanations', 2, 'worked_example'),
+      actions: [
+        { id: 'ask', type: 'speech', text: 'السؤال: كم ناتج سبعة زائد خمسة؟' },
+        { id: 'try', type: 'speech', text: 'وقف الفيديو الحين وجرّب تحل بنفسك.' },
+        { id: 'tell', type: 'speech', text: 'الناتج اثنا عشر.' },
+      ],
+    } as unknown as AppScene;
+    const read = async (model: string, subjectCode = 'MATH') => {
+      mocks.readVersion.mockResolvedValue(
+        version({ id: 'v-' + model, teachingModel: { key: 'g5', version: model } }),
+      );
+      const plain = scenes().filter(({ id }) => id !== 's2');
+      mocks.loadDocument.mockResolvedValue({ stage: { subjectCode }, scenes: [...plain, held] });
+      const { scenes: out } = await readApprovedOutline({} as never, REQUEST);
+      return Object.fromEntries(out.map((scene) => [scene.sceneId, scene.heldActivityIds]));
+    };
+    const known = await read('g5.v16');
+    expect(known.s2).toEqual([expect.stringMatching(/^(slide_try|one_slide_check):s2$/)]);
+    expect([known.s1, known.s3, known.q1]).toEqual([[], [], []]);
+    // An older pinned package holds nothing, as in its own delivery.
+    expect((await read('g5.v3')).s2).toEqual([]);
+    // What cannot be read is not said to be free.
+    clearStageReleaseContextCache();
+    mocks.readAllContentUnitsForVersion.mockRejectedValue(new Error('lost'));
+    expect((await read('g5.v16')).s2).toBeUndefined();
   });
 
   it('returns the retained objectives and flow with the ordered scenes', async () => {

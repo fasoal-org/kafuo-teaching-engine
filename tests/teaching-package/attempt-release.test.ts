@@ -297,6 +297,15 @@ describe('withholdScene (D3, D5)', () => {
     });
   });
 
+  it('a held scene has no title until it is released', () => {
+    const [check] = held();
+    const stored = { ...checkScene(), title: SOLUTION_TEXT } as AppScene;
+    const scene = withholdScene(stored, check!, { itemsCard: null, releaseEvents: [] });
+    expect(scene.title).toBe('');
+    expect(JSON.stringify(scene)).not.toContain(SOLUTION_TEXT);
+    expect(stored.title).toBe(SOLUTION_TEXT);
+  });
+
   it('S-12: the Help text of a held scene carries no solution', () => {
     const [check] = held();
     const scene = withholdScene(checkScene(), check!, { itemsCard: null, releaseEvents: [] });

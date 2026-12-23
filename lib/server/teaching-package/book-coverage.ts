@@ -438,7 +438,30 @@ export interface CoverageBookStructure extends KafuoBookStructure {
    * that sets or solves a check still teaches no idea (review 27 Nov 2026).
    */
   explanationKeepsIdeaCredit?: true;
+  /**
+   * Mathematics Planner V3 only (`math-planner-projection.ts`): units the source typed as
+   * worked examples that print applications of an earlier example, by their margin
+   * reference, as the groups that may share an episode ({@link ideasMergedSlides}). Units of
+   * two groups never share one. No other caller sets it.
+   */
+  applicationGroups?: readonly (readonly string[])[];
+  /**
+   * Mathematics Planner V3 only (`math-planner-projection.ts`): a unit that prints only a
+   * title («تحقق من فهمك») → the unit right after it that prints its task. On one episode
+   * the two are one check ({@link mergedCheckSlides}). No other caller sets it.
+   */
+  headingTasks?: Readonly<Record<string, string>>;
 }
+
+/** Whether the slide cites a title beside the very task that title opens. */
+const headsItsTask = (
+  outline: SceneOutline,
+  unitId: string,
+  book: Pick<CoverageBookStructure, 'headingTasks'>,
+): boolean => {
+  const task = book.headingTasks?.[unitId];
+  return task !== undefined && cites(outline, unitId) && cites(outline, task);
+};
 
 /** The units whose text the g5.v8 gates read: checks and exercises. */
 function factUnit(unit: KafuoBookStructureUnit): boolean {
@@ -834,6 +857,15 @@ export function findBookCoverageGaps(
     // concept («ماذا قرأت؟»), which pairs with no example, was never asked for: its
     // try-it slide, its solution and their order went unchecked.
     if (unit.element !== 'try_it' || (example === undefined && book.bookPartPlacement !== true)) {
+      continue;
+    }
+    // A title cited with its own task is tried and solved with it. The task keeps its own
+    // rules, and a title anywhere else keeps every one of them too.
+    if (
+      outlines.some(
+        (outline) => teaches(outline) && headsItsTask(outline, String(unit.contentUnitId), book),
+      )
+    ) {
       continue;
     }
     const tryIt = outlines.findIndex(
@@ -1248,7 +1280,7 @@ const citedIds = (outline: SceneOutline): string[] =>
  */
 export function mergedCheckSlides(
   outlines: readonly SceneOutline[],
-  book: KafuoBookStructure,
+  book: KafuoBookStructure & Pick<CoverageBookStructure, 'headingTasks'>,
 ): MergedSlide[] {
   const isCheck = (unit: KafuoBookStructureUnit) => unit.element === 'try_it';
   const exercises = new Set(
@@ -1265,7 +1297,12 @@ export function mergedCheckSlides(
     ) {
       return;
     }
-    const checks = book.units.filter((unit) => isCheck(unit) && ids.includes(unit.contentUnitId));
+    const checks = book.units.filter(
+      (unit) =>
+        isCheck(unit) &&
+        ids.includes(unit.contentUnitId) &&
+        !headsItsTask(outline, String(unit.contentUnitId), book),
+    );
     if (checks.length >= 2) merged.push({ index, outline, units: checks });
   });
   return merged;
@@ -1321,7 +1358,18 @@ export function ideasMergedSlides(
     if (lessonBudget) {
       // W4 (g5.v13): never merge two worked examples, and never merge across book parts
       // or objectives. Compatible concept units in the same book part and objective are allowed.
-      const workedExampleCount = ideas.filter((u) => u.element === 'worked_example').length;
+      const examples = ideas.filter((u) => u.element === 'worked_example');
+      // Planner V3: applications of one group, one right after the other, are one idea among
+      // themselves. Beside a real worked example or another group's application, or with one
+      // of the group passed over between them, each one still counts.
+      const oneGroup = (book.applicationGroups ?? []).some((group) => {
+        const at = group.flatMap((id, index) => (ids.includes(String(id)) ? [index] : []));
+        return (
+          examples.every((u) => group.map(String).includes(String(u.contentUnitId))) &&
+          at.at(-1)! - at[0]! === at.length - 1
+        );
+      });
+      const workedExampleCount = examples.length > 0 && oneGroup ? 1 : examples.length;
       const parts = new Set(ideas.map((u) => u.partIndex));
       const samePart = parts.size === 1 && !parts.has(undefined);
       const objectives = new Set(
@@ -2524,28 +2572,56 @@ const INDIC_DIGITS = '٠١٢٣٤٥٦٧٨٩';
 const indic = (value: number) =>
   String(value).replace(/[0-9]/g, (digit) => INDIC_DIGITS[Number(digit)]!);
 
+/** One exercise of the block, as its slide or episode labels it. */
+export interface LabelledExercise {
+  label: string;
+  unitId: string;
+  /** The printed question number, or null for a unit solved whole. */
+  question: number | null;
+  /** The book's own number as the written tag, for a listed question. */
+  bookReference?: string;
+}
+
 /**
  * Quality plan W5 (g5.v10): the engine numbers the exercises once, across the whole
  * block, in the selection order — item 208 labelled three different items «تمرين 1».
  * A unit with listed questions takes one label per question; any other unit, one label.
+ * One entry per exercise slide, with the title that slide carries.
  */
-function learnerFirstExerciseLabels(selection: NonNullable<ReturnType<typeof selectExercises>>) {
+export function labelledExerciseGroups(
+  selection: NonNullable<ReturnType<typeof selectExercises>>,
+): { title: string; items: LabelledExercise[] }[] {
   let next = 1;
-  const lines = selection.slides.map((ids, index) => {
+  return selection.slides.map((ids, index) => {
     const questions = selection.slideQuestions?.[index] ?? {};
-    const labels = ids.flatMap((id) => {
-      const numbers = questions[id];
-      if (!numbers?.length) return [`«تمرين ${indic(next++)}» = unit ${id}`];
-      return numbers.map(
-        (number) =>
-          `«تمرين ${indic(next++)}» = unit ${id} question ${number} «(س${indic(number)} في كتابك)»`,
-      );
+    const items = ids.flatMap((unitId): LabelledExercise[] => {
+      const numbers = questions[unitId];
+      if (!numbers?.length) return [{ label: `تمرين ${indic(next++)}`, unitId, question: null }];
+      return numbers.map((question) => ({
+        label: `تمرين ${indic(next++)}`,
+        unitId,
+        question,
+        bookReference: `(س${indic(question)} في كتابك)`,
+      }));
     });
-    const first = next - labels.length;
-    const title =
-      first === next - 1
-        ? `حل التمرين ${indic(first)}`
-        : `حل التمارين ${indic(first)}–${indic(next - 1)}`;
+    const first = next - items.length;
+    return {
+      title:
+        first === next - 1
+          ? `حل التمرين ${indic(first)}`
+          : `حل التمارين ${indic(first)}–${indic(next - 1)}`,
+      items,
+    };
+  });
+}
+
+function learnerFirstExerciseLabels(selection: NonNullable<ReturnType<typeof selectExercises>>) {
+  const lines = labelledExerciseGroups(selection).map(({ title, items }, index) => {
+    const labels = items.map((item) =>
+      item.question === null
+        ? `«${item.label}» = unit ${item.unitId}`
+        : `«${item.label}» = unit ${item.unitId} question ${item.question} «${item.bookReference}»`,
+    );
     return `- exercise slide ${index + 1} (title «${title}»): ${labels.join('; ')};`;
   });
   return [

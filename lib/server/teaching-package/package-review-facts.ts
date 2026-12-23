@@ -34,6 +34,7 @@ import { getServerPersistenceProvider } from '@/lib/persistence/server-provider'
 import {
   readAllContentUnitsForVersion,
   readContentUnitsForAttempt,
+  readVersionById,
 } from '@/lib/persistence/teaching-package';
 import { versionCoverageBook } from '@/lib/server/teaching-package/book-fact-context';
 import {
@@ -45,6 +46,16 @@ import {
   type WrittenQuestionText,
 } from '@/lib/server/teaching-package/check-quiz-keys';
 import { guideAnswerContextOf } from '@/lib/server/teaching-package/guide-answer-context';
+import type { BoundAssessment } from '@/lib/server/teaching-package/math-planner-assessment';
+import {
+  plannerStatementsOf,
+  readPlannerJudge,
+  type PlannerStage,
+  type PlannerStatement,
+} from '@/lib/server/teaching-package/math-planner-delivery';
+import type { AssessmentEvidence } from '@/lib/server/teaching-package/math-planner-evidence';
+import { printedItemOf, shortDigest } from '@/lib/server/teaching-package/math-planner-items';
+import { mathPlannerPin } from '@/lib/server/teaching-package/math-planner-version';
 import {
   factGapsInScenes,
   factNamedIn,
@@ -57,6 +68,7 @@ import {
   type FactUnit,
 } from '@/lib/server/teaching-package/book-fact-coverage';
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
+import { describeErrorSafely } from '@/lib/server/teaching-package/safe-error';
 import { insertionRequestFor } from '@/lib/server/teaching-package/agent-ops';
 import {
   BOOK_FACT_CHECK,
@@ -99,6 +111,8 @@ export interface FactCheckOf {
   quizUntestedOf: (scenes: readonly AppScene[]) => QuizUntested[];
   /** The Scenes whose plan entry is structural: never the anchor of an inserted slide. */
   structuralSceneIds: ReadonlySet<string>;
+  /** Mathematics Planner V3 only: the one judge of what the lesson owes of its plan. */
+  planner?: PlannerCheck;
 }
 
 /** A check quiz and the units of its lesson part it tests no printed fact of. */
@@ -156,6 +170,233 @@ export function quizFindingsOf(
     }
   }
   return findings;
+}
+
+/** The bound question or fact as the book prints it, for the person who reads the finding. */
+function printedNameOf(item: BoundAssessment, evidence: AssessmentEvidence): string {
+  const { identity } = item;
+  if (identity.kind === 'item') {
+    const keyed = evidence.guide?.keyed.find(
+      (entry) => String(entry.contentUnitId) === identity.unitId && entry.label === identity.label,
+    );
+    const text = evidence.unitTexts.get(identity.unitId);
+    const siblings = evidence.guideItems.filter(
+      (record) => String(record.contentUnitId) === identity.unitId,
+    );
+    const own = keyed && text ? printedItemOf(text, keyed, siblings)?.own : undefined;
+    return [keyed?.display ?? identity.label, own?.replace(/\s+/gu, ' ').trim()]
+      .filter(Boolean)
+      .join(': ');
+  }
+  if (identity.kind === 'concept') return item.unitIds.join('، ');
+  const facts = evidence.factUnits.filter(
+    ({ unit }) => String(unit.contentUnitId) === identity.unitId,
+  );
+  return (
+    factQuizReferences(facts, new Set())
+      .map((reference) => reference.fact!.text)
+      .find((text) => shortDigest(text) === identity.fact) ?? identity.unitId
+  );
+}
+
+/** The mathematics Planner V3 judge of one version, for every state of its Scenes. */
+export interface PlannerCheck {
+  /** What these Scenes do not deliver of their plan, one finding per statement. */
+  findingsOf: (
+    scenes: readonly AppScene[],
+    idStart?: number,
+    plan?: PlannerStage['outline'],
+  ) => StoredFinding[];
+  /** The same as the fix loop asks it: which Scenes still have something wrong. */
+  untestedOf: (scenes: readonly AppScene[]) => QuizUntested[];
+  /** The lesson could not be judged: that is stated, and no finding is settled by it. */
+  unchecked?: true;
+}
+
+/** A finding a person reads and no step of the review writes again. */
+const forPerson = (
+  id: string,
+  finding: Pick<StoredFinding, 'targetId' | 'targetTitle' | 'targetOrder' | 'whatIsWrong'>,
+): StoredFinding => ({
+  ...finding,
+  id,
+  check: QUIZ_UNIT_NOT_TESTED,
+  severity: 'high',
+  bookEvidence: { quote: '', unitId: null },
+  fixNote: finding.whatIsWrong,
+  status: 'open',
+  teacherReason: 'REGENERATION_REFUSED',
+  quizOf: { unitId: '' },
+});
+
+/** What the review says when it could not check a V3 lesson: never silence, never a pass. */
+export const plannerUncheckedFinding = (id = 'b1'): StoredFinding =>
+  forPerson(id, {
+    targetId: '',
+    targetTitle: '',
+    targetOrder: null,
+    whatIsWrong:
+      'تعذّر التحقق من أن الدرس يقدّم الاختبارات والوقفات المخطط لها. راجعها بنفسك قبل إرسال الحزمة أو اعتمادها.',
+  });
+
+/** What a person reads of each statement. Only one a new writing settles is ever written again. */
+function plannerFindingsOf(
+  statements: readonly PlannerStatement[],
+  scenes: readonly AppScene[],
+  idStart: number,
+): StoredFinding[] {
+  return statements.map((statement, index) => {
+    const scene = scenes.find(({ id }) => id === statement.sceneId);
+    const finding = forPerson(`b${idStart + index + 1}`, {
+      targetId: statement.sceneId,
+      targetTitle: scene?.title ?? '',
+      targetOrder: scene?.order ?? null,
+      whatIsWrong: statement.text,
+    });
+    const printed = statement.items.map((entry) => `«${entry}»`).join('، ');
+    return {
+      ...finding,
+      severity: statement.blocking ? 'high' : 'medium',
+      bookEvidence: { quote: '', unitId: statement.unitId || null },
+      quizOf: { unitId: statement.unitId },
+      ...(statement.rewritable
+        ? {
+            teacherReason: null,
+            // The writer reads this line: the wording it already has, and nothing new.
+            fixNote: `${printed ? `أعد كتابة الاختبار ليسأل سؤالًا إجابته كما يطبعها الكتاب: ${printed}. ` : ''}لا تسأل عن أي شيء لا يطبعه الكتاب.`,
+          }
+        : {}),
+    };
+  });
+}
+
+/** The saved lesson a V3 version is judged on. */
+export async function loadPlannerStage(
+  pool: ConnectableQueryable,
+  versionId: string,
+): Promise<PlannerStage> {
+  const version = await readVersionById(pool as unknown as Queryable, versionId);
+  const document =
+    version &&
+    ((await documentStore(pool).loadDocument(version.currentStageId)) as AppDocument | null);
+  if (!document) throw new TeachingPackageError('STAGE_NOT_LIVE', 'the package stage is not live');
+  return {
+    outline: document.outline as PlannerStage['outline'],
+    language: document.stage.language,
+  };
+}
+
+/** The judge of a V3 version, or null for a version V3 did not plan. */
+async function loadPlannerCheck(
+  pool: ConnectableQueryable,
+  version: { id: string; tenantId: string; teachingModel: TeachingModelLineage },
+  snapshot: GenerationInputSnapshot,
+  units: Parameters<typeof readPlannerJudge>[3],
+  loadStage: () => Promise<PlannerStage>,
+): Promise<PlannerCheck | null> {
+  const pin = mathPlannerPin(snapshot);
+  if (pin === 'none') return null;
+  // A Planner this build does not know, or a lesson that could not be read: nothing here can
+  // say what it owes, so nothing is settled and a person is told.
+  const judge =
+    pin === 'v3' &&
+    (await loadStage()
+      .then((stage) =>
+        readPlannerJudge(pool as unknown as Queryable, version, snapshot, units, stage),
+      )
+      .catch((error: unknown) => {
+        log.warn(
+          `version ${version.id}: the lesson could not be checked against its plan`,
+          JSON.stringify(describeErrorSafely(error)),
+        );
+        return null;
+      }));
+  if (!judge) {
+    const planned = snapshot.mathPlannerAssessment?.bindings ?? [];
+    const owned = planned.flatMap(({ items }) => items.flatMap(({ unitIds }) => unitIds));
+    return {
+      unchecked: true,
+      findingsOf: (_scenes, idStart = 0) => [plannerUncheckedFinding(`b${idStart + 1}`)],
+      untestedOf: (scenes) =>
+        scenes.map(({ id, sourceContentUnitIds }) => ({
+          sceneId: id,
+          unitIds: ['', ...owned, ...(sourceContentUnitIds ?? []).map(String)],
+        })),
+    };
+  }
+  const { evidence, defectsOf } = judge;
+  const statementsOf = (scenes: readonly AppScene[], plan?: PlannerStage['outline']) =>
+    plannerStatementsOf(defectsOf(scenes, plan), scenes, snapshot.learningObjectives, (item) =>
+      printedNameOf(item, evidence),
+    );
+  return {
+    findingsOf: (scenes, idStart = 0, plan) =>
+      plannerFindingsOf(statementsOf(scenes, plan), scenes, idStart),
+    untestedOf: (scenes) =>
+      statementsOf(scenes).map(({ sceneId, unitId }) => ({ sceneId, unitIds: [unitId] })),
+  };
+}
+
+/**
+ * The findings of a review once its repairs are done, against the judgement of the lesson as it
+ * is now: what still stands stays with its own story, what is settled is closed, and what a
+ * repair or a restored slide broke is added. In a V3 review every finding with `quizOf` is the
+ * planner's. `now` is null when the lesson could not be checked again: that is said, and
+ * nothing is closed.
+ */
+export function settlePlannerFindings(
+  findings: readonly StoredFinding[],
+  now: readonly StoredFinding[] | null,
+): StoredFinding[] {
+  const unchecked = plannerUncheckedFinding();
+  const said = ({ targetId, whatIsWrong }: StoredFinding) => `${targetId}\u0000${whatIsWrong}`;
+  const left = [...(now ?? [unchecked])];
+  const take = (match: (finding: StoredFinding) => boolean) => {
+    const at = left.findIndex(match);
+    return at < 0 ? undefined : left.splice(at, 1)[0];
+  };
+  const open = (finding: StoredFinding) =>
+    finding.quizOf !== undefined && finding.status === 'open';
+  // The same sentence first, then the same quiz with another thing wrong.
+  const exact = new Map(
+    findings
+      .filter(open)
+      .map((finding) => [finding.id, take((entry) => said(entry) === said(finding))]),
+  );
+  const kept = findings.map((finding): StoredFinding => {
+    if (!open(finding) || exact.get(finding.id)) return finding;
+    const same = take(
+      (entry) =>
+        entry.targetId !== '' &&
+        entry.targetId === finding.targetId &&
+        entry.quizOf!.unitId === finding.quizOf!.unitId,
+    );
+    if (same)
+      return {
+        ...same,
+        id: finding.id,
+        teacherReason: same.teacherReason ?? finding.teacherReason,
+      };
+    // Its questions are right and its sound failed: that is still a person's.
+    return now === null || finding.teacherReason === 'NARRATION_AUDIO_FAILED'
+      ? finding
+      : { ...finding, status: 'fixed', teacherReason: null };
+  });
+  const used = new Set(findings.map(({ id }) => id));
+  const freshId = () => {
+    let n = 1;
+    while (used.has(`b${n}`)) n += 1;
+    used.add(`b${n}`);
+    return `b${n}`;
+  };
+  return [
+    ...kept,
+    ...left.map((finding) => ({
+      ...finding,
+      id: freshId(),
+      teacherReason: finding.teacherReason ?? ('NOT_ATTEMPTED' as const),
+    })),
+  ];
 }
 
 const hintOf = (finding: StoredFinding): ReviewFactHint | null =>
@@ -289,6 +530,8 @@ export async function loadFactCheck(
   sourceAttemptId: string,
   scenes: readonly AppScene[],
   outlines: readonly SceneOutline[],
+  /** Read for a V3 version only. */
+  loadStage: () => Promise<PlannerStage> = () => loadPlannerStage(pool, review.versionId),
 ): Promise<FactCheckOf | null> {
   if (!attempt) return null;
   const snapshot = attempt.inputSnapshot;
@@ -297,21 +540,29 @@ export async function loadFactCheck(
     readAllContentUnitsForVersion(pool as unknown as Queryable, review.versionId, scope),
     readContentUnitsForAttempt(pool as unknown as Queryable, sourceAttemptId, scope),
   ]);
+  const version = {
+    id: review.versionId,
+    tenantId: review.tenantId,
+    teachingModel: attempt.teachingModel,
+  };
   const coverageBook = await versionCoverageBook(
     pool as unknown as Queryable,
-    { id: review.versionId, tenantId: review.tenantId, teachingModel: attempt.teachingModel },
+    version,
     snapshot,
     retained.units,
   );
-  if (!coverageBook) return null;
+  // Mathematics Planner V3: the label decides. Its lesson is answered for even where the
+  // book map cannot be read again: what cannot be proved is said, never passed over.
+  const planner = await loadPlannerCheck(pool, version, snapshot, retained.units, loadStage);
+  if (!coverageBook && !planner) return null;
   const unitTexts = new Map(texts.map((unit) => [String(unit.unitId), unit.normalizedText]));
   const gapsOf = (live: readonly AppScene[]) =>
-    factGapsInScenes(live, outlines, coverageBook, unitTexts);
+    coverageBook ? factGapsInScenes(live, outlines, coverageBook, unitTexts) : [];
   const slideFindings = bookFactFindingsOf(gapsOf(scenes), scenes, unitTexts, outlines);
   // g5.v12 (fact coverage F-W4): each check quiz tests a printed fact of each unit of its
   // lesson part. A unit one of ITS OWN keyed items tests (a cited, non-choice item, as in
   // the run) is tested by the book's own question.
-  const factUnits = factUnitsOf(coverageBook, unitTexts);
+  const factUnits = coverageBook ? factUnitsOf(coverageBook, unitTexts) : [];
   const guide = guideAnswerContextOf({
     teachingModel: attempt.teachingModel,
     snapshot,
@@ -320,8 +571,9 @@ export async function loadFactCheck(
     language: null,
   })?.resolved;
   const quizUntestedOf = (live: readonly AppScene[]): QuizUntested[] =>
+    planner?.untestedOf(live) ??
     live.flatMap((scene) => {
-      if (!bankedCheckQuizOf(scene)) return [];
+      if (!coverageBook || !bankedCheckQuizOf(scene)) return [];
       const unitIds = quizUnitsNotTestedOf(
         (scene.content as { questions?: WrittenQuestionText[] } | undefined)?.questions,
         factUnitsOfParts(coverageBook, scene.sourceContentUnitIds, factUnits),
@@ -343,10 +595,12 @@ export async function loadFactCheck(
     });
   const stated = [
     ...slideFindings,
-    ...quizFindingsOf(quizUntestedOf(scenes), scenes, factUnits, slideFindings.length),
+    ...(planner
+      ? planner.findingsOf(scenes, slideFindings.length)
+      : quizFindingsOf(quizUntestedOf(scenes), scenes, factUnits, slideFindings.length)),
   ];
   const partOf = new Map<string, number>();
-  for (const unit of coverageBook.units) {
+  for (const unit of coverageBook?.units ?? []) {
     if (unit.partIndex !== undefined) partOf.set(String(unit.contentUnitId), unit.partIndex);
   }
   return {
@@ -359,6 +613,7 @@ export async function loadFactCheck(
     parts: partOf,
     quizUntestedOf,
     structuralSceneIds: structuralSceneIds(scenes, outlines),
+    ...(planner ? { planner } : {}),
   };
 }
 

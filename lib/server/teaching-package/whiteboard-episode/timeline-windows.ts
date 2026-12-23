@@ -4,6 +4,7 @@ import {
   whiteboardCueSpans,
   whiteboardTimelineIssues,
   type WhiteboardEpisodeContent,
+  type WhiteboardMarkOp,
   type WhiteboardOpTimelineEntry,
   type WhiteboardParticipationEntry,
   type WhiteboardProgramStep,
@@ -30,7 +31,13 @@ const markWindowMs = {
   box: 1550,
   trace: 2400,
   cancel: 850,
+  brace: 1400,
 } as const;
+/** A distribution draws one arc per destination, so its stroke time follows their number. */
+const markWindow = (op: WhiteboardMarkOp) =>
+  op.style === 'distribution'
+    ? Math.min(3200, 500 + 700 * op.destinations.length)
+    : markWindowMs[op.style];
 
 export class WhiteboardTimelineBuildError extends Error {
   readonly code = WHITEBOARD_TIMELINE_BUILD_INVALID;
@@ -228,7 +235,7 @@ function operationStarts(
         const added = extensions.get(assigned[i]!);
         stroke =
           guided && op.op === 'mark'
-            ? markWindowMs[op.style]
+            ? markWindow(op)
             : added !== undefined
               ? writingDuration(added)
               : op.op === 'write'
@@ -378,8 +385,15 @@ export function buildWhiteboardEpisodeWindows(
   if (inputIssues.length) throw new WhiteboardTimelineBuildError('time-map', inputIssues);
 
   const timings = new Map<string, WhiteboardSentenceTiming>();
+  const runEntries = new Map<string, WhiteboardOpTimelineEntry[]>();
+  const windowsByRun: WhiteboardOpTimelineEntry[][] = [];
   for (const run of timeMap.runs) {
-    for (const sentence of run.sentences) timings.set(sentence.sentenceId, sentence);
+    const windows: WhiteboardOpTimelineEntry[] = [];
+    windowsByRun.push(windows);
+    for (const sentence of run.sentences) {
+      timings.set(sentence.sentenceId, sentence);
+      runEntries.set(sentence.sentenceId, windows);
+    }
   }
 
   const entries: WhiteboardOpTimelineEntry[] = [];
@@ -426,7 +440,7 @@ export function buildWhiteboardEpisodeWindows(
         const added = extensions.get(opIndex);
         if (added !== undefined) endMs = Math.min(endMs, startMs + writingDuration(added));
         if (op.op === 'spotlight') endMs = speechEnd;
-        if (op.op === 'mark') endMs = Math.min(endMs, startMs + markWindowMs[op.style]);
+        if (op.op === 'mark') endMs = Math.min(endMs, startMs + markWindow(op));
         if (op.op === 'laser') endMs = Math.min(speechEnd, startMs + LASER_MAX_MS);
         const entry: WhiteboardOpTimelineEntry = {
           kind: 'op',
@@ -438,6 +452,7 @@ export function buildWhiteboardEpisodeWindows(
         };
         const add = (item: WhiteboardOpTimelineEntry) => {
           entries.push(item);
+          runEntries.get(sentenceId)!.push(item);
           if (sources[index] === 'provider' || sources[index] === 'alignment')
             onsetSources?.set(item, sources[index]!);
         };
@@ -447,8 +462,11 @@ export function buildWhiteboardEpisodeWindows(
     }
   }
 
-  if (content.program.steps.some((s) => s.ops.some((op) => gestureIds(op).length)))
-    reserveGestureWindows(content, entries);
+  // Each narration run starts at zero. Ink and gestures from an earlier
+  // run have finished by the time playback resumes after a hold.
+  if (content.program.steps.some((s) => s.ops.some((op) => gestureIds(op).length))) {
+    for (const windows of windowsByRun) reserveGestureWindows(content, windows);
+  }
   const timeline: WhiteboardTimeline = {
     formatVersion: WHITEBOARD_TIMELINE_FORMAT_VERSION,
     episodeId: content.program.episodeId,

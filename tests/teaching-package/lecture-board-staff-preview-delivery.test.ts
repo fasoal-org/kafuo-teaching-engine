@@ -68,6 +68,7 @@ import type {
 } from '@/lib/server/tutor/kafuo-integration-client';
 import type { AppScene } from '@/lib/types/stage';
 import type { LegacySpeechAction } from '@/lib/types/action';
+import type { WhiteboardEpisodeContent } from '@openmaic/dsl';
 import { makeDocument, makeSlideScene } from '../agent-runtime/_stage-fixtures';
 import { F7_ITEM, F7_PROOF, F7_SECRET, heldScene } from '../../e2e/fixtures/gtp11-stack';
 import {
@@ -402,7 +403,9 @@ function configureIntegration() {
   vi.stubEnv('TEACHING_ENGINE_WEBHOOK_SECRET', 'whsec-wb');
 }
 
-beforeEach(async () => {
+beforeEach(() => freshStore());
+
+async function freshStore() {
   vi.resetModules();
   vi.unstubAllEnvs();
   restoreSecret = useDisposableGrantSecret().restore;
@@ -553,13 +556,15 @@ beforeEach(async () => {
     `UPDATE teaching_package_versions SET teaching_model_version = '' WHERE id = $1`,
     [UNRESOLVED.versionId],
   );
-});
+}
 
-afterEach(async () => {
+afterEach(() => closeStore());
+
+async function closeStore() {
   restoreSecret();
   vi.unstubAllEnvs();
   await pool.end();
-});
+}
 
 async function read(path: string, cookie: string, capabilities?: string): Promise<Response> {
   const { handlePersistenceRequest } = await import('@/app/api/persistence/[...path]/route');
@@ -2560,6 +2565,75 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
     },
   );
 
+  it('names a restricted board only after its last stop, and never a later one', async () => {
+    const mediaRoot = await realpath(await mkdtemp(join(tmpdir(), 'held-title-')));
+    try {
+      vi.stubEnv('OPENMAIC_CLASSROOMS_DIR', mediaRoot);
+      vi.stubEnv(gate, 'true');
+      const before = measuredStepRun('title-before', firstSentence);
+      const after = measuredStepRun('title-after', laterSentence);
+      const stop = (id: string) =>
+        ({ id, type: 'pause', purpose: 'thinking', resume: 'learner' }) as const;
+      const { cookie, caps, current, stageRevision } = await nativeFixture(
+        undefined,
+        true,
+        (scene) => {
+          scene.title = 'DL01_HIDDEN_SCENE_TITLE';
+          scene.content.program.title = 'DL01_HIDDEN_PROGRAM_TITLE';
+          scene.actions = [before.action, stop('stop-1'), after.action, stop('stop-2')];
+        },
+      );
+      const directory = join(mediaRoot, target.stageId, 'audio');
+      await mkdir(directory, { recursive: true });
+      for (const run of [before, after])
+        await writeFile(join(directory, run.fileName), fixtureWav(run.durationMs, 71));
+      const declared = `${caps},${WHITEBOARD_SENTENCE_HOLD_CAPABILITY}`;
+      const read = async (stepId: string, sentenceId: string, holdId: string | null) => {
+        const base = await acceptNarrationStep(current, stageRevision, stepId);
+        kafuo.nativeStepCheckpoint = {
+          ...base,
+          kind: 'native-step-v2',
+          nativeEpisode: {
+            ...base.nativeEpisode,
+            lastVisibleSentenceId: sentenceId,
+            activeHoldActionId: holdId,
+            ...(holdId && { activePauseResume: 'learner' as const }),
+            cursorVersion: 2,
+          },
+        };
+        const document = await readDocument(target, cookie, declared);
+        const scene = await readScene(target, current.id, cookie, declared);
+        expect([document.status, scene.status]).toEqual([200, 200]);
+        const { scenes } = await document.json();
+        const [previous, board, future] = scenes;
+        expect(previous).toMatchObject({
+          title: 'Board 1',
+          content: { program: { title: 'Program 1' } },
+        });
+        expect(future).toMatchObject({ title: '', content: WHITEBOARD_EPISODE_LEARNER_REFUSAL });
+        const single = await scene.json();
+        expect(single.title).toBe(board.title);
+        expect(board.content.program.steps.at(-1).id).toBe(stepId);
+        return JSON.stringify([board, single]);
+      };
+      const first = ['step-current', firstSentence.id] as const;
+      const last = ['step-current-next', laterSentence.id] as const;
+      expect(await read(...first, 'stop-1')).not.toContain('DL01_HIDDEN');
+      expect(await read(...first, null)).not.toContain('DL01_HIDDEN');
+      expect(await read(...last, 'stop-2')).not.toContain('DL01_HIDDEN');
+      const finished = await read(...last, null);
+      expect(finished).toContain('DL01_HIDDEN_SCENE_TITLE');
+      expect(finished).toContain('DL01_HIDDEN_PROGRAM_TITLE');
+      // The board is refused as a whole for a player that cannot show it.
+      expect(await (await readScene(target, current.id, cookie)).json()).toMatchObject({
+        title: '',
+        content: WHITEBOARD_EPISODE_LEARNER_REFUSAL,
+      });
+    } finally {
+      await rm(mediaRoot, { recursive: true, force: true });
+    }
+  });
+
   it('delivers a timed optional thinking pause without the next ink or speech', async () => {
     const mediaRoot = await realpath(await mkdtemp(join(tmpdir(), 'thinking-hold-')));
     try {
@@ -2614,6 +2688,75 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
       await rm(mediaRoot, { recursive: true, force: true });
     }
   });
+
+  it.each([true, undefined])(
+    'opens the work after a spoken attempt only past a stop saved as optional: %s',
+    async (allowContinue) => {
+      const mediaRoot = await realpath(await mkdtemp(join(tmpdir(), 'optional-attempt-')));
+      try {
+        vi.stubEnv('OPENMAIC_CLASSROOMS_DIR', mediaRoot);
+        vi.stubEnv(gate, 'true');
+        const ask = { id: firstSentence.id, text: 'خذ خمس ثوانٍ وفكّر، ثم جرّبها بنفسك.' };
+        const before = measuredStepRun('attempt-before', ask);
+        const after = measuredStepRun('attempt-after', laterSentence);
+        const { cookie, caps, current, stageRevision } = await nativeFixture(
+          undefined,
+          true,
+          (scene) => {
+            Object.assign(scene.content.program.steps[0]!, { say: ask.text, sentences: [ask] });
+            scene.actions = [
+              before.action,
+              {
+                id: 'think',
+                type: 'pause',
+                purpose: 'thinking',
+                resume: 'auto',
+                durationMs: 5000,
+                ...(allowContinue && { allowContinue }),
+              },
+              after.action,
+            ];
+          },
+        );
+        const directory = join(mediaRoot, target.stageId, 'audio');
+        await mkdir(directory, { recursive: true });
+        for (const run of [before, after])
+          await writeFile(join(directory, run.fileName), fixtureWav(run.durationMs, 71));
+        const at = async (stepId: string, sentenceId: string, holdId: string | null) => {
+          const base = await acceptNarrationStep(current, stageRevision, stepId);
+          kafuo.nativeStepCheckpoint = {
+            ...base,
+            kind: 'native-step-v2',
+            nativeEpisode: {
+              ...base.nativeEpisode,
+              lastVisibleSentenceId: sentenceId,
+              activeHoldActionId: holdId,
+              ...(holdId && { activePauseResume: 'learner' as const }),
+              cursorVersion: 2,
+            },
+          };
+          const declared = `${caps},${WHITEBOARD_SENTENCE_HOLD_CAPABILITY}`;
+          return (await readScene(target, current.id, cookie, declared)).json();
+        };
+        const held = await at('step-current', ask.id, 'think');
+        expect(JSON.stringify(held)).not.toContain('DL01_UNAUTHORIZED_NEXT');
+        const next = await at('step-current-next', laterSentence.id, null);
+        if (!allowContinue) {
+          expect(held.content).toEqual(WHITEBOARD_EPISODE_LEARNER_REFUSAL);
+          expect(next.content).toEqual(WHITEBOARD_EPISODE_LEARNER_REFUSAL);
+          return;
+        }
+        expect(held.content.narration.activeHold).toMatchObject({ action: { id: 'think' } });
+        expect(next.content.program.steps.map(({ id }: { id: string }) => id)).toEqual([
+          'step-current',
+          'step-current-next',
+        ]);
+        expect((await fetchNarration(next.content.narration.audioUrl, cookie)).status).toBe(206);
+      } finally {
+        await rm(mediaRoot, { recursive: true, force: true });
+      }
+    },
+  );
 
   it('WB-DL02 issues and redeems only the single authorized current-step narration run', async () => {
     const mediaRoot = await realpath(await mkdtemp(join(tmpdir(), 'dl02-native-step-media-')));
@@ -2928,6 +3071,264 @@ describe('WB-DL01 signed Staff Preview scene checkpoint projection', () => {
 
       kafuo.answer = { allowed: false, reason: 'paid_ended_lesson_locked' };
       await assertDenied(laterUrl);
+    } finally {
+      await rm(mediaRoot, { recursive: true, force: true });
+    }
+  });
+
+  /** The linked fixture as the current board: two recordings with one pause between them. */
+  async function linkedFixture(
+    mediaRoot: string,
+    runs: readonly (readonly string[])[],
+    change?: (program: WhiteboardEpisodeContent['program']) => void,
+    title?: string,
+  ) {
+    const { linkedBoardContent } = await import('../fixtures/whiteboard-episode/linked-board');
+    const { program } = linkedBoardContent();
+    change?.(program);
+    const said = program.steps.flatMap(({ sentences }) => sentences);
+    const measured = runs.map((ids, i) =>
+      measuredStepRun('linked-run-' + i, ...said.filter(({ id }) => ids.includes(id))),
+    );
+    const fixture = await nativeFixture(undefined, true, (scene) => {
+      scene.content = { ...scene.content, program: { ...program, episodeId: 'current' } };
+      if (title !== undefined) scene.title = title;
+      scene.actions = measured.flatMap(({ action }, i) => [
+        ...(i
+          ? [
+              {
+                id: 'think-' + i,
+                type: 'pause',
+                purpose: 'thinking',
+                resume: 'auto',
+                durationMs: 5000,
+                allowContinue: true,
+              } as const,
+            ]
+          : []),
+        action,
+      ]);
+    });
+    const directory = join(mediaRoot, target.stageId, 'audio');
+    await mkdir(directory, { recursive: true });
+    for (const [i, run] of measured.entries()) {
+      const bytes = fixtureWav(run.durationMs, 0);
+      // Every sentence has its own sound, so a clip shows which words it really holds.
+      runs[i]!.forEach((id, k) => {
+        const sample = 1000 * (1 + said.findIndex((sentence) => sentence.id === id));
+        fixtureWav(sentenceDurationMs, sample).copy(bytes, 44 + k * sentenceDurationMs * 48, 44);
+      });
+      await writeFile(join(directory, run.fileName), bytes);
+    }
+    const heard = async (url: string, cookie: string) => {
+      const response = await fetchNarration(url, cookie, null);
+      if (response.status !== 200) return response.status;
+      const bytes = Buffer.from(await response.arrayBuffer());
+      return Array.from(
+        { length: (bytes.length - 44) / (sentenceDurationMs * 48) },
+        (_, k) => bytes.readInt16LE(44 + k * sentenceDurationMs * 48) / 1000,
+      );
+    };
+    return { ...fixture, heard };
+  }
+  type Replayed = { stepId: string; audioUrl: string; sentences: { sentenceId: string }[] };
+
+  it.each([
+    ['the answer', '9', '12', (_: string) => ({})],
+    ['more work and another width', 'short', 'long', (kind: string) => ({ kind })],
+  ])('the whole answer is the same whatever is still hidden: %s', async (_name, a, b, extra) => {
+    const answers: { body: unknown; headers: [string, string][]; sizes: number[] }[] = [];
+    for (const ending of [a, b]) {
+      // Each ending is a lesson of its own in a store of its own.
+      if (answers.length) {
+        await closeStore();
+        await freshStore();
+      }
+      const mediaRoot = await realpath(await mkdtemp(join(tmpdir(), 'same-prefix-')));
+      try {
+        vi.stubEnv('OPENMAIC_CLASSROOMS_DIR', mediaRoot);
+        vi.stubEnv('ACCESS_CODE', '');
+        vi.stubEnv(gate, 'true');
+        const { cookie, caps, stageRevision, current } = await linkedFixture(
+          mediaRoot,
+          [['s-ask', 's-heat', 's-move', 's-cool'], ['s-close']],
+          (program) => {
+            const last = program.steps[2]!;
+            program.title = last.title = ending;
+            Object.assign(last.ops[0]!, { text: ending });
+            if (!extra(ending).kind) return;
+            // Another ending: more ink, later views, and a width that ends with the lesson.
+            last.ops.push({
+              ...last.ops[0]!,
+              id: 'more',
+              y: ending === 'long' ? 2600 : 1200,
+              text: ending.repeat(ending === 'long' ? 9 : 1),
+            } as never);
+            program.boardView!.bottom = ending === 'long' ? 2700 : 1400;
+            program.boardView!.tops = ending === 'long' ? [0, 900, 1800] : [0, 900];
+            program.boardLayouts![0]!.steps.close = [
+              { x: 40, y: 1100 },
+              ending === 'long' ? null : { x: 40, y: 1200 },
+            ];
+          },
+          ending,
+        );
+        await acceptNarrationStep(current, stageRevision, 'work');
+        const reads = [
+          await readDocument(target, cookie, caps),
+          await readScene(target, 'current', cookie, caps),
+          // A player that cannot show it is refused, and that says nothing more either.
+          await readScene(target, 'current', cookie),
+        ];
+        const texts = await Promise.all(reads.map((read) => read.text()));
+        expect(reads.map(({ status }) => status)).toEqual([200, 200, 200]);
+        for (const text of texts) expect(text).not.toContain('"' + ending);
+        // These belong to one request or one stored revision: links, pins and times. Their
+        // form is compared, never their value.
+        const formOf = (text: string) =>
+          text
+            .replace(/(wbAudio|wbReplay|wbRaster)=[^"&]+/g, (all, key) => `${key}=<${all.length}>`)
+            .replace(/[0-9a-f]{64}/g, '<digest>')
+            .replace(/tts-[A-Za-z0-9_-]+/g, 'tts-<file>')
+            .replace(/"(updatedAt|createdAt)":\d+/g, '"$1":0');
+        answers.push({
+          body: texts.map((text) => JSON.parse(formOf(text))),
+          sizes: texts.map((text) => formOf(text).length),
+          headers: reads.flatMap((read) =>
+            [...read.headers].map(([name, value]) => [
+              name,
+              value.replace(/anonymous_id=[^;]+/, 'anonymous_id=<new>'),
+            ]),
+          ),
+        });
+      } finally {
+        await rm(mediaRoot, { recursive: true, force: true });
+      }
+    }
+    expect(answers[1]).toEqual(answers[0]);
+  });
+
+  it('WB-DL02 lets a learner hear only released steps of a measured board again', async () => {
+    const mediaRoot = await realpath(await mkdtemp(join(tmpdir(), 'dl02-replay-')));
+    try {
+      vi.stubEnv('OPENMAIC_CLASSROOMS_DIR', mediaRoot);
+      vi.stubEnv('ACCESS_CODE', '');
+      vi.stubEnv(gate, 'true');
+      const { cookie, caps, stageRevision, current, heard } = await linkedFixture(mediaRoot, [
+        ['s-ask', 's-heat', 's-move', 's-cool'],
+        ['s-close'],
+      ]);
+      const read = async () => {
+        const response = await readScene(target, 'current', cookie, caps);
+        expect(response.status).toBe(200);
+        const text = await response.text();
+        expect(text).not.toMatch(/PROTECTED|s-close|"close"|linked-run|PRIVATE_RUN_|"bottom"/);
+        return JSON.parse(text).content;
+      };
+
+      await acceptNarrationStep(current, stageRevision, 'ask');
+      const first = await read();
+      expect(first.narration.replay.clips.map(({ stepId }: Replayed) => stepId)).toEqual(['ask']);
+      expect(first.program.boardLinks).toEqual({ v: 1, links: [] });
+      expect(JSON.stringify(first)).not.toMatch(/s-heat|effect|heat rises/);
+
+      const proof = await acceptNarrationStep(current, stageRevision, 'work');
+      const content = await read();
+      expect(content.program.boardLinks.links.map(({ id }: { id: string }) => id)).toEqual([
+        'effect',
+      ]);
+      const [ask, work] = content.narration.replay.clips as Replayed[];
+      expect(content.narration.replay.clips).toHaveLength(2);
+      expect(work!.sentences.map(({ sentenceId }) => sentenceId)).toEqual([
+        's-heat',
+        's-move',
+        's-cool',
+      ]);
+      expect(await heard(ask!.audioUrl, cookie)).toEqual([1]);
+      expect(await heard(work!.audioUrl, cookie)).toEqual([2, 3, 4]);
+
+      // The link says which kind of read it is. It never becomes the other kind.
+      const link = new URL(work!.audioUrl, 'http://localhost');
+      expect([...link.searchParams.keys()]).toEqual(['wbReplay']);
+      const token = link.searchParams.get('wbReplay')!;
+      expect(await heard(`${link.pathname}?wbAudio=${token}`, cookie)).toBe(404);
+      const live = new URL(content.narration.audioUrl, 'http://localhost');
+      expect(
+        await heard(`${live.pathname}?wbReplay=${live.searchParams.get('wbAudio')}`, cookie),
+      ).toBe(404);
+      expect(await heard(ask!.audioUrl.split('?')[0] + link.search, cookie)).toBe(404);
+      expect(await heard(work!.audioUrl, staffPreview(target))).toBe(404);
+
+      // Kept from later, a link opens nothing at an earlier position.
+      await acceptNarrationStep(current, stageRevision, 'ask');
+      expect(await heard(work!.audioUrl, cookie)).toBe(404);
+      expect(await heard(ask!.audioUrl, cookie)).toEqual([1]);
+
+      kafuo.nativeStepCheckpoint = proof;
+      kafuo.answer = { allowed: false, reason: 'paid_ended_lesson_locked' };
+      expect(await heard(ask!.audioUrl, cookie)).toBe(404);
+    } finally {
+      await rm(mediaRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('WB-DL02 cuts the replay of a step at an open hold inside it', async () => {
+    const mediaRoot = await realpath(await mkdtemp(join(tmpdir(), 'dl02-replay-hold-')));
+    try {
+      vi.stubEnv('OPENMAIC_CLASSROOMS_DIR', mediaRoot);
+      vi.stubEnv('ACCESS_CODE', '');
+      vi.stubEnv(gate, 'true');
+      const fixture = await linkedFixture(mediaRoot, [
+        ['s-ask', 's-heat'],
+        ['s-move', 's-cool', 's-close'],
+      ]);
+      const { cookie, stageRevision, current, heard } = fixture;
+      const caps = fixture.caps + ',' + WHITEBOARD_SENTENCE_HOLD_CAPABILITY;
+      const base = await acceptNarrationStep(current, stageRevision, 'work');
+      const at = (sentence: string, hold: string | null, cursorVersion: number) => {
+        kafuo.nativeStepCheckpoint = {
+          ...base,
+          kind: 'native-step-v2',
+          nativeEpisode: {
+            ...base.nativeEpisode,
+            lastVisibleSentenceId: sentence,
+            activeHoldActionId: hold,
+            ...(hold && { activePauseResume: 'learner' }),
+            cursorVersion,
+          },
+        } as unknown as LearnerNativeStepCheckpoint;
+      };
+      const read = async () => {
+        const response = await readScene(target, 'current', cookie, caps);
+        expect(response.status).toBe(200);
+        return response.json();
+      };
+
+      at('s-cool', null, 5);
+      const { content: later } = await read();
+      const whole = (later.narration.replay.clips as Replayed[]).filter((c) => c.stepId === 'work');
+      expect(whole.map(({ sentences }) => sentences.map((s) => s.sentenceId))).toEqual([
+        ['s-heat'],
+        ['s-move', 's-cool'],
+      ]);
+      expect(await heard(whole[1]!.audioUrl, cookie)).toEqual([3, 4]);
+      expect(later.narration.replay.sections).toEqual([
+        { stepId: 'ask', title: 'What moves the air?' },
+        { stepId: 'work', title: 'Warm and cool air' },
+      ]);
+
+      at('s-heat', 'think-1', 4);
+      const { content: held } = await read();
+      expect(held.narration.activeHold.action.id).toBe('think-1');
+      expect(JSON.stringify(held)).not.toMatch(/s-move|s-cool|air moves|cool sinks|PROTECTED/);
+      const clips = held.narration.replay.clips as Replayed[];
+      expect(clips.map(({ sentences }) => sentences.map((s) => s.sentenceId))).toEqual([
+        ['s-ask'],
+        ['s-heat'],
+      ]);
+      expect(await heard(clips[1]!.audioUrl, cookie)).toEqual([2]);
+      // Hearing an earlier part never opens what stands behind the hold.
+      expect(await heard(whole[1]!.audioUrl, cookie)).toBe(404);
     } finally {
       await rm(mediaRoot, { recursive: true, force: true });
     }

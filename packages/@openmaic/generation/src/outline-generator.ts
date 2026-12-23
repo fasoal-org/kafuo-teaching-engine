@@ -64,6 +64,13 @@ import {
 import type { AICallFn, GenerationResult } from './pipeline-types.js';
 import { buildPrompt, PROMPT_IDS } from './prompts/index.js';
 import { OUTLINE_PLAN_FIELD_TODAY } from './prompts/loader.js';
+import {
+  buildMathPlannerPrompt,
+  readMathPlannerAnswer,
+  requireMathPlannerInput,
+  requireMathPlannerWork,
+  type MathPlannerV3Input,
+} from './math-planner-prompt.js';
 import { sacredTextVars, type SacredTextPromptContext } from './sacred-text-policy.js';
 
 export const DEFAULT_LANGUAGE_DIRECTIVE =
@@ -217,6 +224,20 @@ export interface OutlinePromptContext {
    * `teachingStage` and the plan is exactly as before.
    */
   assignPlanFields?: (outlines: readonly SceneOutline[]) => SceneOutline[];
+  /**
+   * The mathematics Planner V3 data (`math-planner-prompt.ts`), set only by a server caller
+   * that has already decided the lesson is eligible. Present → the request is the V3 pair,
+   * rendered from this data alone: no requirement text, Flow instructions, Skill body or
+   * teacher context is added. Absent → every outline prompt is byte-identical.
+   */
+  mathPlannerV3?: MathPlannerV3Input;
+  /**
+   * With `mathPlannerV3`: what only the server can judge about the plan it just filled (a
+   * quiz tied to no authorized evidence). Read where a broken answer is refused, so such a
+   * plan gets the run's one re-roll like any other broken answer. The reasons name no
+   * reference, key or lesson text. Absent → nothing more is checked.
+   */
+  planProblems?: (outlines: readonly SceneOutline[]) => string[];
 }
 
 export interface OutlineGenerationOptions extends Omit<
@@ -354,6 +375,25 @@ export interface OutlineFallbackOptions {
 // encoded size, so a lesson with many small diagrams need not lose figure 21.
 const BOARD_PLANNER_IMAGE_BYTES = 20_000_000;
 
+/**
+ * The figures a whiteboard planning call attaches: the mapped ones in vision order, while
+ * their combined bytes fit. A figure that does not fit is passed over, not the ones after it.
+ * A caller that must know what the Planner will see asks here instead of guessing.
+ */
+export function attachedPlannerFigures(
+  pdfImages: PdfImage[] | undefined,
+  imageMapping: ImageMapping | undefined,
+): PdfImage[] {
+  if (!imageMapping || !pdfImages) return [];
+  let remaining = BOARD_PLANNER_IMAGE_BYTES;
+  return sortDocumentImagesForVision(pdfImages).filter(({ id }) => {
+    const bytes = imageMapping[id]?.length;
+    if (!bytes || bytes > remaining) return false;
+    remaining -= bytes;
+    return true;
+  });
+}
+
 function buildAvailableImages(
   pdfImages: PdfImage[] | undefined,
   context: OutlinePromptContext,
@@ -374,14 +414,8 @@ function buildAvailableImages(
 
   const sorted = sortDocumentImagesForVision(pdfImages);
   const mapped = sorted.filter(({ id }) => mapping[id]);
-  let remaining = BOARD_PLANNER_IMAGE_BYTES;
   const attached = board
-    ? mapped.filter(({ id }) => {
-        const bytes = mapping[id]!.length;
-        if (bytes > remaining) return false;
-        remaining -= bytes;
-        return true;
-      })
+    ? attachedPlannerFigures(pdfImages, mapping)
     : mapped.slice(0, MAX_VISION_IMAGES);
 
   // Only slides can re-plan an unseen selection with its image attached later.
@@ -867,11 +901,78 @@ export function plannerFlowView(text: string, logger?: GenerationLogger): string
   return view;
 }
 
+/**
+ * The V3 pair for a caller that supplied its data. The run's own shape is checked here, from
+ * the values the parser and the validators read too: the pair tells the Planner that the
+ * server fills the stage, the order, the directive and every Skill but the opener's, so a
+ * run where that is not true is refused before any model call.
+ */
+function buildMathPlannerV3(
+  input: MathPlannerV3Input,
+  context: OutlinePromptContext,
+): { system: string; user: string } {
+  const flow = context.teachingFlow ?? [];
+  const need: typeof requireMathPlannerInput = requireMathPlannerInput;
+  need(context.teachingMode === 'whiteboard', 'teachingMode', 'the lesson is not a whiteboard one');
+  need(context.oneEpisodeMathChecks === true, 'oneEpisodeMathChecks', 'a check is not one episode');
+  need(context.normalizedGrounding === true, 'pdfContent', 'the source is not normalized');
+  need(
+    context.lessonBudget === true && typeof context.assignPlanFields === 'function',
+    'teachingStage',
+    'the server does not assign the plan fields',
+  );
+  need(
+    flow.length === 2 * input.objectiveMap.length + 1,
+    'objectiveMap',
+    'the objectives do not match the flow positions',
+  );
+  need(
+    context.skillPolicy === true && flow.every((entry) => entry.skillPolicy !== undefined),
+    'skillPolicyText',
+    'a flow position has no Skill policy',
+  );
+  // Only the opener asks the Planner for a Skill. The server stamps every other position.
+  need(
+    unstampedSkillPositions(flow).join() === '0',
+    'skillPolicyText',
+    'the server cannot fill the Skill of every position after the opener',
+  );
+  flow.forEach((entry, index) => {
+    const roles = scenePolicyFor(entry)?.contentRoles;
+    const needed =
+      index === 0 ? ['orientation'] : (input.objectiveMap[(index - 1) / 2]?.teachingRoles ?? []);
+    need(
+      !roles || needed.every((role) => (roles as readonly string[]).includes(role)),
+      'objectiveMap',
+      `flow position ${index} does not permit a role the plan needs`,
+    );
+  });
+  const attachedFigures = buildAvailableImages(context.pdfImages, context).attachedFigures ?? [];
+  requireMathPlannerWork(
+    input,
+    flow.map((entry) => scenePolicyFor(entry)?.contentRoles),
+    attachedFigures,
+  );
+  return buildMathPlannerPrompt(input, {
+    authoritativeLanguageDirective: context.authoritativeLanguageDirective,
+    skillPolicyText: buildSkillPolicyText(context.teachingFlow),
+    sacredText: context.sacredText,
+    attachedFigures,
+    maxSourceChars: MAX_PDF_CONTENT_CHARS,
+  });
+}
+
 /** Build the byte-stable system and user prompts for outline generation. */
 export function buildOutlinePrompt(
   requirements: UserRequirements,
   context: OutlinePromptContext = {},
 ): { system: string; user: string } {
+  if (context.mathPlannerV3) {
+    const pair = buildMathPlannerV3(context.mathPlannerV3, context);
+    return context.correctiveContext
+      ? { system: pair.system, user: withCorrectiveContext(pair.user, context.correctiveContext) }
+      : pair;
+  }
   const { pdfText, pdfImages } = context;
   const whiteboardPlanner = context.teachingMode === 'whiteboard';
   const { availableImagesText, attachedFigures } = buildAvailableImages(pdfImages, context);
@@ -1121,7 +1222,9 @@ export async function generateSceneOutlinesFromRequirements(
     const response = await aiCall(prompts.system, prompts.user, visionImages);
     const { value: parsed, info: parseInfo } = parseJsonResponseWithInfo<
       { languageDirective: string; courseTitle?: string; outlines: SceneOutline[] } | SceneOutline[]
-    >(response, { logger });
+      // The parser logs the ends of an answer it cannot read. A V3 answer carries the
+      // private assessment references, so only the verdict below is logged for it.
+    >(response, { logger: context.mathPlannerV3 ? noopGenerationLogger : logger });
     answer = { parse: parseInfo, malformed: [] };
     // F-2/F-4: a typed bad model answer for the caller's one re-roll — never a
     // finding for a person. A broken answer that needed an actual JSON repair
@@ -1140,6 +1243,14 @@ export async function generateSceneOutlinesFromRequirements(
     };
     const NO_PLAN = 'the answer holds no outline array';
 
+    // The V3 pair states its own output contract, so its answer is judged as written, before
+    // any default, id or repair below can hide what is wrong with it. Unlike the checks after
+    // it, this holds on the re-read of a last answer too: nothing later could make it usable.
+    const v3Answer = context.mathPlannerV3
+      ? readMathPlannerAnswer(parsed, context.mathPlannerV3)
+      : undefined;
+    if (v3Answer && v3Answer.problems.length > 0) return refuse(v3Answer.problems);
+
     let languageDirective: string;
     let courseTitle: string | undefined;
     let rawOutlines: SceneOutline[];
@@ -1152,7 +1263,7 @@ export async function generateSceneOutlinesFromRequirements(
       const rawTitle = parsed.courseTitle;
       courseTitle =
         typeof rawTitle === 'string' && rawTitle.trim() ? rawTitle.trim().slice(0, 120) : undefined;
-      rawOutlines = parsed.outlines;
+      rawOutlines = v3Answer?.outlines ?? parsed.outlines;
     } else {
       if (options?.rejectMalformedAnswer) return refuse([NO_PLAN]);
       return { success: false, error: 'Failed to parse scene outlines response' };
@@ -1241,6 +1352,10 @@ export async function generateSceneOutlinesFromRequirements(
       lessonBudget && context.assignPlanFields
         ? context.assignPlanFields(rawEnriched)
         : rawEnriched;
+    if (options?.rejectMalformedAnswer && context.mathPlannerV3 && context.planProblems) {
+      const problems = context.planProblems(withPlanFields);
+      if (problems.length > 0) return refuse(problems);
+    }
     const stamped = lessonBudget
       ? stampTeachingSkills(withPlanFields, context.teachingFlow)
       : withPlanFields;
@@ -1262,7 +1377,8 @@ export async function generateSceneOutlinesFromRequirements(
       ...(context.allowNarrationPoints ? { allowNarrationPoints: true } : {}),
     });
     const enriched = analysis.outlines;
-    for (const repair of analysis.repairs) {
+    const repairs = [...(v3Answer?.dropped ?? []), ...analysis.repairs];
+    for (const repair of repairs) {
       logger.warn(`Outline repaired (${repair.code}) #${repair.outlineIndex}: ${repair.message}`);
     }
 
@@ -1290,7 +1406,7 @@ export async function generateSceneOutlinesFromRequirements(
         languageDirective,
         courseTitle,
         outlines: result,
-        diagnostics: [...analysis.repairs, ...blocking],
+        diagnostics: [...repairs, ...blocking],
       },
       ...reported(),
     };

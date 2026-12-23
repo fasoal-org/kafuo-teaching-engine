@@ -85,6 +85,8 @@ import { findUntaughtEssentialSections } from '@/lib/server/teaching-package/con
 import {
   bookOrderRefusal,
   checkSubmitBookRules,
+  plannerDeliveryRefusal,
+  readSubmitPlanner,
   uncoveredSectionsRefusal,
 } from '@/lib/server/teaching-package/submit-book-rules';
 import { readInsertedSlideUnits } from '@/lib/server/teaching-package/scene-insertion-store';
@@ -107,6 +109,7 @@ import { enqueueWebhookEvent } from '@/lib/server/teaching-package/webhook-event
 import { randomBytes } from 'node:crypto';
 import type {
   GenerationAttempt,
+  GenerationInputSnapshot,
   ReviewEventType,
   TeachingPackageAggregateKey,
   TeachingPackageStatus,
@@ -661,6 +664,9 @@ async function prepareSubmitValidation(
   // The generation-issue gate (21 Nov 2026), before any other: a slide kept with a
   // generation issue can no longer be submitted as is, whatever backs the version.
   await refuseStageWithGenerationIssues(pool, version);
+  // Mathematics Planner V3 only: refused before anything else is judged when this build does
+  // not know the Planner that made it.
+  const planner = await readSubmitPlanner(pool as unknown as Queryable, version);
   const flow = await readFlowForVersion(pool, version.id);
   const governance = await readTeachingSkillsGovernanceForVersion(pool, version.id);
   // Check 2 — the legacy/Module-2 discriminator (§M): the durable persisted
@@ -712,6 +718,11 @@ async function prepareSubmitValidation(
     };
   }
   const store = await getOwnerScopedDocumentStore(TEACHING_PACKAGE_STAGE_OWNER);
+  // Planner V3: the revision from before the Stage is read, so a save that lands while it is
+  // judged is seen as drift under the lock and judged as well.
+  const judgedRev = planner
+    ? ((await store.readFreshnessManifest(version.currentStageId))?.rev ?? 0)
+    : null;
   const document = await store.loadDocument(version.currentStageId);
   if (!document) {
     throw new TeachingPackageError('STAGE_NOT_LIVE', 'the version’s stage is not live');
@@ -764,6 +775,13 @@ async function prepareSubmitValidation(
   if (uncoveredBook) throw uncoveredBook;
   const bookOrder = bookOrderRefusal(bookRules);
   if (bookOrder) throw bookOrder;
+  const undelivered = await plannerDeliveryRefusal(
+    pool as unknown as Queryable,
+    version,
+    planner,
+    document,
+  );
+  if (undelivered) throw undelivered;
   if (legacySuccessor) {
     await assertLegacySuccessorCloneOnly(pool, version, document.scenes);
   }
@@ -840,7 +858,7 @@ async function prepareSubmitValidation(
     flow,
     governance,
     stageId: version.currentStageId,
-    rev: manifest?.rev ?? 0,
+    rev: judgedRev ?? manifest?.rev ?? 0,
     legacySuccessorChecked: legacySuccessor,
   };
 }
@@ -962,6 +980,12 @@ export async function submitBlockers(
     }
     await collect(() => refuseSlidesNeedingRegeneration(derived, version));
   }
+  // The same place as Submit's: an unknown mathematics Planner is listed, and what its lesson
+  // owes is not judged by a rule that is not its own.
+  let planner: GenerationInputSnapshot | null = null;
+  await collect(async () => {
+    planner = await readSubmitPlanner(pool as unknown as Queryable, version);
+  });
   const flow = await readFlowForVersion(pool, version.id);
   const governance = await readTeachingSkillsGovernanceForVersion(pool, version.id);
   const governed = !!governance?.contract;
@@ -1041,6 +1065,15 @@ export async function submitBlockers(
   });
   await collect(async () => {
     const refusal = bookOrderRefusal(bookRules);
+    if (refusal) throw refusal;
+  });
+  await collect(async () => {
+    const refusal = await plannerDeliveryRefusal(
+      pool as unknown as Queryable,
+      version,
+      planner,
+      document,
+    );
     if (refusal) throw refusal;
   });
   if (legacySuccessor) {

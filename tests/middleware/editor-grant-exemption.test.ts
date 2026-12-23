@@ -56,6 +56,7 @@ const REVIEWED: ReadonlyArray<readonly [string, string]> = [
   ['POST', '/api/stages/:id/scenes/:id/regenerate'], // 8
   ['GET', '/api/stages/:id/scenes/:id/regenerate'], // 9
   ['POST', '/api/stages/:id/scenes/:id/narration-audio'], // 10
+  ['POST', '/api/stages/:id/scenes/:id/board-edit'],
   ['PUT', '/api/persistence/documents/:id'], // 12
   ['PUT', '/api/persistence/documents/:id/stage'], // 13
   ['GET', '/api/persistence/documents/:id/scenes/:id'], // 14
@@ -94,6 +95,7 @@ const STAGE_ROUTE_FILES: Readonly<Record<string, string>> = {
   '/api/stages/:id/scenes/:id/regenerate': 'stages/[id]/scenes/[sceneId]/regenerate/route.ts',
   '/api/stages/:id/scenes/:id/narration-audio':
     'stages/[id]/scenes/[sceneId]/narration-audio/route.ts',
+  '/api/stages/:id/scenes/:id/board-edit': 'stages/[id]/scenes/[sceneId]/board-edit/route.ts',
   '/api/stage-meta/:id': 'stage-meta/[stageId]/route.ts',
   '/api/stages/:id/scene-insertion': 'stages/[id]/scene-insertion/route.ts',
   '/api/stages/:id/content-units': 'stages/[id]/content-units/route.ts',
@@ -509,6 +511,7 @@ describe('editor-grant exemption (O1)', () => {
           `/api/stages/${S}/whiteboard-repair`,
           `/api/stages/${S}/scenes/${CHILD}/regenerate`,
           `/api/stages/${S}/scenes/${CHILD}/narration-audio`,
+          `/api/stages/${S}/scenes/${CHILD}/board-edit`,
           `/api/stages/${S}/scene-insertions`,
           `/api/stages/${S}/bank-quiz`,
           '/api/generate/tts',

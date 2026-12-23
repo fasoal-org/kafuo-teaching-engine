@@ -17,6 +17,8 @@ import { useI18n } from '@/lib/hooks/use-i18n';
 import { classroomExitLabelKey, exitClassroom } from '@/lib/workbench/classroom-exit';
 import type { Scene } from '@/lib/types/stage';
 import { Button } from '@/components/ui/button';
+import { BrandLockup } from '@/components/brand/brand-lockup';
+import { cn } from '@/lib/utils';
 
 interface HeaderProps {
   scenes: readonly Scene[];
@@ -28,7 +30,11 @@ interface HeaderProps {
   fullscreen: boolean;
   toggleFullscreen: () => void;
   captions: boolean;
-  toggleCaptions: () => void;
+  /** Absent when the board shows its own captions control. */
+  toggleCaptions?: () => void;
+  /** Room for what a measured board puts here: its parts and starting again. */
+  partsSlot?: (element: HTMLElement | null) => void;
+  restartSlot?: (element: HTMLElement | null) => void;
   select: (id: string) => void;
   prev?: () => void;
   next?: () => void;
@@ -45,6 +51,8 @@ export function WhiteboardLessonHeader({
   toggleFullscreen,
   captions,
   toggleCaptions,
+  partsSlot,
+  restartSlot,
   select,
   prev,
   next,
@@ -55,10 +63,20 @@ export function WhiteboardLessonHeader({
   const params = useSearchParams();
   const title = t('whiteboard.contents');
   const current = scenes[index];
+  const board = partsSlot !== undefined;
+  // A board has no title for the learner until its work is out.
+  const named = (scene: (typeof scenes)[number], i: number) =>
+    scene.title || t('edit.slideInsertion.untitledPart', { order: i + 1 });
+  const heading = current ? named(current, index) : emptyTitle;
 
   const screen = t(fullscreen ? 'stage.exitFullscreen' : 'stage.fullscreen');
   return (
-    <header className="relative flex flex-wrap shrink-0 items-center gap-1 bg-background px-2 py-2 sm:gap-2 sm:px-5">
+    <header
+      className={cn(
+        'relative flex flex-wrap shrink-0 items-center gap-1 bg-background px-2 py-2 sm:gap-2 sm:px-5',
+        board && 'border-b short:flex-nowrap short:py-1',
+      )}
+    >
       {!hideBack &&
         (back ?? (
           <Button
@@ -72,7 +90,7 @@ export function WhiteboardLessonHeader({
         ))}
       <Button
         variant="secondary"
-        className="max-sm:me-auto max-sm:px-2"
+        className={cn('max-sm:px-2', board ? 'short:px-2' : 'max-sm:me-auto')}
         aria-label={title}
         aria-haspopup="dialog"
         onClick={() => {
@@ -81,16 +99,37 @@ export function WhiteboardLessonHeader({
         }}
       >
         <List />
-        <span className="hidden sm:inline">{title}</span>
+        <span className={cn('hidden sm:inline', board && 'short:hidden')}>{title}</span>
       </Button>
+      {board && (
+        <BrandLockup
+          decorative
+          useShortName
+          className="hidden h-6 border-e pe-3 lg:inline-flex"
+          logoClassName="h-6 w-auto"
+          markClassName="size-6"
+        />
+      )}
       <h1
-        className="max-sm:order-last max-sm:basis-full min-w-0 flex-1 truncate px-1 text-sm font-semibold sm:text-lg"
-        title={current?.title ?? emptyTitle}
+        className={cn(
+          'min-w-0 flex-1 truncate px-1 text-sm font-semibold sm:text-lg',
+          board ? 'short:text-sm' : 'max-sm:order-last max-sm:basis-full',
+        )}
+        title={heading}
         aria-live="polite"
       >
-        {current?.title ?? emptyTitle}
+        {heading}
       </h1>
-      {current?.type === 'whiteboard-episode' && (
+      {board && (
+        <>
+          <div
+            ref={partsSlot}
+            className="order-last flex min-w-0 basis-full justify-center empty:hidden lg:order-none lg:max-w-[46%] lg:basis-auto short:order-none short:max-w-[50%] short:basis-auto"
+          />
+          <div ref={restartSlot} className="flex empty:hidden" />
+        </>
+      )}
+      {toggleCaptions && current?.type === 'whiteboard-episode' && (
         <Button
           size="icon"
           variant={captions ? 'secondary' : 'ghost'}
@@ -180,7 +219,7 @@ export function WhiteboardLessonHeader({
                       : 'size-2 rounded-full border border-muted-foreground'
                   }
                 />
-                <span className="flex-1">{scene.title}</span>
+                <span className="flex-1">{named(scene, i)}</span>
                 {scene.type === 'quiz' && (
                   <span className="rounded bg-muted px-2 text-xs">
                     {t('whiteboard.checkpoint')}

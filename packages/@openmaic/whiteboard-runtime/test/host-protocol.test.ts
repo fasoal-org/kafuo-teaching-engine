@@ -87,6 +87,15 @@ const HOST: Record<WhiteboardHostMessage['kind'], Loose> = {
   motion: { kind: 'motion', reduced: true },
   'request-state': { kind: 'request-state', requestId: 'r-1' },
   'request-evidence': { kind: 'request-evidence', requestId: 'r-2', episodeId: 'ep-1' },
+  trace: {
+    kind: 'trace',
+    requestId: 'r-3',
+    episodeId: 'ep-1',
+    action: 'at',
+    x: 120.5,
+    y: 110,
+    reach: 24,
+  },
 };
 
 const RUNTIME: Record<WhiteboardRuntimeMessage['kind'], Loose> = {
@@ -133,6 +142,28 @@ const RUNTIME: Record<WhiteboardRuntimeMessage['kind'], Loose> = {
     },
   },
   error: { kind: 'error', code: 'load_failed', message: 'the program could not be drawn' },
+  traced: {
+    kind: 'traced',
+    requestId: 'r-3',
+    episodeId: 'ep-1',
+    items: [
+      { episodeId: 'ep-1', id: 'eq', version: 2, label: '40c', x: 100, y: 100, w: 60.5, h: 40 },
+    ],
+    selection: {
+      episodeId: 'ep-1',
+      id: 'eq',
+      version: 2,
+      label: '40c',
+      x: 100,
+      y: 100,
+      w: 60.5,
+      h: 40,
+      sources: [
+        { id: 'given', version: 1, label: '8(5c)', live: true, x: 40, y: 50, w: 60, h: 30 },
+        { id: 'given', version: 2, label: '5c', live: false },
+      ],
+    },
+  },
 };
 
 const host = (kind: keyof typeof HOST, extra: Loose = {}) => ({
@@ -1562,4 +1593,100 @@ it('retains bounded regions and refuses invalid crops and pointers', () => {
     expect(parseWhiteboardHostMessage(load(other, region))).toBeNull();
     expect(parseWhiteboardHostMessage(load(region, other))).toBeNull();
   }
+});
+
+describe('the tables of a measured board', () => {
+  const table = {
+    id: 'grid',
+    lines: ['grid_grid_0'],
+    cells: [
+      { id: 'grid_cell_0_0', row: 0, column: 0 },
+      { id: 'grid_cell_0_1', row: 0, column: 1 },
+    ],
+    columns: [
+      { left: 400, top: 200, width: 200 },
+      { left: -100, top: 200, width: 500 },
+    ],
+    rowHeight: 80,
+  };
+  const room = { left: 100, width: 500, side: 'right' };
+  const repeats = [{ id: 'grid', dx: 0, dy: 280 }];
+  const load = (tables: unknown, changes: Loose = {}) =>
+    parseWhiteboardHostMessage({
+      ...envelope,
+      kind: 'load',
+      episodes: [
+        {
+          episodeId: 'ep-1',
+          program: {
+            ...PROGRAM,
+            penGestures: true,
+            guidedBoard: true,
+            boardLinks: { v: 1, links: [] },
+            boardView: { v: 1, width: 1600, height: 900, tops: [0], tones: [], tables },
+            boardLayouts: [
+              {
+                width: 760,
+                height: 920,
+                tops: [0],
+                tables,
+                steps: { 'step-1': [{ x: 40, y: 100 }] },
+              },
+            ],
+            ...changes,
+          },
+        },
+      ],
+    });
+
+  it('keeps a plain table, one that moves in a room and one that stands in parts', () => {
+    for (const tables of [[], [table], [{ ...table, room }], [{ ...table, repeats }]]) {
+      const program = (load(tables) as unknown as { episodes: { program: Loose }[] }).episodes[0]!
+        .program;
+      expect(program.boardView).toMatchObject({ tables });
+      expect(program.boardLayouts).toMatchObject([{ tables }]);
+    }
+  });
+
+  it('refuses them on a board that is not guided', () => {
+    const plain = { guidedBoard: undefined, boardLinks: undefined, boardLayouts: undefined };
+    expect(load([table], plain)).toBeNull();
+  });
+
+  it.each([
+    ['no list', table],
+    ['no table', [null]],
+    ['an unknown field', [{ ...table, note: 'x' }]],
+    ['an id that is no name', [{ ...table, id: ' ' }]],
+    ['a line without a name', [{ ...table, lines: [7] }]],
+    ['ink that is named twice', [{ ...table, lines: ['grid_cell_0_0'] }]],
+    ['a table without columns', [{ ...table, columns: [] }]],
+    ['a column without a width', [{ ...table, columns: [table.columns[0], { left: 0, top: 0 }] }]],
+    ['a column that is empty', [{ ...table, columns: [{ ...table.columns[0], width: 0 }] }]],
+    ['a column with an unknown field', [{ ...table, columns: [{ ...table.columns[0], x: 1 }] }]],
+    ['a cell outside its columns', [{ ...table, cells: [{ id: 'c', row: 0, column: 2 }] }]],
+    ['a row that is no count', [{ ...table, cells: [{ id: 'c', row: -1, column: 0 }] }]],
+    ['a cell with an unknown field', [{ ...table, cells: [{ id: 'c', row: 0, column: 0, t: 1 }] }]],
+    ['a row without a height', [{ ...table, rowHeight: 0 }]],
+    ['a place that is no number', [{ ...table, rowHeight: Number.NaN }]],
+    ['a room that starts before the board', [{ ...table, room: { ...room, left: -1 } }]],
+    ['a room that ends after the board', [{ ...table, room: { ...room, left: 1200 } }]],
+    ['a room with no side', [{ ...table, room: { left: 100, width: 500 } }]],
+    ['a room only for the first column', [{ ...table, room: { ...room, width: 200 } }]],
+    ['a room with an unknown field', [{ ...table, room: { ...room, top: 0 } }]],
+    ['a repeat of other ink', [{ ...table, repeats: [{ id: 'eq', dx: 0, dy: 280 }] }]],
+    ['a repeat without a place', [{ ...table, repeats: [{ id: 'grid', dx: 0 }] }]],
+    ['a repeat with an unknown field', [{ ...table, repeats: [{ ...repeats[0], text: 'x' }] }]],
+  ])('refuses %s', (_name, tables) => {
+    expect(load(tables)).toBeNull();
+    expect(load([table], { boardView: undefined, boardLayouts: undefined })).not.toBeNull();
+  });
+
+  it('checks the room against the width of its own layout', () => {
+    // It fits the main board of 1600 and not the narrow one of 760.
+    const wide = [{ ...table, room: { ...room, left: 700 } }];
+    const view = { v: 1, width: 1600, height: 900, tops: [0], tones: [], tables: wide };
+    expect(load([table], { boardView: view })).not.toBeNull();
+    expect(load(wide)).toBeNull();
+  });
 });

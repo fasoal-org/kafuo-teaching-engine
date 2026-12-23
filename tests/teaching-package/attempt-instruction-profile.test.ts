@@ -136,7 +136,7 @@ describe('attempt snapshot: an optional key', () => {
     // No switch: the admission default, the newest profile of this build. Never on a
     // slide lesson or a pinned model, where nothing is written.
     vi.stubEnv('WHITEBOARD_INSTRUCTION_PROFILE', '');
-    expect((await start('li-default'))[KEY]).toBe('math-board-12');
+    expect((await start('li-default'))[KEY]).toBe('math-board-32');
     expect(KEY in (await start('li-default-slide', { resolvedTeachingMode: 'slide' }))).toBe(false);
     expect(
       KEY in
@@ -167,7 +167,7 @@ describe('attempt snapshot: an optional key', () => {
       await import('@/lib/server/teaching-package/whiteboard-episode/recovery');
     vi.stubEnv('WHITEBOARD_INSTRUCTION_PROFILE', '');
     const { attempt: first } = await generation.startGenerationAttempt(tx(), request());
-    expect((await stored(first.id))[KEY]).toBe('math-board-12');
+    expect((await stored(first.id))[KEY]).toBe('math-board-32');
     await db.query(
       "UPDATE teaching_package_generation_attempts SET status = 'running' WHERE id = $1",
       [first.id],
@@ -182,7 +182,7 @@ describe('attempt snapshot: an optional key', () => {
       tx(),
       request({ resumeFailedAttemptId: first.id }),
     );
-    expect((await stored(resumed.id))[KEY]).toBe('math-board-12');
+    expect((await stored(resumed.id))[KEY]).toBe('math-board-32');
     // A lesson started after the switch gets today's instructions.
     const { attempt: fresh } = await generation.startGenerationAttempt(
       tx(),
@@ -282,6 +282,26 @@ describe('the instruction profile in effect', () => {
       'math-board-10',
       'math-board-11',
       'math-board-12',
+      'math-board-13',
+      'math-board-14',
+      'math-board-15',
+      'math-board-16',
+      'math-board-17',
+      'math-board-18',
+      'math-board-19',
+      'math-board-20',
+      'math-board-21',
+      'math-board-22',
+      'math-board-23',
+      'math-board-24',
+      'math-board-25',
+      'math-board-26',
+      'math-board-27',
+      'math-board-28',
+      'math-board-29',
+      'math-board-30',
+      'math-board-31',
+      'math-board-32',
     ])
       expect(effectiveWhiteboardProfile(label, math)).toBe(label);
     const ineligible = {
@@ -323,6 +343,26 @@ describe('the instruction profile in effect', () => {
         'math-board-10',
         'math-board-11',
         'math-board-12',
+        'math-board-13',
+        'math-board-14',
+        'math-board-15',
+        'math-board-16',
+        'math-board-17',
+        'math-board-18',
+        'math-board-19',
+        'math-board-20',
+        'math-board-21',
+        'math-board-22',
+        'math-board-23',
+        'math-board-24',
+        'math-board-25',
+        'math-board-26',
+        'math-board-27',
+        'math-board-28',
+        'math-board-29',
+        'math-board-30',
+        'math-board-31',
+        'math-board-32',
       ])
         expect(effectiveWhiteboardProfile(label, scope), name).toBeUndefined();
     // The decision is the stored label's alone: the process default never enters it.
@@ -598,9 +638,29 @@ describe('the instruction profile in effect', () => {
       await import('@/lib/server/teaching-package/whiteboard-instruction-profile');
     const { whiteboardInstructionFeatures } = await import('@openmaic/generation');
     const matrix: [switched: string | undefined, stored: string | null, changesText: boolean][] = [
-      [undefined, 'math-board-12', true],
-      ['', 'math-board-12', true],
-      ['   ', 'math-board-12', true],
+      [undefined, 'math-board-32', true],
+      ['', 'math-board-32', true],
+      ['   ', 'math-board-32', true],
+      ['math-board-32', 'math-board-32', true],
+      ['math-board-31', 'math-board-31', true],
+      ['math-board-30', 'math-board-30', true],
+      ['math-board-29', 'math-board-29', true],
+      ['math-board-28', 'math-board-28', true],
+      ['math-board-27', 'math-board-27', true],
+      ['math-board-26', 'math-board-26', true],
+      ['math-board-25', 'math-board-25', true],
+      ['math-board-24', 'math-board-24', true],
+      ['math-board-23', 'math-board-23', true],
+      ['math-board-22', 'math-board-22', true],
+      ['math-board-21', 'math-board-21', true],
+      ['math-board-20', 'math-board-20', true],
+      ['math-board-19', 'math-board-19', true],
+      ['math-board-18', 'math-board-18', true],
+      ['math-board-17', 'math-board-17', true],
+      ['math-board-16', 'math-board-16', true],
+      ['math-board-15', 'math-board-15', true],
+      ['math-board-14', 'math-board-14', true],
+      ['math-board-13', 'math-board-13', true],
       ['math-board-12', 'math-board-12', true],
       ['math-board-11', 'math-board-11', true],
       ['math-board-10', 'math-board-10', true],
@@ -648,8 +708,88 @@ describe('the instruction profile in effect', () => {
     const env = (value?: string) => ({ [WHITEBOARD_INSTRUCTION_PROFILE_ENV]: value });
     // No switch, or an empty one: the default, which is the last profile of the table.
     for (const unset of [env(), env(''), env('  ')])
-      expect(admissionWhiteboardProfile(unset)).toBe('math-board-12');
-    expect(whiteboardInstructionProfiles().at(-1)).toBe('math-board-12');
+      expect(admissionWhiteboardProfile(unset)).toBe('math-board-32');
+    expect(whiteboardInstructionProfiles().at(-1)).toBe('math-board-32');
+    expect(whiteboardInstructionFeatures('math-board-32')).toEqual({
+      ...whiteboardInstructionFeatures('math-board-31'),
+      workedExampleTurns: true,
+    });
+    expect(whiteboardInstructionFeatures('math-board-31')).toEqual({
+      ...whiteboardInstructionFeatures('math-board-30'),
+      compactRemainingSections: true,
+    });
+    expect(whiteboardInstructionFeatures('math-board-30')).toEqual({
+      ...whiteboardInstructionFeatures('math-board-29'),
+      compactEpisodeContract: true,
+    });
+    expect(whiteboardInstructionFeatures('math-board-29')).toEqual({
+      ...whiteboardInstructionFeatures('math-board-28'),
+      compactSceneMathFlow: true,
+    });
+    expect(whiteboardInstructionFeatures('math-board-28')).toEqual({
+      ...whiteboardInstructionFeatures('math-board-27'),
+      compactNativeContract: true,
+    });
+    expect(whiteboardInstructionFeatures('math-board-27')).toEqual({
+      ...whiteboardInstructionFeatures('math-board-26'),
+      compactOperationNotes: true,
+    });
+    expect(whiteboardInstructionFeatures('math-board-26')).toEqual({
+      ...whiteboardInstructionFeatures('math-board-25'),
+      compactFigureLabelSpacing: true,
+    });
+    expect(whiteboardInstructionFeatures('math-board-25')).toEqual({
+      ...whiteboardInstructionFeatures('math-board-24'),
+      preferFigureLabelSizes: true,
+    });
+    expect(whiteboardInstructionFeatures('math-board-24')).toEqual({
+      ...whiteboardInstructionFeatures('math-board-23'),
+      clarifyPointLabelAnchor: true,
+    });
+    expect(whiteboardInstructionFeatures('math-board-23')).toEqual({
+      ...whiteboardInstructionFeatures('math-board-22'),
+      shapeBeforeCoordinateLabels: true,
+    });
+    expect(whiteboardInstructionFeatures('math-board-22')).toEqual({
+      ...whiteboardInstructionFeatures('math-board-21'),
+      compactSubstitutionExample: true,
+    });
+    expect(whiteboardInstructionFeatures('math-board-21')).toEqual({
+      ...whiteboardInstructionFeatures('math-board-20'),
+      compactRoleRule: true,
+    });
+    expect(whiteboardInstructionFeatures('math-board-20')).toEqual({
+      ...whiteboardInstructionFeatures('math-board-19'),
+      compactTargetRule: true,
+    });
+    expect(whiteboardInstructionFeatures('math-board-19')).toEqual({
+      ...whiteboardInstructionFeatures('math-board-18'),
+      compactInsideRule: true,
+    });
+    expect(whiteboardInstructionFeatures('math-board-18')).toEqual({
+      ...whiteboardInstructionFeatures('math-board-17'),
+      compactBelowRule: true,
+    });
+    expect(whiteboardInstructionFeatures('math-board-17')).toEqual({
+      ...whiteboardInstructionFeatures('math-board-16'),
+      compactCaptionRule: true,
+    });
+    expect(whiteboardInstructionFeatures('math-board-16')).toEqual({
+      ...whiteboardInstructionFeatures('math-board-15'),
+      compactPlacementRules: true,
+    });
+    expect(whiteboardInstructionFeatures('math-board-15')).toEqual({
+      ...whiteboardInstructionFeatures('math-board-14'),
+      compactTeachingNarration: true,
+    });
+    expect(whiteboardInstructionFeatures('math-board-14')).toEqual({
+      ...whiteboardInstructionFeatures('math-board-13'),
+      omitTopicSignposting: true,
+    });
+    expect(whiteboardInstructionFeatures('math-board-13')).toEqual({
+      ...whiteboardInstructionFeatures('math-board-12'),
+      omitSpokenSections: true,
+    });
     expect(whiteboardInstructionFeatures('math-board-12')).toEqual({
       ...whiteboardInstructionFeatures('math-board-11'),
       guidedBoard: true,
@@ -717,7 +857,7 @@ describe('the instruction profile in effect', () => {
 
 const MATH_SKILL = { skillId: 'mathematics-academic-teaching', version: 'v6' } as const;
 const MATH_SKILL_DIR = `skills/agent-runtime/${MATH_SKILL.skillId}`;
-const CURRENT_BOARD = 'math-board-12';
+const CURRENT_BOARD = 'math-board-32';
 const sha = (value: string) => createHash('sha256').update(value).digest('hex');
 
 /** A private canonical registry: the approved v6 body and the real manifest. */

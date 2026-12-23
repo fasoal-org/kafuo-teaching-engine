@@ -6,7 +6,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { teacherParityBook } from '@/lib/server/teaching-package/book-coverage';
 import { factUnitsOf, factUnitsOfParts } from '@/lib/server/teaching-package/book-fact-coverage';
@@ -181,6 +181,113 @@ describe('verifyCheckQuizKeys', () => {
       'a multiple question cannot be checked',
       'a second question on the same book item',
     ]);
+  });
+
+  it.each(['other', 'unproven'] as const)(
+    'Planner V3: a right key on a question read as %s is refused, with its own reason',
+    (verdict) => {
+      const asked = question(T1, ['150 Pa', '300 Pa'], ['B'], 'single', 'ما ضغط السائل؟');
+      const read = vi.fn(() => verdict);
+      const result = verifyCheckQuizKeys([asked], references, { identityOf: read });
+      expect(result.verified).toEqual([]);
+      expect(result.failed.map(({ reason }) => reason)).toEqual(['it asks another book item']);
+      // The stem, its reference, and the whole question: an option can name another item.
+      expect(read).toHaveBeenCalledExactlyOnceWith('ما ضغط السائل؟', references[0], asked);
+    },
+  );
+
+  it('Planner V3: a bound question is kept with the tag it answered; a wrong key still is not', () => {
+    const [right, wrong] = [
+      question(T1, ['150 Pa', '300 Pa'], ['B']),
+      question(T3, ['الحجم', 'الكتلة'], ['A']),
+    ];
+    const bound = { identityOf: () => 'bound' as const };
+    const result = verifyCheckQuizKeys([right!, wrong!], references, bound);
+    expect(result.verified).toHaveLength(1);
+    expect(result.verifiedTags).toEqual([T1]);
+    expect(result.failed.map(({ reason }) => reason)).toEqual([
+      'its key is not the approved answer',
+    ]);
+    // Without the check of identity nothing is read differently.
+    expect(verifyCheckQuizKeys([right!, wrong!], references)).toEqual(result);
+  });
+
+  it.each([
+    ['a number within the comparison’s tolerance', { type: 'number', value: 300 }, '300', '301'],
+    ['a number without its unit', { type: 'number', value: 300, unit: 'Pa' }, '300 Pa', '300'],
+    [
+      'an interval closed at the other end',
+      { type: 'text', value: '[-4, -1)' },
+      '[-4, -1)',
+      '(-4, -1]',
+    ],
+  ] as const)(
+    'Planner V3: %s is not the approved answer; every other caller reads it as before',
+    (_name, answer, exact, near) => {
+      const own = [{ tag: T1, item: item('u2', '1', answer), question: null }];
+      const bound = { identityOf: () => 'bound' as const };
+      const asked = (key: string) => [question(T1, [key, 'لا شيء مما سبق'], ['A'])];
+      expect(verifyCheckQuizKeys(asked(exact), own, bound).verified).toHaveLength(1);
+      // The reason is one the writer's correction already uses: no new wording reaches a model.
+      expect(verifyCheckQuizKeys(asked(near), own, bound).failed).toEqual([
+        { index: 0, tag: T1, reason: 'its key is not the approved answer' },
+      ]);
+      expect(verifyCheckQuizKeys(asked(near), own).verified).toHaveLength(1);
+    },
+  );
+
+  it('Planner V3: a sign set apart from its number is read; every other caller reads as before', () => {
+    const kept = (value: number, key: string, how = {}) =>
+      verifyCheckQuizKeys(
+        [question(T1, [key, 'لا شيء مما سبق'], ['A'])],
+        [{ tag: T1, item: item('u2', '1', { type: 'number', value }), question: null }],
+        how,
+      ).verified.length;
+    const bound = { identityOf: () => 'bound' as const };
+    for (const key of ['- 5', '\\(- 5\\)', '−5', '—5']) {
+      expect([kept(-5, key, bound), kept(5, key, bound)]).toEqual([1, 0]);
+    }
+    expect([kept(-5, '- 5'), kept(5, '- 5')]).toEqual([0, 1]);
+  });
+
+  it('Planner V3: another relation is another option; every other caller reads as before', () => {
+    const failed = (wrong: string, how = {}) =>
+      verifyCheckQuizKeys(
+        [question(T1, ['x \\le 3', wrong], ['A'])],
+        [{ tag: T1, item: item('u2', '1', { type: 'text', value: 'x \\le 3' }), question: null }],
+        how,
+      ).failed.map(({ reason }) => reason);
+    const bound = { identityOf: () => 'bound' as const };
+    const second = ['another option also states the approved answer'];
+    for (const wrong of ['x \\ge 3', '\\(x \\geq 3\\)', 'x \\lt 3', 'x < 3'])
+      expect(failed(wrong, bound)).toEqual([]);
+    // The right option written twice is still two right options.
+    for (const wrong of ['x \\leq 3', '\\(x \\le 3\\)'])
+      expect(failed(wrong, bound)).toEqual(second);
+    // The same quiz without the check of identity: the relations are not compared.
+    expect(failed('x \\ge 3')).toEqual(second);
+    expect(failed('x \\lt 3')).toEqual(second);
+    expect(failed('x \\leq 3')).toEqual(second);
+  });
+
+  it('Planner V3: a typed key carries the approved unit; without the pin it is read as before', () => {
+    const own = [
+      {
+        tag: T1,
+        item: item('u2', '1', { type: 'number', value: 300, unit: 'Pa' }),
+        question: null,
+      },
+    ];
+    const typed = (numeric: QuizQuestion['numeric']) => {
+      const written = { id: 'n', type: 'numeric', question: 'ما الضغط؟', answer: ['300'], numeric };
+      return [{ ...written, reference: T1 }] as unknown as QuizQuestion[];
+    };
+    const today = { typedAnswers: true };
+    const bound = { ...today, identityOf: () => 'bound' as const };
+    const kept = (numeric: QuizQuestion['numeric'], how: typeof today) =>
+      verifyCheckQuizKeys(typed(numeric), own, how).verified.length;
+    expect([kept({ unit: 'Pa' }, bound), kept({}, bound)]).toEqual([1, 0]);
+    expect([kept({ unit: 'Pa' }, today), kept({}, today)]).toEqual([1, 1]);
   });
 
   it('Wave 3 review H1/M1/L5: a right-looking key on wrong content is never verified', () => {

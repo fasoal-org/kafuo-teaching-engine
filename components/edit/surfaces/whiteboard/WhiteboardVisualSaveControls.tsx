@@ -1,7 +1,10 @@
 'use client';
 
 import { useState, type FormEvent } from 'react';
-import { whiteboardVisualDelta } from '@/lib/edit/whiteboard-episode-properties';
+import {
+  measuredBoardChanges,
+  whiteboardVisualDelta,
+} from '@/lib/edit/whiteboard-episode-properties';
 import {
   commitWhiteboardDraft,
   isSameWhiteboardSaveTarget,
@@ -28,7 +31,12 @@ export function WhiteboardVisualSaveControls({
 }) {
   const { t } = useI18n();
   const { source, history, saveAnchor } = useWhiteboardEditSession();
-  const [result, setResult] = useState<{ source: WhiteboardEditScene; status: SaveStatus }>();
+  const [result, setResult] = useState<{
+    source: WhiteboardEditScene;
+    status: SaveStatus;
+    /** Where the server found no room, or which reference it would lose. */
+    at?: string;
+  }>();
   const [sentenceChoice, setSentenceChoice] = useState('');
   if (
     !whiteboardSaveIsAvailable() ||
@@ -39,8 +47,12 @@ export function WhiteboardVisualSaveControls({
   )
     return null;
 
-  const delta = whiteboardVisualDelta(source.content, history.present);
   const draft = history.present;
+  // The server works out what follows from a correction of a measured board.
+  const board = measuredBoardChanges(source.content, draft);
+  const delta = board
+    ? ({ kind: 'visual', changes: board } as const)
+    : whiteboardVisualDelta(source.content, draft);
   const retime = delta.kind !== 'visual' && whiteboardCueRetimeDelta(source.content, draft);
   const order =
     delta.kind !== 'visual' && !retime && whiteboardAdjacentOrderDelta(source.content, draft);
@@ -121,7 +133,11 @@ export function WhiteboardVisualSaveControls({
       useWhiteboardEditSession.getState().seed(outcome.scene, true);
       setResult({ source: outcome.scene, status: outcome.kind });
     } else {
-      setResult({ source: source!, status: outcome.kind });
+      setResult({
+        source: source!,
+        status: outcome.kind,
+        ...(outcome.kind === 'refused' && outcome.at && { at: outcome.at }),
+      });
     }
   }
 
@@ -217,6 +233,11 @@ export function WhiteboardVisualSaveControls({
           role={busy || message === 'saved' || message === 'reloaded' ? 'status' : 'alert'}
         >
           {t('edit.whiteboard.saveVisual.' + message)}
+          {message === 'refused' && result?.at && (
+            <bdi dir="ltr" className="block font-mono text-xs">
+              {result.at}
+            </bdi>
+          )}
         </p>
       )}
     </div>

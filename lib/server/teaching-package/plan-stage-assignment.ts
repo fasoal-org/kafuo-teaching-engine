@@ -55,6 +55,12 @@ export function assignTeachingStages(
   outlines: readonly SceneOutline[],
   map: BookPartMap,
   flow: readonly TeachingFlowEntry[],
+  /**
+   * Mathematics Planner V3 only: the check position of the objective a quiz is bound to. An
+   * exercise a quiz tests may be printed in another objective's part, so its citations do
+   * not say whose quiz it is. Absent, or undefined for a quiz → rule 2 below.
+   */
+  boundQuizPosition?: (outlineId: string) => number | undefined,
 ): PlanStageAssignment {
   const stageAt = (flowIndex: number): TeachingStageRef | undefined =>
     flow[flowIndex] ? { key: flow[flowIndex]!.stage, flowIndex } : undefined;
@@ -79,6 +85,8 @@ export function assignTeachingStages(
     let stage: TeachingStageRef | undefined;
     // 1. The opening slide.
     if (index === opener) stage = stageAt(0);
+    const bound = outline.type === 'quiz' ? boundQuizPosition?.(outline.id) : undefined;
+    if (!stage && bound !== undefined) stage = stageAt(bound);
     // 2. A check quiz: the block of its last cited check, then the check position after it.
     if (!stage && outline.type === 'quiz') {
       const cited = (outline.sourceContentUnitIds ?? [])

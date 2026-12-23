@@ -162,11 +162,14 @@ import {
 } from '@/lib/server/teaching-package/whiteboard-episode/learner-rendition';
 import {
   nativeSentencePrefixOpIndices,
+  releasedStepClipsFor,
+  signNativeReplayAudio,
   signNativeStepAudio,
   stepNarrationPlaybackFor,
   type VerifiedNativeSentenceCursor,
 } from '@/lib/server/teaching-package/whiteboard-episode/step-narration';
 import { prepareStepNarration } from '@/lib/server/speech/step-audio-file';
+import { whiteboardSections } from '@/lib/whiteboard/whiteboard-sections';
 import { whiteboardEvidenceAuthoringFence } from '@/lib/server/teaching-package/whiteboard-episode/authoring-evidence-fence';
 import {
   whiteboardDraftEditFence,
@@ -1392,6 +1395,11 @@ interface AuthorizedWhiteboardNarration {
     lastVisibleSentenceId?: string;
     cursorVersion?: number;
     versionId?: string;
+    /** What this learner already heard, to hear a step again. Never what follows. */
+    replay?: {
+      clips: ReleasedWhiteboardClip[];
+      sections: { stepId: string; title: string }[];
+    };
     activeHold?: {
       kind: 'activity' | 'pause';
       action: Record<string, unknown>;
@@ -1400,6 +1408,14 @@ interface AuthorizedWhiteboardNarration {
     };
   };
 }
+
+type ReleasedWhiteboardClip = Pick<
+  ReturnType<typeof releasedStepClipsFor>[number]['plan'],
+  'stepId' | 'durationMs' | 'sentences'
+> & {
+  audioUrl: string;
+  timeline: ReturnType<typeof releasedStepClipsFor>[number]['timeline'];
+};
 
 interface AuthorizedLeadingWhiteboardPause {
   stageId: string;
@@ -1440,6 +1456,9 @@ async function staffPreviewWhiteboardDelivery(
 ): Promise<
   | {
       programs: ReturnType<typeof authorizedWhiteboardSceneProjections>;
+      gradedQuizIds?: ReadonlySet<string>;
+      /** The current board, while its stop still waits for the learner. */
+      openHoldSceneId?: string;
       rasters?: ReadonlyMap<string, readonly WhiteboardLearnerRaster[]>;
       narration?: AuthorizedWhiteboardNarration;
       leadingPause?: AuthorizedLeadingWhiteboardPause;
@@ -1497,6 +1516,7 @@ async function staffPreviewWhiteboardDelivery(
         }
       | undefined;
     let leadingPause: AuthorizedLeadingWhiteboardPause | undefined;
+    const heldAfter = new Set<string>();
     const currentScene = byId.get(checkpoint.currentSceneId);
     if (
       currentScene?.type === 'whiteboard-episode' &&
@@ -1509,6 +1529,8 @@ async function staffPreviewWhiteboardDelivery(
         sentenceContinuation: hasNativeParticipation(scenes),
       });
       if (metadata) {
+        for (const { afterSentenceId } of metadata.sentenceHolds ?? [])
+          if (afterSentenceId) heldAfter.add(afterSentenceId);
         const sentences =
           metadata.sentenceSpans && capabilities.has(WHITEBOARD_SENTENCE_HOLD_CAPABILITY)
             ? await readLearnerNativeSentenceCheckpoint(grant, scope)
@@ -1583,6 +1605,7 @@ async function staffPreviewWhiteboardDelivery(
                       sentenceBoundary: {
                         lastVisibleSentenceId: sentenceCursor.lastVisibleSentenceId,
                         allowedOpIndices,
+                        holdOpen: sentenceCursor.activeHoldActionId !== null,
                       },
                     }),
                 },
@@ -1601,6 +1624,7 @@ async function staffPreviewWhiteboardDelivery(
       }
     }
     let sourceStepOpIndices: readonly number[] | undefined;
+    let sourceOpIndices: ReadonlyMap<string, readonly number[]> | undefined;
     const projectionBody = whiteboardExport
       ? { scenes: scenes.map((scene) => (scene.id === body.id ? body : scene)) }
       : body;
@@ -1637,8 +1661,12 @@ async function staffPreviewWhiteboardDelivery(
           : null;
       },
     };
-    const rememberIndices = (indices: readonly number[]) => {
+    const rememberIndices = (
+      indices: readonly number[],
+      all: ReadonlyMap<string, readonly number[]>,
+    ) => {
       sourceStepOpIndices = indices;
+      sourceOpIndices = all;
     };
     const sourceOps = new Map<string, readonly WhiteboardOp[]>();
     let programs = authorizedWhiteboardSceneProjections(
@@ -1685,6 +1713,10 @@ async function staffPreviewWhiteboardDelivery(
     }
     const delivery = {
       programs,
+      gradedQuizIds: new Set(checkpoint.quizAttemptProof?.sceneIds),
+      ...(currentProof?.position.sentenceBoundary?.holdOpen && {
+        openHoldSceneId: checkpoint.currentSceneId,
+      }),
       ...(rasters.size ? { rasters } : {}),
       ...(leadingPause && { leadingPause }),
     };
@@ -1819,6 +1851,48 @@ async function staffPreviewWhiteboardDelivery(
         };
       }
       if (hold && !activeHold) return delivery;
+      // A measured board can be traced, and a released step heard again. Older boards, whose
+      // players never ask, keep exactly the delivery they had.
+      let replay: AuthorizedWhiteboardNarration['value']['replay'];
+      if (program.boardView && sourceOpIndices) {
+        const pin = {
+          sceneId: currentScene.id,
+          stageRevision: freshness.rev,
+          programDigest: currentProof.programDigest,
+          position: currentProof.sentenceCursor ? ('sentence' as const) : ('step' as const),
+        };
+        const clips = releasedStepClipsFor(
+          currentScene,
+          sourceOpIndices,
+          currentProof.sentenceCursor,
+        ).flatMap(({ plan: clip, timeline: windows }) => {
+          const url = signNativeReplayAudio(
+            grant,
+            {
+              ...pin,
+              stepId: clip.stepId,
+              sentenceCursor: {
+                lastVisibleSentenceId: clip.sentences.at(-1)!.sentenceId,
+                activeHoldActionId: null,
+              },
+            },
+            clip.fileName,
+          );
+          return url
+            ? [
+                {
+                  stepId: clip.stepId,
+                  audioUrl: url,
+                  durationMs: clip.durationMs,
+                  sentences: clip.sentences,
+                  timeline: windows,
+                },
+              ]
+            : [];
+        });
+        if (clips.length)
+          replay = { clips, sections: whiteboardSections(program.steps, heldAfter) };
+      }
       const predecessors = checkpoint.previousSceneIds.flatMap((id) => {
         const previous = programs.get(id);
         if (!previous) return [];
@@ -1850,6 +1924,7 @@ async function staffPreviewWhiteboardDelivery(
               cursorVersion: currentProof.cursorVersion,
             }),
             ...(activeHold && { activeHold }),
+            ...(replay && { replay }),
           },
         },
       };
@@ -2055,6 +2130,8 @@ async function withLearnerDelivery(
     delivered = sanitizeLearnerDelivery(
       delivered,
       whiteboardDelivery?.programs,
+      whiteboardDelivery?.openHoldSceneId,
+      whiteboardDelivery?.gradedQuizIds,
     ) as typeof delivered;
   // (1c) Owner D-5 (lecture whiteboard plan §5.8): a LEARNER grant reads every scene
   // without its `wb_*` Actions; the speech stands alone. Editor grants read it unchanged.

@@ -105,6 +105,7 @@ import {
   insertGeneratedSlide,
   parseSceneInsertionRequest,
   readInsertionContext,
+  readInsertionPlanner,
   readSceneInsertionForGrant,
   SCENE_INSERTION_MAX_ADMISSION_WINDOW_MS,
   type SceneInsertionRequest,
@@ -841,6 +842,7 @@ async function insertionDryRun(
     const preCheck = preCheckExistingSceneSkills(document.scenes, insertion.flow);
     if (preCheck) throw insertionSkillsInvalidError(preCheck);
   }
+  await readInsertionPlanner(context.pool, insertion, document);
   return {
     status: 200,
     body: {

@@ -15,6 +15,11 @@ import {
 } from '@/lib/server/teaching-package/whiteboard-episode/learner-projection';
 
 import { learnerCheckpointOf } from '@/lib/server/tutor/kafuo-integration-client';
+import {
+  parseWhiteboardHostMessage,
+  whiteboardHostMessage,
+} from '@/packages/@openmaic/whiteboard-runtime/src/host-protocol';
+import { linkedBoardContent } from '../fixtures/whiteboard-episode/linked-board';
 
 const runtimeDigest = 'a'.repeat(64);
 const allowed = '/api/classroom-media/lesson/media/student.png';
@@ -69,6 +74,218 @@ function episode(ops: WhiteboardOp[] = []): WhiteboardEpisodeContent {
     },
   };
 }
+
+describe('a measured board with links', () => {
+  type Position = typeof options.position & {
+    sentenceBoundary?: {
+      lastVisibleSentenceId: string;
+      allowedOpIndices: Set<number>;
+      holdOpen?: boolean;
+    };
+  };
+  const project = (pos: Partial<Position>, content = linkedBoardContent()) => {
+    const projected = projectWhiteboardEpisodeForLearner(content, {
+      ...options,
+      position: { episodeId: 'linked', lastVisibleStepId: 'work', firstHeldStepId: null, ...pos },
+    });
+    if (!('episode' in projected)) throw new Error('refused');
+    return projected;
+  };
+
+  it('sends nothing that names, places or counts the work after the released part', () => {
+    const { episode, sourceOpIndices } = project({ firstHeldStepId: 'close' });
+    const { boardLinks, boardView, boardLayouts } = episode.program;
+    expect(boardLinks!.links.map(({ id }) => id)).toEqual(['effect']);
+    expect(boardView).toEqual({
+      v: 1,
+      width: 1600,
+      height: 900,
+      tops: [0],
+      // The second colour follows from the protected result, so it waits for it.
+      tones: [{ id: 'cause', version: 1, tone: 'a' }],
+    });
+    expect(boardLayouts).toHaveLength(1);
+    expect(boardLayouts![0]).toMatchObject({ width: 760, tops: [0] });
+    expect(Object.keys(boardLayouts![0]!.steps)).toEqual(['ask', 'work']);
+    expect([...sourceOpIndices]).toEqual([
+      ['ask', [0]],
+      ['work', [0, 1, 2, 3]],
+    ]);
+    const sent = JSON.stringify(episode);
+    expect(sent).not.toMatch(/PROTECTED|bottom|"result"|close/);
+  });
+
+  it('cuts links, colours and places at a stop inside a step', () => {
+    const { episode, sourceOpIndices } = project({
+      sentenceBoundary: { lastVisibleSentenceId: 's-heat', allowedOpIndices: new Set([0]) },
+    });
+    const { boardLinks, boardView, boardLayouts, steps } = episode.program;
+    expect(steps.at(-1)!.ops).toHaveLength(1);
+    expect(boardLinks).toEqual({ v: 1, links: [] });
+    // Its colour follows from a line that is not out yet. The later use of the same id is a
+    // later version: neither its colour nor its place is sent.
+    expect(boardView!.tones).toEqual([]);
+    expect(boardLayouts![0]!.steps.work).toEqual([{ x: 40, y: 200 }]);
+    expect(sourceOpIndices.get('work')).toEqual([0]);
+  });
+
+  it.each(['a new', 'an older'])('%s board has no title of its own before its end', (kind) => {
+    const content = linkedBoardContent();
+    if (kind === 'an older') {
+      delete content.program.boardLinks;
+      delete content.program.boardView;
+      delete content.program.boardLayouts;
+    }
+    const [program, name] = ['The wind is 7', 'So the wind is 7'];
+    content.program.title = program;
+    const scene = { id: 's', stageId: 'g', type: 'whiteboard-episode', title: name, order: 2 };
+    const stored = { ...scene, content };
+    const steps = content.program.steps;
+    const sentences = steps.flatMap((step) => step.sentences.map(({ id }) => ({ step, id })));
+    const read = (stop: (typeof sentences)[number], holdOpen: boolean) => {
+      const { episode } = project(
+        {
+          lastVisibleStepId: stop.step.id,
+          sentenceBoundary: {
+            lastVisibleSentenceId: stop.id,
+            allowedOpIndices: new Set(stop.step.ops.map((_, i) => i)),
+            holdOpen,
+          },
+        },
+        content,
+      );
+      return sanitizeLearnerDelivery(
+        { scenes: [stored] },
+        new Map([['s', episode.program]]),
+        holdOpen ? 's' : undefined,
+      ) as { scenes: { title: string; content: { program: { title: string } } }[] };
+    };
+    // Refused before anything is out, and held or passing at every sentence.
+    const refused = sanitizeLearnerDelivery(stored);
+    expect(refused).toEqual({ ...scene, title: '', content: WHITEBOARD_EPISODE_LEARNER_REFUSAL });
+    sentences.forEach((stop, i) => {
+      for (const holdOpen of [true, false]) {
+        const sent = read(stop, holdOpen);
+        if (i + 1 === sentences.length && !holdOpen) {
+          expect(sent.scenes[0]).toMatchObject({
+            title: name,
+            content: { program: { title: program } },
+          });
+        } else {
+          expect(JSON.stringify(sent)).not.toContain('wind is 7');
+          expect(sent.scenes[0]!.title).toBe('What moves the air?');
+        }
+      }
+    });
+  });
+
+  it('says nothing of which offered answer is right', () => {
+    // The same board, stopped at the same place. Only what is stored for later differs.
+    const sent = (answer: string) => {
+      const content = linkedBoardContent();
+      const [ask, work] = content.program.steps;
+      ask!.sentences[0]!.text = ask!.say = 'Is air 9 or 12?';
+      ask!.title = content.program.title = answer;
+      work!.title = content.program.steps[2]!.title = answer;
+      const boundary = {
+        lastVisibleSentenceId: 's-ask',
+        allowedOpIndices: new Set([0]),
+        holdOpen: true,
+      };
+      const { episode } = project(
+        { lastVisibleStepId: 'ask', sentenceBoundary: boundary },
+        content,
+      );
+      const scene = { id: 's', stageId: 'g', type: 'whiteboard-episode', title: answer, order: 2 };
+      return JSON.stringify(
+        sanitizeLearnerDelivery(
+          { scenes: [{ ...scene, content }] },
+          new Map([['s', episode.program]]),
+          's',
+        ),
+      );
+    };
+    expect(sent('9')).toBe(sent('12'));
+    expect(sent('9')).toContain('Is air 9 or 12?');
+  });
+
+  it('keeps the title of a step until its last stop is over', () => {
+    const read = (holdOpen: boolean) =>
+      project({
+        sentenceBoundary: {
+          lastVisibleSentenceId: 's-cool',
+          allowedOpIndices: new Set([0, 1, 2, 3]),
+          holdOpen,
+        },
+      }).episode.program.steps.map(({ title }) => title);
+    expect(read(true)).toEqual(['What moves the air?', 'The heat rises.']);
+    expect(read(false)).toEqual(['What moves the air?', 'Warm and cool air']);
+    // A cursor that counts whole steps only: the next step is held, so this one ends at a stop.
+    const whole = project({ firstHeldStepId: 'close' }).episode.program.steps;
+    expect(whole.map(({ title }) => title)).toEqual(['What moves the air?', 'The heat rises.']);
+  });
+
+  it('never names protected work in a title, whatever the age of the lesson', () => {
+    const content = linkedBoardContent();
+    content.program.title = 'PROTECTED_PROGRAM';
+    const partial = project({ firstHeldStepId: 'close' }, content).episode.program;
+    expect(partial.title).toBe('What moves the air?');
+    expect(project({ lastVisibleStepId: 'close' }, content).episode.program.title).toBe(
+      'PROTECTED_PROGRAM',
+    );
+    const scene = { id: 's', stageId: 'g', type: 'whiteboard-episode', order: 2 };
+    const refused = { ...scene, title: 'PROTECTED_SCENE', content };
+    const sent = sanitizeLearnerDelivery(refused) as Record<string, unknown>;
+    expect(sent).toEqual({ ...scene, title: '', content: WHITEBOARD_EPISODE_LEARNER_REFUSAL });
+    const open = sanitizeLearnerDelivery(refused, new Map([['s', partial]]));
+    expect(JSON.stringify(open)).not.toMatch(/PROTECTED/);
+
+    const { boardLinks: _links, ...older } = content.program;
+    for (const program of [older, undefined, 'PROTECTED'])
+      expect(sanitizeLearnerDelivery({ ...refused, content: { ...content, program } })).toEqual(
+        sent,
+      );
+  });
+
+  it('keeps every place with its own drawing when one drawing is withheld', () => {
+    const content = linkedBoardContent();
+    content.program.steps[1]!.ops.unshift({
+      op: 'image',
+      id: 'teacher-only',
+      x: 10,
+      y: 10,
+      w: 20,
+      h: 20,
+      src: withheld,
+      cue: { sentenceId: 's-heat', text: 'The' },
+    } as WhiteboardOp);
+    content.program.boardLayouts![0]!.steps.work!.unshift({ x: 7, y: 7, w: 5, h: 5 });
+    const { episode, sourceOpIndices } = project({ firstHeldStepId: 'close' }, content);
+    expect(sourceOpIndices.get('work')).toEqual([1, 2, 3, 4]);
+    expect(episode.program.boardLayouts![0]!.steps.work).toEqual([
+      { x: 40, y: 200 },
+      { x: 40, y: 300 },
+      null,
+      { x: 40, y: 400 },
+    ]);
+    expect(JSON.stringify(episode)).not.toContain('teacher-only');
+  });
+
+  it('drops a link when one of its sources was withheld, and says nothing of it', () => {
+    const content = linkedBoardContent();
+    Object.assign(content.program.steps[1]!.ops[0]!, {
+      op: 'image',
+      src: withheld,
+      w: 20,
+      h: 20,
+      text: undefined,
+    });
+    content.program.boardLinks!.links[0]!.sources[0]!.target = { id: 'cause' };
+    const cleaned = JSON.parse(JSON.stringify(content)) as WhiteboardEpisodeContent;
+    const { episode } = project({ firstHeldStepId: 'close' }, cleaned);
+    expect(episode.program.boardLinks).toEqual({ v: 1, links: [] });
+  });
+});
 
 describe('native learner projection', () => {
   it('only sends guided page origins with disclosed ink, including a sentence hold', () => {
@@ -336,6 +553,63 @@ describe('completed native scenes at a Staff Preview checkpoint', () => {
       },
     };
   }
+
+  it('keeps every lasting drawing of an earlier board in its own place when a mark is left out', () => {
+    const { options, first, current } = setup();
+    const linked = (scene: typeof first) => {
+      const content = linkedBoardContent();
+      content.program.episodeId = scene.id;
+      const text = content.program.steps.map(({ say }) => say).join(' ');
+      return { ...scene, content, actions: [{ type: 'speech', id: 'speech', text }] };
+    };
+    const earlier = linked(first);
+    const marked = structuredClone(earlier);
+    // A temporary mark between two drawings of the same step.
+    marked.content.program.steps[1]!.ops.splice(1, 0, {
+      op: 'mark',
+      id: 'passing',
+      target: { id: 'cause' },
+      style: 'underline',
+      persistence: 'temporary',
+      cue: { sentenceId: 's-heat', text: 'rises' },
+    } as WhiteboardOp);
+    marked.content.program.boardLayouts![0]!.steps.work!.splice(1, 0, null);
+    const boardOf = (before: typeof earlier) => {
+      const scenes = [before, linked(current)];
+      return authorizedWhiteboardSceneProjections(
+        { scenes },
+        {
+          ...options,
+          scenes,
+          checkpoint: { ...options.checkpoint, previousSceneIds: [first.id] },
+          includePredecessors: true,
+          currentPosition: {
+            episodeId: current.id,
+            lastVisibleStepId: 'work',
+            firstHeldStepId: null,
+          },
+        },
+      ).get(first.id)!;
+    };
+    const sent = boardOf(marked);
+    expect(sent.steps[1]!.ops.map(({ op }) => op)).toEqual(['write', 'write', 'erase', 'write']);
+    expect(sent.boardLayouts![0]!.steps.work).toEqual([
+      { x: 40, y: 200 },
+      { x: 40, y: 300 },
+      null,
+      { x: 40, y: 400 },
+    ]);
+    // The same bytes as a board that never had the mark, and a player reads them.
+    expect(sent).toEqual(boardOf(earlier));
+    const load = (program: typeof sent) =>
+      parseWhiteboardHostMessage(
+        whiteboardHostMessage('load', { episodes: [{ episodeId: first.id, program }] }),
+      );
+    expect(load(sent)?.kind).toBe('load');
+    const broken = structuredClone(sent);
+    broken.boardLayouts![0]!.steps.work!.pop();
+    expect(load(broken)).toBeNull();
+  });
 
   it('projects the exact acknowledged earlier scenes at both response shapes and withholds excess fields', () => {
     const { body, options, first, current } = setup();

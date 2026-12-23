@@ -15,6 +15,8 @@
  */
 import { seedBoardBudget } from './whiteboard-episode/job-budget';
 import { recoverySummary, transferRecovery } from './whiteboard-episode/recovery';
+import { admittedMathPlanner } from './math-planner-version';
+import { admittedWhiteboardBoardCapability } from './whiteboard-board-capability';
 import { admittedWhiteboardProfile } from './whiteboard-instruction-profile';
 import { createHash, randomBytes } from 'node:crypto';
 
@@ -140,6 +142,11 @@ export interface StartGenerationAttemptRequest {
   teachingMode?: KafuoTeachingMode;
   /** The mode the package is made in, when admission knows it; never `automatic`. */
   resolvedTeachingMode?: ResolvedTeachingMode;
+  /**
+   * The routing subject code, read only to admit a mathematics Planner version. The
+   * attempt's own subject is still recorded by its subject route, never from here.
+   */
+  subjectCode?: string | null;
 }
 
 /** The request's canonical aggregate scope (plan §4.1.2). */
@@ -451,9 +458,14 @@ export async function startGenerationAttempt(
       // The instruction profile is fixed here, once, for the attempt's whole life.
       // Written only when it is not the baseline, so an unlabelled snapshot is today's.
       const profile = await admittedWhiteboardProfile(tx, request);
-      const labelled: GenerationInputSnapshot = profile
-        ? { ...snapshot, whiteboardInstructionProfile: profile }
-        : snapshot;
+      const capability = await admittedWhiteboardBoardCapability(tx, request);
+      const planner = await admittedMathPlanner(tx, request, profile, capability);
+      const labelled: GenerationInputSnapshot = {
+        ...snapshot,
+        ...(profile && { whiteboardInstructionProfile: profile }),
+        ...(capability && { whiteboardBoardCapability: capability }),
+        ...planner,
+      };
       await tx.query('SAVEPOINT tpa_admission_insert');
       try {
         const inserted = await insertAttempt(tx, {

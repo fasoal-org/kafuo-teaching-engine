@@ -27,6 +27,7 @@ import {
   type AICallFn,
   type GeneratedSlideContent,
   type NarrationImageNote,
+  type PdfImage,
   type SceneActionsFallback,
   type ScientificIssueReportInput,
   type SourceUnitText,
@@ -190,8 +191,14 @@ import {
   referenceDirective,
   verifyCheckQuizKeys,
   type CheckQuizReference,
+  type QuestionIdentity,
 } from '@/lib/server/teaching-package/check-quiz-keys';
 import { screenLectureBoardSacredText } from '@/lib/server/teaching-package/lecture-board-sacred-screen';
+import { auditedQuestionDigest } from '@/lib/server/teaching-package/math-planner-counts';
+import {
+  bookQuestionDirective,
+  withBookQuestions,
+} from '@/lib/server/teaching-package/math-planner-stem';
 import {
   screenLectureBoardValidation,
   type BoardGuardFindingsInput,
@@ -303,6 +310,25 @@ export interface RegenerateOneSceneInput {
    * verified). Absent → unchanged (every other scene and every other model).
    */
   checkQuizReferences?: readonly CheckQuizReference[];
+  /** Mathematics Planner V3 only: whether a question asks the item its quiz is bound to. */
+  checkQuizIdentityOf?: QuestionIdentity;
+  /**
+   * Mathematics Planner V3 only: the bound items these questions really ask, and how many
+   * questions ask none. The new quiz never delivers less of its binding than the one it
+   * replaces.
+   */
+  checkQuizDeliveredOf?: (questions: readonly unknown[]) => { refs: string[]; unmatched: number };
+  /**
+   * Mathematics Planner V3 only: the quiz is bound to the objective's one conceptual question,
+   * and `sourceUnits` are exactly the passages it may be written from. It is written and
+   * solved independently as in the run, whatever guide the lesson has for other items.
+   */
+  checkQuizConceptual?: true;
+  /**
+   * Mathematics Planner V3 only: the pictures the bound items cannot be read without, and no
+   * other. The writer gets them as the run's own writer does. Absent: no picture is sent.
+   */
+  checkQuizFigures?: readonly PdfImage[];
   /**
    * Experiment C5.11 (owner, 2 Dec 2026), g5.v13 only: the book's key-concept units (id →
    * approved text). The regenerated slide's formal definitions are checked and written in
@@ -331,6 +357,8 @@ export interface RegenerateOneSceneInput {
   registerPolicy: SpeechRegisterPolicy | null;
   /** The package's own whiteboard instruction profile (its retained attempt snapshot). */
   whiteboardInstructionProfile?: string;
+  /** The package's own board capability, from the same retained snapshot. */
+  whiteboardBoardCapability?: string;
   governed?: GovernedRegenerationContext;
   /** Refuse model-free fallback Actions (every package regeneration does). */
   refuseFallbackActions: boolean;
@@ -1744,6 +1772,13 @@ function regenerationActionContext(
   );
 }
 
+/** What the run itself writes on a question it solved independently, in the same words. */
+const DERIVED_KEY_ISSUE = {
+  code: DERIVED_KEY_REVIEW,
+  message:
+    'سؤال جديد من محتوى الدرس. وافق الحل المستقل الإجابة المقترحة. راجع السؤال ومفتاحه قبل الاعتماد.',
+};
+
 /**
  * A reviewer's regeneration of one quiz Scene (3 Oct 2026) — the slide path's
  * contract, minus the canvas: the outline seeded from the persisted Scene, the
@@ -1773,15 +1808,25 @@ async function regenerateQuizScene(
   // code; with none, nothing is generated and nothing is written (fail closed).
   // The server mark distinguishes a previously verified independent question
   // from an unkeyed textbook item. Never convert the latter on a reviewer edit.
+  // Planner V3: the plan's own binding says so instead, whatever became of the saved question.
+  // The guide's answers stay out of it: it is given the bound passages and nothing else.
+  const conceptual = input.checkQuizConceptual === true;
   const derivedEvidence =
     input.checkQuizReferences?.length === 0 &&
     input.stage.teachingMode === 'whiteboard' &&
     isDevelopmentTeachingModel(input.teachingModel) &&
     isMathSubject(input.stage.subjectCode) &&
-    !guided &&
-    pre.generationIssues?.some((i) => i.code === DERIVED_KEY_REVIEW) &&
-    isBoardReviewIssue(pre, DERIVED_KEY_REVIEW)
-      ? quizEvidence(input.sourceUnits ?? [], pre.sourceContentUnitIds ?? [], [])
+    (conceptual ||
+      (!guided &&
+        pre.generationIssues?.some((i) => i.code === DERIVED_KEY_REVIEW) &&
+        isBoardReviewIssue(pre, DERIVED_KEY_REVIEW)))
+      ? quizEvidence(
+          input.sourceUnits ?? [],
+          conceptual
+            ? (input.sourceUnits ?? []).map(({ id }) => String(id))
+            : (pre.sourceContentUnitIds ?? []),
+          [],
+        )
       : undefined;
   const derived = derivedEvidence?.source.some((u) => u.text.trim()) ? derivedEvidence : undefined;
   const keyReferences = derived ? undefined : input.checkQuizReferences;
@@ -1792,6 +1837,31 @@ async function regenerateQuizScene(
       { failure: CHECK_QUIZ_KEY_UNVERIFIED },
     );
   }
+  // Planner V3: every bound item the quiz in place asks stays asked, each once, and no
+  // question of another item joins them. Read from the questions, never from their count.
+  const deliveredOf = input.checkQuizDeliveredOf;
+  const deliveredBefore = deliveredOf?.(pre.content.questions).refs ?? [];
+  // One that the quiz in place asks in other words, or under a wrong key, is asked as well.
+  const asksInPlace = input.checkQuizIdentityOf;
+  const inPlace = pre.content.questions;
+  const askedBefore =
+    deliveredOf && asksInPlace
+      ? (keyReferences ?? []).filter((reference) =>
+          inPlace.some(({ question }) => asksInPlace(question ?? '', reference) === 'bound'),
+        )
+      : [];
+  const keepsBoundItems = (questions: readonly unknown[], tags?: readonly string[]) => {
+    if (!deliveredOf) return true;
+    if (tags && askedBefore.some(({ tag }) => !tags.includes(tag))) return false;
+    const { refs, unmatched } = deliveredOf(questions);
+    return refs.length > 0 && unmatched === 0 && deliveredBefore.every((ref) => refs.includes(ref));
+  };
+  const boundItemsLost = () =>
+    failure(
+      input.governed ? 'GOVERNED_SCENE_GENERATION_FAILED' : 'SCENE_CONTENT_GENERATION_FAILED',
+      'the regenerated quiz does not ask every book item it is bound to as the book does; nothing was written',
+      { failure: CHECK_QUIZ_KEY_UNVERIFIED },
+    );
   const guidedOutline = guided?.outline ?? seeded;
   const outline: SceneOutline =
     keyReferences || derived
@@ -1800,8 +1870,11 @@ async function regenerateQuizScene(
           quizConfig: {
             ...(guidedOutline.quizConfig ?? { difficulty: 'medium' }),
             // Fact coverage F-W4: never fewer questions than references.
+            // Planner V3: one a bound item, however many the quiz in place has left.
             questionCount: keyReferences
-              ? keyedQuestionCount(guidedOutline.quizConfig?.questionCount, keyReferences)
+              ? deliveredOf
+                ? keyReferences.length
+                : keyedQuestionCount(guidedOutline.quizConfig?.questionCount, keyReferences)
               : 1,
             questionTypes: ['single'],
           } as NonNullable<SceneOutline['quizConfig']>,
@@ -1818,7 +1891,12 @@ async function regenerateQuizScene(
   );
   const editDirective = `${input.instruction}\n\nThe quiz's current questions, to be rewritten according to the requirements above for the same learning objective:\n${JSON.stringify(ownQuestions)}${
     keyReferences
-      ? `\n\n${referenceDirective(keyReferences)}`
+      ? `\n\n${[
+          referenceDirective(keyReferences),
+          input.checkQuizIdentityOf ? bookQuestionDirective(keyReferences) : null,
+        ]
+          .filter(Boolean)
+          .join('\n')}`
       : derived
         ? '\n\n' + unkeyedCheckDirective + '\n' + mathQuestionRules
         : ''
@@ -1828,6 +1906,14 @@ async function regenerateQuizScene(
   // g5.v11 (review finding 2): an attempt's regenerated key is checked like the run's.
   const guard = guided?.guard ?? null;
   let settledOutline = outline;
+  // GTP DG5 T2 (D-2): g5.v16 checks a typed question's key against the approved answer;
+  // every other version keeps today's rule (it cannot be checked).
+  const keyVerification = {
+    typedAnswers: isDevelopmentTeachingModel(input.teachingModel),
+    ...(input.checkQuizIdentityOf ? { identityOf: input.checkQuizIdentityOf } : {}),
+  };
+  /** Which reference each kept question answers: the tag itself is never stored. */
+  let verifiedTags: string[] = [];
   // GT-07 (g5.v16 only): the quiz writer gets the governed context full generation gives
   // it: the Flow position (which selects the typed-answer block and strips intent tags)
   // and the cited units' book text. Every other version: today's inputs exactly.
@@ -1839,8 +1925,29 @@ async function regenerateQuizScene(
         input.reviewEvidence,
       )
     : null;
-  const generateQuiz = (fromOutline: SceneOutline, correction?: string) =>
-    generateContent(fromOutline, input.aiCallFor(sceneContentStage('quiz')), {
+  // Planner V3: the bound pictures, with the request the run itself shows its writer.
+  const pictured = input.checkQuizFigures?.length
+    ? quizEvidence(
+        [],
+        [
+          ...(outline.sourceContentUnitIds ?? []),
+          ...(keyReferences ?? []).map(({ item }) => String(item.contentUnitId)),
+        ],
+        input.checkQuizFigures,
+      )
+    : null;
+  const quizCall = (): AICallFn => {
+    const call = input.aiCallFor(sceneContentStage('quiz'));
+    if (!pictured) return call;
+    return (system, user) =>
+      call(
+        `${system}\n${mathQuestionRules}`,
+        `${user}\nTextbook figure associations (evidence only): ${JSON.stringify(pictured.figures)}`,
+        pictured.images,
+      );
+  };
+  const generateQuiz = async (fromOutline: SceneOutline, correction?: string) => {
+    const written = await generateContent(fromOutline, quizCall(), {
       agents,
       languageDirective,
       editDirective: correction ? `${editDirective}\n\n${correction}` : editDirective,
@@ -1863,6 +1970,12 @@ async function regenerateQuizScene(
         contentFailure = event;
       },
     });
+    // Planner V3: a question on a book item is the book's own, as in the run.
+    const identityOf = input.checkQuizIdentityOf;
+    return identityOf && keyReferences && written && 'questions' in written
+      ? { ...written, questions: withBookQuestions(written.questions, keyReferences, identityOf) }
+      : written;
+  };
   try {
     content = await generateQuiz(outline);
     if (guard && content && 'questions' in content) {
@@ -1884,16 +1997,20 @@ async function regenerateQuizScene(
     // g5.v12 (QZ-2): every key checked; one regeneration naming the approved answers;
     // what is still unverified is dropped, and a quiz left with none is not written.
     if (keyReferences && content && 'questions' in content) {
-      // GTP DG5 T2 (D-2): g5.v16 checks a typed question's key against the approved answer;
-      // every other version keeps today's rule (it cannot be checked).
-      const keyVerification = { typedAnswers: isDevelopmentTeachingModel(input.teachingModel) };
       let checked = verifyCheckQuizKeys(content.questions, keyReferences, keyVerification);
       if (checked.failed.length > 0) {
         const again = await generateQuiz(outline, keyCorrection(checked.failed, keyReferences));
         assertRoute();
         if (again && 'questions' in again) {
           const second = verifyCheckQuizKeys(again.questions, keyReferences, keyVerification);
-          if (second.verified.length >= checked.verified.length) {
+          const [keepsFirst, keepsSecond] = [checked, second].map((read) =>
+            keepsBoundItems(read.verified, read.verifiedTags),
+          );
+          if (
+            keepsFirst === keepsSecond
+              ? second.verified.length >= checked.verified.length
+              : keepsSecond
+          ) {
             checked = second;
             content = again;
           }
@@ -1906,7 +2023,27 @@ async function regenerateQuizScene(
           { failure: CHECK_QUIZ_KEY_UNVERIFIED },
         );
       }
-      content = { ...content, questions: checked.verified };
+      // Before the narration is paid for.
+      if (!keepsBoundItems(checked.verified, checked.verifiedTags)) return boundItemsLost();
+      // Planner V3: after the one correction a bound item is still asked wrongly. The quiz in
+      // place stays, even one that did not ask that item: a fault is never dropped in silence.
+      if (
+        deliveredOf &&
+        checked.failed.length > 0 &&
+        checked.verified.length < keyReferences.length
+      )
+        return boundItemsLost();
+      let kept = checked.verified.map((question, index) => ({
+        question,
+        tag: checked.verifiedTags[index]!,
+      }));
+      if (deliveredOf) {
+        // The order of the binding, whatever order the model answered in.
+        const order = keyReferences.map(({ tag }) => tag);
+        kept = [...kept].sort((a, b) => order.indexOf(a.tag) - order.indexOf(b.tag));
+      }
+      verifiedTags = kept.map(({ tag }) => tag);
+      content = { ...content, questions: kept.map(({ question }) => question) };
     }
     // Owner (17 Nov 2026): the written questions after the model's (none of its own kept).
     if (guided && content && 'questions' in content) {
@@ -1940,6 +2077,7 @@ async function regenerateQuizScene(
         'Independent mathematics verification failed; nothing was written',
         { failure: CHECK_QUIZ_KEY_UNVERIFIED },
       );
+    if (!keepsBoundItems(content.questions)) return boundItemsLost();
   }
   const fallbackCode: TeachingPackageErrorCode = input.governed
     ? 'GOVERNED_ACTION_GENERATION_FAILED'
@@ -2057,6 +2195,11 @@ async function regenerateQuizScene(
   // refuse of a model's own writing is removed before the Action gate below, and before
   // the baseline stamp, so the stamp covers the kept actions.
   candidate = screenBoardContractOf(candidate);
+  // A newly verified book key has no independent audit of this new wording.
+  if (input.checkQuizIdentityOf && !derived && candidate.auditedQuestions !== undefined) {
+    candidate = { ...candidate };
+    delete candidate.auditedQuestions;
+  }
   if (derived) {
     if (!isBoardReviewIssue(candidate, DERIVED_KEY_REVIEW))
       return failure('SCENE_CONTENT_GENERATION_FAILED', 'Invalid independent check', {
@@ -2066,8 +2209,14 @@ async function regenerateQuizScene(
       ...candidate,
       generationIssues: [
         ...(candidate.generationIssues ?? []),
-        pre.generationIssues!.find((i) => i.code === DERIVED_KEY_REVIEW)!,
+        // Planner V3: the mark is of the solution just made, never of the question before it.
+        (conceptual
+          ? undefined
+          : pre.generationIssues?.find((i) => i.code === DERIVED_KEY_REVIEW)) ?? DERIVED_KEY_ISSUE,
       ],
+      ...(conceptual && candidate.content.type === 'quiz'
+        ? { auditedQuestions: candidate.content.questions.map(auditedQuestionDigest) }
+        : {}),
     };
   }
   if (input.governed) {
@@ -2103,6 +2252,20 @@ async function regenerateQuizScene(
         .map((error) => `${error.path || '/'}: ${error.message}`)
         .join('; ')}`,
     );
+  }
+  // Planner V3: the questions as they will be stored, after every step above changed them.
+  if (deliveredOf) {
+    const written = storable.content.type === 'quiz' ? storable.content.questions : [];
+    const checkedAgain =
+      keyReferences &&
+      verifyCheckQuizKeys(
+        written.map(
+          (question, index) => ({ ...question, reference: verifiedTags[index] }) as QuizQuestion,
+        ),
+        keyReferences,
+        keyVerification,
+      );
+    if (checkedAgain?.failed.length || !keepsBoundItems(written)) return boundItemsLost();
   }
   return { ok: true, scene: storable };
 }

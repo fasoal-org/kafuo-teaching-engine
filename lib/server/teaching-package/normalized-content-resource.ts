@@ -60,6 +60,37 @@ interface ManifestUnit {
   sacred_quotes?: SacredQuoteWire[];
   /** The same field in the manifest's camelCase style, accepted too. */
   sacredQuotes?: SacredQuoteWire[];
+  /**
+   * Optional (mathematics Planner V3, D-7): which kinds of mathematics the unit needs.
+   * Unverified wire data: only `math-planner-guidance.ts` reads it, and an absent or
+   * malformed value never fails the lesson. Bounded on arrival ({@link boundMathGuidance}).
+   */
+  mathGuidance?: unknown;
+}
+
+/** Well above all 17 tags with the proposed revision. */
+const MATH_GUIDANCE_MAX_CHARS = 2048;
+
+/**
+ * Keep the optional `mathGuidance` of each unit as received when it is a small object. Any
+ * other value becomes an empty object, which its reader calls invalid: the lesson goes on, and
+ * the record shows that the backend sent something unusable. An absent field stays absent.
+ */
+function boundMathGuidance(units: readonly ManifestUnit[]): void {
+  for (const unit of units) {
+    const value = unit.mathGuidance;
+    if (value === undefined || value === null) continue;
+    let fits = false;
+    try {
+      fits =
+        typeof value === 'object' &&
+        !Array.isArray(value) &&
+        JSON.stringify(value).length <= MATH_GUIDANCE_MAX_CHARS;
+    } catch {
+      // Nested too deeply to write out again: unusable, like any other oversized value.
+    }
+    if (!fits) unit.mathGuidance = {};
+  }
 }
 
 interface ManifestVisual {
@@ -449,6 +480,7 @@ export async function acquireNormalizedContentResource(
   }
 
   const units = ordered(manifest.contentUnits, 'NORMALIZED_CONTENT_ARCHIVE_INVALID');
+  boundMathGuidance(units);
   // Q-3: the optional `sacred_quotes` of each unit must be well-formed when
   // present (fail closed); its absence is the older contract, detected later.
   let sacredQuotes: ReturnType<typeof sacredQuotesFromManifest>;

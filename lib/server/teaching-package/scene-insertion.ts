@@ -116,6 +116,14 @@ import {
 } from '@/lib/server/teaching-package/whiteboard-episode/edit';
 import { insertOneScene } from '@/lib/server/teaching-package/insert-one-scene';
 import {
+  readPlannerChange,
+  type PlannerChangeCheck,
+} from '@/lib/server/teaching-package/math-planner-change';
+import {
+  issuedReferencesOf,
+  withoutReferencesIn,
+} from '@/lib/server/teaching-package/math-planner-privacy';
+import {
   VOICE_LEASE_MARGIN_MS,
   voiceRegeneratedScene,
 } from '@/lib/server/teaching-package/regenerated-scene-voice';
@@ -164,6 +172,7 @@ import { resolveFlowSkillPolicies } from '@/lib/server/teaching-package/skill-po
 import { resolveMoeBrandProfile } from '@/lib/server/visual-compliance/brand-profile';
 import { getVerdictStore } from '@/lib/server/visual-compliance';
 import type {
+  GenerationInputSnapshot,
   SourceVisualManifestEntry,
   TeachingFlowEntry,
   TeachingPackageStatus,
@@ -171,6 +180,7 @@ import type {
 } from '@/lib/types/teaching-package';
 import type { AppScene } from '@/lib/types/stage';
 import { createLogger } from '@/lib/logger';
+import { retainedWhiteboardBoardCapability } from '@/lib/server/teaching-package/whiteboard-board-capability';
 import { retainedWhiteboardProfile } from '@/lib/server/teaching-package/whiteboard-instruction-profile';
 
 const log = createLogger('SceneInsertion');
@@ -578,6 +588,29 @@ export async function readInsertionContext(
 
 function refusal(code: TeachingPackageErrorCode, message: string, details?: unknown) {
   return new TeachingPackageError(code, message, details);
+}
+
+/**
+ * Mathematics Planner V3 only: what a new slide may not take from the lesson's plan (`null` for
+ * a lesson without a label). A label this build does not know is refused before a model is asked.
+ */
+export async function readInsertionPlanner(
+  pool: ConnectableQueryable,
+  { version, units }: Pick<InsertionContext, 'version' | 'units'>,
+  document: AppDocument,
+  /** The producing attempt's, when the caller has read it. */
+  snapshot?: GenerationInputSnapshot | null,
+): Promise<PlannerChangeCheck | null> {
+  const planner = await readPlannerChange(pool, version, document, { snapshot, units });
+  const unjudged = planner?.(document, document);
+  if (unjudged) {
+    throw refusal(
+      'INSERTION_NOT_SUPPORTED',
+      `${unjudged.message}; no slide is added`,
+      unjudged.details,
+    );
+  }
+  return planner;
 }
 
 /**
@@ -998,6 +1031,15 @@ export async function insertGeneratedSlide(
     tenantId: grant.tenantId,
   });
   const stage = stageDocument.stage;
+  const planner = await readInsertionPlanner(
+    pool,
+    context,
+    stageDocument,
+    retained?.inputSnapshot ?? null,
+  ).catch(async (error: unknown) => {
+    if (error instanceof TeachingPackageError) return refuseAudited(error);
+    throw error;
+  });
   const snapshot = retained?.inputSnapshot as
     | {
         subjectCode?: string;
@@ -1032,6 +1074,13 @@ export async function insertGeneratedSlide(
     if (error instanceof TeachingPackageError) return refuseAudited(error);
     throw error;
   });
+
+  // Mathematics Planner V3: the slides around the new one are quoted to the models. A private
+  // reference an edit left in one goes no further.
+  const issued = issuedReferencesOf(retained?.inputSnapshot.mathPlannerAssessment);
+  const aiCallFor: typeof route.aiCallFor = planner
+    ? (label, writer) => withoutReferencesIn(route.aiCallFor(label, writer), issued)
+    : route.aiCallFor;
 
   // T1 — authoritative, under the Stage mutex.
   const recheck = (live: LiveStageData): SceneInsertionRefusal | null => {
@@ -1216,7 +1265,7 @@ export async function insertGeneratedSlide(
           eligibleImages,
           teachingMode: native ? 'whiteboard' : undefined,
         }),
-      aiCall: route.aiCallFor(INSERTION_PLANNER_STAGE),
+      aiCall: aiCallFor(INSERTION_PLANNER_STAGE),
     });
     route.assertAvailable();
     if (!planned.ok) {
@@ -1305,7 +1354,7 @@ export async function insertGeneratedSlide(
       scenes: stageDocument.scenes,
       stage,
       eligibleImages,
-      aiCallFor: route.aiCallFor,
+      aiCallFor,
       assertRouteAvailable: route.assertAvailable,
       // GTP fix-plan V1.1 F4-review m3: the narration's activity-gate codes land on its
       // scene-actions ledger row, exactly as a regeneration records them.
@@ -1326,6 +1375,10 @@ export async function insertGeneratedSlide(
       registerPolicy,
       // A package is edited with the instructions of its own producing attempt.
       whiteboardInstructionProfile,
+      whiteboardBoardCapability: retainedWhiteboardBoardCapability(
+        retained?.inputSnapshot.whiteboardBoardCapability,
+        { teachingModel: context.version.teachingModel, teachingMode: stage.teachingMode },
+      ),
       ...(governedContext ? { governed: governedContext } : {}),
       teachingModel: context.version.teachingModel,
       // GTP DG2-WP4 W4: the stored plan (read only on g5.v16, for its live intents).
@@ -1426,6 +1479,7 @@ export async function insertGeneratedSlide(
           newOutlineId,
           eligible,
           native,
+          planner,
           now: clock(),
         }),
     );
@@ -1599,6 +1653,8 @@ async function buildFinalDocument(
     newOutlineId: string;
     eligible: readonly EligibleVisual[];
     native: boolean;
+    /** Mathematics Planner V3: what the lesson owes; `null` for every other lesson. */
+    planner: PlannerChangeCheck | null;
     now: number;
   },
 ): Promise<AppDocument> {
@@ -1744,6 +1800,16 @@ async function buildFinalDocument(
           outlineId: d.outlineId,
         })),
       },
+    );
+  }
+  // Judged with the plan as it is saved, where the new slide has its own entry: it may set a
+  // question a quiz asks later, or owe the learner an attempt that nothing here makes.
+  const owed = input.planner?.(doc, { scenes: migratedScenes, outline: savedOutline });
+  if (owed) {
+    throw refusal(
+      'SCENE_CONTENT_GENERATION_FAILED',
+      `${owed.message}; nothing was written`,
+      owed.details,
     );
   }
   return {

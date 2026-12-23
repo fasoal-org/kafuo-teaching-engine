@@ -8,6 +8,7 @@
  */
 
 import { createLogger } from '@/lib/logger';
+import { quietOpening } from '@/lib/playback/whiteboard-replay-audio';
 
 const log = createLogger('AudioPlayer');
 
@@ -58,6 +59,16 @@ export class AudioPlayer {
   private requestToken: number = 0;
   /** The object URL backing the current audio element, if any. */
   private blobUrl: string | null = null;
+  /** Opening at another moment than its start: not heard, whatever the volume is. */
+  private silent: boolean = false;
+  /** How a board opens a recording at a chosen moment. */
+  public readonly quiet = quietOpening(
+    () => this.audio,
+    (silent) => {
+      this.silent = silent;
+      if (this.audio) this.audio.muted = silent;
+    },
+  );
   /**
    * The in-flight legacy narration fetch of the current play, if any. Aborted
    * when the play is superseded (a replacement play, stop, or destroy), so a
@@ -169,6 +180,7 @@ export class AudioPlayer {
       this.audio.src = blobUrl ?? (directUrl as string);
       if (this.muted) this.audio.volume = 0;
       else this.audio.volume = this.volume;
+      if (this.silent) this.audio.muted = true;
 
       // Apply playback rate
       this.audio.defaultPlaybackRate = this.playbackRate;
@@ -217,6 +229,7 @@ export class AudioPlayer {
    */
   public stop(): void {
     this.requestToken += 1;
+    this.silent = false;
     // Cancel a still-fetching legacy narration instead of waiting for it to
     // settle: the play was superseded and its result is unwanted.
     this.abortLegacyFetch();

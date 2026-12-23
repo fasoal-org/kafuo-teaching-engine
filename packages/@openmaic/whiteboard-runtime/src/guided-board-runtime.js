@@ -43,6 +43,14 @@ function guidedInitialize(object,hide){
 function guidedSetStage(object,op,hide){
   const plan=object.guidedPlan;
   if(!plan||plan.kind!=='equation'||!guidedExtensions.has(op))return false;
+  // A suffix may start on the exact frame its prefix ends. The media
+  // waiter can run before requestAnimationFrame paints that final frame.
+  const pending=guidedRecords.get(object.id);
+  if(pending?.object===object&&pending.token===TOKEN&&pending.episodeId===HOST_CLOCK.clock.getState().episodeId&&HOST_CLOCK.clock.nowMs()>=pending.end){
+    guidedFinish(object);
+    semanticRefresh(new Set([object.id]));
+    guidedHidePen();
+  }
   const limit=plan.stages.get(op.latex),before=plan.currentLimit;
   if(!(limit>before)||plan.count+1e-6<before)throw new Error('Guided extension requires its previous visible equation prefix');
   object.spec={...object.spec,latex:op.latex};

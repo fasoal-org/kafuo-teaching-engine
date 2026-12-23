@@ -82,6 +82,14 @@ const SEMANTIC_MARKS_PATCH = '090-semantic-marks.patch';
 const GUIDED_BOARD_PATCH = '100-guided-board.patch';
 const withoutGuidedBoard = source => source.replace(/^[ \t]*\/\/ guided-board:begin\n[\s\S]*?^[ \t]*\/\/ guided-board:end\n/gm,'');
 const withoutSemanticMarks = source => source.replace(/^[ \t]*\/\/ semantic-marks:begin\n[\s\S]*?^[ \t]*\/\/ semantic-marks:end\n/gm,'');
+/** Links, group marks and tracing. They exist only in the linked board profile. */
+const LINKED_BOARD_PATCH = '110-linked-board.patch';
+const LINKED_RUNTIME_TAG = '<script src="kafuo-linked-board.js"></script>';
+const withoutLinkedBoard = (source) =>
+  source.replace(
+    /^[ \t]*\/\/ linked-board:begin\n[\s\S]*?^[ \t]*\/\/ linked-board:end\n/gm,
+    '',
+  );
 
 /** @param {string | Buffer} data */
 function sha256(data) {
@@ -352,10 +360,12 @@ function buildBridgeScript(
   longHistory = false,
   semanticMarks = false,
   guidedBoard = false,
+  linkedBoard = false,
 ) {
   const readSource = (name) => {
     let source = readFileSync(/* turbopackIgnore: true */ join(SRC_DIRECTORY, name), 'utf8');
     if (!semanticMarks) source = withoutSemanticMarks(source);
+    if (!linkedBoard) source = withoutLinkedBoard(source);
     if (!guidedBoard) source = withoutGuidedBoard(source);
     if (!longHistory)
       source = source.replace(
@@ -463,7 +473,38 @@ function verifiedAsset(path, expected) {
   return bytes;
 }
 
-function buildWhiteboardExtensions(rtlLayout, regions = false, semanticMarks = false, guidedBoard = false) {
+/** The bundled math faces of the linked board, and the plain symbols they are used for. */
+export function linkedMathCss() {
+  const face = (name, file, digest) =>
+    '@font-face{font-family:"' +
+    name +
+    '";font-display:block;src:url(data:font/woff2;base64,' +
+    verifiedAsset('assets/katex/fonts/' + file, digest).toString('base64') +
+    ') format("woff2")}';
+  return (
+    face(
+      'Kafuo Math',
+      'KaTeX_Main-Regular.woff2',
+      'c2342cd8b869e01752a9321dc17213fc40d4d04c79688c1d43f2cf316abd7866',
+    ) +
+    face(
+      'Kafuo Math Italic',
+      'KaTeX_Math-Italic.woff2',
+      '7af58c5ec8f132a2ddde9027c6d7814decce4d3b822a11192a42a20e2e973264',
+    ) +
+    // Stretched fences, roots and large operators keep the math face of the platform.
+    'math mn,math mi,math mo:not([fence="true"]):not([largeop]):not([minsize]){font-family:"Kafuo Math",math}' +
+    'math mi[data-wb-italic]{font-family:"Kafuo Math Italic",math}'
+  );
+}
+
+function buildWhiteboardExtensions(
+  rtlLayout,
+  regions = false,
+  semanticMarks = false,
+  guidedBoard = false,
+  linkedBoard = false,
+) {
   const modules = [
     'cues',
     ...(rtlLayout ? ['frames'] : []),
@@ -474,6 +515,7 @@ function buildWhiteboardExtensions(rtlLayout, regions = false, semanticMarks = f
     'image',
     ...(semanticMarks ? ['marks'] : []),
     ...(guidedBoard ? ['guided'] : []),
+    ...(linkedBoard ? ['linked'] : []),
   ];
   const sources = modules.map((name) => {
     let ts = readFileSync(
@@ -482,6 +524,7 @@ function buildWhiteboardExtensions(rtlLayout, regions = false, semanticMarks = f
     );
     if (!regions) ts = withoutRegions(ts);
     if (!semanticMarks) ts = withoutSemanticMarks(ts);
+    if (!linkedBoard) ts = withoutLinkedBoard(ts);
     if (!guidedBoard) ts = withoutGuidedBoard(ts);
     if (!rtlLayout) {
       ts = ts.replace(/^[ \t]*\/\/ rtl-layout:begin\n[\s\S]*?^[ \t]*\/\/ rtl-layout:end\n/gm, '');
@@ -494,15 +537,33 @@ function buildWhiteboardExtensions(rtlLayout, regions = false, semanticMarks = f
     ...sources,
     'const fontReady = document.fonts.load(\'400 40px "Playpen Sans Arabic"\', "العربية").then((faces) => {',
     '  if (!faces.length) throw new Error("Whiteboard Arabic font unavailable");',
+    ...(linkedBoard
+      ? [
+          '  return Promise.all([',
+          '    document.fonts.load(\'40px "Kafuo Math"\', "1+2"),',
+          '    document.fonts.load(\'40px "Kafuo Math Italic"\', "x"),',
+          '  ]).then((math) => {',
+          '    if (math.some((face) => !face.length)) throw new Error("Whiteboard math font unavailable");',
+          '  });',
+        ]
+      : []),
     '});',
     'void fontReady.catch(() => {});',
     'window.__wb.setExtensionDriver({',
     '  fontReady,',
     ...(rtlLayout ? ['  fitEpisodes: fitWhiteboardEpisodes,'] : []),
-    '  textLayout: whiteboardTextLayout, arabicRuns: whiteboardArabicRuns,',
+    `  textLayout: ${linkedBoard ? 'linkedTextLayout' : 'whiteboardTextLayout'}, arabicRuns: whiteboardArabicRuns,`,
     '  unseenReference: whiteboardForeignReference, replacement: whiteboardTransformReplacement,',
-    ...(semanticMarks ? ['  semantic: { resolve: resolveWhiteboardMarkTarget, paths: whiteboardMarkPaths },'] : []),
-    ...(guidedBoard ? ['  guided: { equation: drawGuidedEquation, inline: drawGuidedInlineWrite, paint: paintGuidedInk, bounds: guidedInkBounds, inlineClip: guidedPrepareInlineClip, finishInline: finishGuidedInline },'] : []),
+    ...(linkedBoard
+      ? [
+          '  semantic: { resolve: resolveWhiteboardMarkTarget, nodes: whiteboardLinkedNodes, text: whiteboardMathText, latex: whiteboardLatexText, count: whiteboardPartCount,',
+          '    paths: (op, target, to) => target.linkedPaths?.() ?? whiteboardMarkPaths(op, target, to) },',
+          '  linked: { union: linkedUnion, brace: linkedBracePaths, distribution: linkedDistributionPaths, route: linkedRoute, arrow: linkedArrow, clear: linkedClear },',
+        ]
+      : semanticMarks
+        ? ['  semantic: { resolve: resolveWhiteboardMarkTarget, paths: whiteboardMarkPaths },']
+        : []),
+    ...(guidedBoard ? ['  guided: { equation: drawGuidedEquation, inline: drawGuidedInlineWrite, paint: paintGuidedInk, bounds: guidedInkBounds, inlineClip: guidedPrepareInlineClip, finishInline: finishGuidedInline' + (linkedBoard ? ', range: linkedRange, ink: linkedInk' : '') + ' },'] : []),
     '  builders: { equation: drawWhiteboardEquation, table: drawWhiteboardTable,',
     '    connector: drawWhiteboardConnector, image: drawWhiteboardImage },',
     '});',
@@ -513,7 +574,14 @@ function buildWhiteboardExtensions(rtlLayout, regions = false, semanticMarks = f
 }
 
 /** @param {string} page @param {boolean} rtlLayout */
-function extensionResources(page, rtlLayout, regions = false, semanticMarks = false, guidedBoard = false) {
+function extensionResources(
+  page,
+  rtlLayout,
+  regions = false,
+  semanticMarks = false,
+  guidedBoard = false,
+  linkedBoard = false,
+) {
   const fontTag = '<link rel="stylesheet" href="kafuo-arabic-font.css">';
   const katexTag = '<script src="kafuo-katex.js"></script>';
   const extensionTag = '<script src="kafuo-extensions.js"></script>';
@@ -545,9 +613,11 @@ function extensionResources(page, rtlLayout, regions = false, semanticMarks = fa
     '@font-face{font-family:"Playpen Sans Arabic";font-style:normal;font-weight:400;font-display:block;src:url(data:font/ttf;base64,' +
     font.toString('base64') +
     ') format("truetype")}' +
-    (rtlLayout
+    // A linked board fills its measured space: the host maps points and heights on it.
+    (rtlLayout && !linkedBoard
       ? '@media(max-width:799px){.boardonly #wrap{padding-inline:clamp(8px,calc(5vw - 12px),28px)!important}}'
-      : '');
+      : '') +
+    (linkedBoard ? linkedMathCss() : '');
   return {
     resources: [
       {
@@ -569,7 +639,13 @@ function extensionResources(page, rtlLayout, regions = false, semanticMarks = fa
         at: page.indexOf(extensionTag),
         path: EXTENSION_SOURCE_PATH,
         element: 'script',
-        content: buildWhiteboardExtensions(rtlLayout, regions, semanticMarks, guidedBoard),
+        content: buildWhiteboardExtensions(
+          rtlLayout,
+          regions,
+          semanticMarks,
+          guidedBoard,
+          linkedBoard,
+        ),
       },
     ],
     licenses: (
@@ -583,14 +659,15 @@ function extensionResources(page, rtlLayout, regions = false, semanticMarks = fa
 
 /**
  * Builds the runtime document.
- * @param {{ patches?: Patch[], stepInk?: boolean, longHistory?: boolean, regions?:boolean, nativeEffects?: boolean, nativeRasters?: boolean, widgetInput?: boolean, rtlLayout?: boolean, semanticMarks?: boolean, guidedBoard?: boolean }} [options] `patches` replaces the contents of `patches/`
+ * @param {{ patches?: Patch[], stepInk?: boolean, longHistory?: boolean, regions?:boolean, nativeEffects?: boolean, nativeRasters?: boolean, widgetInput?: boolean, rtlLayout?: boolean, semanticMarks?: boolean, guidedBoard?: boolean, linkedBoard?: boolean }} [options] `patches` replaces the contents of `patches/`
  *   (used by the tests to exercise ordering and refusal without writing patch files).
  * @returns {BuiltDocument}
  */
 export function buildDocument(options = {}) {
   const pristine = readVendoredFiles();
   const files = new Map(pristine);
-  const guidedBoard = options.guidedBoard === true;
+  const linkedBoard = options.linkedBoard === true;
+  const guidedBoard = linkedBoard || options.guidedBoard === true;
   const semanticMarks = guidedBoard || options.semanticMarks === true;
   if (semanticMarks) options = {...options, nativeRasters:true, regions:true, widgetInput:true};
   const nativeRasters = options.nativeRasters === true;
@@ -598,7 +675,9 @@ export function buildDocument(options = {}) {
   const patches = orderPatches(
     options.patches ??
       readPatchDirectory().filter(({ name }) =>
-        name === GUIDED_BOARD_PATCH
+        name === LINKED_BOARD_PATCH
+          ? linkedBoard
+          : name === GUIDED_BOARD_PATCH
           ? guidedBoard
           : name === SEMANTIC_MARKS_PATCH
           ? semanticMarks
@@ -659,7 +738,14 @@ export function buildDocument(options = {}) {
   const hasBridge = page.includes(BRIDGE_TAG);
   const inlined = INLINED_RESOURCES.map((resource) => resource.path);
   if (options.stepInk) inlined.push('src/step-ink.ts');
-  const extensions = extensionResources(page, options.rtlLayout === true, options.regions, semanticMarks, guidedBoard);
+  const extensions = extensionResources(
+    page,
+    options.rtlLayout === true,
+    options.regions,
+    semanticMarks,
+    guidedBoard,
+    linkedBoard,
+  );
   located.push(...extensions.resources);
   inlined.push(...extensions.resources.map((resource) => resource.path));
   const helpers = [
@@ -697,7 +783,8 @@ export function buildDocument(options = {}) {
     if(at<0||page.indexOf(SEMANTIC_RUNTIME_TAG,at+1)>=0)throw new Error('Missing or ambiguous semantic runtime tag');
     const path='src/semantic-marks-runtime.js';
     const source=readFileSync(/* turbopackIgnore: true */ join(SRC_DIRECTORY,'semantic-marks-runtime.js'),'utf8');
-    const content=guidedBoard?source:withoutGuidedBoard(source);
+    const ranged=linkedBoard?source:withoutLinkedBoard(source);
+    const content=guidedBoard?ranged:withoutGuidedBoard(ranged);
     new Function(content);
     located.push({tag:SEMANTIC_RUNTIME_TAG,path,element:'script',at,content});
     inlined.push(path,'src/ext/marks.ts');
@@ -706,10 +793,24 @@ export function buildDocument(options = {}) {
     const at=page.indexOf(GUIDED_RUNTIME_TAG);
     if(at<0||page.indexOf(GUIDED_RUNTIME_TAG,at+1)>=0)throw new Error('Missing or ambiguous guided runtime tag');
     const path='src/guided-board-runtime.js';
-    const content=readFileSync(/* turbopackIgnore: true */ join(SRC_DIRECTORY,'guided-board-runtime.js'),'utf8');
+    const source=readFileSync(/* turbopackIgnore: true */ join(SRC_DIRECTORY,'guided-board-runtime.js'),'utf8');
+    const content=linkedBoard?source:withoutLinkedBoard(source);
     new Function(content);
     located.push({tag:GUIDED_RUNTIME_TAG,path,element:'script',at,content});
     inlined.push(path,'src/ext/guided.ts');
+  }
+  if (linkedBoard) {
+    const at = page.indexOf(LINKED_RUNTIME_TAG);
+    if (at < 0 || page.indexOf(LINKED_RUNTIME_TAG, at + 1) >= 0)
+      throw new Error('Missing or ambiguous linked runtime tag');
+    const path = 'src/linked-board-runtime.js';
+    const content = readFileSync(
+      /* turbopackIgnore: true */ join(SRC_DIRECTORY, 'linked-board-runtime.js'),
+      'utf8',
+    );
+    new Function(content);
+    located.push({ tag: LINKED_RUNTIME_TAG, path, element: 'script', at, content });
+    inlined.push(path, 'src/ext/linked.ts');
   }
   if (hasBridge) {
     const at = page.indexOf(BRIDGE_TAG);
@@ -730,6 +831,7 @@ export function buildDocument(options = {}) {
         options.longHistory,
         semanticMarks,
         guidedBoard,
+        linkedBoard,
       ),
     });
   }
@@ -779,7 +881,7 @@ const rtlDocuments = new Map();
 
 /**
  * Returns the cached approved runtime profile.
- * @param {'default' | 'native-effects' | 'native-rasters' | 'native-widget-input' | 'native-regions' | 'semantic-marks' | 'guided-board'} [profile]
+ * @param {'default' | 'native-effects' | 'native-rasters' | 'native-widget-input' | 'native-regions' | 'semantic-marks' | 'guided-board' | 'linked-board'} [profile]
  * @param {boolean} [rtlLayout]
  * @param {boolean} [longHistory]
  * @param {boolean} [stepInk]
@@ -791,6 +893,15 @@ export function getRuntimeDocument(
   longHistory = false,
   stepInk = false,
 ) {
+  if (profile === 'linked-board') {
+    const key = JSON.stringify([profile, rtlLayout, longHistory, stepInk]);
+    if (!rtlDocuments.has(key))
+      rtlDocuments.set(
+        key,
+        buildDocument({ linkedBoard: true, rtlLayout, longHistory, stepInk }),
+      );
+    return rtlDocuments.get(key);
+  }
   if (profile === 'guided-board') {
     const key=JSON.stringify([profile,rtlLayout,longHistory,stepInk]);
     if(!rtlDocuments.has(key))rtlDocuments.set(key,buildDocument({guidedBoard:true,rtlLayout,longHistory,stepInk}));

@@ -1,5 +1,6 @@
 import type { WhiteboardEpisodeContent, WhiteboardOp } from '@openmaic/dsl';
 import { isEqual } from 'lodash';
+import { swapBoardPlaces } from '@/lib/whiteboard/whiteboard-board-edit';
 
 import { independentWhiteboardPaint } from '@/lib/server/teaching-package/whiteboard-episode/checker';
 import type { WhiteboardEditScene } from '../whiteboard-edit-properties';
@@ -55,9 +56,15 @@ export function whiteboardAdjacentOrderDelta(
     };
     return { ...step, ops };
   });
-  return result && isEqual(before, { ...after, program: { ...after.program, steps } })
-    ? result
-    : null;
+  if (!result) return null;
+  const { location } = result as AdjacentSwap;
+  const program = swapBoardPlaces(
+    { ...after.program, steps },
+    location.stepId,
+    location.opIndex,
+    location.opIndex + 1,
+  );
+  return isEqual(before, { ...after, program }) ? result : null;
 }
 
 function usesSwappedIdentity(op: WhiteboardOp, ids: ReadonlySet<string>): boolean {

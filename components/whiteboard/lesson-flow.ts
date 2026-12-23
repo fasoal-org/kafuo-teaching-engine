@@ -35,4 +35,15 @@ export interface LessonFlow {
   setRate: (value: number) => void;
   consumeStart: () => boolean;
   onEnded: () => void;
+  /** Controls the lesson page owns and a measured board shows in its own bar. */
+  chrome?: {
+    readonly captions: boolean;
+    readonly toggleCaptions: () => void;
+    readonly muted: boolean;
+    readonly toggleMuted: () => void;
+    /** Where the header leaves room for the parts of the lesson. */
+    readonly partsSlot: HTMLElement | null;
+    /** Where the header leaves room for starting the lesson again. */
+    readonly restartSlot: HTMLElement | null;
+  };
 }

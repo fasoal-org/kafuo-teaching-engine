@@ -17,7 +17,9 @@
  * - no lesson part covered before is uncovered after (`PART_WOULD_BE_UNTAUGHT`,
  *   `computeContentUnitCoverage` before and after);
  * - the lesson still follows its Teaching Model Flow when it did before
- *   (`INSERTION_FLOW_INVALID` reused: the same exact-flow check).
+ *   (`INSERTION_FLOW_INVALID` reused: the same exact-flow check);
+ * - a lesson of the mathematics Planner V3 still delivers what its plan owes
+ *   (`SCENE_NOT_DUPLICATE`, `reason: 'lesson_plan_owes_it'`).
  *
  * The write is the owner-bound `deleteScene` under two scene-revision fences
  * (the deleted and the kept scene must be exactly as checked), a re-check of
@@ -66,6 +68,10 @@ import {
 } from '@/lib/server/teaching-package/content-unit-coverage';
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
 import { validateExactTeachingFlow } from '@/lib/server/teaching-package/exact-flow';
+import {
+  PLANNER_CHANGE_RULE,
+  readPlannerChange,
+} from '@/lib/server/teaching-package/math-planner-change';
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
 import {
   revisionPreconditionFence,
@@ -529,6 +535,22 @@ export async function deleteDuplicateScene(
       'the slide carries the lesson’s required assessment and no slide that stays carries it, so it is not deleted as a duplicate',
       { reason: 'required_assessment_not_covered' },
     );
+  }
+  // Mathematics Planner V3 only: two quizzes on one page are not one quiz. The attempt before a
+  // group of exercises is owed though the next group's cites the same unit, and no service can
+  // put it back.
+  const planner = await readPlannerChange(pool, context.version, document, {
+    units: context.units,
+  });
+  const owed = planner?.(document, {
+    outline: document.outline,
+    scenes: document.scenes.filter(({ id }) => id !== plan.scene.id),
+  });
+  if (owed) {
+    throw refuse('SCENE_NOT_DUPLICATE', `${owed.message}, so the slide is not deleted`, {
+      reason: PLANNER_CHANGE_RULE,
+      ...owed.details,
+    });
   }
   const result = {
     sceneId: plan.scene.id,

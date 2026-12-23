@@ -43,30 +43,56 @@
  */
 import { createHash } from 'node:crypto';
 import { SVGPathData } from 'svg-pathdata';
-import { whiteboardInlineMathRuns, type WhiteboardOp } from '@openmaic/dsl';
+import {
+  cutWhiteboardLayout,
+  walkWhiteboardContent,
+  whiteboardInlineMathRuns,
+  whiteboardProgramAt,
+  type WhiteboardBoardLayout,
+  type WhiteboardBoardWindow,
+  type WhiteboardOp,
+  type WhiteboardProgram,
+} from '@openmaic/dsl';
 import { WhiteboardWriterError, type WhiteboardWriterOptions } from '@openmaic/generation';
 import { boardMeasurement, layoutBox } from './checker';
 import { prepareTableReveals } from './progressive-table';
 import { prepareFigures } from './figure-engine';
+import { rejectLink, storeBoardLinks } from './board-links';
 import { compilePenTargets, preparePenTargets } from './pen-targets';
 import type { MarkApprovalContext } from './mark-approvals';
 import { measureBoardInk } from './measured-layout';
+import { boardRoutes, type BlockedMark } from './board-routes';
+import type { BoardRooms } from './board-replay';
 import { PLACE_RELATIONS, PLACE_ROLES } from './writer-output';
 import { arrangeGuidedPages, type GuidedPageRow } from './guided-page-layout';
+import { planBoard, type BoardPlan, type ProgressiveTable } from './adaptive-board-layout';
+import {
+  BOARD_SIZES,
+  boardLayoutFrom,
+  boardLayoutPrefix,
+  boardTones,
+  drawnTables,
+  leastSize,
+  movePlace,
+  scaleAuthoredDrawings,
+  type BoardPlanReport,
+} from './board-view';
 
 type Drawing = Exclude<Extract<WhiteboardOp, { id: string }>, { op: 'mark' }>;
 type Write = Extract<Drawing, { op: 'write' }>;
-type Equation = Extract<Drawing, { op: 'equation' }>;
-type TextOp = Extract<Drawing, { op: 'write' | 'equation' | 'table' }>;
+export type Equation = Extract<Drawing, { op: 'equation' }>;
+export type TextOp = Extract<Drawing, { op: 'write' | 'equation' | 'table' }>;
 type ImageOp = Extract<Drawing, { op: 'image' }>;
-type MeasureOp = TextOp | ImageOp;
-type Box = { x: number; y: number; width: number; height: number };
-type Row = Record<string, unknown>;
+export type MeasureOp = TextOp | ImageOp;
+export type Box = { x: number; y: number; width: number; height: number };
+export type Row = Record<string, unknown>;
 type Relation = (typeof PLACE_RELATIONS)[number] | 'column';
 type Role = (typeof PLACE_ROLES)[number];
 
 const BOARD_WIDTH = 1600;
 const MARGIN = 56;
+/** A narrow board keeps more of its width for the work itself. */
+const NARROW_MARGIN = 28;
 export const LAYOUT = {
   left: MARGIN,
   right: BOARD_WIDTH - MARGIN,
@@ -127,6 +153,27 @@ export const PLACEMENT_REASONS = {
     'An element would cross the board bounds after placement, movement or replacement: leave room for the movement or continue on a new line placed below',
 } as const;
 
+/**
+ * Why the measured planner found no safe place. The words are not at fault and a new reply
+ * would cost a call without a reason, so a person reviews the board instead.
+ */
+export const BOARD_PLAN_REASONS = {
+  width: 'The board plan has no readable width left for this line',
+  blockWidth: 'The board plan cannot set this table at a readable size',
+  label: 'The board plan cannot set the labels of this drawing at a readable size',
+  twin: 'The board plan of the phone width holds other work than the main one',
+  margin: 'The board plan cannot keep this inside the board',
+  overlap: 'The board plan cannot keep this clear of the ink that is already written',
+  fit: 'The board plan cannot keep this inside its frame',
+  grow: 'The board plan cannot give this frame the height that its content needs',
+  cell: 'The board plan cannot set this cell readably in its column',
+  route: 'The board plan has no free way for this teacher mark around the other work',
+} as const;
+
+export const isBoardPlanFailure = (error: unknown): boolean =>
+  error instanceof WhiteboardWriterError &&
+  (Object.values(BOARD_PLAN_REASONS) as string[]).includes(error.message);
+
 export interface BoardPlacementContext {
   /** The live board the Writer saw, in paint order. */
   readonly predecessorBoard?: WhiteboardWriterOptions['predecessorBoard'];
@@ -139,6 +186,25 @@ export interface BoardPlacementContext {
   readonly semanticFigures?: boolean;
   readonly semanticMarks?: boolean;
   readonly guidedBoard?: boolean;
+  /** New written content names its exact earlier sources, and the pen has group marks. */
+  readonly boardLinks?: boolean;
+  /** Board width in board units. The main placement is 1600. */
+  readonly boardWidth?: number;
+  /** Arrange independent groups by their measured sizes and stored relationships. */
+  readonly adaptive?: boolean;
+  /** The height one view of this board comfortably shows. */
+  readonly viewHeight?: number;
+  readonly onBoardPlan?: (report: BoardPlanReport) => void;
+  /** This width has no place for the work from here on, and why. */
+  readonly onStop?: (reason: WhiteboardWriterError) => void;
+  /** More room above a line, by its id, for a teacher's mark of the same sentence. */
+  readonly roomier?: ReadonlyMap<string, number>;
+  /** The earlier ink as it stands on another board width, when it has a place there. */
+  readonly predecessorBoardAt?: {
+    (width: number): WhiteboardWriterOptions['predecessorBoard'] | undefined;
+    /** Where the wide work of the earlier ink moves on that width. */
+    readonly rooms?: (width: number) => BoardRooms;
+  };
   readonly markApprovals?: MarkApprovalContext;
   readonly approvedSourceAssets?: readonly {
     ref: string;
@@ -174,6 +240,8 @@ interface Version {
   content: string;
   measure?: TextOp;
   wrapped?: boolean;
+  /** The room this content moves inside, when it is wider: left edge and width. */
+  clip?: [number, number];
 }
 type Change =
   | { t: number; kind: 'move'; dx: number; dy: number }
@@ -188,7 +256,7 @@ interface Segment {
   dx: number;
   dy: number;
 }
-interface Element {
+export interface Element {
   id: string;
   kind: 'prior' | 'drawing' | 'placed';
   /** Paint index; -1 for prior ink. */
@@ -206,7 +274,7 @@ interface Element {
   segments?: Segment[];
 }
 
-interface Node {
+export interface Node {
   row: Row;
   path: string;
   id: string;
@@ -233,6 +301,9 @@ interface Node {
   /** Final anchor point and top. */
   ax?: number;
   y?: number;
+  /** How far movements have carried it since. */
+  shift?: { x: number; y: number };
+  clip?: [number, number];
 }
 
 interface Group {
@@ -530,11 +601,9 @@ function figureDistance(figure: Element, state: Segment, label: Box) {
   return distance;
 }
 
-function withinBoard(box: Box, left = 0, right = BOARD_WIDTH) {
+function withinBoard(box: Box, left = 0, right = BOARD_WIDTH, board = BOARD_WIDTH) {
   return (
-    box.x >= Math.max(0, left - 1) &&
-    box.x + box.width <= Math.min(BOARD_WIDTH, right + 1) &&
-    box.y >= 0
+    box.x >= Math.max(0, left - 1) && box.x + box.width <= Math.min(board, right + 1) && box.y >= 0
   );
 }
 
@@ -591,16 +660,15 @@ const segmentAt = (element: Element, t: number) =>
   element.segments?.find((s) => s.from <= t && t < s.to) ?? element.segments?.at(-1);
 
 /**
- * Resolve the relational placement of a Writer reply into the coordinate form the parser
- * reads. A moving frame can require generated transforms even when all its
- * written elements are coordinate labels.
+ * Place one reply on one board width. A moving frame can require generated transforms
+ * even when all its written elements are coordinate labels.
  */
-export async function resolveBoardPlacement(
-  raw: string,
-  context: BoardPlacementContext,
-): Promise<string> {
+async function placeBoard(raw: string, context: BoardPlacementContext): Promise<string> {
   const root = parse(raw);
   if (!root) return raw;
+  const boardWidth = context.boardWidth ?? BOARD_WIDTH;
+  const margin = boardWidth < 1000 ? NARROW_MARGIN : MARGIN;
+  const EDGE = { left: margin, right: boardWidth - margin };
   const rows = paintOrder(root);
   if (record(root.program)) {
     if (
@@ -613,13 +681,45 @@ export async function resolveBoardPlacement(
         return raw;
       fail('/program/guidedBoard', 'guidedMarker');
     }
-    preparePenTargets(root.program, rows, context.semanticMarks === true);
+    if ('boardLinks' in root.program) rejectLink('/program/boardLinks', 'trusted');
+    if ('boardView' in root.program || 'boardLayouts' in root.program)
+      rejectLink('/program/boardView', 'trusted');
+    preparePenTargets(
+      root.program,
+      rows,
+      context.semanticMarks === true,
+      context.boardLinks === true,
+    );
     if (context.guidedBoard) root.program.guidedBoard = true;
   }
   const figures = context.semanticFigures
     ? await prepareFigures(rows, context.predecessorBoard)
     : undefined;
-  const reveals = context.blockLayout ? prepareTableReveals(rows) : undefined;
+  const latex = (value: string) => context.normalizeLatex?.(value) ?? value;
+  const normalizeProse = (value: string) => context.normalizeText?.(value) ?? value;
+  const text = (value: string) => {
+    if (!context.guidedBoard || !value.includes('\\(')) return normalizeProse(value);
+    const runs = whiteboardInlineMathRuns(value);
+    if (!runs) return normalizeProse(value); // strict authored parser gives the validation error
+    return runs
+      .map(({ kind, value }) =>
+        kind === 'text' ? normalizeProse(value) : '\\(' + latex(value) + '\\)',
+      )
+      .join('');
+  };
+  const reveals = context.blockLayout
+    ? prepareTableReveals(
+        rows,
+        context.boardLinks,
+        context.adaptive,
+        context.adaptive ? await wideTableIds(rows, text) : undefined,
+      )
+    : undefined;
+  // Selectors resolve against the final ink in paint order. Only then are links stored.
+  const compileTargets = () => {
+    compilePenTargets(paintOrder(root), context);
+    if (context.boardLinks && record(root.program)) storeBoardLinks(root.program);
+  };
   const anyPlaced = rows.some(({ row }) => isPlaced(row));
   const isBlock = (kind: unknown) =>
     kind === 'table' || kind === 'image' || (context.semanticFigures && kind === 'figure');
@@ -634,23 +734,10 @@ export async function resolveBoardPlacement(
       return raw;
     if (!coordinateText && !rows.some(({ row }) => row.op === 'transform')) {
       if (!context.semanticMarks) return raw;
-      compilePenTargets(rows, context);
+      compileTargets();
       return JSON.stringify(root);
     }
   }
-
-  const latex = (value: string) => context.normalizeLatex?.(value) ?? value;
-  const normalizeProse = (value: string) => context.normalizeText?.(value) ?? value;
-  const text = (value: string) => {
-    if (!context.guidedBoard || !value.includes('\\(')) return normalizeProse(value);
-    const runs = whiteboardInlineMathRuns(value);
-    if (!runs) return normalizeProse(value); // strict authored parser gives the validation error
-    return runs
-      .map(({ kind, value }) =>
-        kind === 'text' ? normalizeProse(value) : '\\(' + latex(value) + '\\)',
-      )
-      .join('');
-  };
 
   // ---- The live board: the prior ink the Writer saw, then this episode in paint order.
   const elements: Element[] = [];
@@ -719,8 +806,8 @@ export async function resolveBoardPlacement(
   const newGroup = (extra: Partial<Group> = {}): Group => {
     const group: Group = {
       number: allocateGroupNumber(),
-      left: LAYOUT.left,
-      right: LAYOUT.right,
+      left: EDGE.left,
+      right: EDGE.right,
       lines: [],
       ...extra,
     };
@@ -790,6 +877,8 @@ export async function resolveBoardPlacement(
         };
         elements.push(element);
         live.set(row.id, element);
+        // Every rect of a planned board is named as a group, so none tells what it will hold.
+        if (context.adaptive && kind === 'rect') row.groupId ??= 'wbg_' + allocateGroupNumber();
         // A new written element without place and role is a figure label, in its form.
         if (kind === 'write' || kind === 'equation') {
           const size = row.size;
@@ -904,7 +993,11 @@ export async function resolveBoardPlacement(
           ? nativeWidth / nativeHeight
           : 4 / 3;
       const aspect = Number.isFinite(ratio) && ratio > 0 ? ratio : 4 / 3;
-      const w = Math.min(LAYOUT.imageMaxWidth, LAYOUT.imageMaxHeight * aspect);
+      const w = Math.min(
+        LAYOUT.imageMaxWidth,
+        EDGE.right - EDGE.left,
+        LAYOUT.imageMaxHeight * aspect,
+      );
       measure = { op: 'image', id, x: 0, y: 0, w, h: w / aspect, src: source!.ref };
     } else {
       measure = isMath
@@ -1077,6 +1170,9 @@ export async function resolveBoardPlacement(
           anchor: at.anchor,
           text: v.content,
         }) as TextOp;
+  // Ink is measured as the player of this board draws it.
+  const measureAll = (entries: Parameters<typeof measureBoardInk>[0]) =>
+    measureBoardInk(entries, context.adaptive);
   for (const element of elements) {
     if (element.kind === 'placed') {
       const node = element.node!;
@@ -1114,7 +1210,7 @@ export async function resolveBoardPlacement(
         batch.push({ op: change.version.measure, guidedBoard: context.guidedBoard });
       }
   }
-  if (batch.length) await measureBoardInk(batch);
+  if (batch.length) await measureAll(batch);
 
   // ---- The fixed ink over its life: prior objects and this episode's coordinate drawings.
   let priorBottom = -Infinity;
@@ -1159,10 +1255,15 @@ export async function resolveBoardPlacement(
           bestArea = area;
         }
       }
-    if (!box || !match || best > LAYOUT.label.reach) fail(label.path!, 'figure');
+    if (!box || !match || best > LAYOUT.label.reach) {
+      // The authored board decides. A narrower one keeps the same labels, set no smaller.
+      if (boardWidth === BOARD_WIDTH) fail(label.path!, 'figure');
+      if (!match) continue;
+    }
     if (match!.op!.op === 'rect') {
       attach(label, match!);
-      if (
+      if (context.adaptive) label.row!.groupId = match!.row!.groupId;
+      else if (
         !containers.has(match!) &&
         match!.changes.some((change) => change.kind === 'move' && isLive(label, change.t))
       ) {
@@ -1177,13 +1278,24 @@ export async function resolveBoardPlacement(
     }
   }
   for (const element of elements) {
-    if (element.kind === 'placed' || element.kind === 'prior') continue;
+    if (element.kind === 'placed' || element.kind === 'prior' || context.adaptive) continue;
     if (
       element.changes.some((change) => change.kind === 'move' || change.kind === 'replace') &&
-      element.segments?.some((state) => !withinBoard(state.box))
+      element.segments?.some((state) => !withinBoard(state.box, 0, boardWidth, boardWidth))
     )
       fail(element.path ?? '/program', 'margin');
   }
+  let boardPlan: BoardPlan | undefined;
+  /** The spoken sentence that brings a row out, or its whole step when nothing cues it. */
+  const releaseOf = (t: number) => {
+    const { row, path } = rows[t]!;
+    const program = root.program as { steps: { id: string }[] };
+    const cue = row.cue as { sentenceId?: string } | null | undefined;
+    return {
+      step: program.steps[Number(path.split('/')[3])]!.id,
+      ...(cue?.sentenceId && { sentence: cue.sentenceId }),
+    };
+  };
   const compileMoves = () => {
     for (const { row, ops } of rows) {
       const moves = generatedMoves.get(row);
@@ -1192,7 +1304,58 @@ export async function resolveBoardPlacement(
     // Include moves synthesized for a table inside another moving frame.
     if (reveals) reveals.expand(paintOrder(root), context.predecessorBoard);
     if (figures) figures.expand(paintOrder(root));
-    if (context.semanticMarks) compilePenTargets(paintOrder(root), context);
+    if (context.semanticMarks) compileTargets();
+    if (context.adaptive && record(root.program)) {
+      const program = root.program as unknown as WhiteboardProgram;
+      const results = new Set(nodes.filter(({ role }) => role === 'result').map(({ id }) => id));
+      const tops = boardPlan?.tops ?? [{ top: 0, t: 0 }];
+      const clips = new Map<unknown, [number, number] | undefined>(
+        nodes.flatMap((node) => [node, ...node.versions].map((item) => [item.row, item.clip])),
+      );
+      const windows: WhiteboardBoardWindow[] = [];
+      walkWhiteboardContent(program.steps, ({ id, version, op }) => {
+        const clip = clips.get(op);
+        if (clip) windows.push({ id, version, left: clip[0], width: clip[1] });
+      });
+      const wide = reveals?.wide() ?? [];
+      program.boardView = {
+        v: 1,
+        width: boardWidth,
+        height: context.viewHeight ?? 900,
+        tones: boardTones(program, results),
+        tops: tops.map(({ top }) => top),
+        opens: tops.map(({ t }) => releaseOf(Math.max(0, t))),
+        ...(windows.length && { windows }),
+        ...(wide.length && { tables: wide }),
+        bottom: Math.ceil(
+          Math.max(
+            0,
+            ...elements.flatMap((element) =>
+              element.created < 0
+                ? []
+                : (element.segments ?? []).map(({ box }) => box.y + box.height),
+            ),
+          ),
+        ),
+      };
+      if (boardPlan?.stop) {
+        // Everything from that sentence on has no place here. The earlier work keeps its own.
+        const { row, path } = rows[boardPlan.stop.t]!;
+        const step = Number(path.split('/')[3]);
+        const op = program.steps[step]!.ops.findIndex(
+          (item) => (item as unknown) === row || (!!item.cue && item.cue === row.cue),
+        );
+        (root as Row).cut = [step, op];
+        context.onStop?.(boardPlan.stop.reason);
+      }
+      context.onBoardPlan?.({
+        width: boardWidth,
+        clusters: boardPlan?.report ?? [],
+        ...(boardPlan?.stop && {
+          fallback: boardPlan.stop.reason.path + ': ' + boardPlan.stop.reason.message,
+        }),
+      });
+    }
     return JSON.stringify(root);
   };
   if (!nodes.length) return generatedMoves.size || context.semanticMarks ? compileMoves() : raw;
@@ -1225,6 +1388,166 @@ export async function resolveBoardPlacement(
   const heightOf = (node: Node) => node.ext.h;
   const span = (group: Group) => group.right - group.left;
   for (const node of nodes) refresh(node);
+  const containerOf = (node: Node) => node.group.container?.element;
+
+  // ---- Last check over the whole episode: no placed element overlaps other ink at any
+  // moment, and none crosses its margins. Then the coordinates are written back.
+  const complete = () => {
+    // After the planner, a collision is a failed plan and not a fault of the reply. A
+    // narrower board only ends at the sentence that no longer fits it.
+    const refuse = (path: string, reason: 'margin' | 'fit' | 'overlap' | 'grow', t: number) => {
+      if (!context.adaptive) return fail(path, reason);
+      if (boardWidth === BOARD_WIDTH || !boardPlan) return failPlan(path, reason);
+      const { step, sentence } = releaseOf(Math.max(0, t));
+      const said = (i: number) => {
+        const other = releaseOf(i);
+        return other.step === step && other.sentence === sentence;
+      };
+      const at = sentence ? rows.findIndex((_, i) => said(i)) : Math.max(0, t);
+      if (boardPlan.stop && boardPlan.stop.t <= at) return;
+      const { tops } = boardPlan;
+      boardPlan = {
+        ...boardPlan,
+        tops: tops.filter((top, i) => !i || top.t < at),
+        stop: { t: at, reason: planError(path, reason) },
+      };
+    };
+    for (const node of nodes) {
+      const mine = node.element;
+      const parent = containerOf(node);
+      for (const state of mine.segments!) {
+        const column = node.group.comparison?.sideBySide ? node.group : undefined;
+        if (
+          !withinBoard(
+            state.box,
+            parent ? 0 : (column?.left ?? EDGE.left),
+            parent ? boardWidth : (column?.right ?? EDGE.right),
+            boardWidth,
+          )
+        )
+          refuse(node.path, 'margin', state.from);
+        for (const frame of parent?.segments ?? [])
+          if (together(state, frame) && !withinContainer(state.box, frame.box))
+            refuse(node.path, 'fit', Math.max(state.from, frame.from));
+      }
+      for (const other of elements) {
+        if (other === mine || other === containerOf(node)) continue;
+        if (other.kind === 'placed' && other.created < mine.created) continue;
+        for (const a of mine.segments!)
+          for (const b of other.segments ?? [])
+            if (together(a, b) && overlaps(a.box, b.box, -1))
+              refuse(node.path, 'overlap', Math.max(a.from, b.from));
+      }
+    }
+    for (const group of groups) {
+      const element = group.container?.element;
+      if (!element) continue;
+      for (const other of elements) {
+        if (other === element || other.node?.group === group) continue;
+        const since = grewInto(element, other);
+        if (since !== undefined) refuse(element.path!, 'grow', since);
+      }
+    }
+
+    // Ids, cues, colours and paint order are untouched.
+    for (const node of nodes) {
+      const row = node.row;
+      delete row.place;
+      delete row.role;
+      for (const key of ['color', 'underline']) if (row[key] === null) delete row[key];
+      row.groupId = 'wbg_' + node.group.number;
+      if (node.measure.op === 'image') {
+        row.w = node.measure.w;
+        row.h = node.measure.h;
+        for (const key of ['crop', 'alt']) if (row[key] === null) delete row[key];
+      } else {
+        row.size = node.size;
+        if (node.measure.op === 'table') {
+          row.rows = node.measure.rows;
+          if (!context.adaptive)
+            reveals?.setWidths(node.id, boardMeasurement(node.measure)?.columnWidths);
+        } else if (node.math) {
+          row.latex = node.content;
+          row.anchor = 'start';
+        } else {
+          row.text = node.content;
+          row.anchor = 'middle';
+        }
+      }
+      row.x = node.ax;
+      row.y = node.y;
+      // A replacement wrapped to fit carries its line breaks, as the element itself does.
+      for (const v of node.versions) if (v.wrapped) v.row.text = v.content;
+    }
+    return compileMoves();
+  };
+
+  // ---- The board of a linked lesson is placed sentence by sentence, by its own planner.
+  if (context.adaptive) {
+    const program = root.program as Row;
+    const tables = new Map<Node, ProgressiveTable>();
+    for (const node of nodes) {
+      const grid = node.kind === 'table' ? reveals?.grid(node.id) : undefined;
+      if (!grid) continue;
+      tables.set(node, {
+        initial: grid.initial,
+        cells: grid.cells.map(({ row, r, c, text: value }) => ({
+          t: rows.findIndex((entry) => entry.row === row),
+          row: r,
+          column: c,
+          text: text(value),
+        })),
+      });
+    }
+    boardPlan = await planBoard({
+      rows,
+      nodes,
+      elements,
+      width: boardWidth,
+      height: context.viewHeight ?? 900,
+      margin,
+      rtl:
+        typeof program.lang === 'string'
+          ? /^(?:ar|fa|he|ur)\b/i.test(program.lang)
+          : arabic.test(nodes[0]!.content),
+      priorBottom,
+      partial: boardWidth !== BOARD_WIDTH,
+      roomier: context.roomier ?? new Map(),
+      tables,
+      extentOf,
+      boxOf: (op) => fixedBox(op as Drawing),
+      measure: measureAll,
+      fail: failPlan,
+    });
+    for (const [node, { columns, rowHeight, cells, looks, blocks, room, scrollFirst }] of tables)
+      reveals!.setGrid(node.id, {
+        columns,
+        rowHeight,
+        blocks,
+        room,
+        scrollFirst,
+        looks: new Map([
+          ...(looks ?? []),
+          ...cells.flatMap(({ row, column, look }) =>
+            look ? [[row + ':' + column, look] as const] : [],
+          ),
+        ]),
+      });
+    for (const [element, lift] of boardPlan.lifts)
+      if (lift) Object.assign(element.row!, movePlace(element.row!, 1, 0, lift));
+    for (const [t, share] of boardPlan.moves) {
+      const { row } = rows[t]!;
+      for (const move of [row, ...(generatedMoves.get(row) ?? [])])
+        for (const key of ['dx', 'dy'])
+          if (typeof move[key] === 'number') move[key] = Math.round(move[key] * share);
+    }
+    for (const node of nodes) {
+      // Work with no place at this width is left out of its layout.
+      node.ax ??= EDGE.left;
+      node.y ??= 0;
+    }
+    return complete();
+  }
 
   // A group that follows a fixed box takes its alignment from where that box is then.
   for (const group of groups) {
@@ -1232,8 +1555,8 @@ export async function resolveBoardPlacement(
     const box = segmentAt(group.fixedTarget, group.lines[0]!.lead.t)?.box;
     if (box)
       group.anchor = {
-        left: Math.max(LAYOUT.left, box.x),
-        right: Math.min(LAYOUT.right, box.x + box.width),
+        left: Math.max(EDGE.left, box.x),
+        right: Math.min(EDGE.right, box.x + box.width),
         bottom: box.y + box.height,
       };
   }
@@ -1259,7 +1582,7 @@ export async function resolveBoardPlacement(
       const minimum = Math.ceil(Math.max(...members.map(minimumWidth)));
       return { group, minimum, preferred };
     });
-    const available = LAYOUT.right - LAYOUT.left - (needs.length - 1) * LAYOUT.columnGap;
+    const available = EDGE.right - EDGE.left - (needs.length - 1) * LAYOUT.columnGap;
     const totalMinimum = needs.reduce((total, entry) => total + entry.minimum, 0);
     if (totalMinimum > available) continue;
     comparison.sideBySide = true;
@@ -1268,7 +1591,7 @@ export async function resolveBoardPlacement(
       (total, entry) => total + Math.max(0, entry.preferred - entry.minimum),
       0,
     );
-    let right: number = LAYOUT.right;
+    let right: number = EDGE.right;
     for (const entry of needs) {
       const flex = totalFlex
         ? (Math.min(surplus, totalFlex) * Math.max(0, entry.preferred - entry.minimum)) / totalFlex
@@ -1326,7 +1649,7 @@ export async function resolveBoardPlacement(
     } else wrap(node, available, second);
   }
   if (second.length)
-    await measureBoardInk(second.map((entry) => ({ ...entry, guidedBoard: context.guidedBoard })));
+    await measureAll(second.map((entry) => ({ ...entry, guidedBoard: context.guidedBoard })));
   for (const node of nodes) {
     settle(node);
     if (node.math && width(node) > span(node.group)) fail(node.path, 'width');
@@ -1358,7 +1681,7 @@ export async function resolveBoardPlacement(
     });
   }
   if (probes.size)
-    await measureBoardInk(
+    await measureAll(
       [...probes.values()].flatMap(({ lhs, above, own }) => [
         { op: lhs },
         { op: above },
@@ -1400,7 +1723,7 @@ export async function resolveBoardPlacement(
   // parts of a solution line up under one another. A group inside a container, or one that
   // follows a fixed object, keeps its own. A caption wider than a quarter of the board
   // does not set the column: it stays beside its line only where it still fits.
-  const captionCap = Math.round((LAYOUT.right - LAYOUT.left) / 4);
+  const captionCap = Math.round((EDGE.right - EDGE.left) / 4);
   // Keep captions close to their target, but distinguish independent calculations.
   const peerGap = context.guidedBoard ? LAYOUT.size.step * 1.8 : LAYOUT.sideGap;
   const columns = new Map<Group, { mathLeft: number }>();
@@ -1592,7 +1915,7 @@ export async function resolveBoardPlacement(
         spilled.push(node);
       }
   if (third.length) {
-    await measureBoardInk(third.map((entry) => ({ ...entry, guidedBoard: context.guidedBoard })));
+    await measureAll(third.map((entry) => ({ ...entry, guidedBoard: context.guidedBoard })));
     for (const node of spilled) {
       settle(node);
       node.x =
@@ -1647,7 +1970,6 @@ export async function resolveBoardPlacement(
     return top + height;
   };
   const known: Element[] = elements.filter((element) => element.kind !== 'placed');
-  const containerOf = (node: Node) => node.group.container?.element;
   /** How far a line must move down to keep clear of the given ink for as long as both live. */
   const clash = (line: Line, ink: readonly Element[]) => {
     let push = 0;
@@ -1674,13 +1996,13 @@ export async function resolveBoardPlacement(
         const min = Math.max(
           ...states.map(
             (state) =>
-              (line.group.comparison?.sideBySide ? line.group.left : LAYOUT.left) - state.box.x,
+              (line.group.comparison?.sideBySide ? line.group.left : EDGE.left) - state.box.x,
           ),
         );
         const max = Math.min(
           ...states.map(
             (state) =>
-              (line.group.comparison?.sideBySide ? line.group.right : LAYOUT.right) -
+              (line.group.comparison?.sideBySide ? line.group.right : EDGE.right) -
               state.box.x -
               state.box.width,
           ),
@@ -1745,7 +2067,7 @@ export async function resolveBoardPlacement(
     element.segments = timeline(grown, element.created, element.changes, () => undefined);
     if (
       element.changes.some((change) => change.kind === 'move') &&
-      element.segments.some((state) => !withinBoard(state.box))
+      element.segments.some((state) => !withinBoard(state.box, 0, boardWidth, boardWidth))
     )
       fail(element.path!, 'margin');
     // The grown part must not reach ink the rect did not already touch.
@@ -1859,7 +2181,7 @@ export async function resolveBoardPlacement(
       aligned.set(node, { lhs, above, own });
       batch.push({ op: lhs }, { op: above }, { op: own });
     }
-    if (batch.length) await measureBoardInk(batch);
+    if (batch.length) await measureAll(batch);
     for (const data of candidate.values()) {
       const extents = [data.measure, ...data.versions].map(extentOf);
       data.ext = {
@@ -1966,6 +2288,7 @@ export async function resolveBoardPlacement(
     return { bottom, previous };
   };
   let previous: Line | undefined;
+
   const completedComparisons = new Set<Comparison>();
   for (const line of organized ? [] : lineOrder) {
     if (line.group.container) continue;
@@ -1990,83 +2313,317 @@ export async function resolveBoardPlacement(
     cursor = deepest;
   }
 
-  // ---- Last check over the whole episode: no placed element overlaps other ink at any
-  // moment, and none crosses its margins.
-  for (const node of nodes) {
-    const mine = node.element;
-    const parent = containerOf(node);
-    for (const state of mine.segments!) {
-      const column = node.group.comparison?.sideBySide ? node.group : undefined;
-      if (
-        !withinBoard(
-          state.box,
-          parent ? 0 : (column?.left ?? LAYOUT.left),
-          parent ? BOARD_WIDTH : (column?.right ?? LAYOUT.right),
-        )
-      )
-        fail(node.path, 'margin');
-      for (const frame of parent?.segments ?? [])
-        if (together(state, frame) && !withinContainer(state.box, frame.box))
-          fail(node.path, 'fit');
-    }
-    for (const other of elements) {
-      if (other === mine || other === containerOf(node)) continue;
-      if (other.kind === 'placed' && other.created < mine.created) continue;
-      for (const a of mine.segments!)
-        for (const b of other.segments ?? [])
-          if (together(a, b) && overlaps(a.box, b.box, -1)) fail(node.path, 'overlap');
-    }
-  }
-  for (const group of groups) {
-    const element = group.container?.element;
-    if (!element) continue;
-    for (const other of elements)
-      if (other !== element && other.node?.group !== group && grewInto(element, other))
-        fail(element.path!, 'grow');
-  }
+  return complete();
+}
 
-  // ---- Write the coordinates back. Ids, cues, colours and paint order are untouched.
-  for (const node of nodes) {
-    const row = node.row;
-    delete row.place;
-    delete row.role;
-    for (const key of ['color', 'underline']) if (row[key] === null) delete row[key];
-    row.groupId = 'wbg_' + node.group.number;
-    if (node.measure.op === 'image') {
-      row.w = node.measure.w;
-      row.h = node.measure.h;
-      for (const key of ['crop', 'alt']) if (row[key] === null) delete row[key];
-    } else {
-      row.size = node.size;
-      if (node.measure.op === 'table') {
-        row.rows = node.measure.rows;
-        reveals?.setWidths(node.id, boardMeasurement(node.measure)?.columnWidths);
-      } else if (node.math) {
-        row.latex = node.content;
-        row.anchor = 'start';
-      } else {
-        row.text = node.content;
-        row.anchor = 'middle';
-      }
-    }
-    row.x = node.ax;
-    row.y = node.y;
-    // A replacement wrapped to fit carries its line breaks, as the element itself does.
-    for (const v of node.versions) if (v.wrapped) v.row.text = v.content;
+const planError = (path: string, reason: keyof typeof BOARD_PLAN_REASONS) =>
+  new WhiteboardWriterError('WHITEBOARD_WRITER_INVALID_PROGRAM', path, BOARD_PLAN_REASONS[reason]);
+const failPlan = (path: string, reason: keyof typeof BOARD_PLAN_REASONS): never => {
+  throw planError(path, reason);
+};
+
+/** The reply with its coordinate drawings brought into a narrower board. */
+function narrowDrawings(raw: string, width: number): string {
+  const root = parse(raw);
+  if (!root) return raw;
+  const rows = paintOrder(root).map(({ row }) => row);
+  const drawn = rows.filter((row) => FIGURES.has(String(row.op)) && !isPlaced(row));
+  if (!drawn.length) return raw;
+  const ids = new Set(drawn.map(({ id }) => id));
+  const labels = rows.filter(
+    (row) => (row.op === 'write' || row.op === 'equation') && !isPlaced(row),
+  );
+  const moves = rows.filter(
+    (row) => row.op === 'transform' && row.kind === 'geometric' && ids.has(row.target),
+  );
+  scaleAuthoredDrawings([...drawn, ...labels, ...moves], width / BOARD_WIDTH, leastSize(width));
+  return JSON.stringify(root);
+}
+/** The reply with every drawing label at a readable size. Unchanged when all of them are. */
+function readableLabels(raw: string): string {
+  const root = parse(raw);
+  const least = leastSize(BOARD_WIDTH);
+  const small = (root ? paintOrder(root) : []).filter(
+    ({ row }) =>
+      (row.op === 'write' || row.op === 'equation') &&
+      !isPlaced(row) &&
+      typeof row.size === 'number' &&
+      row.size >= LAYOUT.label.min &&
+      row.size < least,
+  );
+  for (const { row } of small) row.size = least;
+  return small.length ? JSON.stringify(root) : raw;
+}
+
+/**
+ * The tables that one of the board widths has no room for as they are. They are drawn as a grid
+ * on every width, so all widths have the same ink.
+ */
+async function wideTableIds(rows: { row: Row }[], text: (value: string) => string) {
+  const narrow = BOARD_SIZES.at(-1)!.width;
+  const tables = rows.flatMap(({ row }) => {
+    const cells = row.rows;
+    const plain =
+      row.op === 'table' &&
+      typeof row.id === 'string' &&
+      Array.isArray(cells) &&
+      cells.every((line) => Array.isArray(line) && line.every((cell) => typeof cell === 'string'));
+    if (!plain) return [];
+    const op: TextOp = {
+      op: 'table',
+      id: row.id as string,
+      x: 0,
+      y: 0,
+      size: leastSize(narrow),
+      rows: (cells as string[][]).map((line) => line.map(text)),
+    };
+    return op.rows.length && op.rows[0]!.length ? [op] : [];
+  });
+  if (tables.length)
+    await measureBoardInk(
+      tables.map((op) => ({ op, guidedBoard: true })),
+      true,
+    );
+  return new Set<unknown>(
+    tables
+      .filter((op) => (fixedBox(op as Drawing)?.width ?? 0) > narrow - 2 * NARROW_MARGIN)
+      .map(({ id }) => id),
+  );
+}
+
+/** How often one line may get more room before a person looks at the board. */
+const ROUTE_TRIES = 3;
+/**
+ * The latest line first written in the sentence of an operation: of the line itself, or of the
+ * later work that ran into it. Nothing earlier may move, and a movement alone has no line.
+ */
+function lineOfSentence(program: WhiteboardProgram, [step, op]: BlockedMark['at']) {
+  const { ops } = program.steps[step]!;
+  const sentence = ops[op]!.cue?.sentenceId;
+  for (let i = op; i >= 0; i--) {
+    const item = ops[i]!;
+    if (i < op && (!sentence || (item.cue && item.cue.sentenceId !== sentence))) return undefined;
+    if (['write', 'equation', 'table', 'image'].includes(item.op) && 'id' in item) return item.id;
   }
-  return compileMoves();
+  return undefined;
+}
+/**
+ * The ink of the earlier episodes as one of its own, with nothing of how it came there: where it
+ * stands now, and then the teacher's lines that are still on it.
+ */
+function priorProgram(context: BoardPlacementContext): WhiteboardProgram[] {
+  const drawn = (context.predecessorBoard ?? []).filter(({ drawing }) => drawing);
+  const marks = new Map(drawn.flatMap((object) => (object.marks ?? []).map((op) => [op.id, op])));
+  const ops = [
+    ...drawn.map(({ drawing, replacement }) => ({ ...drawing, ...replacement })),
+    ...drawn.flatMap(({ id, offset }) =>
+      offset && (offset.x || offset.y)
+        ? [{ op: 'transform', kind: 'geometric', target: id, dx: offset.x, dy: offset.y }]
+        : [],
+    ),
+    ...[...marks.values()].map(({ cue: _cue, ...op }) => op),
+  ] as unknown as WhiteboardOp[];
+  if (!ops.length) return [];
+  const step = { id: 'earlier', title: '', say: '', sentences: [{ id: 'earlier', text: '' }], ops };
+  const width = context.boardWidth ?? BOARD_WIDTH;
+  const rooms = context.predecessorBoardAt?.rooms?.(width);
+  const ids = new Set(drawn.map(({ id }) => id));
+  // Each object is drawn once here, with what it says now.
+  const windows = rooms?.windows.filter(({ id }) => ids.has(id));
+  const tables = rooms && drawnTables(rooms.tables, ids);
+  const view = (windows?.length || tables?.length) && {
+    boardView: {
+      v: 1,
+      width,
+      height: context.viewHeight ?? 900,
+      tones: [],
+      tops: [0],
+      ...(windows?.length && { windows: windows.map((item) => ({ ...item, version: 1 })) }),
+      ...(tables?.length && { tables }),
+    },
+  };
+  return [
+    {
+      episodeId: 'earlier',
+      title: '',
+      lang: 'ar',
+      penGestures: true,
+      guidedBoard: true,
+      ...(view || {}),
+      steps: [step],
+    } as unknown as WhiteboardProgram,
+  ];
+}
+/**
+ * Place one width. Where a teacher's mark and other work would touch, the line written in the
+ * sentence that brings them together gets more room and that board is planned again, without
+ * another call to the Writer.
+ */
+async function placeClear<T extends { readonly shown: WhiteboardProgram }>(
+  raw: string,
+  context: BoardPlacementContext,
+  routes: ReturnType<typeof boardRoutes>,
+  read: (placed: string) => T | undefined,
+) {
+  const roomier = new Map<string, number>();
+  for (let round = 0; ; round++) {
+    let report: BoardPlanReport | undefined;
+    const placed = await placeBoard(raw, {
+      ...context,
+      roomier,
+      onBoardPlan: (next) => {
+        report = next;
+      },
+    });
+    const board = placed === raw ? undefined : read(placed);
+    const blocked = board && (await routes.first([...priorProgram(context), board.shown]));
+    const line = blocked && lineOfSentence(board.shown, blocked.at);
+    if (line && round < ROUTE_TRIES) {
+      roomier.set(line, (roomier.get(line) ?? 0) + LAYOUT.size.step);
+      continue;
+    }
+    if (report) context.onBoardPlan?.(report);
+    return { placed, board, blocked };
+  }
+}
+
+/**
+ * Resolve the relational placement of a Writer reply into the coordinate form the parser
+ * reads. With `adaptive`, the same reply is also placed for every other board width, and
+ * the measured view is stored beside the steps.
+ */
+export async function resolveBoardPlacement(
+  raw: string,
+  context: BoardPlacementContext,
+): Promise<string> {
+  if (!context.adaptive) return placeBoard(raw, context);
+  const routes = boardRoutes();
+  try {
+    return await placeWidths(raw, context, routes);
+  } finally {
+    await routes.close();
+  }
+}
+
+async function placeWidths(
+  raw: string,
+  context: BoardPlacementContext,
+  routes: ReturnType<typeof boardRoutes>,
+): Promise<string> {
+  const [main, ...others] = BOARD_SIZES;
+  const placeMain = (reply: string) =>
+    placeClear(
+      reply,
+      { ...context, boardWidth: main.width, viewHeight: main.height },
+      routes,
+      (text) => {
+        const root = parse(text);
+        const shown = record(root?.program)
+          ? (root.program as unknown as WhiteboardProgram)
+          : undefined;
+        return root && shown?.boardView && !shown.boardLayouts ? { root, shown } : undefined;
+      },
+    );
+  const reply = readableLabels(raw);
+  const { placed, board, blocked } = await placeMain(reply).catch(async (error: unknown) => {
+    // A larger label is the plan's own doing. When the reply passes as it was written, there is
+    // nothing the Writer could do better.
+    if (reply === raw || isBoardPlanFailure(error)) throw error;
+    await placeMain(raw);
+    return failPlan((error as WhiteboardWriterError).path, 'label');
+  });
+  // A replayed checkpoint keeps the placement it was accepted with.
+  if (!board) return placed;
+  if (blocked) {
+    const mark = paintOrder(parse(raw)!).find(({ row }) => row.id === blocked.id);
+    failPlan(mark?.path ?? '/program', 'route');
+  }
+  const { root, shown: program } = board;
+  const layouts: WhiteboardBoardLayout[] = [];
+  for (const size of others) {
+    const prior = context.predecessorBoard?.length
+      ? context.predecessorBoardAt?.(size.width)
+      : context.predecessorBoard;
+    // Earlier ink without a place at this width keeps the whole board at its main width.
+    if (context.predecessorBoard?.length && !prior) {
+      context.onBoardPlan?.({ width: size.width, clusters: [], fallback: 'earlier board' });
+      continue;
+    }
+    // An upright phone has no other board to go to, so this one holds the whole lesson.
+    const last = size === others.at(-1);
+    let stopped: WhiteboardWriterError | undefined;
+    const { board: narrow, blocked } = await placeClear(
+      narrowDrawings(reply, size.width),
+      {
+        ...context,
+        predecessorBoard: prior,
+        boardWidth: size.width,
+        viewHeight: size.height,
+        onStop: (reason) => {
+          stopped = reason;
+        },
+      },
+      routes,
+      (text) => {
+        const twin = parse(text);
+        const other = twin?.program as unknown as WhiteboardProgram | undefined;
+        const layout =
+          other?.boardView &&
+          boardLayoutFrom(program, other, {
+            ...size,
+            tops: other.boardView.tops,
+            opens: other.boardView.opens,
+            ...(other.boardView.windows && { windows: other.boardView.windows }),
+            ...(other.boardView.tables && { tables: other.boardView.tables }),
+            bottom: other.boardView.bottom,
+          });
+        if (!layout) return undefined;
+        const cut = twin!.cut as [number, number] | undefined;
+        const kept = cut ? cutWhiteboardLayout(program, layout, ...cut) : layout;
+        const { program: shown } = boardLayoutPrefix(
+          { type: 'whiteboard-episode', formatVersion: 1, program },
+          kept,
+        );
+        return {
+          kept,
+          shown: whiteboardProgramAt({ ...shown, boardLayouts: [kept] }, size.width),
+        };
+      },
+    );
+    if (last && narrow && stopped) throw stopped;
+    if (!narrow) {
+      if (last) failPlan('/program', 'twin');
+      const fallback = 'the two placements hold different operations';
+      context.onBoardPlan?.({ width: size.width, clusters: [], fallback });
+      continue;
+    }
+    if (blocked && last) {
+      const mark = paintOrder(parse(raw)!).find(({ row }) => row.id === blocked.id);
+      failPlan(mark?.path ?? '/program', 'route');
+    }
+    if (blocked) {
+      const [step, op] = blocked.at;
+      const fallback = `/program/steps/${step}/ops/${op}: ${BOARD_PLAN_REASONS.route}`;
+      context.onBoardPlan?.({ width: size.width, clusters: [], fallback });
+    }
+    layouts.push(blocked ? cutWhiteboardLayout(program, narrow.kept, ...blocked.at) : narrow.kept);
+  }
+  if (layouts.length) program.boardLayouts = layouts;
+  return JSON.stringify(root);
 }
 
 /** Whether a container's growth reaches ink that its drawn box did not already touch. */
-function grewInto(container: Element, other: Element) {
+/** Since when the grown part of a frame covers this. */
+function grewInto(container: Element, other: Element): number | undefined {
   const original = container.original;
-  if (!original) return false;
+  if (!original) return undefined;
   for (const a of container.segments ?? [])
     for (const b of other.segments ?? []) {
       if (!together(a, b) || !overlaps(a.box, b.box, -1)) continue;
-      if (!overlaps({ ...a.box, height: original.height }, b.box, -1)) return true;
+      if (!overlaps({ ...a.box, height: original.height }, b.box, -1))
+        return Math.max(a.from, b.from);
     }
-  return false;
+  return undefined;
 }
 
 function spillLine(node: Node, group: Group): Line {

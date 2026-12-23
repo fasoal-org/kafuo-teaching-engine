@@ -1,7 +1,10 @@
 import {
+  walkWhiteboardContent,
   whiteboardCueOrderViolations,
   whiteboardEpisodeIssues,
   type BoardBox,
+  type WhiteboardBoardTable,
+  type WhiteboardBoardWindow,
   type WhiteboardEpisodeContent,
   type WhiteboardOp,
   type WhiteboardRegion,
@@ -18,6 +21,7 @@ import { WHITEBOARD_CHECKER_CODES as CODE, type WhiteboardCheckerCode } from './
 import { createFrameMoveTracker } from './frame-moves';
 import { gestureIds } from './pen-members';
 import { GUIDED_PAGE_HEIGHT } from './guided-page-layout';
+import { boardContentAt, boardWidthShared, moveBoardLayout, moveBoardTables } from './board-view';
 
 const BOARD_WIDTH = 1600;
 const PATH_COMMANDS = new Set(['M', 'L', 'H', 'V', 'C', 'Q', 'A', 'Z']);
@@ -44,6 +48,20 @@ type Report = (
 ) => void;
 
 type Drawing = Exclude<Extract<WhiteboardOp, { id: string }>, { op: 'mark' }>;
+/** The width of the board being checked, when it is not the usual one. */
+const boardWidths = new WeakMap<ReadonlyMap<string, LiveObject>, number>();
+/** Equations that are wider than their room move inside it, so their ink never leaves it. */
+const boardWindows = new WeakMap<WhiteboardOp, WhiteboardBoardWindow>();
+/** The ink of a wide table moves inside this room, so it never leaves it either. */
+const tableRooms = new WeakMap<WhiteboardOp, NonNullable<WhiteboardBoardTable['room']>>();
+/** The part of a box that stands in its room at rest. */
+function inRoom(box: BoardBox, op: WhiteboardOp): BoardBox {
+  const room = tableRooms.get(op);
+  if (!room) return box;
+  const x = Math.min(room.left + room.width, Math.max(room.left, box.x));
+  const end = Math.min(room.left + room.width, Math.max(room.left, box.x + box.width));
+  return { ...box, x, width: end - x };
+}
 const attachedMarks = new WeakMap<Map<string, LiveObject>, Map<string, string[]>>();
 type TextDrawing = Extract<Drawing, { op: 'write' | 'equation' | 'table' }>;
 
@@ -249,11 +267,18 @@ function isTextDrawing(op: Drawing): op is TextDrawing {
 
 function declaredFootprint(op: Drawing, report: Report): Footprint | undefined {
   let box: BoardBox;
+  const window = boardWindows.get(op);
   switch (op.op) {
     case 'write':
     case 'equation':
     case 'table':
-      return { box: textFootprint(op), estimated: true };
+      return {
+        box: inRoom(
+          { ...textFootprint(op), ...(window && { x: window.left, width: window.width }) },
+          op,
+        ),
+        estimated: true,
+      };
     case 'line':
       if (op.x1 === op.x2 && op.y1 === op.y2) {
         report(CODE.GEOMETRY_INVALID, 'line endpoints must differ', [op.id]);
@@ -300,7 +325,7 @@ function declaredFootprint(op: Drawing, report: Report): Footprint | undefined {
       // Connectors and widget expansion use rendered geometry.
       return undefined;
   }
-  return { box, estimated: false };
+  return { box: inRoom(box, op), estimated: false };
 }
 
 function reportFootprint(
@@ -312,11 +337,12 @@ function reportFootprint(
   if (!footprint) return;
   const { box, estimated } = footprint;
   const { x, y, width, height } = box;
+  const boardWidth = boardWidths.get(live) ?? BOARD_WIDTH;
   if (![x, y, width, height, x + width, y + height].every(Number.isFinite)) {
     report(CODE.GEOMETRY_INVALID, 'drawing extent must be finite', [op.id]);
     return;
   }
-  if (x < 0 || y < 0 || x + width > BOARD_WIDTH) {
+  if (x < 0 || y < 0 || x + width > boardWidth) {
     report(
       CODE.OUT_OF_BOUNDS,
       'drawing extends beyond the board width or above its origin',
@@ -325,9 +351,9 @@ function reportFootprint(
     );
   }
   if (isTextDrawing(op)) {
-    const anchorX = op.x + (object.dx ?? 0);
+    const anchorX = tableRooms.has(op) ? x : op.x + (object.dx ?? 0);
     const anchorY = op.y + (object.dy ?? 0);
-    if (anchorX < 0 || anchorX > BOARD_WIDTH || anchorY < 0) {
+    if (anchorX < 0 || anchorX > boardWidth || anchorY < 0) {
       report(CODE.OUT_OF_BOUNDS, 'declared text anchor is outside the board', [op.id]);
     }
     for (const other of live.values()) {
@@ -506,6 +532,10 @@ function transform(
     op.latex !== undefined
       ? { ...position, op: 'equation', latex: op.latex }
       : { ...position, op: 'write', text: op.text! };
+  const window = boardWindows.get(op);
+  if (window) boardWindows.set(replacement, window);
+  const room = tableRooms.get(target.op);
+  if (room) tableRooms.set(replacement, room);
   const measurement = boardReplacementMeasurement(op, replacement);
   if (measurement) registerBoardMeasurement(replacement, measurement);
   const updated = {
@@ -1048,6 +1078,15 @@ export function translateEpisode(content: WhiteboardEpisodeContent, dy: number) 
   const placed = structuredClone(content);
   if (placed.program.guidedViewTops)
     placed.program.guidedViewTops = placed.program.guidedViewTops.map((top) => top + dy);
+  if (placed.program.boardView) {
+    const { tops, bottom, tables, ...view } = placed.program.boardView;
+    placed.program.boardView = {
+      ...view,
+      tops: tops.map((top) => Math.max(0, top + dy)),
+      ...(tables && { tables: moveBoardTables(tables, dy) }),
+      ...(bottom !== undefined && { bottom: bottom + dy }),
+    };
+  }
   for (const [stepIndex, { ops }] of placed.program.steps.entries()) {
     const original = content.program.steps[stepIndex]!.ops;
     for (const [index, op] of ops.entries()) {
@@ -1074,6 +1113,64 @@ export function translateEpisode(content: WhiteboardEpisodeContent, dy: number) 
   return placed;
 }
 
+/**
+ * A planned board keeps its own arrangement. Each stored width moves as a whole below the
+ * earlier ink of that same width, and a width the earlier ink does not have is dropped.
+ */
+export function flowPlannedEpisode(
+  content: WhiteboardEpisodeContent,
+  predecessors: readonly WhiteboardEpisodeContent[],
+): WhiteboardEpisodeContent {
+  const shift = (top: number, earlier: readonly WhiteboardEpisodeContent[]) => {
+    let end = 0;
+    for (const previous of earlier) {
+      const { boardView, guidedViewTops } = previous.program;
+      const last = guidedViewTops?.at(-1);
+      if (boardView?.bottom !== undefined) {
+        end = Math.max(end, boardView.bottom);
+        // A board corrected before the server measured it can have ink below its stored end. Ink
+        // without a measurement here is at least as high as its own letters.
+        for (const { op, footprint } of placementPrefix([previous], true))
+          if (footprint)
+            end = Math.max(
+              end,
+              footprint.box.y +
+                (!footprint.estimated
+                  ? footprint.box.height
+                  : isTextDrawing(op)
+                    ? (op.size ?? 40)
+                    : 0),
+            );
+      } else if (last !== undefined) end = Math.max(end, last + GUIDED_PAGE_HEIGHT);
+      else
+        for (const { footprint } of placementPrefix([previous], true))
+          if (footprint) end = Math.max(end, footprint.box.y + footprint.box.height);
+    }
+    return Math.max(0, Math.ceil(end - top));
+  };
+  const { boardView, boardLayouts } = content.program;
+  const dy = shift(boardView!.tops[0]!, predecessors);
+  const layouts = boardLayouts?.flatMap((layout) =>
+    boardWidthShared(predecessors, layout.width)
+      ? moveBoardLayout(
+          layout,
+          shift(
+            layout.tops[0]!,
+            predecessors.map((previous) => boardContentAt(previous, layout.width)),
+          ),
+        )
+      : [],
+  );
+  const same =
+    layouts?.length === boardLayouts?.length &&
+    (layouts ?? []).every((layout, i) => layout === boardLayouts![i]);
+  if (!dy && same) return content;
+  const placed = translateEpisode(content, dy);
+  if (layouts?.length) placed.program.boardLayouts = layouts;
+  else delete placed.program.boardLayouts;
+  return placed;
+}
+
 /** Pure drawing episodes can flow down one long board. References and effects
  * address objects by ID, so the referenced ink stays in its original position.
  * Leave absolute edits, region erasures and unknown geometry for manual review. */
@@ -1085,6 +1182,10 @@ export function flowWhiteboardEpisode(
 ): WhiteboardEpisodeContent {
   const result = structuredClone(content);
   const ops = result.program.steps.flatMap((step) => step.ops);
+  if (content.program.boardView) {
+    const placed = flowPlannedEpisode(content, predecessors);
+    return placed === content ? result : placed;
+  }
   // Move the complete page grid together, including its margins. Representation
   // changes and marks reference the same IDs and need no coordinate rewrite.
   if (content.program.guidedViewTops?.length) {
@@ -1324,6 +1425,8 @@ export function checkWhiteboardEpisode(
   const live = new Map<string, LiveObject>();
   const widgets = new Map<string, WhiteboardWidgetOp>();
   const seenEpisodes = new Set<string>();
+  const width = (content as Partial<WhiteboardEpisodeContent> | null)?.program?.boardView?.width;
+  if (typeof width === 'number') boardWidths.set(live, width);
 
   for (const candidate of [...(options.predecessors ?? []), content]) {
     const episodeId = episodeIdOf(candidate);
@@ -1346,6 +1449,19 @@ export function checkWhiteboardEpisode(
       break;
     }
     seenEpisodes.add(program.episodeId);
+    const windows = program.boardView?.windows;
+    if (windows)
+      walkWhiteboardContent(program.steps, ({ id, version, op }) => {
+        const own = windows.find((item) => item.id === id && item.version === version);
+        if (own) boardWindows.set(op, own);
+      });
+    for (const { id, lines, cells, room } of program.boardView?.tables ?? []) {
+      if (!room) continue;
+      const own = new Set([id, ...lines, ...cells.map((cell) => cell.id)]);
+      walkWhiteboardContent(program.steps, (item) => {
+        if (own.has(item.id)) tableRooms.set(item.op, room);
+      });
+    }
 
     const frameMoves = createFrameMoveTracker();
     for (const [stepIndex, step] of program.steps.entries()) {

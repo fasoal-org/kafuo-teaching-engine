@@ -1,0 +1,42 @@
+import { loadPromptAsset } from './prompts/loader.js';
+
+/** Replace the three reviewed fixed sections of the final strict Writer prompt. */
+export function compactRemainingEpisodeSections(system: string, checksEnabled: boolean): string {
+  const previous = loadPromptAsset(
+    'templates/whiteboard-episode/remaining-current-math-board-31.md',
+  ).split(/\n\n(?=## )/);
+  const approved = loadPromptAsset(
+    'templates/whiteboard-episode/remaining-proposal-math-board-31.md',
+  ).split(/\n\n(?=## )/);
+
+  // The structural variant has no scene-level mathematics Skill review. Omit
+  // the corresponding line on both sides of the approved replacement.
+  const mathematicsReview = /^- Mathematics: check .+\n/m;
+  const compactMathematicsReview = /^- Check givens, notation, .+\n/m;
+  let updated = system;
+  for (let index = 0; index < previous.length; index += 1) {
+    const oldSection = previous[index]!;
+    const newSection = approved[index]!;
+    const heading = oldSection.split('\n')[0]!;
+    if (heading === '## Learner checks' && !checksEnabled) continue;
+
+    // Only the fixed sections before the episode contract are eligible.
+    const episode = updated.lastIndexOf('\n## Episode contract\n');
+    const marker = '\n' + heading + '\n';
+    const start =
+      (heading === '## Teaching Mission'
+        ? updated.indexOf(marker)
+        : updated.lastIndexOf(marker, episode)) + 1;
+    if (episode < 0 || start <= 0 || start >= episode) continue;
+    let from = oldSection;
+    let to = newSection;
+    if (heading === '## Before returning' && !updated.startsWith(from, start)) {
+      from = from.replace(mathematicsReview, '');
+      to = to.replace(compactMathematicsReview, '');
+    }
+    if (updated.startsWith(from, start)) {
+      updated = updated.slice(0, start) + to + updated.slice(start + from.length);
+    }
+  }
+  return updated;
+}

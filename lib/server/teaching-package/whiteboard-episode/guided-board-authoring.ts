@@ -1,6 +1,7 @@
 import katex from 'katex';
 import { whiteboardInlineMathRuns } from '@openmaic/dsl';
 import { WhiteboardWriterError, type WhiteboardWriterOptions } from '@openmaic/generation';
+import { checkAuthoredSources, LINK_SPAN, rejectLink } from './board-links';
 
 type Row = Record<string, unknown>;
 const record = (v: unknown): v is Row => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -63,6 +64,7 @@ export function compileGuidedBoardAuthoring(
   raw: string,
   predecessorBoard: WhiteboardWriterOptions['predecessorBoard'] = [],
   normalizeLatex: (latex: string) => string = (latex) => latex,
+  linked = false,
 ): string {
   let root: unknown;
   try {
@@ -74,6 +76,9 @@ export function compileGuidedBoardAuthoring(
   if (!record(root) || !record(root.program) || !Array.isArray(root.program.steps)) return raw;
   if ('guidedBoard' in root.program) reject('/program/guidedBoard', 'marker');
   if ('guidedViewTops' in root.program) reject('/program/guidedViewTops', 'marker');
+  if ('boardLinks' in root.program) rejectLink('/program/boardLinks', 'trusted');
+  for (const key of ['boardView', 'boardLayouts'])
+    if (key in root.program) rejectLink('/program/' + key, 'trusted');
   const live = new Map<string, string>();
   const visible = new Set<string>();
   for (const prior of predecessorBoard) {
@@ -95,9 +100,17 @@ export function compileGuidedBoardAuthoring(
     for (const [oi, row] of step.ops.entries()) {
       if (!record(row)) continue;
       const path = '/program/steps/' + si + '/ops/' + oi;
+      if (linked) {
+        checkAuthoredSources(row, path);
+        // A stored range counts characters of the displayed equation, so every version of
+        // it is in that form before the next part is appended.
+        if (['equation', 'transform'].includes(String(row.op)) && nonempty(row.latex))
+          row.latex = normalizeLatex(row.latex);
+      }
       if (row.op === 'extend') {
+        const keys = ['op', 'target', 'latex', 'cue', ...(linked ? ['from'] : [])];
         if (
-          Object.keys(row).some((key) => !['op', 'target', 'latex', 'cue'].includes(key)) ||
+          Object.keys(row).some((key) => !keys.includes(key)) ||
           !nonempty(row.target) ||
           !nonempty(row.latex) ||
           !record(row.cue)
@@ -115,8 +128,14 @@ export function compileGuidedBoardAuthoring(
           op: 'transform',
           kind: 'representation',
           target: row.target,
-          latex: accumulated,
+          latex: linked ? next : accumulated,
           cue: row.cue,
+          // Only the appended part is new: keep its own range with its sources. The range
+          // is read on the displayed equation, the form every later reader sees.
+          ...(linked && {
+            from: row.from,
+            ...(row.from !== null && { [LINK_SPAN]: { start: old.length, end: next.length } }),
+          }),
         };
         live.set(row.target, accumulated);
       } else if (row.op === 'erase') {

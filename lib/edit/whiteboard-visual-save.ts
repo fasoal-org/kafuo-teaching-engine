@@ -47,7 +47,11 @@ import {
 } from '@/lib/store/stage';
 import type { AppScene } from '@/lib/types/stage';
 import { queueStageWrite } from '@/lib/whiteboard/stage-write-queue';
-import { whiteboardVisualDelta } from './whiteboard-episode-properties';
+import {
+  isMeasuredBoard,
+  measuredBoardChanges,
+  whiteboardVisualDelta,
+} from './whiteboard-episode-properties';
 
 type NativeScene = Extract<AppScene, { type: 'whiteboard-episode' }>;
 
@@ -84,15 +88,10 @@ export function whiteboardSaveIsAvailable(): boolean {
 
 export type WhiteboardSaveOutcome =
   | { kind: 'saved' | 'reloaded'; scene: NativeScene }
+  /** The server's reason and the exact place, when it names them. */
+  | { kind: 'refused'; at?: string }
   | {
-      kind:
-        | 'inactive'
-        | 'not-durable'
-        | 'unsupported'
-        | 'stale'
-        | 'refused'
-        | 'unconfirmed'
-        | 'reload-failed';
+      kind: 'inactive' | 'not-durable' | 'unsupported' | 'stale' | 'unconfirmed' | 'reload-failed';
     };
 
 function exactSceneRevision(
@@ -150,7 +149,12 @@ export async function commitWhiteboardDraft(
       );
     };
     if (!current() || !whiteboardSaveIsAvailable()) return { kind: 'inactive' };
-    if (mode.kind === 'save') {
+    const board =
+      mode.kind === 'save' && isMeasuredBoard(source.content)
+        ? measuredBoardChanges(source.content, mode.draft)
+        : undefined;
+    if (board === null || board?.length === 0) return { kind: 'unsupported' };
+    if (mode.kind === 'save' && !board) {
       const delta = whiteboardVisualDelta(source.content, mode.draft);
       if (delta.kind !== 'visual' || !delta.changes.length) return { kind: 'unsupported' };
     }
@@ -257,7 +261,7 @@ export async function commitWhiteboardDraft(
       // draft or rebind the document until its own write is confirmed.
       const recover = mode.kind !== 'reload' && needsEvidenceReadback(stageId, sceneId);
       let manifest;
-      if (recover || mode.kind === 'save-narration') {
+      if (recover || mode.kind === 'save-narration' || board) {
         manifest = await fetchSceneRevisions(stageId);
         if (!live()) return { kind: 'inactive' };
         const before = exactSceneRevision(manifest, sceneId);
@@ -284,7 +288,7 @@ export async function commitWhiteboardDraft(
           revision = before;
         }
       }
-      if (mode.kind === 'save-narration') {
+      if (mode.kind === 'save-narration' || board) {
         if (!live()) return { kind: 'inactive' };
         if (
           !manifest ||
@@ -297,7 +301,7 @@ export async function commitWhiteboardDraft(
         if (!live() || !originalIsCurrent() || !isStageDocumentDurable(stageId))
           return { kind: 'inactive' };
         sent = true;
-        const endpoint = `/api/stages/${encodeURIComponent(stageId)}/scenes/${encodeURIComponent(sceneId)}/narration-audio`;
+        const endpoint = `/api/stages/${encodeURIComponent(stageId)}/scenes/${encodeURIComponent(sceneId)}/${board ? 'board-edit' : 'narration-audio'}`;
         const response = await fetch(endpoint, {
           method: 'POST',
           credentials: 'same-origin',
@@ -307,16 +311,24 @@ export async function commitWhiteboardDraft(
           body: JSON.stringify({
             stageRevision: manifest.rev,
             sceneRevision: revision,
-            stepId: mode.stepId,
-            sentenceId: mode.sentenceId,
-            previousText: mode.previousText,
-            text: mode.text,
-            allowSynthesis: true,
+            ...(mode.kind === 'save-narration'
+              ? {
+                  stepId: mode.stepId,
+                  sentenceId: mode.sentenceId,
+                  previousText: mode.previousText,
+                  text: mode.text,
+                  allowSynthesis: true,
+                }
+              : { changes: board }),
           }),
         });
         if (!live()) return { kind: 'inactive' };
         if (!response.ok) {
-          return { kind: response.status === 409 ? 'stale' : 'refused' };
+          if (response.status === 409) return { kind: 'stale' };
+          if (board && response.status >= 500) return { kind: 'unconfirmed' };
+          const refusal = board && (await response.json().catch(() => null));
+          const at: unknown = refusal?.error?.details?.at;
+          return { kind: 'refused', ...(typeof at === 'string' && { at }) };
         }
         const body: { scene?: AppScene; rev?: number } = await response.json();
         if (body.scene?.type !== 'whiteboard-episode' || typeof body.rev !== 'number')
@@ -360,8 +372,9 @@ export async function commitWhiteboardDraft(
         scene.id !== sceneId ||
         !validateAppScene(scene).valid ||
         ((mode.kind === 'save' || mode.kind === 'save-sequence') &&
+          !board &&
           !isEqual(scene.content, mode.draft)) ||
-        (mode.kind === 'save-narration' &&
+        ((mode.kind === 'save-narration' || board) &&
           (!isEqual(scene.content, repaired?.content) ||
             !isEqual(scene.actions, repaired?.actions)))
       ) {

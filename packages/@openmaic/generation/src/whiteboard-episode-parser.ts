@@ -1,7 +1,10 @@
 import {
   isWhiteboardEpisodeContent,
   whiteboardCueOrderViolations,
+  whiteboardBoardLinksError,
+  whiteboardBoardViewError,
   whiteboardCueSpans,
+  whiteboardMarkSelectors,
   diagnoseWhiteboardEpisode,
   type WhiteboardFieldFailure,
   type WhiteboardProgramStep,
@@ -56,6 +59,10 @@ export interface WhiteboardEpisodeParseOptions {
   readonly penGestures?: boolean;
   /** Set only after the trusted guided-board placement step. */
   readonly guidedBoard?: boolean;
+  /** Set only after the trusted placement step stored the sources of new content. */
+  readonly boardLinks?: boolean;
+  /** The trusted placement step may store the measured view of the board. */
+  readonly boardView?: boolean;
   readonly predecessorObjectIds?: readonly string[];
   readonly approvedSourceRefs?: ReadonlySet<string>;
   readonly allowedReportUnitIds?: ReadonlySet<string>;
@@ -90,7 +97,7 @@ const OP_FIELDS = {
   refer: ['ids'],
   spotlight: ['target', 'focus'],
   laser: ['target', 'focus', 'part'],
-  mark: ['id', 'style', 'target', 'to', 'persistence', 'sourceStep'],
+  mark: ['id', 'style', 'target', 'to', 'persistence', 'sourceStep', 'targets', 'destinations'],
 } as const satisfies Record<WhiteboardOpKind, readonly string[]>;
 
 function invalid(path: string, detail: string, failure?: WhiteboardFieldFailure): never {
@@ -312,7 +319,18 @@ function hydrateProgram(program: Fields, options: WhiteboardEpisodeParseOptions)
 function checkProgramFields(content: WhiteboardEpisodeContent): void {
   checkKeys(
     content.program as unknown as Fields,
-    ['episodeId', 'title', 'lang', 'steps', 'penGestures', 'guidedBoard', 'guidedViewTops'],
+    [
+      'episodeId',
+      'title',
+      'lang',
+      'steps',
+      'penGestures',
+      'guidedBoard',
+      'guidedViewTops',
+      'boardLinks',
+      'boardView',
+      'boardLayouts',
+    ],
     '/program',
   );
   for (const [i, step] of content.program.steps.entries()) {
@@ -425,8 +443,7 @@ function normalizeBoardOp(
       if (op.alt !== undefined) op.alt = text(op.alt);
       break;
     case 'mark':
-      for (const target of [op.target, op.to]) {
-        if (!target) continue;
+      for (const target of whiteboardMarkSelectors(op)) {
         if (target.text !== undefined) checkText(target.text, path);
         if (target.math !== undefined) checkText(target.math, path);
       }
@@ -535,6 +552,10 @@ export function parseWhiteboardEpisodeResponse(
 
   if (content.program.guidedBoard && options.guidedBoard !== true)
     invalid('/program/guidedBoard', 'Only the trusted placement step may enable guided board');
+  if (content.program.boardLinks && options.boardLinks !== true)
+    invalid('/program/boardLinks', 'Only the trusted placement step may store board links');
+  if ((content.program.boardView || content.program.boardLayouts) && options.boardView !== true)
+    invalid('/program/boardView', 'Only the trusted placement step may store a board view');
   if (content.program.penGestures && options.penGestures !== true)
     invalid('/program/penGestures', 'Only the trusted placement step may enable pen gestures');
   if (
@@ -569,5 +590,15 @@ export function parseWhiteboardEpisodeResponse(
       );
     }
   }
+  // The saved text was normalized above. The stored ranges must still describe it.
+  const linkError = whiteboardBoardLinksError(content.program);
+  if (linkError) invalid('/program/boardLinks', linkError);
+  // A line that breaks elsewhere on another board width is the same saved text.
+  for (const { steps } of content.program.boardLayouts ?? [])
+    for (const place of Object.values(steps).flat())
+      if (typeof place?.text === 'string')
+        place.text = options.normalizeText?.(place.text) ?? place.text;
+  const viewError = whiteboardBoardViewError(content.program);
+  if (viewError) invalid('/program/boardView', viewError);
   return { content, scientificIssueReports: scientificReports(scientificIssueReports, options) };
 }

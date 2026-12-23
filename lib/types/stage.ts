@@ -226,6 +226,12 @@ export type AppScene = DslScene<Action, SceneContent> & {
    */
   visualValidation?: SceneVisualValidation;
   /**
+   * Mathematics Planner V3 only: a digest of each quiz question the independent mathematics
+   * check read and found right, so a question changed afterwards shows. App-layer, optional,
+   * additive; server-side only. A digest covers the answer key, so learner reads drop it.
+   */
+  auditedQuestions?: string[];
+  /**
    * W6 one question source (1 Nov 2026): `'bank'` on a Kafuo quiz Scene at an
    * objective's `outcome_check_understanding` position. Its content carries no
    * questions (`{ questions: [] }`); the classroom reads the objective's

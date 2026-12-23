@@ -153,9 +153,12 @@ import {
   type CandidateScientificIssueReport,
   type StoredScientificIssueReport,
 } from '@/lib/server/teaching-package/scientific-issue-reports';
+import { mathPlannerPin } from '@/lib/server/teaching-package/math-planner-version';
 import {
   duplicateStatedFact,
   loadFactCheck,
+  loadPlannerStage,
+  settlePlannerFindings,
   type FactCheckOf,
   type QuizUntested,
 } from '@/lib/server/teaching-package/package-review-facts';
@@ -357,6 +360,8 @@ export interface PackageReviewDeps {
   loadNativeReviewSnapshot?: typeof loadWhiteboardAcademicReviewSnapshot;
   /** g5.v12 fact coverage test seam: the Stage's plan (production: `loadLiveOutlines`). */
   loadOutlines?: (pool: ConnectableQueryable, stageId: string) => Promise<SceneOutline[]>;
+  /** Mathematics Planner V3 test seam: the saved lesson its version is judged on. */
+  loadPlannerStage?: typeof loadPlannerStage;
   /** A-34 test seam: the Stage's revision now (production: `readStageFreshnessManifest`). */
   readStageRev?: (pool: ConnectableQueryable, stageId: string) => Promise<number>;
   /** RV-1 test seam: the g5.v12 book figures (`null`: all of the Stage's). */
@@ -1239,6 +1244,8 @@ export async function runPackageReview(
     // it); its findings are stated with the first answer only. A failed read states
     // nothing and hints nothing -- never a new failure point: the review runs as before.
     let factCheck: FactCheckOf | null = null;
+    const readPlannerStage = () =>
+      (deps.loadPlannerStage ?? loadPlannerStage)(pool, claimed.versionId);
     if (bookFigures && attempt) {
       try {
         // The plan tells a cover or a transition from a teaching slide; without it (an
@@ -1246,7 +1253,15 @@ export async function runPackageReview(
         const outlines = nativeContext
           ? (nativeContext.outline?.outlines ?? [])
           : await (deps.loadOutlines ?? loadLiveOutlines)(pool, claimed.stageId).catch(() => []);
-        factCheck = await loadFactCheck(pool, claimed, attempt, sourceAttemptId, scenes, outlines);
+        factCheck = await loadFactCheck(
+          pool,
+          claimed,
+          attempt,
+          sourceAttemptId,
+          scenes,
+          outlines,
+          readPlannerStage,
+        );
       } catch (error) {
         log.warn(
           `package review ${claimed.id}: the printed facts could not be checked; reviewed without them`,
@@ -1855,6 +1870,27 @@ export async function runPackageReview(
     } else {
       // No fix loop: every finding is the teacher's (Phase 2 behaviour).
       findings = teacherOwnedFindings(findings, slides);
+    }
+    // Mathematics Planner V3 only: what the lesson owes of its plan, judged once more on the
+    // slides as they are now. The first answer states it once, and since then a repair of any
+    // slide, a regeneration or a restore may have settled it or broken something else.
+    if (mathPlannerPin(attempt?.inputSnapshot) !== 'none') {
+      const planner = factCheck?.planner;
+      const repaired = requiresFreshReview || fixes.length > claimed.fixes.length;
+      let owed: StoredFinding[] | null = null;
+      try {
+        const live = repaired
+          ? await (deps.loadScenes ?? loadLiveScenes)(pool, claimed.stageId)
+          : seenScenes;
+        const plan = repaired ? (await readPlannerStage()).outline : undefined;
+        if (planner && !planner.unchecked && live) owed = planner.findingsOf(live, 0, plan);
+      } catch (error) {
+        log.warn(
+          `package review ${claimed.id}: the lesson could not be checked against its plan again`,
+          JSON.stringify(describeErrorSafely(error)),
+        );
+      }
+      findings = settlePlannerFindings(findings, owed);
     }
     // 15 Nov 2026: each finding keeps its slide as the review last saw it (after
     // any fix), so a flagged-slide regeneration never overwrites a slide a person

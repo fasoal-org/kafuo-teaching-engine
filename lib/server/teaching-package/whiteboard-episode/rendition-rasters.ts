@@ -1,4 +1,5 @@
 import type { Queryable } from '@openmaic/storage/document/pg';
+import type { WhiteboardProgram } from '@openmaic/dsl';
 import type { AppScene } from '@/lib/types/stage';
 import { sha256Canonical } from '@/lib/whiteboard/runtime/validate';
 import {
@@ -8,7 +9,10 @@ import {
   type WhiteboardBridgeOp,
   type WhiteboardBridgeRaster,
 } from '@/packages/@openmaic/whiteboard-runtime/src/host-protocol';
+import { visibleBoardLinks } from './visible-links';
+import { visibleBoardView } from './board-view';
 import { selectWhiteboardRasters } from './learner-rasters';
+import { markIds } from './pen-members';
 
 interface SourceEpisode {
   readonly id: string;
@@ -48,6 +52,7 @@ export async function readRenditionRasterDelivery(
     const rasters = new Map<string, WhiteboardBridgeRaster>();
     const sceneRefs = new Map<string, string>();
     const steps = [];
+    const keptOps = new Map<string, number[]>();
     for (const step of episode.program.steps) {
       const ops: WhiteboardBridgeOp[] = [];
       const indices: number[] = [];
@@ -74,10 +79,7 @@ export async function readRenditionRasterDelivery(
         }
         // Keep the learner's drawing and discard any dangling dependencies.
         // An exact proof must never drop a current instruction.
-        if (
-          op.op === 'mark' &&
-          [op.target, op.to].some((t) => t && (t.members ?? [t.id]).some((k) => omitted.has(k)))
-        ) {
+        if (op.op === 'mark' && markIds(op).some((k) => omitted.has(k))) {
           if (id === current.id && mode !== 'preview') return null;
           omitted.add(op.id);
           continue;
@@ -102,12 +104,25 @@ export async function readRenditionRasterDelivery(
       }
       if (id === current.id && ops.length !== step.ops.length)
         currentOpIndices.set(step.id, indices);
+      keptOps.set(step.id, indices);
       steps.push({ ...step, ops });
     }
     if (sceneRefs.size) imageRefs.set(id, sceneRefs);
     episodes.push({
       ...episode,
-      program: { ...episode.program, steps },
+      program: {
+        ...episode.program,
+        steps,
+        ...(episode.program.boardLinks && {
+          boardLinks: visibleBoardLinks(episode.program, steps),
+        }),
+        ...(episode.program.boardView &&
+          (visibleBoardView(
+            episode.program as unknown as WhiteboardProgram,
+            steps as unknown as WhiteboardProgram['steps'],
+            keptOps,
+          ) as Pick<WhiteboardBridgeEpisode['program'], 'boardView' | 'boardLayouts'>)),
+      },
       ...(rasters.size && { rasters: [...rasters.values()] }),
     });
   }

@@ -1690,6 +1690,8 @@ export interface KafuoGenerationContext {
    * `textDirection` resolved from it.
    */
   language: string;
+  /** The lesson's display names, read by the mathematics Planner V3 data only. */
+  lesson?: { title: string; unitTitle: string; curriculum: string };
   /** Display level for the teacher, kept out of the package identity. */
   learnerLevel?: string;
   contentResource: KafuoContentResource;
@@ -1815,6 +1817,7 @@ export function buildKafuoStartRequest(
       // explicit slide or whiteboard; `automatic` waits for PPD-08). Absent ⇒ neither key.
       ...(request.teachingMode ? { teachingMode: request.teachingMode } : {}),
       ...(resolvedTeachingMode ? { resolvedTeachingMode } : {}),
+      subjectCode: subjectCodeOf(request),
     },
     kafuo: {
       aggregate,
@@ -1827,6 +1830,11 @@ export function buildKafuoStartRequest(
       learningObjectives: request.learningObjectives,
       requirement,
       language: request.learningItem.language,
+      lesson: {
+        title: request.learningItem.title,
+        unitTitle: request.learningItem.unit.title,
+        curriculum: request.learningItem.curriculum.name,
+      },
       ...(request.learningItem.level?.name && { learnerLevel: request.learningItem.level.name }),
       contentResource: request.contentResource,
       ...(request.normalizedContentResource

@@ -1,5 +1,6 @@
 import type { WhiteboardCue, WhiteboardEpisodeContent, WhiteboardOp } from '@openmaic/dsl';
 import { isEqual } from 'lodash';
+import { swapBoardPlaces } from '@/lib/whiteboard/whiteboard-board-edit';
 import { isValidWhiteboardDraft, type WhiteboardEditScene } from '../whiteboard-edit-properties';
 import {
   measuredRunIndex,
@@ -32,6 +33,11 @@ function changesWidgetLifecycle(first: WhiteboardOp, second: WhiteboardOp): bool
     (first.op === 'widget' && second.op === 'erase') ||
     (second.op === 'widget' && first.op === 'erase')
   );
+}
+
+function writtenObject(op: WhiteboardOp): string | WhiteboardOp {
+  if (op.op === 'transform') return op.target;
+  return op.op === 'write' || op.op === 'equation' ? op.id : op;
 }
 
 function keepsMeasuredRuns(
@@ -177,7 +183,9 @@ export function applyWhiteboardSequenceChange(
     if (
       Math.abs(change.direction) !== 1 ||
       !adjacent ||
-      changesWidgetLifecycle(operation, adjacent)
+      changesWidgetLifecycle(operation, adjacent) ||
+      // The stored origins name each writing of one object in order.
+      (content.program.boardLinks && writtenObject(operation) === writtenObject(adjacent))
     )
       return { ok: false, reason: 'sequence' };
 
@@ -229,12 +237,14 @@ export function applyWhiteboardSequenceChange(
     };
   }
 
+  const program = {
+    ...content.program,
+    steps: content.program.steps.map((item) => (item === step ? { ...item, ops } : item)),
+  };
   const next = {
     ...content,
-    program: {
-      ...content.program,
-      steps: content.program.steps.map((item) => (item === step ? { ...item, ops } : item)),
-    },
+    program:
+      destination === opIndex ? program : swapBoardPlaces(program, stepId, opIndex, destination),
   };
   if (!isValidWhiteboardDraft(source, next, predecessors)) return { ok: false, reason: 'sequence' };
   if (timing && !keepsMeasuredRuns(content, next, timing, location, destination))

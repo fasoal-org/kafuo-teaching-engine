@@ -449,6 +449,13 @@ export function assessmentAuthorityFence(
     for (const [sceneId, raw] of written) {
       const stored = before.scenes.get(sceneId) ?? null;
       let scene = raw;
+      // Independent quiz checks belong to the server. A document or scene save
+      // can neither create a proof nor erase or replace the stored one.
+      if (raw.auditedQuestions !== undefined || stored?.auditedQuestions !== undefined) {
+        scene = { ...raw };
+        if (stored?.auditedQuestions === undefined) delete scene.auditedQuestions;
+        else scene.auditedQuestions = stored.auditedQuestions;
+      }
       if (
         !stored &&
         Array.isArray(raw.sourceContentUnitIds) &&
@@ -458,7 +465,7 @@ export function assessmentAuthorityFence(
         const kept = raw.sourceContentUnitIds.map(String).filter((unitId) => taught.has(unitId));
         // Never `undefined`: a slide that cites no unit of the plan has no book scope at all.
         if (kept.length !== raw.sourceContentUnitIds.length) {
-          scene = { ...raw, sourceContentUnitIds: kept };
+          scene = { ...scene, sourceContentUnitIds: kept };
         }
       }
       if (!stored) {

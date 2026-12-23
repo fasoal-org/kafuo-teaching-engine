@@ -48,9 +48,51 @@ import {
   resolveSacredExerciseUnitIds,
 } from '@/lib/server/teaching-package/book-coverage';
 import {
+  CHECK_QUIZ_KEY_UNVERIFIED,
   checkQuizReferences,
   isBankedCheckQuiz,
+  type QuestionIdentity,
 } from '@/lib/server/teaching-package/check-quiz-keys';
+import type { QuizBinding } from '@/lib/server/teaching-package/math-planner-assessment';
+import {
+  MATH_PLANNER_DEFECT_ADDED,
+  plannerDefectsAdded,
+} from '@/lib/server/teaching-package/math-planner-change';
+import {
+  deliveredIdentityOf,
+  readPlannerJudge,
+} from '@/lib/server/teaching-package/math-planner-delivery';
+import {
+  boundQuizFigureIds,
+  boundQuizReferences,
+  boundQuizSourceUnits,
+  citesBinding,
+  dutiesStand,
+  isConceptualFallback,
+  owesBinding,
+  withEmbeddedCheckUnits,
+} from '@/lib/server/teaching-package/math-planner-evidence';
+import { embeddedCheckUnitsOf } from '@/lib/server/teaching-package/math-planner-holds';
+import { askedReference } from '@/lib/server/teaching-package/math-planner-identity';
+import {
+  issuedReferencesOf,
+  withoutReferencesIn,
+} from '@/lib/server/teaching-package/math-planner-privacy';
+import {
+  readRetainedPools,
+  standingBinding,
+} from '@/lib/server/teaching-package/math-planner-retained';
+import {
+  faultsInPlace,
+  hasStop,
+  isReplaceable,
+  stillTells,
+  withoutStops,
+} from '@/lib/server/teaching-package/math-planner-turn';
+import {
+  MATH_PLANNER_INELIGIBLE,
+  mathPlannerPin,
+} from '@/lib/server/teaching-package/math-planner-version';
 import {
   versionCoverageBook,
   versionPartFactUnits,
@@ -114,7 +156,7 @@ import {
 import { sceneRegenerationSessionRef } from '@/lib/server/teaching-package/editor-grant';
 import type { SceneOutline } from '@/lib/types/generation';
 import type { TeachingPackageStatus } from '@/lib/types/teaching-package';
-import type { ScientificIssueReportInput } from '@openmaic/generation';
+import type { PdfImage, ScientificIssueReportInput } from '@openmaic/generation';
 import { sceneEditDigest } from '@/lib/server/teaching-package/package-review-input';
 import type { StoredFinding } from '@/lib/server/teaching-package/package-review-store';
 import {
@@ -124,6 +166,7 @@ import {
 } from '@/lib/server/teaching-package/scientific-issue-reports';
 import type { AppScene } from '@/lib/types/stage';
 import { createLogger } from '@/lib/logger';
+import { retainedWhiteboardBoardCapability } from '@/lib/server/teaching-package/whiteboard-board-capability';
 import { retainedWhiteboardProfile } from '@/lib/server/teaching-package/whiteboard-instruction-profile';
 
 const log = createLogger('SceneRegeneration');
@@ -790,6 +833,29 @@ export async function regenerateSlideScene(
   try {
     const resolveGoverned = deps.resolveGoverned ?? resolveGovernedRegenerationContext;
     const governed = await resolveGoverned(pool, grant.versionId, row.previousScene);
+    /** Mathematics Planner V3: nothing is written, and the Scene in place stays. */
+    const refuseV3 = (message: string, failure: string, details: object = {}) =>
+      new TeachingPackageError(
+        governed ? 'GOVERNED_SCENE_GENERATION_FAILED' : 'SCENE_CONTENT_GENERATION_FAILED',
+        `${message}; nothing was written`,
+        { failure, ...details },
+      );
+    // The exact label the attempt retained decides, never whether V3 data happens to exist. No
+    // label → everything below is as it was. A label this build does not know: no model is
+    // asked, whatever the lesson holds.
+    const plannerPin = mathPlannerPin(retained?.inputSnapshot);
+    if (plannerPin === 'unknown')
+      throw refuseV3(
+        'the lesson was planned by a Planner this version does not know',
+        MATH_PLANNER_INELIGIBLE,
+      );
+    const planV3 = plannerPin === 'v3' ? retained!.inputSnapshot : undefined;
+    // The saved Scenes are quoted to the models. A private reference an edit left in one goes
+    // no further.
+    const issued = issuedReferencesOf(planV3?.mathPlannerAssessment);
+    const aiCallFor: typeof route.aiCallFor = planV3
+      ? (label, writer) => withoutReferencesIn(route.aiCallFor(label, writer), issued)
+      : route.aiCallFor;
     const scenes = stageDocument.scenes.map((scene) =>
       scene.id === row.sceneId ? row.previousScene : scene,
     );
@@ -827,7 +893,7 @@ export async function regenerateSlideScene(
         instruction: request.instruction,
         stage,
         languageDirective: registerPolicy?.directive ?? stage.languageDirective ?? '',
-        aiCall: route.aiCallFor(REPLAN_PLANNER_STAGE),
+        aiCall: aiCallFor(REPLAN_PLANNER_STAGE),
       });
       // A spent route (model unavailable, accounting, abort) answers as itself.
       route.assertAvailable();
@@ -853,7 +919,7 @@ export async function regenerateSlideScene(
         units: versionUnits,
         addition: request.imageAddition,
         languageDirective: registerPolicy?.directive ?? stage.languageDirective ?? '',
-        aiCall: route.aiCallFor(REPLAN_PLANNER_STAGE),
+        aiCall: aiCallFor(REPLAN_PLANNER_STAGE),
         ...(deps.imageVisuals ? { visuals: deps.imageVisuals } : {}),
       });
       route.assertAvailable();
@@ -880,7 +946,8 @@ export async function regenerateSlideScene(
     // - g5.v12 (fact coverage F-W4): supplies printed facts for check-quiz regeneration.
     const needsRetainedUnits =
       Boolean(retained) &&
-      (isGuideAnswerModel(version.teachingModel) ||
+      (planV3 !== undefined ||
+        isGuideAnswerModel(version.teachingModel) ||
         row.previousScene.type === 'slide' ||
         nativeStageRev !== undefined);
     const retainedUnitsResult = needsRetainedUnits
@@ -914,6 +981,7 @@ export async function regenerateSlideScene(
             return {
               id: unit.unitId,
               title: unit.title,
+              ...(planV3 ? { subtype: unit.subtype } : {}),
               contentRevisionId: unit.contentRevisionId,
               text: isLearnerFirstModel(version.teachingModel)
                 ? stripProviderImageDescriptions(text, stage.language)
@@ -960,8 +1028,114 @@ export async function regenerateSlideScene(
     // g5.v12 (QZ-2, Q-AK): a check quiz the question bank imports is regenerated from its
     // references and checked by code, as in the run; none → refused, nothing written.
     const previous = row.previousScene;
+    const nativeOutline = stageDocument.outline as AppDocumentOutline | undefined;
+    // Mathematics Planner V3: what the lesson proves now, and what it owes.
+    const plannerLesson = planV3 && {
+      version,
+      snapshot: planV3,
+      retainedUnits: retainedUnits ?? [],
+      language: stage.language,
+    };
+    const plannerJudge = plannerLesson
+      ? await readPlannerJudge(pool, version, planV3!, plannerLesson.retainedUnits, {
+          outline: nativeOutline,
+          language: stage.language,
+        })
+      : null;
+    /** The bound pictures: approved, and read back with the very bytes the evidence names. */
+    const storedFigures = async (
+      ids: readonly string[],
+      binding: QuizBinding,
+      outline: AppDocumentOutline | undefined,
+    ): Promise<PdfImage[]> => {
+      const { eligibleVisualsForUnits: eligible } =
+        await import('@/lib/server/teaching-package/scene-insertion');
+      const { visuals, visionImages } = await (deps.imageVisuals ?? eligible)(
+        pool,
+        outline,
+        binding.items.flatMap((item) => item.unitIds),
+        ids,
+      );
+      return ids.flatMap((id) => {
+        const entry = visuals.find((visual) => visual.entry.id === id)?.entry;
+        const src = visionImages.find((image) => image.id === id)?.src;
+        return entry && src
+          ? [
+              {
+                id,
+                src,
+                pageNumber: entry.pageNumber ?? 0,
+                ...(entry.sourceContentUnitIds
+                  ? { sourceContentUnitIds: entry.sourceContentUnitIds }
+                  : {}),
+              },
+            ]
+          : [];
+      });
+    };
+    // A quiz is written again from the exact items its plan bound it to, or not at all.
+    const quizId = previous.outlineId ?? previous.id;
+    const boundQuiz =
+      planV3 &&
+      previous.type === 'quiz' &&
+      request.mode !== 'narration' &&
+      owesBinding(quizId, planV3)
+        ? await (async () => {
+            const { evidence } = plannerJudge!;
+            const binding = standingBinding(quizId, {
+              snapshot: planV3,
+              outlines: nativeOutline?.outlines ?? [],
+              evidence,
+              pools: await readRetainedPools(pool, {
+                ...plannerLesson!,
+                evidence,
+                teachingMode: stage.teachingMode,
+              }),
+            });
+            // Added after the plan, edited away from its items, moved, or bound to what the
+            // lesson no longer proves: nothing to write from, so no model is asked.
+            if (
+              !binding ||
+              !citesBinding(citedContentUnitIds(previous, nativeOutline), binding) ||
+              (previous.teachingStage !== undefined &&
+                previous.teachingStage.flowIndex !== binding.assessmentPosition)
+            )
+              throw refuseV3(
+                'the quiz no longer stands on the exact book items its plan was bound to',
+                CHECK_QUIZ_KEY_UNVERIFIED,
+              );
+            const figureIds = boundQuizFigureIds(binding);
+            const figures =
+              figureIds.length > 0 ? await storedFigures(figureIds, binding, nativeOutline) : [];
+            if (figures.length < figureIds.length)
+              throw refuseV3(
+                'a picture the quiz cannot be read without is not stored as its plan was bound to it',
+                CHECK_QUIZ_KEY_UNVERIFIED,
+              );
+            return { binding, evidence, figures };
+          })()
+        : null;
+    // Which check or picture a board owes is in the attempt's own record. Without the whole of
+    // it a new board could leave one out and nothing would tell, so no model is asked.
+    if (
+      planV3 &&
+      previous.type === 'whiteboard-episode' &&
+      !dutiesStand(planV3.mathPlannerAssessment)
+    )
+      throw refuseV3(
+        'the record of the checks and figures the lesson owes is missing or was changed',
+        MATH_PLANNER_INELIGIBLE,
+      );
+    // Where the plan owes the learner a turn on this board, a new one may take the whole place of
+    // the old, and has to prove its own turn below (`math-planner-turn.ts`).
+    const replacesTurn =
+      plannerJudge !== null &&
+      previous.type === 'whiteboard-episode' &&
+      hasStop(previous) &&
+      isReplaceable(plannerJudge.defectsOf, scenes, previous);
     // A package Scene may be stored without its citations; its plan entry has them.
     const checkQuizCited =
+      !boundQuiz &&
       isBookPartPlacementModel(version.teachingModel) &&
       request.mode !== 'narration' &&
       isBankedCheckQuiz({
@@ -974,40 +1148,55 @@ export async function regenerateSlideScene(
             stageDocument.outline as Parameters<typeof citedContentUnitIds>[1],
           )
         : null;
-    const checkQuizKeyReferences = checkQuizCited
-      ? checkQuizReferences(
-          { sourceContentUnitIds: checkQuizCited },
-          guideAnswers?.resolved,
-          guideAnswers?.unitTexts,
-          // g5.v12 (fact coverage F-W4): its lesson part's printed facts, as in the run,
-          // so a unit no keyed item tests is tested here too -- and its planned count.
-          await versionPartFactUnits(
-            pool,
-            version,
-            retained?.inputSnapshot,
-            retainedUnits ?? [],
-            checkQuizCited,
-          ),
-          // The quiz's plan entry on the Stage says how many questions were planned.
-          (
-            stageDocument.outline as
-              | { outlines?: Array<{ id: string; quizConfig?: { questionCount?: number } }> }
-              | null
-              | undefined
-          )?.outlines?.find((entry) => entry.id === (previous.outlineId ?? previous.id))?.quizConfig
-            ?.questionCount,
-          // Experiment (1 Dec 2026): the same part fallback as the run.
-          retained?.inputSnapshot
-            ? ((await versionCoverageBook(
-                pool,
-                version,
-                retained.inputSnapshot,
-                retainedUnits ?? [],
-              ).catch(() => undefined)) ?? undefined)
-            : undefined,
-        )
-      : null;
-    const nativeOutline = stageDocument.outline as AppDocumentOutline | undefined;
+    const checkQuizKeyReferences = boundQuiz
+      ? boundQuizReferences(boundQuiz.binding, boundQuiz.evidence)
+      : checkQuizCited
+        ? checkQuizReferences(
+            { sourceContentUnitIds: checkQuizCited },
+            guideAnswers?.resolved,
+            guideAnswers?.unitTexts,
+            // g5.v12 (fact coverage F-W4): its lesson part's printed facts, as in the run,
+            // so a unit no keyed item tests is tested here too -- and its planned count.
+            await versionPartFactUnits(
+              pool,
+              version,
+              retained?.inputSnapshot,
+              retainedUnits ?? [],
+              checkQuizCited,
+            ),
+            // The quiz's plan entry on the Stage says how many questions were planned.
+            (
+              stageDocument.outline as
+                | { outlines?: Array<{ id: string; quizConfig?: { questionCount?: number } }> }
+                | null
+                | undefined
+            )?.outlines?.find((entry) => entry.id === (previous.outlineId ?? previous.id))
+              ?.quizConfig?.questionCount,
+            // Experiment (1 Dec 2026): the same part fallback as the run.
+            retained?.inputSnapshot
+              ? ((await versionCoverageBook(
+                  pool,
+                  version,
+                  retained.inputSnapshot,
+                  retainedUnits ?? [],
+                ).catch(() => undefined)) ?? undefined)
+              : undefined,
+          )
+        : null;
+    // Mathematics Planner V3: an episode that hosts a check printed inside another unit keeps
+    // the learner's own attempt when it is written again.
+    const sceneSourceUnits = boundQuiz
+      ? boundQuizSourceUnits(boundQuiz.binding, slideSourceUnits, boundQuiz.evidence)
+      : planV3 && previous.type === 'whiteboard-episode'
+        ? withEmbeddedCheckUnits(
+            slideSourceUnits,
+            embeddedCheckUnitsOf(
+              { id: quizId },
+              nativeOutline?.outlines ?? [],
+              planV3.mathPlannerAssessment?.embeddedHolds ?? [],
+            ).map(({ id, text }) => ({ unitId: id, text })),
+          )
+        : slideSourceUnits;
     const approvedWhiteboardVisuals =
       nativeStageRev !== undefined
         ? await (async () => {
@@ -1043,7 +1232,7 @@ export async function regenerateSlideScene(
           codes: report.codes,
           evidence: report.evidence,
         }),
-      scene: row.previousScene,
+      scene: replacesTurn ? withoutStops(row.previousScene) : row.previousScene,
       // L3 correction B3 (C-R / O-4): the bounded authority repair is one more paid model
       // call. A request that carries the editor grant alone (no non-editor actor: the
       // teacher's own "Regenerate slide") never makes it; an authorized run (the package
@@ -1052,6 +1241,21 @@ export async function regenerateSlideScene(
       ...(sacredExerciseUnitIds ? { sacredExerciseUnitIds } : {}),
       ...(guideAnswers ? { guideAnswers } : {}),
       ...(checkQuizKeyReferences ? { checkQuizReferences: checkQuizKeyReferences } : {}),
+      ...(boundQuiz
+        ? {
+            checkQuizIdentityOf: ((stem, reference, question) =>
+              askedReference(
+                stem,
+                reference,
+                boundQuiz.evidence,
+                question,
+              )) satisfies QuestionIdentity,
+            checkQuizDeliveredOf: (questions: readonly unknown[]) =>
+              deliveredIdentityOf(boundQuiz.binding, questions, boundQuiz.evidence),
+            ...(boundQuiz.figures.length > 0 ? { checkQuizFigures: boundQuiz.figures } : {}),
+            ...(isConceptualFallback(boundQuiz.binding) ? { checkQuizConceptual: true } : {}),
+          }
+        : {}),
       ...(definitionKeyConcepts && definitionKeyConcepts.size > 0 ? { definitionKeyConcepts } : {}),
       ...(oneSlideCheckUnitIds && oneSlideCheckUnitIds.length > 0 ? { oneSlideCheckUnitIds } : {}),
       scenes,
@@ -1066,7 +1270,7 @@ export async function regenerateSlideScene(
       ...(request.reviewEvidence?.length
         ? { reviewEvidence: request.reviewEvidence, allowSummarySourceContext: true }
         : {}),
-      ...(slideSourceUnits.length > 0 ? { sourceUnits: slideSourceUnits } : {}),
+      ...(sceneSourceUnits.length > 0 ? { sourceUnits: sceneSourceUnits } : {}),
       ...(approvedWhiteboardVisuals ? { approvedWhiteboardVisuals } : {}),
       ...(unitChange ? { sourceContentUnitIds: unitChange.unitIds } : {}),
       // An added image keeps the slide's own part list (the re-plan drops it otherwise).
@@ -1081,7 +1285,7 @@ export async function regenerateSlideScene(
         ? { intentAfterFix: true }
         : {}),
       teachingModel: version.teachingModel,
-      aiCallFor: route.aiCallFor,
+      aiCallFor,
       assertRouteAvailable: route.assertAvailable,
       onNarrationIssues: async (codes, diagnostic) => {
         const attemptId = route.lastAttemptIdFor?.('scene-actions');
@@ -1108,6 +1312,10 @@ export async function regenerateSlideScene(
           teachingFlow: retained?.inputSnapshot.teachingFlow,
         },
       ),
+      whiteboardBoardCapability: retainedWhiteboardBoardCapability(
+        retained?.inputSnapshot.whiteboardBoardCapability,
+        { teachingModel: version.teachingModel, teachingMode: stage.teachingMode },
+      ),
       ...(governed ? { governed } : {}),
       refuseFallbackActions: true,
       now: clock,
@@ -1120,8 +1328,44 @@ export async function regenerateSlideScene(
         ...(generated.details && typeof generated.details === 'object' ? generated.details : {}),
       });
     }
-    candidate = generated.scene;
+    // An unchanged board is the one in place, with the stops the writer was not shown.
+    const replaced = replacesTurn && generated.unchanged !== true;
+    candidate = replacesTurn && !replaced ? row.previousScene : generated.scene;
     candidateReports = generated.scientificIssueReports ?? [];
+    if (plannerJudge) {
+      const short = new Map<string, string>(
+        [
+          ...plannerDefectsAdded(plannerJudge, scenes, candidate),
+          // In the place of a turn the fault the old board had too is no excuse.
+          ...(replaced
+            ? faultsInPlace(plannerJudge.defectsOf, scenes, candidate)
+            : generated.unchanged !== true
+              ? stillTells(plannerJudge.defectsOf, scenes, candidate)
+              : []),
+        ].map(({ message, code }) => [message, code]),
+      );
+      if (short.size > 0) {
+        await fail(
+          governed ? 'GOVERNED_SCENE_GENERATION_FAILED' : 'SCENE_CONTENT_GENERATION_FAILED',
+          candidate,
+        );
+        throw refuseV3(
+          `the new Scene would leave the lesson short of what its plan owes (${[...short.keys()].join('; ')})`,
+          MATH_PLANNER_DEFECT_ADDED,
+          { regenerationId: row.id, defects: [...short.values()] },
+        );
+      }
+    }
+    if (boundQuiz && candidate.content.type === 'quiz') {
+      const { binding, evidence } = boundQuiz;
+      const { refs } = deliveredIdentityOf(binding, candidate.content.questions, evidence);
+      // Kept, since it loses nothing the quiz had. The package review states what is missing.
+      if (refs.length < binding.items.length) {
+        log.warn(
+          `regeneration ${row.id}: the quiz asks ${refs.length} of the ${binding.items.length} book items it is bound to`,
+        );
+      }
+    }
     if (nativeStageRev !== undefined) {
       if (
         candidate.type !== 'whiteboard-episode' ||

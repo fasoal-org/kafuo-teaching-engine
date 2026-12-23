@@ -34,6 +34,14 @@ export async function whiteboardRuntimeDocumentForScenes(scenes: readonly AppSce
       ) > WHITEBOARD_RASTER_LIMITS.predecessors.count;
   const { getRuntimeDocument } =
     await import('@/packages/@openmaic/whiteboard-runtime/scripts/build-document.mjs');
+  if (
+    ordered.some(
+      ({ content }) =>
+        content.type === 'whiteboard-episode' &&
+        (content.program.boardLinks || content.program.boardView),
+    )
+  )
+    return getRuntimeDocument('linked-board', rtlLayout, longHistory, stepInk);
   if (ordered.some((s) => s.content.type === 'whiteboard-episode' && s.content.program.guidedBoard))
     return getRuntimeDocument('guided-board', rtlLayout, longHistory, stepInk);
   if (

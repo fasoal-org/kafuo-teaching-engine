@@ -18,6 +18,15 @@ export interface BoardReviewDetail {
   opIndex?: number;
 }
 
+/** The detail of a board that could not be placed. No scene was saved, so its failure has it. */
+export function refusedBoardDetail(details: unknown): BoardReviewDetail | undefined {
+  const detail = (details as { boardReview?: Partial<BoardReviewDetail> } | null | undefined)
+    ?.boardReview;
+  return typeof detail?.code === 'string' && typeof detail.message === 'string'
+    ? (detail as BoardReviewDetail)
+    : undefined;
+}
+
 // Project only staff-owned marks on the current saved board. Keep older scene-wide notes
 // visible without guessing a step from their prose.
 export function boardReviewDetails(scene: Scene): BoardReviewDetail[] {

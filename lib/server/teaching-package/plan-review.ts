@@ -54,6 +54,9 @@ import {
   type CorrectionEditContext,
   type CorrectionOperation,
 } from '@/lib/server/teaching-package/outline-correction';
+import { ASSESSMENT_BINDING_INVALID } from '@/lib/server/teaching-package/math-planner-items';
+import { PLANNER_PLAN_CODES } from '@/lib/server/teaching-package/math-planner-plan';
+import { withoutReferences } from '@/lib/server/teaching-package/math-planner-privacy';
 import { findUncoveredContentUnits } from '@/lib/server/teaching-package/outline-grounding';
 import { applyPlanAutoFixes } from '@/lib/server/teaching-package/plan-auto-fixes';
 import { untrustedText } from '@/lib/server/teaching-package/plan-inserted-slide';
@@ -180,6 +183,13 @@ export interface PlanReviewContext {
    * judged whole; every other Teaching Model leaves it absent.
    */
   unitTextCaps?: PlanReviewUnitTextCaps;
+  /**
+   * Mathematics Planner V3 only: the references the lesson's Planner was given
+   * (`issuedReferencesOf`), given for every V3 plan even when the list is empty. Then the
+   * general form of a reference is taken out of every request, and the list also catches one
+   * of another form or one that spaces split. Absent: the request is sent as it was built.
+   */
+  privateReferences?: readonly string[];
 }
 
 export interface PlanReviewResult {
@@ -362,6 +372,10 @@ function requiredUnitsOf(context: PlanReviewContext): RequiredUnits {
   };
 }
 
+/** A finding only a mathematics Planner V3 plan can have. */
+const isPlannerFinding = ({ code }: OutlineDiagnostic) =>
+  code === ASSESSMENT_BINDING_INVALID || PLANNER_PLAN_CODES.has(code);
+
 /**
  * Whether some op could fix the issue: never `NO_OUTLINES` (a re-plan) or
  * `SCENE_CONFIG_INVALID`, nor a stage that holds fewer slides than it needs (there is
@@ -374,6 +388,9 @@ function modelCanFix(
   allowKeyPoints: boolean,
 ): boolean {
   if (UNFIXABLE_CODES.has(issue.code)) return false;
+  // A Planner V3 quiz is tied to its book item by the server or by a person, never by an op, and
+  // what its plan owes as a whole is a person's to correct: neither asks a model.
+  if (isPlannerFinding(issue)) return false;
   if (issue.code === WORKING_STEP_MISSING && !allowKeyPoints) return false;
   if (issue.code === POSITION_CARDINALITY && issue.flowIndex !== undefined) {
     return stageSlides(outlines, issue.flowIndex, flow).length >= 1;
@@ -505,13 +522,21 @@ function setValue(field: unknown, value: unknown): unknown {
  * points word for word, in order, then the new ones. A value that changes, drops or
  * reorders an existing point is refused, so a reworded point never passes as a new one.
  * The echo may be the stored point or the exact form the prompt showed (trimmed, no
- * `<<<`/`>>>` run); the kept points are always the stored ones. A new point that repeats
- * an existing one is not added.
+ * `<<<`/`>>>` run, no private reference); the kept points are always the stored ones. A new
+ * point that repeats an existing one is not added.
  */
-function addedKeyPoints(existing: readonly string[], value: unknown): string[] | null {
+function addedKeyPoints(
+  existing: readonly string[],
+  value: unknown,
+  privateReferences: readonly string[] | undefined,
+): string[] | null {
   if (!Array.isArray(value) || value.length <= existing.length) return null;
+  const shown = (point: string) =>
+    privateReferences
+      ? withoutReferences(untrustedText(point), privateReferences)
+      : untrustedText(point);
   const echoed = existing.every(
-    (point, index) => value[index] === point || value[index] === untrustedText(point),
+    (point, index) => value[index] === point || value[index] === shown(point),
   );
   if (!echoed) return null;
   const normalized = new Set(existing.map((point) => point.replace(/\s+/g, ' ').trim()));
@@ -644,7 +669,7 @@ function applyReviewOps(
         continue;
       }
       const existing = [...(outline.keyPoints ?? [])];
-      const added = addedKeyPoints(existing, shaped.added);
+      const added = addedKeyPoints(existing, shaped.added, context.privateReferences);
       if (!added) {
         refuse(
           `set keyPoints on ${outlineId} was dropped: the value must be the existing keyPoints copied exactly, then 1 to ${MAX_ADDED_KEY_POINTS} new points`,
@@ -1008,9 +1033,10 @@ export async function reviewPlan(
       break;
     }
     rounds = round;
-    const user = buildPlanReviewUserPrompt({
+    const request = buildPlanReviewUserPrompt({
       outlines: current,
-      blocking: open,
+      // What they offer a person may name private references, so they are not part of the request.
+      blocking: open.filter((issue) => !isPlannerFinding(issue)),
       flow: context.flow,
       units: context.units,
       bookSummary: context.bookSummary,
@@ -1022,6 +1048,11 @@ export async function reviewPlan(
       feedback,
       ...(context.unitTextCaps ? { unitTextCaps: context.unitTextCaps } : {}),
     });
+    // Whatever is open, not only while a binding finding is: the plan may hold a reference in
+    // one of its own fields. The label decides: a lesson of today's Planner is sent as built.
+    const user = context.privateReferences
+      ? withoutReferences(request, context.privateReferences)
+      : request;
     let answer: string;
     try {
       answer = await aiCall(system, user);

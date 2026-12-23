@@ -8,6 +8,7 @@
 import { PGlite } from '@electric-sql/pglite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { MATH_PLANNER_V3 } from '@openmaic/generation';
 import type { ConnectableQueryable } from '@openmaic/storage/server/reference';
 
 import { validateAppScene, validateAppStage } from '@/lib/document-store/validators';
@@ -17,9 +18,11 @@ import {
   ensureTeachingPackageSchema,
   insertAttempt,
   insertVersion,
+  readVersion,
   upsertContentUnits,
   upsertSourceContext,
 } from '@/lib/persistence/teaching-package';
+import { checkSubmitBookRules } from '@/lib/server/teaching-package/submit-book-rules';
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
 import {
   findBookCoverageGaps,
@@ -250,6 +253,14 @@ describe('g5.v12 Submit re-checks the book (EN-6)', () => {
   const unique = (prefix: string) => `${prefix}-${(counter += 1)}`;
   const qp = () => pool as never;
   const tx = () => pool as unknown as ConnectableQueryable;
+  const documents = () =>
+    createOwnerBoundDocumentStore<AppScene, AppStage>({
+      pool,
+      ownerId: TEACHING_PACKAGE_STAGE_OWNER,
+      validateScene: validateAppScene,
+      validateStage: validateAppStage,
+      mutationFence: teachingPackageStageGuardFence(),
+    });
 
   /** A version whose producing attempt pinned the book, the parts, the flow and its units. */
   async function seedBookVersion(options: {
@@ -262,20 +273,17 @@ describe('g5.v12 Submit re-checks the book (EN-6)', () => {
     planned?: AppDocumentOutline['outlines'];
     /** The run's own record of the check quizzes it dropped (the attempt snapshot). */
     droppedOutlineIds?: string[];
+    /** Planner V3: what the run told the coverage rules about its book. */
+    bookUnits?: { headingTasks: Record<string, string> };
+    /** The Planner the attempt was pinned to. Absent or empty: today's. */
+    plannerLabel?: string;
   }): Promise<string> {
     const stageId = unique('stage-book');
     const versionId = unique('tpv');
     const attemptId = unique('tpa');
     const item = { type: 'lesson' as const, id: unique('li') };
     const teachingModel = { key: 'g5', version: options.version };
-    const store = createOwnerBoundDocumentStore<AppScene, AppStage>({
-      pool,
-      ownerId: TEACHING_PACKAGE_STAGE_OWNER,
-      validateScene: validateAppScene,
-      validateStage: validateAppStage,
-      mutationFence: teachingPackageStageGuardFence(),
-    });
-    await store.saveDocument(
+    await documents().saveDocument(
       makeDocument(
         stageId,
         'Book',
@@ -320,6 +328,8 @@ describe('g5.v12 Submit re-checks the book (EN-6)', () => {
           essentialContentUnitIds: ESSENTIAL,
           gapContentUnitIds: options.gapContentUnitIds ?? [],
         },
+        ...(options.bookUnits ? { mathPlannerAssessment: { bookUnits: options.bookUnits } } : {}),
+        ...(options.plannerLabel ? { mathPlannerPromptVersion: options.plannerLabel } : {}),
         ...(options.droppedOutlineIds
           ? {
               droppedCheckQuizzes: options.droppedOutlineIds.map((outlineId) => ({
@@ -596,6 +606,68 @@ describe('g5.v12 Submit re-checks the book (EN-6)', () => {
     expect(error.details).toMatchObject({
       findings: [{ sceneId: 'try2', code: 'CHECKS_MERGED' }],
     });
+  });
+
+  it('Planner V3: submits a check cited with its own title, as the run that made it judged it', async () => {
+    // u2 prints only the title of the check that u3 prints; both slides of it cite the two.
+    const seeded = {
+      version: 'g5.v12',
+      book: {
+        ...BOOK,
+        units: BOOK.units.map((entry) =>
+          entry.contentUnitId === 'u3' ? unit('u3', 'try_it', 1) : entry,
+        ),
+      },
+      scenes: (stageId: string) =>
+        without(['c2'])(stageId).map((scene) =>
+          ['try1', 'sol1'].includes(scene.id)
+            ? { ...scene, sourceContentUnitIds: ['u2', 'u3'] }
+            : scene,
+        ),
+    };
+    /** The Scenes the book rule itself refuses for holding two checks. */
+    const merged = async (
+      headingTasks?: Record<string, string>,
+      label: string = MATH_PLANNER_V3,
+    ) => {
+      const versionId = await seedBookVersion({
+        ...seeded,
+        ...(headingTasks && { bookUnits: { headingTasks } }),
+        plannerLabel: label,
+      });
+      const version = (await readVersion(qp(), versionId, { tenantId: TENANT }))!;
+      const { scenes, outline } = (await documents().loadDocument(version.currentStageId))!;
+      const check = await checkSubmitBookRules(qp(), version, scenes, outline);
+      return check!.uncovered
+        .filter(({ code }) => code === 'CHECKS_MERGED')
+        .map(({ sceneId }) => sceneId);
+    };
+    const both = ['try1', 'sol1'];
+
+    expect(await merged({ u2: 'u3' })).toEqual([]);
+    // Without the record, or with a title of another task, they are two checks.
+    expect(await merged()).toEqual(both);
+    expect(await merged({ u2: 'u5' })).toEqual(both);
+    // The very same record excuses nothing in a lesson V3 did not plan: the label decides.
+    expect(await merged({ u2: 'u3' }, '')).toEqual(both);
+    expect(await merged({ u2: 'u3' }, 'later-planner')).toEqual(both);
+  });
+
+  it('refuses a version a Planner this build does not know has made, before anything else', async () => {
+    for (const version of ['g5.v11', 'g5.v12']) {
+      const versionId = await seedBookVersion({
+        version,
+        scenes: inBookOrder,
+        plannerLabel: 'later-planner',
+      });
+      const error = await refusal(submitForReview(tx(), command(versionId)));
+      expect(error).toMatchObject({
+        code: 'STALE_STATE',
+        details: { reason: 'math_planner_version_unknown' },
+      });
+      const [first] = await submitBlockers(tx(), versionId, TENANT);
+      expect(first).toMatchObject({ code: error.code, details: error.details });
+    }
   });
 
   it('refuses a listed unit whose slide was deleted, a kind-less one the book map does not require', async () => {

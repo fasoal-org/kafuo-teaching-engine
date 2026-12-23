@@ -482,6 +482,38 @@ export interface GenerationInputSnapshot {
    * resumed attempt copies its failed predecessor's value, or its absence.
    */
   whiteboardInstructionProfile?: string;
+  /**
+   * What the attempt's board can do, for every subject (`whiteboard-board-capability.ts`).
+   * Absent → the board as it was. A resumed attempt copies its predecessor's value, or its
+   * absence.
+   */
+  whiteboardBoardCapability?: string;
+  /**
+   * The Planner prompt a mathematics whiteboard attempt was admitted on
+   * (`math-planner-version.ts`). Absent → today's Planner. A resumed attempt copies its
+   * predecessor's value, or its absence.
+   */
+  mathPlannerPromptVersion?: string;
+  /** Planner V3 only: which guidance blocks its prompt got and why. Ids, tags and codes. */
+  mathPlannerGuidance?: import('@/lib/server/teaching-package/math-planner-guidance').MathGuidanceRecord;
+  /**
+   * Planner V3 only: the book items each objective's quiz is bound to. Item identity only,
+   * never a question, key or fact: a resume, a regeneration and the review resolve the
+   * answer again from `teacherGuide`.
+   */
+  mathPlannerAssessment?: import('@/lib/server/teaching-package/math-planner-assessment').AssessmentBindingRecord & {
+    /** Checks printed inside another unit: the book's own words, and what the board held. */
+    embeddedHolds?: import('@/lib/server/teaching-package/math-planner-holds').EmbeddedHold[];
+    embeddedHoldStatus?: import('@/lib/server/teaching-package/math-planner-holds').EmbeddedHoldRecord[];
+    /** What the run read of the book's titles and margin applications. Unit ids only. */
+    bookUnits?: import('@/lib/server/teaching-package/outline-correction').PlannerBookUnits;
+    /** The proved figures of each assigned task: ids, digests and group titles only. */
+    taskFigures?: import('@/lib/server/teaching-package/math-planner-figures').TaskFigureEntry[];
+    /** A digest of the two lists above (`sealedDuties`), so one that was lost shows. */
+    dutiesSeal?: string;
+  };
+  /** Planner V3 only: authored, added and delivered outlines, counted apart. Never a gate. */
+  mathPlannerCounts?: import('@/lib/server/teaching-package/math-planner-counts').MathPlannerCounts;
   /** True when any teaching-call ledger row of this attempt did not reach `complete`. */
   ledgerIncomplete?: boolean;
   /**

@@ -81,6 +81,13 @@ import {
 } from '@/lib/server/teaching-package/book-fact-coverage';
 import { teacherParityBook } from '@/lib/server/teaching-package/book-coverage';
 import {
+  evidenceOf,
+  sealed,
+  sealedDuties,
+} from '@/lib/server/teaching-package/math-planner-evidence';
+import { shortDigest } from '@/lib/server/teaching-package/math-planner-items';
+import {
+  factQuizReferences,
   QUIZ_UNIT_NOT_TESTED,
   quizUnitsNotTestedOf,
 } from '@/lib/server/teaching-package/check-quiz-keys';
@@ -108,6 +115,7 @@ import {
 import {
   runPackageReview,
   type FixLoopContext,
+  type PackageReviewDeps,
   type ReviewCallRequest,
 } from '@/lib/server/teaching-package/package-review';
 import {
@@ -140,6 +148,7 @@ import type {
   LearningObjectiveRef,
   TeachingFlowEntry,
 } from '@/lib/types/teaching-package';
+import type { SceneOutline } from '@/lib/types/generation';
 import type { AppScene } from '@/lib/types/stage';
 
 interface Lesson309 {
@@ -523,7 +532,14 @@ const CLAIMED: PackageReview = {
 
 describe('F-W3: the review job on lesson 309', () => {
   /** The job with lesson 309's real book, units and slides; the reviewer answers `reviewer`. */
-  function job(version: string, reviewerFindings: unknown[] = [], scenes: AppScene[] = SCENES) {
+  function job(
+    version: string,
+    reviewerFindings: unknown[] = [],
+    scenes: AppScene[] = SCENES,
+    snapshot: object = {},
+    deps: Partial<PackageReviewDeps> = {},
+    claimed: PackageReview = CLAIMED,
+  ) {
     const { rules, units, objectives, texts } = lesson();
     mocks.readAttemptById.mockReset().mockResolvedValue({
       teachingModel: { ...V12, version },
@@ -542,6 +558,7 @@ describe('F-W3: the review job on lesson 309', () => {
           amended: 3,
           inserted: 6,
         },
+        ...snapshot,
       },
     });
     mocks.readContentUnitsForAttempt.mockReset().mockResolvedValue(
@@ -572,7 +589,7 @@ describe('F-W3: the review job on lesson 309', () => {
       status: 'draft',
       currentStageId: 'stage-1',
     });
-    mocks.claimReview.mockReset().mockResolvedValue(CLAIMED);
+    mocks.claimReview.mockReset().mockResolvedValue(claimed);
     mocks.renewReviewLease.mockReset().mockResolvedValue(true);
     mocks.saveReviewProgress.mockReset().mockResolvedValue(true);
     mocks.sumReviewSpend.mockReset().mockResolvedValue({ rows: 0 });
@@ -599,7 +616,13 @@ describe('F-W3: the review job on lesson 309', () => {
         loadScenes: async () => scenes,
         loadOutlines: async () => [],
         readStageRev: async () => Promise.reject(new Error('no revision')),
+        ...deps,
       });
+    /** The findings the review ended with. */
+    const ended = () =>
+      (mocks.finishReview.mock.calls.at(-1) as unknown as [unknown, string, string, object])[3] as {
+        findings: StoredFinding[];
+      };
     const sent = () =>
       mocks.runReviewerCall.mock.calls.at(-1)![0] as {
         system: string;
@@ -615,7 +638,7 @@ describe('F-W3: the review job on lesson 309', () => {
           { findings: StoredFinding[] },
         ]
       )[3];
-    return { run, sent, firstSave };
+    return { run, sent, firstSave, ended };
   }
 
   /**
@@ -797,6 +820,318 @@ describe('F-W3: the review job on lesson 309', () => {
     await run();
     const quizzes = firstSave().findings.filter((finding) => finding.check === QUIZ_UNIT_CHECK);
     expect(quizzes.map((finding) => finding.quizOf?.unitId)).toEqual(['5691']);
+  });
+
+  describe('Planner V3: a quiz bound to two printed facts of one unit', () => {
+    const factUnits = factUnitsOf(teacherParityBook(bookOf(), V12, undefined)!, textOf());
+    const references = factQuizReferences(
+      factUnits.filter(({ unit }) => String(unit.contentUnitId) === '5693'),
+      new Set(),
+    );
+    const [first, ...others] = lesson().objectives;
+    const objective = first!.objectiveRef;
+    const owner = { objectiveRef: objective!, assessmentPosition: 2 };
+    const items = references.map(({ fact }, index) => {
+      const entry = {
+        priority: 3 as const,
+        use: 'printed_fact' as const,
+        unitIds: ['5693'],
+        identity: { kind: 'fact' as const, unitId: '5693', fact: shortDigest(fact!.text) },
+        part: 2,
+      };
+      const evidence = { guide: null, guideItems: [], unitTexts: textOf(), factUnits };
+      return {
+        ref: `q1-${index}`,
+        ...entry,
+        evidence: evidenceOf(entry, owner, evidence)!.digest,
+      };
+    });
+    const binding = sealed({ outlineId: 'o-q2', ...owner, items, points: ['الوحدة', 'العالم'] });
+    // As a run retains it: this lesson prints no check inside an example, and says so.
+    const recordOf = (bindings: object[], rejected: object[] = []) => ({
+      ...sealedDuties({ embeddedHolds: [], taskFigures: [] }),
+      bindings,
+      rejected,
+      untestedSkills: [],
+      planned: ['o-q2'],
+      offered: [],
+      applicationNotChosen: [],
+    });
+    const asked = (question: string, right: string, wrong: string) => ({
+      question,
+      options: [
+        { label: right, value: 'A' },
+        { label: wrong, value: 'B' },
+      ],
+      answer: ['A'],
+    });
+    const AMOUNT = asked(
+      'ما كمية غاز الأوزون التي يجب أن توجد في الجو؟',
+      '300 دوبسون (DU)',
+      '100 دوبسون (DU)',
+    );
+    const SCIENTIST = asked(
+      'من العالم الذي بدأ قياس كمية غاز الأوزون في الغلاف الجوي؟',
+      'دوبسون',
+      'ديفي',
+    );
+    const V3 = {
+      mathPlannerPromptVersion: 'whiteboard-math-lesson-planner-v3',
+      mathPlannerAssessment: recordOf([binding]),
+    };
+    const loadPlannerStage = async () => ({
+      outline: { outlines: [{ id: 'o-q2', type: 'quiz' } as SceneOutline] },
+      language: 'ar-SA',
+    });
+    /** The findings on quizzes, without the objectives this lesson plans no quiz for. */
+    const onQuizzes = (findings: readonly StoredFinding[]) =>
+      findings.filter(
+        ({ check, whatIsWrong }) =>
+          check === QUIZ_UNIT_CHECK &&
+          others.every(({ snapshot: { statement } }) => !whatIsWrong.includes(statement)),
+      );
+    const lessonWith = (...quizzes: AppScene[]) => [COVER, COMFORT, FORMATION, ...quizzes];
+    const statedOf = async (quizzes: AppScene[], snapshot: object = {}) => {
+      const { run, firstSave } = job(
+        'g5.v12',
+        [],
+        lessonWith(...quizzes),
+        { ...V3, ...snapshot },
+        { loadPlannerStage },
+      );
+      await run();
+      return onQuizzes(firstSave().findings);
+    };
+
+    it('has two facts to be told apart', () => {
+      expect(references.map(({ fact }) => fact!.text)).toEqual(['300 دوبسون (DU)', 'دوبسون']);
+    });
+
+    it('states nothing when both are asked, in the order they were bound in', async () => {
+      expect(await statedOf([checkQuiz('q2', 5, [AMOUNT, SCIENTIST])])).toEqual([]);
+      // Nothing the writer reads names an order, so another order is a person's to put right.
+      expect(await statedOf([checkQuiz('q2', 5, [SCIENTIST, AMOUNT])])).toMatchObject([
+        { targetId: 'q2', severity: 'high', teacherReason: 'REGENERATION_REFUSED' },
+      ]);
+    });
+
+    it('states a question whose key is not the approved answer, and asks for it again', async () => {
+      const wrong = { ...SCIENTIST, answer: ['B'] };
+      const [stated, ...rest] = await statedOf([checkQuiz('q2', 5, [AMOUNT, wrong])]);
+      expect(rest).toEqual([]);
+      expect(stated).toMatchObject({ targetId: 'q2', severity: 'high', teacherReason: null });
+      expect(stated!.whatIsWrong).toContain('لا يسأل عن ما يطبعه الكتاب: «دوبسون».');
+      // The writer is handed the wording it already has, and nothing new.
+      expect(stated!.fixNote).toBe(
+        'أعد كتابة الاختبار ليسأل سؤالًا إجابته كما يطبعها الكتاب: «دوبسون». لا تسأل عن أي شيء لا يطبعه الكتاب.',
+      );
+    });
+
+    it.each([
+      ['one is missing', [AMOUNT], ['«دوبسون»'], false],
+      ['one is replaced', [AMOUNT, NEUTRAL_QUESTION], ['«دوبسون»'], true],
+      ['one is asked twice', [AMOUNT, AMOUNT], ['«دوبسون»'], true],
+      ['a question is added', [AMOUNT, SCIENTIST, NEUTRAL_QUESTION], [], true],
+      ['the quiz is empty', [], ['«300 دوبسون (DU)»، «دوبسون»'], false],
+    ])('states what is wrong when %s', async (_name, questions, missing, extra) => {
+      const stated = await statedOf([checkQuiz('q2', 5, questions)], {
+        // What the run saved is not what the Stage has now.
+        mathPlannerCounts: {
+          origins: { planned: ['o-q2'], inserted: {} },
+          delivered: { assessments: [{ outlineId: 'o-q2', status: 'delivered' }] },
+        },
+      });
+      expect(stated).toHaveLength(1);
+      expect(stated[0]).toMatchObject(QUIZ_OF(stated[0]!.id, '5693'));
+      for (const printed of missing)
+        expect(stated[0]!.whatIsWrong).toContain(`لا يسأل عن ما يطبعه الكتاب: ${printed}.`);
+      expect(stated[0]!.whatIsWrong.includes('ليست من الأسئلة المحددة له')).toBe(extra);
+    });
+
+    const quiz = checkQuiz('q2', 5, [AMOUNT, SCIENTIST]);
+    it.each<[string, AppScene[], object, string]>([
+      [
+        'was added after the plan',
+        [quiz, { ...quiz, id: 'q3', outlineId: 'o-q3', order: 6 } as AppScene],
+        {},
+        'q3',
+      ],
+      [
+        'only looks like an attempt',
+        [quiz, { ...quiz, id: 'q3', outlineId: 'o-q3-attempt', order: 6 } as AppScene],
+        { mathPlannerCounts: { origins: { planned: [], inserted: {} } } },
+        'q3',
+      ],
+      ['is there twice', [quiz, { ...quiz, id: 'q3', order: 6 } as AppScene], {}, 'q3'],
+      [
+        'stands on evidence that changed',
+        [quiz],
+        {
+          mathPlannerAssessment: recordOf([
+            sealed({ ...binding, items: [items[0]!, { ...items[1]!, evidence: 'before' }] }),
+          ]),
+        },
+        'q2',
+      ],
+      ['has no record at all', [quiz], { mathPlannerAssessment: undefined }, 'q2'],
+      ['is no longer on the Stage', [], {}, ''],
+    ])('leaves a quiz that %s to a person', async (_name, quizzes, snapshot, targetId) => {
+      const stated = (await statedOf(quizzes, snapshot)).filter(
+        // A lesson with no record plans no quiz either: its objectives are stated apart.
+        (finding) => finding.targetId === targetId,
+      );
+      expect(stated).toHaveLength(1);
+      expect(stated[0]).toMatchObject({ status: 'open', teacherReason: 'REGENERATION_REFUSED' });
+    });
+
+    it('says when an objective has no quiz at all', async () => {
+      const { run, firstSave } = job('g5.v12', [], lessonWith(quiz), V3, { loadPlannerStage });
+      await run();
+      const stated = firstSave().findings.filter(({ check }) => check === QUIZ_UNIT_CHECK);
+      expect(stated).toHaveLength(others.length);
+      expect(stated.every(({ targetId }) => targetId === '')).toBe(true);
+    });
+
+    it('takes no engine attempt for a quiz of the plan', async () => {
+      const attempt = { ...quiz, id: 'q3', outlineId: 'o-x-attempt', order: 6 } as AppScene;
+      const origins = { planned: ['o-q2'], inserted: { 'o-x-attempt': 'attempt' } };
+      expect(await statedOf([quiz, attempt], { mathPlannerCounts: { origins } })).toEqual([]);
+    });
+
+    it('is read as before in a lesson without the label, whatever its attempt holds', async () => {
+      const stated = await statedOf([checkQuiz('q2', 5, [NEUTRAL_QUESTION])], {
+        mathPlannerPromptVersion: undefined,
+      });
+      expect(stated.map(({ quizOf }) => quizOf?.unitId)).toEqual(['5691', '5693']);
+      expect(stated[1]!.whatIsWrong).toBe(
+        'الاختبار 4: «اختبر فهمك» لا يسأل عن ما يطبعه الكتاب: «300 دوبسون (DU)»، «دوبسون».',
+      );
+    });
+
+    describe('once the review’s own repairs are done', () => {
+      const short = checkQuiz('q2', 5, [AMOUNT]);
+      /** A repair of one slide, and the lesson as the Stage holds it afterwards. */
+      const repaired = (from: AppScene, to: AppScene): Partial<PackageReviewDeps> => {
+        const loadScenes = vi
+          .fn(async () => lessonWith(to))
+          .mockResolvedValueOnce(lessonWith(from));
+        return {
+          loadPlannerStage,
+          loadScenes,
+          fixLoop: async ({ findings }) => ({
+            findings: teacherOwned(findings),
+            fixes: [{ sceneId: 's1', findingIds: [], outcome: 'fixed', code: null }],
+            seenScenes: lessonWith(to),
+          }),
+        };
+      };
+      /** What the loop leaves of a finding it did not close. */
+      const teacherOwned = (findings: StoredFinding[]) =>
+        findings.map((finding) => ({
+          ...finding,
+          teacherReason: finding.teacherReason ?? ('STILL_WRONG' as const),
+        }));
+      const endedWith = async (
+        scenes: AppScene[],
+        deps: Partial<PackageReviewDeps>,
+        snapshot: object = V3,
+        claimed: PackageReview = CLAIMED,
+      ) => {
+        const { run, ended } = job('g5.v12', [], scenes, snapshot, deps, claimed);
+        await run();
+        return onQuizzes(ended().findings);
+      };
+
+      it('closes what a repair settled', async () => {
+        const found = await endedWith(lessonWith(short), repaired(short, quiz));
+        expect(found).toMatchObject([{ targetId: 'q2', status: 'fixed', teacherReason: null }]);
+      });
+
+      it('states what a repair of another slide broke', async () => {
+        const found = await endedWith(lessonWith(quiz), repaired(quiz, short));
+        expect(found).toMatchObject([
+          { targetId: 'q2', status: 'open', teacherReason: 'NOT_ATTEMPTED' },
+        ]);
+        expect(found[0]!.whatIsWrong).toContain('«دوبسون»');
+      });
+
+      it('keeps one finding with its own story while the quiz stays wrong another way', async () => {
+        const other = checkQuiz('q2', 5, [SCIENTIST]);
+        const found = await endedWith(lessonWith(short), repaired(short, other));
+        expect(found).toMatchObject([{ status: 'open', teacherReason: 'STILL_WRONG' }]);
+        expect(found[0]!.whatIsWrong).toContain('«300 دوبسون (DU)»');
+      });
+
+      it.each([
+        ['brought the whole quiz back', short, quiz, ['fixed']],
+        ['brought a short quiz back', quiz, short, ['open']],
+      ])(
+        'reads a slide restored since the first answer that %s',
+        async (_name, was, is, states) => {
+          // The first answer is stored, as a run that resumes finds it.
+          const before = await statedOf([was]);
+          const claimed = { ...CLAIMED, reviewedAt: 4, summary: 's', findings: before };
+          const found = await endedWith(lessonWith(is), { loadPlannerStage }, V3, claimed);
+          expect(found.map(({ status }) => status)).toEqual(states);
+        },
+      );
+
+      it.each<[string, object, Partial<PackageReviewDeps>]>([
+        [
+          'the saved lesson cannot be read',
+          V3,
+          { loadPlannerStage: async () => Promise.reject(new Error('no lesson')) },
+        ],
+        [
+          'its Planner is one this build does not know',
+          { ...V3, mathPlannerPromptVersion: 'later-planner' },
+          { loadPlannerStage },
+        ],
+      ])('says that it could not check when %s', async (_name, snapshot, deps) => {
+        const { run, firstSave, ended } = job('g5.v12', [], lessonWith(quiz), snapshot, deps);
+        await run();
+        for (const { findings } of [firstSave(), ended()]) {
+          expect(onQuizzes(findings)).toMatchObject([
+            {
+              targetId: '',
+              severity: 'high',
+              status: 'open',
+              teacherReason: 'REGENERATION_REFUSED',
+            },
+          ]);
+          expect(onQuizzes(findings)[0]!.whatIsWrong).toContain('تعذّر التحقق');
+          // The printed facts are checked as before.
+          expect(findings.some(({ factOf }) => factOf !== undefined)).toBe(true);
+        }
+      });
+
+      it('settles nothing by a check it could not do', async () => {
+        const before = await statedOf([short]);
+        const claimed = { ...CLAIMED, reviewedAt: 4, summary: 's', findings: before };
+        const loadStage = async () => Promise.reject(new Error('no lesson'));
+        const found = await endedWith(
+          lessonWith(quiz),
+          { loadPlannerStage: loadStage },
+          V3,
+          claimed,
+        );
+        expect(found.map(({ targetId, status }) => [targetId, status])).toEqual([
+          ['q2', 'open'],
+          ['', 'open'],
+        ]);
+      });
+
+      it('never reads the saved lesson for a lesson without the label', async () => {
+        const loadStage = vi.fn(loadPlannerStage);
+        const found = await endedWith(
+          lessonWith(quiz),
+          { loadPlannerStage: loadStage },
+          { ...V3, mathPlannerPromptVersion: undefined },
+        );
+        expect(loadStage).not.toHaveBeenCalled();
+        expect(found.map(({ quizOf }) => quizOf?.unitId)).toEqual(['5691']);
+      });
+    });
   });
 
   it('g5.v11: no S8, no fact block, no stated finding — the review is exactly as before', async () => {

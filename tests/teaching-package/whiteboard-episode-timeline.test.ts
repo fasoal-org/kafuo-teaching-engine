@@ -147,6 +147,36 @@ describe('whiteboard episode op timeline', () => {
     expect(shortSentence.timeline.entries[2]).toMatchObject({ startMs: 1500, endMs: 3000 });
   });
 
+  it('reserves gesture time on each run clock without shortening ink across a hold', () => {
+    const content = episode(
+      step('before', [{ id: 'a', text: 'نبدأ هنا' }], [
+        write('first'),
+        { op: 'laser', target: 'first', part: { id: 'first' }, cue: { sentenceId: 'a', text: 'هنا' } },
+        write('second'),
+      ]),
+      step('after', [{ id: 'b', text: 'والآن هنا' }], [
+        write('third'),
+        { op: 'laser', target: 'second', part: { id: 'second' }, cue: { sentenceId: 'b', text: 'هنا' } },
+      ]),
+    );
+    content.program.penGestures = true;
+    const clock = timeMap(content, [['a', 9000]], [['b', 2400]]);
+    for (const [i, startMs] of [3000, 1200].entries()) {
+      const start = content.program.steps[i]!.sentences[0]!.text.indexOf('هنا');
+      clock.runs[i]!.sentences[0]!.words = [
+        { start, end: start + 3, startMs, endMs: startMs + 300, source: 'provider' },
+      ];
+    }
+    const { timeline } = buildWhiteboardEpisodeTimeline(content, clock);
+    expect(timeline.entries).toMatchObject([
+      { startMs: 0, endMs: 2650 },
+      { startMs: 3000, endMs: 5500 },
+      { startMs: 6000, endMs: 9000 },
+      { startMs: 0, endMs: 1200 },
+      { startMs: 1200, endMs: 2400 },
+    ]);
+  });
+
   it('distributes authored ops deterministically within the actual sentence and hold-bounded run clocks', () => {
     const content = episode(
       step(

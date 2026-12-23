@@ -81,6 +81,25 @@ import {
   teachingNoteFrom,
 } from '@/lib/server/teaching-package/book-coverage-repair';
 import { checkItemLabels } from '@/lib/server/teaching-package/hidden-step-types';
+import {
+  retainedBindingIssues,
+  type AssessmentBindingRecord,
+} from '@/lib/server/teaching-package/math-planner-assessment';
+import {
+  isEngineAttempt,
+  type PlanOrigins,
+} from '@/lib/server/teaching-package/math-planner-counts';
+import {
+  EMBEDDED_CHECK_REPEATED,
+  EMBEDDED_CHECK_WITHOUT_EPISODE,
+  embeddedHoldDiagnostics,
+  type EmbeddedHold,
+} from '@/lib/server/teaching-package/math-planner-holds';
+import { dutiesStand } from '@/lib/server/teaching-package/math-planner-evidence';
+import type { TaskFigureEntry } from '@/lib/server/teaching-package/math-planner-figures';
+import { ASSESSMENT_BINDING_INVALID } from '@/lib/server/teaching-package/math-planner-items';
+import { mathPlannerPin, plannerGuideOf } from '@/lib/server/teaching-package/math-planner-pin';
+import { mayGoOnWithout, plannerPlanIssues } from '@/lib/server/teaching-package/math-planner-plan';
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
 import { KAFUO_DEFERRED_WIDGET_TYPES } from '@/lib/server/teaching-package/kafuo-game-deferral';
 import { findUngroundedOutlines } from '@/lib/server/teaching-package/outline-grounding';
@@ -190,6 +209,13 @@ export interface OutlineDiagnosisContext {
    * `narrationPoints: string[]`. Absent/false → v12 and older reject them.
    */
   allowNarrationPoints?: boolean;
+  /**
+   * Mathematics Planner V3 only: the quizzes that are not tied to authorized assessment
+   * evidence (`math-planner-assessment.ts`). A run judges a new, a resumed and a repaired
+   * plan with it; a checkpoint judges an edit with the same rules from what the attempt
+   * retained, so a changed quiz is never resumed as if it were still bound.
+   */
+  quizBindingIssues?: (outlines: readonly SceneOutline[]) => OutlineDiagnostic[];
   /** Checkpoint phase when re-diagnosing a paused attempt (`'outline'` or `'scenes'`). */
   phase?: GenerationCheckpointPhase;
 }
@@ -295,6 +321,7 @@ export function appOutlineDiagnostics(
   // g5.v7: a required book element without its slide (P-6). Here, in the one
   // app-authority diagnosis, so a correction edit re-checks it like the runner.
   diagnostics.push(...findBookCoverageDiagnostics(outlines, context.bookStructure));
+  if (context.quizBindingIssues) diagnostics.push(...context.quizBindingIssues(outlines));
   // g5.v12: a teaching slide outside the book's order (W1.4), in the same one diagnosis,
   // so the placement runs before anything blocks on it and an edit re-checks it too.
   if (context.bookParts) {
@@ -563,6 +590,79 @@ export function correctionCoverageBook(
     : coverage;
 }
 
+/** The quizzes an attempt retained, with the checks printed inside another unit. */
+type RetainedAssessments = AssessmentBindingRecord & {
+  embeddedHolds?: EmbeddedHold[];
+  taskFigures?: TaskFigureEntry[];
+  dutiesSeal?: string;
+  bookUnits?: PlannerBookUnits;
+  /** Who wrote each outline. Absent: no quiz is known to be the engine's own attempt. */
+  origins?: PlanOrigins;
+  /** The label of a Planner this build does not know: nothing it retained is read. */
+  unknownPlanner?: string;
+};
+
+/** Planner V3: what a run read of the book's titles and margin applications. */
+export type PlannerBookUnits = Pick<CoverageBookStructure, 'applicationGroups' | 'headingTasks'>;
+
+/**
+ * What a correction judges an attempt's quizzes by: nothing for an attempt on today's
+ * Planner. A labelled attempt that retained no record has no bound quiz, never a free one,
+ * and one under a label this build does not know can only be stopped.
+ */
+export function retainedAssessmentsOf(
+  snapshot: Pick<
+    GenerationAttempt['inputSnapshot'],
+    'mathPlannerPromptVersion' | 'mathPlannerAssessment' | 'mathPlannerCounts'
+  >,
+): RetainedAssessments | undefined {
+  const pin = mathPlannerPin(snapshot);
+  if (pin === 'none') return undefined;
+  const nothing: AssessmentBindingRecord = {
+    bindings: [],
+    rejected: [],
+    untestedSkills: [],
+    planned: [],
+    offered: [],
+    applicationNotChosen: [],
+  };
+  if (pin === 'unknown')
+    return { ...nothing, unknownPlanner: String(snapshot.mathPlannerPromptVersion) };
+  const origins = snapshot.mathPlannerCounts?.origins;
+  return { ...(snapshot.mathPlannerAssessment ?? nothing), ...(origins ? { origins } : {}) };
+}
+
+/** Everything a correction finds wrong with a labelled plan beside the shared rules. */
+function plannerIssuesOf(
+  assessments: RetainedAssessments,
+  outlines: readonly SceneOutline[],
+  flow: readonly TeachingFlowEntry[],
+): OutlineDiagnostic[] {
+  if (assessments.unknownPlanner !== undefined)
+    return [
+      {
+        code: ASSESSMENT_BINDING_INVALID,
+        disposition: 'admin_correctable',
+        message: `the plan was made by a Planner this version does not know (${assessments.unknownPlanner}), so it cannot be resumed here`,
+      },
+    ];
+  return [
+    ...retainedBindingIssues(assessments, outlines, assessments.origins),
+    ...plannerPlanIssues(outlines, { groupedUnitIds: assessments.groupedUnitIds ?? [], flow }),
+    // A lost list of checks reads like a lesson that has none: neither is taken for the other.
+    ...(dutiesStand(assessments)
+      ? embeddedHoldDiagnostics(outlines, assessments.embeddedHolds ?? [])
+      : [
+          {
+            code: ASSESSMENT_BINDING_INVALID,
+            disposition: 'admin_correctable' as const,
+            message:
+              'the attempt’s record of the checks and figures the lesson owes is missing or was changed, so it cannot be resumed here',
+          },
+        ]),
+  ];
+}
+
 /**
  * The diagnosis context a checkpoint pins (metadata only — no bytes). On g5.v12 it also
  * carries the lesson's parts (`learningObjectives`, from the attempt's snapshot), so an
@@ -584,6 +684,8 @@ export function diagnosisContextFromCheckpoint(
   learningObjectives?: readonly LearningObjectiveRef[],
   /** Experiment (1 Dec 2026): the run's subject (see {@link correctionCoverageBook}). */
   subjectCode?: string | null,
+  /** Mathematics Planner V3 only (see {@link retainedAssessmentsOf}). */
+  assessments?: RetainedAssessments,
 ): OutlineDiagnosisContext {
   const partsOfBook = () =>
     bookPartMapFor(
@@ -611,7 +713,7 @@ export function diagnosisContextFromCheckpoint(
     parts && (checkpoint.sourceRefs.placementOnlyUnitIds ?? []).some((id) => parts.units.has(id))
       ? partsOfBook()
       : null;
-  const coverageBook = correctionCoverageBook(
+  const rebuilt = correctionCoverageBook(
     checkpoint.sourceRefs,
     bookStructure,
     teachingModel,
@@ -619,7 +721,17 @@ export function diagnosisContextFromCheckpoint(
     parts,
     subjectCode,
   );
+  // Planner V3: titles and applications are judged as the run judged them.
+  const coverageBook = rebuilt && { ...rebuilt, ...assessments?.bookUnits };
+  // The run's own rule: a bound quiz is never re-grounded by the placement.
+  if (parts && assessments) {
+    const bound = new Set(assessments.bindings.map((binding) => binding.outlineId));
+    parts.isBoundQuiz = (outlineId) => bound.has(outlineId);
+  }
   return {
+    ...(assessments
+      ? { quizBindingIssues: (outlines) => plannerIssuesOf(assessments, outlines, flow) }
+      : {}),
     ...(coverageBook ? { bookStructure: coverageBook } : {}),
     ...(parts && checkpoint.phase !== 'scenes' ? { bookParts: parts } : {}),
     ...(parts && printed && checkpoint.phase !== 'scenes' ? { bookPartsAsPrinted: printed } : {}),
@@ -674,7 +786,13 @@ export const SCENES_PHASE_EDITABLE_FIELDS = [
 
 export type CorrectionField =
   | (typeof OUTLINE_PHASE_EDITABLE_FIELDS)[number]
-  | 'recoveryInstruction';
+  | 'recoveryInstruction'
+  /**
+   * Mathematics Planner V3 quizzes only: the accepted points of the quiz put back, or a new
+   * choice among the references its objective was offered. Never free text, and refused on
+   * every other attempt.
+   */
+  | 'keyPoints';
 
 export type CorrectionOperation =
   | { op: 'set'; outlineId: string; field: CorrectionField; value: unknown }
@@ -787,6 +905,12 @@ export function isResolvedByResume(
  */
 export function isIgnorableIssue(diagnostic: OutlineDiagnostic): boolean {
   return (
+    // Planner V3: an ignored binding would leave its objective without the quiz it was planned,
+    // and an ignored hold would show the learner the solution before the attempt.
+    diagnostic.code !== ASSESSMENT_BINDING_INVALID &&
+    diagnostic.code !== EMBEDDED_CHECK_WITHOUT_EPISODE &&
+    diagnostic.code !== EMBEDDED_CHECK_REPEATED &&
+    mayGoOnWithout(diagnostic) &&
     !NOT_IGNORABLE_CODES.has(diagnostic.code) &&
     diagnostic.field !== 'teachingStage' &&
     diagnostic.field !== SCENE_REGENERATION_FIELD &&
@@ -926,6 +1050,7 @@ export function parseCorrectionOperations(raw: unknown): CorrectionOperation[] {
     if (record.op === 'set') {
       if (
         record.field !== 'recoveryInstruction' &&
+        record.field !== 'keyPoints' &&
         !(OUTLINE_PHASE_EDITABLE_FIELDS as readonly unknown[]).includes(record.field)
       ) {
         invalid(`operations[${index}].field is not editable`, {
@@ -948,6 +1073,37 @@ export interface CorrectionEditContext {
   pendingOutlineIds: readonly string[] | null;
   /** The book map the diagnosis checks coverage against (`insert_book_slide`). */
   bookStructure?: CoverageBookStructure;
+  /** Mathematics Planner V3 only: what the plan's quizzes are bound to and were offered. */
+  assessments?: RetainedAssessments;
+}
+
+/** What a person may put in a Planner V3 quiz: its accepted points, or offered references. */
+function chosenQuizPoints(
+  outline: SceneOutline,
+  value: unknown,
+  record: RetainedAssessments,
+): string[] {
+  const points = Array.isArray(value) ? value : [];
+  const accepted =
+    record.bindings.find((binding) => binding.outlineId === outline.id)?.points ?? [];
+  const offered = new Set(record.offered.map(({ ref, task }) => `[${ref}] ${task}`));
+  // Two accepted points may read the same, so only a new choice must name each item once.
+  const restores =
+    points.length === accepted.length && accepted.every((point, at) => points[at] === point);
+  const chooses =
+    new Set(points).size === points.length &&
+    points.every((point) => typeof point === 'string' && offered.has(point));
+  if (
+    outline.type !== 'quiz' ||
+    (record.origins !== undefined && isEngineAttempt(outline.id, record.origins)) ||
+    points.length === 0 ||
+    !(restores || chooses)
+  ) {
+    invalid(
+      'keyPoints may only put a quiz’s accepted points back, or choose from the book items its objective was offered',
+    );
+  }
+  return points as string[];
 }
 
 function setField(
@@ -971,6 +1127,12 @@ function setField(
         next.recoveryInstruction = value.trim();
       else invalid('Provide up to 1500 characters of teaching instructions');
       return next;
+    case 'keyPoints': {
+      const points = chosenQuizPoints(outline, value, context.assessments!);
+      next.keyPoints = points;
+      if (next.quizConfig) next.quizConfig = { ...next.quizConfig, questionCount: points.length };
+      return next;
+    }
     case 'contentRole':
       if (
         (!clear || outline.type === 'whiteboard-episode') &&
@@ -1245,6 +1407,12 @@ export function applyCorrectionOperations(
       const [moved] = next.splice(position, 1);
       next.splice(operation.toIndex, 0, moved!);
       continue;
+    }
+    // Only a Planner V3 quiz has points a person may choose; the same refusal otherwise.
+    if (operation.field === 'keyPoints' && !context.assessments) {
+      invalid(`operations[${index}].field is not editable`, {
+        editableFields: [...OUTLINE_PHASE_EDITABLE_FIELDS],
+      });
     }
     next[position] = setField(next[position]!, operation.field, operation.value, context);
   }
@@ -1539,9 +1707,10 @@ export function buildCorrectionView(
           attempt.teachingSkillsContract !== null,
           attempt.inputSnapshot.bookStructure,
           attempt.teachingModel,
-          attempt.inputSnapshot.teacherGuide,
+          plannerGuideOf(attempt.inputSnapshot),
           attempt.inputSnapshot.learningObjectives,
           attempt.inputSnapshot.subjectCode,
+          retainedAssessmentsOf(attempt.inputSnapshot),
         )
       : undefined;
   const runCoverageBook = viewContext?.bookStructure;
@@ -1618,6 +1787,10 @@ export function buildCorrectionView(
       ...(checkpoint.phase === 'scenes'
         ? SCENES_PHASE_EDITABLE_FIELDS
         : OUTLINE_PHASE_EDITABLE_FIELDS),
+      // Planner V3 only: a quiz is put right with the book items its finding offers.
+      ...(checkpoint.phase !== 'scenes' && mathPlannerPin(attempt.inputSnapshot) === 'v3'
+        ? ['keyPoints']
+        : []),
     ],
     outlines: checkpoint.outlines.map((outline, index) => ({
       index,

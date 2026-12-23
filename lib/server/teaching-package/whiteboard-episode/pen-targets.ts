@@ -1,13 +1,16 @@
 import {
   whiteboardInlineMathRuns,
+  whiteboardMarkSelectors,
   type WhiteboardMarkOp,
   type WhiteboardMarkTarget,
   type WhiteboardRegion,
 } from '@openmaic/dsl';
 import { WhiteboardWriterError } from '@openmaic/generation';
 import type { BoardPlacementContext } from './layout-engine';
+import { rejectLink, rowSources } from './board-links';
 import { assertApprovedCancellation, resolveApprovedImageRegion } from './mark-approvals';
 import { physicalTargets, markIds } from './pen-members';
+import { selectorRanges } from './selector-ranges';
 
 type Row = Record<string, unknown>;
 type Entry = { row: Row; path: string };
@@ -20,25 +23,40 @@ export const PEN_REASONS = {
   trace: 'Trace needs existing strokes or a verified path in an approved image region',
   identity: 'A mark needs a unique id that is not a drawing id',
   obsolete: 'Use a semantic mark or quick laser, without spotlight or manually estimated focus',
+  group: 'A brace or a distribution needs at least two distinct exact parts',
 } as const;
 function reject(path: string, reason: keyof typeof PEN_REASONS): never {
   throw new WhiteboardWriterError('WHITEBOARD_WRITER_INVALID_PROGRAM', path, PEN_REASONS[reason]);
 }
+const isGroupMark = (row: Row) =>
+  row.op === 'mark' && (row.style === 'brace' || row.style === 'distribution');
 export function penTargets(row: Row): WhiteboardMarkTarget[] {
+  const list = (value: unknown) => (Array.isArray(value) ? value : []);
   const targets =
     row.op === 'mark'
-      ? [row.target, ...(row.to == null ? [] : [row.to])]
+      ? row.style === 'brace'
+        ? list(row.targets)
+        : row.style === 'distribution'
+          ? [row.target, ...list(row.destinations)]
+          : [row.target, ...(row.to == null ? [] : [row.to])]
       : row.op === 'laser' && row.part
         ? [row.part]
         : [];
   return targets as WhiteboardMarkTarget[];
 }
+/** Every selector the engine resolves on one row: its gesture and the sources it names. */
+export const rowTargets = (row: Row) => [...penTargets(row), ...rowSources(row)];
 // Only the compiler can populate coordinates and physical membership. Check the
 // raw model envelope before table and figure expansion, including on retries.
-export function preparePenTargets(program: Row, rows: Entry[], enabled: boolean) {
+export function preparePenTargets(program: Row, rows: Entry[], enabled: boolean, linked = false) {
   if ('penGestures' in program) reject('/program/penGestures', 'trusted');
   if (enabled) program.penGestures = true;
   for (const { row, path } of rows) {
+    if (isGroupMark(row)) {
+      if (!linked) reject(path, 'trusted');
+      const parts = row.style === 'brace' ? row.targets : row.destinations;
+      if (!Array.isArray(parts) || parts.length < 2) reject(path, 'group');
+    }
     if (!enabled) {
       if (row.op === 'mark' || (row.op === 'laser' && row.part)) reject(path, 'trusted');
       continue;
@@ -54,17 +72,14 @@ export function preparePenTargets(program: Row, rows: Entry[], enabled: boolean)
   }
 }
 
-function checkText(value: string, t: WhiteboardMarkTarget, path: string) {
-  if (typeof t.text !== 'string') reject(path, 'target');
-  const vocalized = /[\u064B-\u065F\u0670]/u.test(t.text);
-  const fold = (s: string) =>
-    s
-      .normalize('NFC')
-      .replace(/[\u064B-\u065F\u0670]/gu, (match) => (vocalized ? match : ''))
-      .replace(/\s+/gu, ' ');
-  const wanted = fold(t.text!);
-  if (!wanted.trim()) reject(path, 'target');
-  const count = fold(value).split(wanted).length - 1;
+/** One selector names one place: the only one, or the occurrence it asks for. */
+function checkOccurrence(
+  values: readonly string[],
+  t: WhiteboardMarkTarget,
+  path: string,
+  whole: boolean,
+) {
+  const count = values.reduce((total, value) => total + selectorRanges(value, t, whole).length, 0);
   if (t.occurrence === undefined ? count !== 1 : !(t.occurrence >= 1 && t.occurrence <= count))
     reject(path, 'target');
 }
@@ -74,10 +89,13 @@ function validateSelector(
   inks: Row[],
   path: string,
   guidedInk: ReadonlySet<string>,
+  linked: boolean,
 ) {
   const first = inks[0]!;
   if (t.region !== undefined && first.op !== 'image') reject(path, 'target');
-  if (t.row !== undefined || t.column !== undefined) {
+  // Words of a whole table are counted over its cells, as the page counts them.
+  const anyCell = linked && first.op === 'table' && t.text !== undefined;
+  if (t.row !== undefined || t.column !== undefined || anyCell) {
     if (first.op === 'table') {
       const cells = first.rows as string[][];
       if (
@@ -92,7 +110,7 @@ function validateSelector(
               (t.row === undefined || r === t.row) && (t.column === undefined || c === t.column),
           ),
         );
-        checkText(values.join('\u0000'), t, path);
+        checkOccurrence(values, { text: t.text, occurrence: t.occurrence, id: t.id }, path, linked);
       }
     } else if (!t.members?.length) reject(path, 'target');
   }
@@ -106,7 +124,7 @@ function validateSelector(
         return runs.filter((run) => run.kind === 'text').map((run) => run.value);
       });
     if (!texts.length || typeof t.text !== 'string') reject(path, 'target');
-    checkText(texts.join('\u0000'), t, path);
+    checkOccurrence(texts, { text: t.text, occurrence: t.occurrence, id: t.id }, path, linked);
   }
   if (t.math !== undefined) {
     const sources =
@@ -124,21 +142,17 @@ function validateSelector(
     if (!sources.length || typeof t.math !== 'string' || !t.math.trim()) reject(path, 'target');
     // The actual MathML renderer owns structural resolution. Occurrences are
     // counted inside each independently rendered math span, in authored order.
-    const clean = (s: string) =>
-      s.replace(/\s+/gu, '').replace(/\\(?:left|right)(?![a-zA-Z])/g, '');
-    const math = clean(t.math);
-    if (!math) reject(path, 'target');
-    const count = sources.reduce((total, latex) => {
-      const source = clean(latex);
-      if (/^(?:\p{L}|\p{N}+(?:\.\p{N}+)?)$/u.test(math)) {
-        const tokens = source.match(/\\[a-zA-Z]+|\p{N}+(?:\.\p{N}+)?|\p{L}/gu) ?? [];
-        return total + tokens.filter((k) => k === math).length;
-      }
-      return total + source.split(math).length - 1;
-    }, 0);
-    if (t.occurrence === undefined ? count !== 1 : !(t.occurrence >= 1 && t.occurrence <= count))
-      reject(path, 'target');
+    checkOccurrence(sources, t, path, linked);
   }
+}
+
+/** The same selector in the saved digit style, when that differs. */
+function savedSelector(t: WhiteboardMarkTarget, context: BoardPlacementContext) {
+  const text = t.text === undefined ? undefined : context.normalizeText?.(t.text);
+  const math = t.math === undefined ? undefined : context.normalizeLatex?.(t.math);
+  if (text !== undefined && text !== t.text) return { text };
+  if (math !== undefined && math !== t.math) return { math };
+  return undefined;
 }
 
 // This is called in paint order after expansion. It never consumes future
@@ -156,27 +170,52 @@ export function compilePenTargets(rows: Entry[], context: BoardPlacementContext)
   }
   const used = new Set([...live.keys(), ...attached.keys()]);
   const markNames = new Set(attached.keys());
+  // One selector against the ink that is live at this moment, with its approved region.
+  const resolve = (t: WhiteboardMarkTarget, path: string) => {
+    const inks = physicalTargets(t).map((key) => live.get(key) ?? reject(path, 'target'));
+    if (!inks.length) reject(path, 'target');
+    const ink = inks[0]!;
+    try {
+      validateSelector(t, inks, path, guidedInk, context.boardLinks === true);
+    } catch (error) {
+      // The board text may be saved in the lesson's digit style. On the linked board an
+      // exact selector that misses is read once more in that same style, never loosened.
+      const saved = context.boardLinks ? savedSelector(t, context) : undefined;
+      if (!saved) throw error;
+      validateSelector({ ...t, ...saved }, inks, path, guidedInk, true);
+      Object.assign(t, saved);
+    }
+    if (t.region !== undefined) {
+      try {
+        const resolved = resolveApprovedImageRegion(
+          context.markApprovals,
+          String(ink.src),
+          t.region,
+          ink.crop as WhiteboardRegion | undefined,
+        );
+        Object.assign(t, resolved);
+      } catch {
+        reject(path, 'approval');
+      }
+    }
+    return { inks, ink };
+  };
   for (const { row, path } of rows) {
     const { op, id, target } = row;
+    rowSources(row).forEach((source, i) => {
+      try {
+        resolve(source, path);
+        // A source is a place on the board, never a stroke route.
+        delete source.path;
+      } catch (error) {
+        if (error instanceof WhiteboardWriterError && error.message === PEN_REASONS.approval)
+          throw error;
+        rejectLink(path + '/from/' + i, 'source');
+      }
+    });
     if (op === 'mark' || op === 'laser') {
       for (const t of penTargets(row)) {
-        const inks = physicalTargets(t).map((key) => live.get(key) ?? reject(path, 'target'));
-        if (!inks.length) reject(path, 'target');
-        const ink = inks[0]!;
-        validateSelector(t, inks, path, guidedInk);
-        if (t.region !== undefined) {
-          try {
-            const resolved = resolveApprovedImageRegion(
-              context.markApprovals,
-              String(ink.src),
-              t.region,
-              ink.crop as WhiteboardRegion | undefined,
-            );
-            Object.assign(t, resolved);
-          } catch {
-            reject(path, 'approval');
-          }
-        }
+        const { inks, ink } = resolve(t, path);
         if (
           row.style === 'trace' &&
           !t.path &&
@@ -196,6 +235,20 @@ export function compilePenTargets(rows: Entry[], context: BoardPlacementContext)
             reject(path, 'approval');
           }
         }
+      }
+      if (isGroupMark(row)) {
+        const parts = penTargets(row).map((t) =>
+          JSON.stringify([
+            t.id,
+            t.text,
+            t.math,
+            t.occurrence ?? (t.text === undefined && t.math === undefined ? undefined : 1),
+            t.row,
+            t.column,
+            t.region,
+          ]),
+        );
+        if (new Set(parts).size !== parts.length) reject(path, 'group');
       }
       if (op === 'mark') {
         if (typeof id !== 'string' || used.has(id)) reject(path, 'identity');
@@ -228,14 +281,15 @@ export function compilePenTargets(rows: Entry[], context: BoardPlacementContext)
       live.set(target, updated);
       if (context.guidedBoard) guidedInk.add(target);
       for (const mark of attached.values()) {
-        for (const t of [mark.target, mark.to]) {
-          if (!t || !physicalTargets(t).includes(target)) continue;
+        for (const t of whiteboardMarkSelectors(mark)) {
+          if (!physicalTargets(t).includes(target)) continue;
           try {
             validateSelector(
               t,
               physicalTargets(t).map((k) => live.get(k) ?? reject(path, 'conflict')),
               path,
               guidedInk,
+              context.boardLinks === true,
             );
             if (mark.style === 'cancel')
               assertApprovedCancellation(

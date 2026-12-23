@@ -12,6 +12,7 @@ export {
 
 export const PROMPT_IDS = {
   REQUIREMENTS_TO_OUTLINES: 'requirements-to-outlines',
+  WHITEBOARD_MATH_LESSON_PLANNER_V3: 'whiteboard-math-lesson-planner-v3',
   SLIDE_CONTENT: 'slide-content',
   QUIZ_CONTENT: 'quiz-content',
   SIMULATION_CONTENT: 'simulation-content',

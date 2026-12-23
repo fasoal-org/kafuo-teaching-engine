@@ -1,3 +1,5 @@
+import type { BOARD_PLAN_REASONS } from '@/lib/server/teaching-package/whiteboard-episode/layout-engine';
+
 // Server-rendered Arabic notes on the existing partial-whiteboard correction form.
 // Resuming operates on the attempt. Never offer a scene editor for a missing scene.
 const resume = 'استكمل الدرس (مدفوع عند التوليد)';
@@ -61,16 +63,55 @@ const reasons = {
   paused: 'توقّف الاستكمال مؤقتًا، تحقّق من حالة المسودة ثم ' + resume,
 };
 export type PendingReason = keyof typeof reasons;
+
+/** Why the measured planner refused a board, and the one-based place it names. */
+export interface BoardPlanIssue {
+  reason: keyof typeof BOARD_PLAN_REASONS;
+  /** The exercise of a board written in parts. Its steps are counted from one again. */
+  part?: number;
+  step?: number;
+  operation?: number;
+}
+const plans: Record<BoardPlanIssue['reason'], string> = {
+  width: 'عرض السبورة لا يكفي لكتابة هذا السطر بحجم مقروء',
+  blockWidth: 'هذا الجدول أعرض من أن يُكتب بحجم مقروء',
+  label: 'كتابة هذا الرسم لا تتسع بحجم مقروء',
+  twin: 'سبورة الهاتف لا تطابق السبورة الأساسية',
+  margin: 'هذا العنصر يخرج عن حدود السبورة',
+  overlap: 'هذا العنصر يتداخل مع كتابة موجودة على السبورة',
+  fit: 'المحتوى لا يتسع داخل الإطار المرسوم له',
+  grow: 'لا توجد مساحة لتكبير هذا الإطار بقدر محتواه',
+  cell: 'خلية الجدول لا تتسع لمحتواها بحجم مقروء',
+  route: 'لا يوجد مسار خالٍ لعلامة المعلم بعيدًا عن بقية الكتابة',
+};
+export const boardPlanReason = (name: string) =>
+  (Object.keys(plans) as BoardPlanIssue['reason'][]).find((key) => key.toUpperCase() === name);
+function boardPlanNote({ reason, part, step, operation }: BoardPlanIssue) {
+  const place = [
+    part && 'الجزء ' + part,
+    step && 'الخطوة ' + step,
+    operation && 'العملية ' + operation,
+  ].filter(Boolean);
+  return (
+    'تعذّر ترتيب السبورة' + (place.length ? ' عند ' + place.join('، ') : '') + ': ' + plans[reason]
+  );
+}
+/** For one inserted or regenerated scene: there is no paused lesson to resume. */
+export const boardPlanRefusal = (issue: BoardPlanIssue) =>
+  boardPlanNote(issue) + '. لم يُحفظ أي تغيير، ولم تبدأ محاولة أخرى.';
+
 export function pendingBoardNote(
-  reason: PendingReason,
+  reason: PendingReason | BoardPlanIssue,
   missing: readonly number[] = [],
   repeated = false,
 ) {
   const message =
-    repeated && reason in requests
-      ? requests[reason as keyof typeof requests] +
-        '. لم يكتمل المشهد بعد تعديل التعليمات. تواصل مع المشرف العام قبل أي محاولة أخرى'
-      : reasons[reason];
+    typeof reason === 'object'
+      ? boardPlanNote(reason) + '، ' + revise
+      : repeated && reason in requests
+        ? requests[reason as keyof typeof requests] +
+          '. لم يكتمل المشهد بعد تعديل التعليمات. تواصل مع المشرف العام قبل أي محاولة أخرى'
+        : reasons[reason];
   const parts = missing.filter((n) => Number.isSafeInteger(n) && n > 0);
   return (parts.length ? 'الأجزاء الناقصة ' + parts.join('، ') + ' — ' : '') + message + '.';
 }

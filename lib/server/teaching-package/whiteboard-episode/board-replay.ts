@@ -1,4 +1,11 @@
-import type { WhiteboardProgram } from '@openmaic/dsl';
+import {
+  walkWhiteboardContent,
+  whiteboardBoardWidths,
+  whiteboardProgramAt,
+  type WhiteboardBoardTable,
+  type WhiteboardBoardWindow,
+  type WhiteboardProgram,
+} from '@openmaic/dsl';
 import { markIds } from './pen-members';
 import type { WhiteboardWriterBoardObject } from '@openmaic/generation';
 
@@ -103,4 +110,42 @@ export function foldWhiteboardWriterBoard(
       }
     }
   }
+}
+
+/** The same earlier ink on another board width, or nothing when part of it has no place there. */
+export function writerBoardAt(
+  programs: readonly WhiteboardProgram[],
+  keep: (id: string) => boolean = () => true,
+) {
+  const at = (width: number): WhiteboardWriterBoardObject[] | undefined => {
+    if (programs.some((program) => !whiteboardBoardWidths(program).includes(width)))
+      return undefined;
+    const board = new Map<string, WhiteboardWriterBoardObject>();
+    for (const program of programs)
+      foldWhiteboardWriterBoard(board, whiteboardProgramAt(program, width));
+    return [...board.values()].filter(({ id }) => keep(id));
+  };
+  // The Writer is told nothing of these: they are only where wide work moves on that board.
+  return Object.assign(at, { rooms: (width: number) => boardRooms(programs, width) });
+}
+
+export interface BoardRooms {
+  readonly windows: readonly WhiteboardBoardWindow[];
+  readonly tables: readonly WhiteboardBoardTable[];
+}
+
+/** The rooms of the earlier ink on one width, for the content that each object has now. */
+function boardRooms(programs: readonly WhiteboardProgram[], width: number): BoardRooms {
+  const windows = new Map<string, WhiteboardBoardWindow>();
+  const tables = new Map<string, WhiteboardBoardTable>();
+  for (const program of programs) {
+    const { steps, boardView } = whiteboardProgramAt(program, width);
+    walkWhiteboardContent(steps, ({ id, version }) => {
+      const own = boardView?.windows?.find((item) => item.id === id && item.version === version);
+      if (own) windows.set(id, own);
+      else windows.delete(id);
+    });
+    for (const table of boardView?.tables ?? []) tables.set(table.id, table);
+  }
+  return { windows: [...windows.values()], tables: [...tables.values()] };
 }

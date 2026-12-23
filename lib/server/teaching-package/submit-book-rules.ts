@@ -53,12 +53,20 @@ import {
   citedContentUnitIds,
   orderedScenes,
 } from '@/lib/server/teaching-package/content-unit-coverage';
+import {
+  plannerStatementsOf,
+  readPlannerJudge,
+  type PlannerStage,
+} from '@/lib/server/teaching-package/math-planner-delivery';
+import { isReplaceable } from '@/lib/server/teaching-package/math-planner-turn';
+import { mathPlannerPin } from '@/lib/server/teaching-package/math-planner-version';
+import { scenePlayPositions } from '@/lib/server/teaching-package/scene-position';
 import { teachingRoleOf } from '@/lib/server/teaching-package/teaching-scene';
 import { readSectionCoverageForVersion } from '@/lib/server/teaching-package/successor-model';
 import { outlineFromScene, ownPlanSnapshot } from '@/lib/server/agent-runtime/generation-tools';
-import type { AppDocumentOutline } from '@/lib/document-store/persistence-types';
+import type { AppDocument, AppDocumentOutline } from '@/lib/document-store/persistence-types';
 import type { SceneOutline } from '@/lib/types/generation';
-import type { TeachingModelLineage } from '@/lib/types/teaching-package';
+import type { GenerationInputSnapshot, TeachingModelLineage } from '@/lib/types/teaching-package';
 import type { AppScene, Scene } from '@/lib/types/stage';
 
 /** One book finding on the live Stage: the Scene it is about (none for a missing slide). */
@@ -174,7 +182,7 @@ export async function checkSubmitBookRules(
         ]),
       ]
     : undefined;
-  const coverageBook = correctionCoverageBook(
+  const rebuilt = correctionCoverageBook(
     {
       essentialContentUnitIds: coverage?.essentialContentUnitIds,
       bookUnitFacts: undefined,
@@ -188,7 +196,13 @@ export async function checkSubmitBookRules(
     // Experiment (1 Dec 2026): the same coverage book as the run (MATH one-slide checks).
     snapshot.subjectCode,
   );
-  if (!coverageBook) return null;
+  if (!rebuilt) return null;
+  // Planner V3: a title cited with its task, and applications typed as examples, are judged
+  // as the run judged them. The label says whose run that was, never the record itself.
+  const coverageBook =
+    mathPlannerPin(snapshot) === 'v3'
+      ? { ...rebuilt, ...snapshot.mathPlannerAssessment?.bookUnits }
+      : rebuilt;
   const projected = projectScenes(scenes, outline);
   // By play position, never by outline id: two Scenes may share one plan entry (wave 1
   // review, L6).
@@ -268,6 +282,97 @@ export async function checkSubmitBookRules(
     message: diagnostic.message,
   }));
   return { uncovered: [...gaps, ...merged], outOfOrder: order };
+}
+
+/**
+ * What the mathematics Planner V3 pinned on a version, or null for every other version. A label
+ * this build does not know is refused: its lesson can be judged neither as today's nor as V3.
+ */
+export async function readSubmitPlanner(
+  pool: Queryable,
+  version: { id: string; tenantId: string },
+): Promise<GenerationInputSnapshot | null> {
+  const context = await readRetainedVersionContext(pool, version.id, {
+    tenantId: version.tenantId,
+  });
+  const pin = mathPlannerPin(context?.inputSnapshot);
+  if (pin === 'unknown')
+    throw new TeachingPackageError(
+      'STALE_STATE',
+      'the version was planned by a Planner this build does not know, so what its lesson owes cannot be checked; submit it from a build that knows its Planner',
+      { reason: 'math_planner_version_unknown' },
+    );
+  return pin === 'v3' ? context!.inputSnapshot : null;
+}
+
+/**
+ * Planner V3: the refusal for a lesson that does not deliver what its plan owes, or `null`.
+ * What the run dropped and recorded is not refused: it is a warning a person accepts
+ * (`plannerDeliveryWarnings`). Ids, codes and slide titles only, never book text.
+ */
+export async function plannerDeliveryRefusal(
+  pool: Queryable,
+  version: { id: string; tenantId: string; teachingModel: TeachingModelLineage },
+  snapshot: GenerationInputSnapshot | null,
+  document: Pick<AppDocument, 'scenes' | 'stage' | 'outline'>,
+): Promise<TeachingPackageError | null> {
+  if (!snapshot) return null;
+  const { units } = await readAllContentUnitsForVersion(pool, version.id, {
+    tenantId: version.tenantId,
+  });
+  const { defectsOf } = await readPlannerJudge(pool, version, snapshot, units, {
+    outline: document.outline as PlannerStage['outline'],
+    language: document.stage.language,
+  });
+  const defects = defectsOf(document.scenes).filter(({ blocking }) => blocking);
+  if (defects.length === 0) return null;
+  const statements = plannerStatementsOf(defects, document.scenes, snapshot.learningObjectives);
+  const positions = scenePlayPositions(document.scenes);
+  const rewritten = document.scenes.filter((scene) =>
+    defects.some(({ rewriteOutlineId }) => rewriteOutlineId === (scene.outlineId ?? scene.id)),
+  );
+  // The dialog that lists slides says they are to be generated again. It is right only when
+  // that settles every defect: otherwise the whole sentence is what a person has to read.
+  const settled = defects.every(({ rewriteOutlineId }) =>
+    rewritten.some(
+      (scene) =>
+        (scene.outlineId ?? scene.id) === rewriteOutlineId &&
+        // A regeneration leaves a board as it is when the plan does not owe its stop.
+        isReplaceable(defectsOf, document.scenes, scene),
+    ),
+  );
+  return new TeachingPackageError(
+    'SLIDES_NEED_REGENERATION',
+    `لا يمكن إرسال الحزمة لأن الدرس لا يقدّم كل ما خُطّط له: ${statements
+      .map(({ text }) => text)
+      .join(' ')}`,
+    {
+      reason: 'math_planner_delivery',
+      ...(settled
+        ? {
+            slides: rewritten.map((scene) => ({
+              sceneId: scene.id,
+              position: positions.get(scene.id) ?? scene.order,
+              title: scene.title ?? '',
+              codes: [
+                ...new Set(
+                  defects.flatMap(({ code, rewriteOutlineId }) =>
+                    rewriteOutlineId === (scene.outlineId ?? scene.id) ? [code] : [],
+                  ),
+                ),
+              ],
+            })),
+          }
+        : {}),
+      findings: defects.map(({ code, message, sceneId, outlineId, objectiveRef }) => ({
+        ...(sceneId ? { sceneId } : {}),
+        ...(outlineId ? { outlineId } : {}),
+        ...(objectiveRef ? { objectiveRef } : {}),
+        code,
+        message,
+      })),
+    },
+  );
 }
 
 /** The refusal for a section or a check pair the live Stage no longer has, or `null`. */

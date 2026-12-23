@@ -389,13 +389,16 @@ describe('assessment authority through editing and review (g5.v16)', () => {
   async function seedDraft(
     kind: Kind,
     model: typeof V16 = V16,
+    audit?: string[],
   ): Promise<{ stageId: string; versionId: string }> {
     counter += 1;
     const stageId = `stage-authority-${counter}`;
     const versionId = `tpv-authority-${counter}`;
     const attemptId = `tpa-authority-${counter}`;
     const learningItem = { type: 'lesson' as const, id: `li-authority-${counter}` };
-    await serverStore().saveDocument(documentOf(stageId, kind));
+    const initial = documentOf(stageId, kind);
+    if (audit) (initial.scenes[0] as AppScene).auditedQuestions = audit;
+    await serverStore().saveDocument(initial);
     await insertVersion(pool as never, {
       id: versionId,
       aggregate: { tenantId: TENANT, learningItem },
@@ -494,6 +497,22 @@ describe('assessment authority through editing and review (g5.v16)', () => {
       details?: { slides?: Array<{ codes: string[] }> };
     } | null;
   };
+
+  it('does not accept, replace or delete independent checks from the editor', async () => {
+    for (const original of [undefined, ['server']]) {
+      const { stageId } = await seedDraft('clean', V16, original);
+      const document = await open(stageId);
+      const scene = document.scenes[0]! as AppScene;
+      for (const audit of [['client'], [], undefined]) {
+        const edited = { ...scene, title: 'edited' };
+        if (audit) edited.auditedQuestions = audit;
+        else delete edited.auditedQuestions;
+        await store.putScene(stageId, edited);
+        expect(lastStatus).toBeLessThan(300);
+        expect((await stored(stageId, scene.id))?.auditedQuestions).toEqual(original);
+      }
+    }
+  });
 
   // -- A5c ------------------------------------------------------------------------------
 

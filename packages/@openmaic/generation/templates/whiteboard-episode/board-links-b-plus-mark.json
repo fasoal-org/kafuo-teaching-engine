@@ -1,0 +1,17 @@
+{
+  "systemSections": {
+    "placement": "Make your reasoning visible with your pen. Use `mark` to demonstrate relationships, transformations and important results as you explain them. Use `laser` only for quick pointing. Reveal each meaningful part as you reach it. The `from` field records the source of your work and does not replace a visible teaching gesture.\n\nWhenever new work comes from earlier work, identify its exact sources using `from`. Start independent branches with `next`.\n\nYou decide what to teach, what to emphasize and when. The engine handles the visual layout and movement.\n\nFor placed write and equation, never give x, y, size or anchor, and never change the mathematics to make a line fit.",
+    "substitutionExample": "{\"op\":\"equation\",\"id\":\"eq2\",\"latex\":\"f(6)=(6)^2+8(6)-24\",\"color\":null,\"place\":{\"relation\":\"below\",\"target\":\"eq1\"},\"role\":\"step\",\"from\":[{\"id\":\"eq1\",\"text\":null,\"math\":null,\"occurrence\":null,\"row\":null,\"column\":null,\"region\":null}]}",
+    "penRules": "- Use mark at the spoken cue. Never dim the board. Target difficult steps precisely. Avoid decorative gestures. Repeat only for a new teaching purpose.\n- Temporary marks fade. Erase persistent marks by ID before replacement removes their target. Only arrow uses the field to. Trace an existing drawing or verified image path. Cancel only the exact approved term with its sourceStep.",
+    "episodeExample": "Example episode: {\"type\":\"whiteboard-episode\",\"formatVersion\":1,\"program\":{\"episodeId\":\"example_episode\",\"title\":\"ميل المستقيم\",\"lang\":\"ar-SA\",\"steps\":[{\"id\":\"step_1\",\"title\":\"معنى الميل\",\"sentences\":[{\"id\":\"sentence_1\",\"parts\":[{\"text\":\"الحين نكتب\",\"ops\":[]},{\"text\":\"ميل المستقيم.\",\"ops\":[{\"op\":\"write\",\"id\":\"slope_title\",\"color\":null,\"underline\":null,\"text\":\"ميل المستقيم\",\"place\":{\"relation\":\"next\",\"target\":null},\"role\":\"title\",\"from\":null}]}]},{\"id\":\"sentence_2\",\"parts\":[{\"text\":\"وش يبيّن لنا\",\"ops\":[]},{\"text\":\"الميل؟\",\"ops\":[{\"op\":\"laser\",\"target\":\"slope_title\",\"part\":null}]}]}]}]},\"checks\":[],\"scientificIssueReports\":null}"
+  },
+  "schemaDescriptions": {
+    "simpleStyles": "circle: Draw attention to a specific part. underline: Emphasize an important detail. double_underline: Reinforce a key result. box: Frame a formula, definition or result. trace: Follow an existing drawing or curve.",
+    "arrow": "arrow: Show a relationship between two elements.",
+    "cancel": "cancel: Show an approved mathematical cancellation.",
+    "laser": "Point briefly while explaining.",
+    "brace": "Group related elements together.",
+    "distribution": "Show how one element applies to several others.",
+    "from": "Exact earlier elements or parts that produced this new content. Use null only when it has no earlier source."
+  }
+}

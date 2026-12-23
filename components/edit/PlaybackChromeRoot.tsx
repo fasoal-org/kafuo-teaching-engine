@@ -26,6 +26,7 @@ import { PlaybackEngine, computePlaybackView, shouldAutoResumeLecture } from '@/
 import type { EngineMode, PlaybackEngineCallbacks, TriggerEvent, Effect } from '@/lib/playback';
 import type { ActivityEvent, AuthoredPauseEvent } from '@/lib/playback/types';
 import type { WhiteboardAuthorPlayback } from '@/lib/playback/whiteboard-author-player';
+import type { WhiteboardThinkingStop } from '@/lib/playback/thinking-stop';
 import {
   createWhiteboardWidgetDraftInput,
   type WhiteboardWidgetDraftInput,
@@ -56,6 +57,7 @@ import {
 } from '@/lib/playback/comparison-whiteboard-preview';
 import {
   createComparisonWhiteboardAudio,
+  createReplayWhiteboardAudio,
   createSignedStepAudio,
   requestSignedWhiteboardAdvance,
   signedContinuationCursor,
@@ -122,6 +124,8 @@ import { ActionEngine } from '@/lib/action/engine';
 import { endLectureBoard } from '@/lib/action/lecture-board';
 import { toggleShownBoard, useShownBoard } from '@/lib/whiteboard/shown-board';
 import { createAudioPlayer } from '@/lib/utils/audio-player';
+import { createWhiteboardReplayAudio } from '@/lib/playback/whiteboard-replay-audio';
+import { narrationAddress } from '@/lib/playback/narration-address';
 import { useDiscussionTTS } from '@/lib/hooks/use-discussion-tts';
 import { useWidgetIframeStore } from '@/lib/store/widget-iframe';
 import type { AudioIndicatorState } from '@/components/roundtable/audio-indicator';
@@ -348,7 +352,11 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
       card: HoldCardView;
       thinkingMs: number;
       stepId?: string;
+      thinking?: WhiteboardThinkingStop;
     } | null>(null);
+    const [signedThinking, setSignedThinking] = useState<WhiteboardThinkingStop | null>(null);
+    const [partsSlot, setPartsSlot] = useState<HTMLElement | null>(null);
+    const [restartSlot, setRestartSlot] = useState<HTMLElement | null>(null);
     const holdPresentations = useRef(0);
     // GTP fix-plan V1.1 A4: the scenes whose authored pause has ended (a non-Math
     // pause-and-try offers "show solution" only after it).
@@ -560,6 +568,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
             void recheckSignedStep();
           },
           () => void advanceSignedBoard(),
+          setSignedThinking,
         );
     }, [automaticPauseKey]);
     const nativeHold = useRef<{
@@ -720,7 +729,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
         plan: participation,
         openRun: (request, signal) =>
           openAuthorWhiteboardRun(evidenceScope, request, signal, !isOwner),
-        presentHold(action, resume, at) {
+        presentHold(action, resume, at, thinking) {
           const hold = { actionId: action.id, resume };
           nativeHold.current = hold;
           const dismiss = () => {
@@ -742,6 +751,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
               id: action.id,
               stepId: described.stepId,
               thinkingMs: optionalThinkingMs(action),
+              ...(thinking ? { thinking } : {}),
               card: {
                 heading: described.heading,
                 generic: described.generic,
@@ -801,6 +811,9 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
     const [nativeAudio] = useState(createAudioPlayer);
     const [signedAudio] = useState(createSignedStepAudio);
     const [comparisonAudio] = useState(createComparisonWhiteboardAudio);
+    // Hearing an earlier part again has its own players. The lesson's recording keeps its place.
+    const [replayAudio] = useState(createReplayWhiteboardAudio);
+    const [nativeReplayAudio] = useState(() => createWhiteboardReplayAudio(narrationAddress));
     // GTP fix-plan V1.1 B-review minor 5: the ended pauses survive a reload resume (the tab's
     // session storage, per Stage); a scene whose kept narration ended counts as ended too.
     const pauseStageIdRef = useRef(learnerStageId);
@@ -1948,6 +1961,8 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
         nativeAudio.destroy();
         signedAudio.stop();
         comparisonAudio.stop();
+        replayAudio.stop();
+        nativeReplayAudio.stop();
         if (discussionAbortRef.current) {
           discussionAbortRef.current.abort();
         }
@@ -1964,7 +1979,9 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
       nativeAudio.setMuted(ttsMuted);
       signedAudio.setMuted(ttsMuted);
       comparisonAudio.setMuted(ttsMuted);
-    }, [nativeAudio, signedAudio, comparisonAudio, ttsMuted]);
+      replayAudio.setMuted(ttsMuted);
+      nativeReplayAudio.setMuted(ttsMuted);
+    }, [nativeAudio, signedAudio, comparisonAudio, replayAudio, nativeReplayAudio, ttsMuted]);
 
     // Sync volume from settings store to audioPlayer
     const ttsVolume = useSettingsStore((s) => s.ttsVolume);
@@ -1974,8 +1991,18 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
         nativeAudio.setVolume(ttsVolume);
         signedAudio.setVolume(ttsVolume);
         comparisonAudio.setVolume(ttsVolume);
+        replayAudio.setVolume(ttsVolume);
+        nativeReplayAudio.setVolume(ttsVolume);
       }
-    }, [nativeAudio, signedAudio, comparisonAudio, ttsVolume, ttsMuted]);
+    }, [
+      nativeAudio,
+      signedAudio,
+      comparisonAudio,
+      replayAudio,
+      nativeReplayAudio,
+      ttsVolume,
+      ttsMuted,
+    ]);
 
     // Sync playback speed to audio player (for live-updating current audio)
     const playbackSpeed = useSettingsStore((s) => s.playbackSpeed);
@@ -2641,15 +2668,31 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
       if (hold?.actionId === shownPause.id) hold.resume();
       else engineRef.current?.continueAfterPause();
     };
-    const thinkingOverlay =
-      mode === 'playback' && !activeActivity && nativeRun && thinkingMs && pausePresentation ? (
-        <BoardThinkingCountdown
-          key={pausePresentation}
-          presentation={pausePresentation}
-          durationMs={thinkingMs}
-          onContinue={continuePause}
-        />
-      ) : null;
+    const thinkingStop = visibleSignedPause ? signedThinking : previewPause?.thinking;
+    const thinkingShown =
+      mode === 'playback' && !activeActivity && nativeRun && thinkingMs && pausePresentation;
+    const thinking =
+      thinkingShown && thinkingStop
+        ? { stop: thinkingStop, durationMs: thinkingMs, onContinue: continuePause }
+        : undefined;
+    const thinkingOverlay = thinkingShown ? (
+      <BoardThinkingCountdown
+        key={pausePresentation}
+        presentation={pausePresentation}
+        durationMs={thinkingMs}
+        onContinue={continuePause}
+        stop={thinkingStop}
+      />
+    ) : null;
+    // A measured board shows the captions, the sound and the parts of the lesson itself.
+    const measuredBoard =
+      boardLesson &&
+      Boolean(
+        (signedBoard ?? staffPreview)?.scene.content.program?.boardView ||
+        (nativeRun &&
+          currentScene?.type === 'whiteboard-episode' &&
+          currentScene.content.program?.boardView),
+      );
     const playbackChrome = (
       <div
         ref={stageRef}
@@ -2684,7 +2727,9 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
               fullscreen={isPresenting}
               toggleFullscreen={togglePresentation}
               captions={captions}
-              toggleCaptions={() => setCaptions((v) => !v)}
+              toggleCaptions={measuredBoard ? undefined : () => setCaptions((v) => !v)}
+              partsSlot={measuredBoard ? setPartsSlot : undefined}
+              restartSlot={measuredBoard ? setRestartSlot : undefined}
               select={(id) => moveLesson(id, engineMode === 'playing')}
               prev={
                 currentSceneIndex > 0
@@ -2703,7 +2748,11 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
             <Header
               currentSceneTitle={
                 currentScene?.title ||
-                (isCourseComplete && isPendingScene ? t('stage.courseComplete') : '')
+                (isCourseComplete && isPendingScene
+                  ? t('stage.courseComplete')
+                  : currentScene
+                    ? t('edit.slideInsertion.untitledPart', { order: currentSceneIndex + 1 })
+                    : '')
               }
               mode={mode}
               proModeActive={proModeActive}
@@ -3009,6 +3058,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
 
           {boardLesson &&
             captions &&
+            !measuredBoard &&
             currentScene?.type === 'whiteboard-episode' &&
             (engineMode === 'playing' || engineMode === 'paused') &&
             lectureSpeech && (
@@ -3345,6 +3395,9 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
           authorPlayback,
           hold: boardHold,
           thinkingOverlay,
+          thinking,
+          replay: signedBoard?.replay,
+          replayAudio: signedBoard || staffPreview ? replayAudio : nativeReplayAudio,
           run: nativeRun,
           rasters: signedBoard ? signedBoard.rasters : staffPreview?.rasters,
           predecessors:
@@ -3357,6 +3410,16 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
           lesson: boardLesson
             ? {
                 timing,
+                ...(measuredBoard && {
+                  chrome: {
+                    captions,
+                    toggleCaptions: () => setCaptions((v) => !v),
+                    muted: ttsMuted,
+                    toggleMuted: () => setTTSMuted(!ttsMuted),
+                    partsSlot,
+                    restartSlot,
+                  },
+                }),
                 reviewing,
                 auto: lessonAuto,
                 setAuto: setLessonAuto,

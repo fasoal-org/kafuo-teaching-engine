@@ -44,6 +44,7 @@ import {
 import { foldWhiteboardWriterBoard } from './board-replay';
 import { replayDigest, verifyInkReplay } from './ink-replay';
 import { projectWhiteboardEpisodeParticipation } from './participation';
+import { markIds } from './pen-members';
 import {
   parseRenditionCapture,
   readRenditionCapture,
@@ -532,8 +533,7 @@ function checkedEvidence(input: EvidenceInput, evidence: WhiteboardEvidenceReply
       for (const op of step.ops) {
         if (op.op === 'mark') {
           if (op.persistence === 'persistent') objects.add(op.id);
-          for (const t of [op.target, op.to])
-            if (t) for (const id of t.members ?? [t.id]) referenceIds.add(id);
+          for (const id of markIds(op)) referenceIds.add(id);
           continue;
         }
         if ('id' in op) {

@@ -141,6 +141,11 @@ export interface BookPartMap {
   exercisesAfterSummary?: boolean;
   /** D1 (28 Nov 2026): book units in book order, to check cited exercises vs. summary. */
   bookUnits?: readonly KafuoBookStructureUnit[];
+  /**
+   * Mathematics Planner V3 only, set by the runner: a check quiz bound to exact book items.
+   * A placement never grounds it again on its block's units. Absent on every other run.
+   */
+  isBoundQuiz?: (outlineId: string) => boolean;
 }
 
 /**
@@ -1170,6 +1175,7 @@ function regroundCheckQuizzes(
     const description = slides.map((slide) => slide.title).join(' • ');
     outlines = outlines.map((outline) => {
       if (outline.type !== 'quiz' || outline.teachingStage?.flowIndex !== quizAt) return outline;
+      if (map.isBoundQuiz?.(outline.id)) return outline;
       ids.push(outline.id);
       return { ...outline, sourceContentUnitIds: now, description, keyPoints };
     });

@@ -7,9 +7,9 @@ import { join } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 import type { ConnectableQueryable } from '@openmaic/storage/server/reference';
 import { readStageFreshnessManifest } from '@openmaic/storage';
-import type { SceneOutline } from '@openmaic/generation';
+import { WhiteboardWriterError, type SceneOutline } from '@openmaic/generation';
 import type { WhiteboardEpisodeContent, WhiteboardOp } from '@openmaic/dsl';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import type { AppDocumentOutline, AppStage } from '@/lib/document-store/persistence-types';
 import { validateAppScene, validateAppStage } from '@/lib/document-store/validators';
@@ -41,6 +41,10 @@ import { episodeRunFingerprint } from '@/lib/server/speech/fingerprint';
 import { writeNarrationAudio } from '@/lib/server/speech/narration-audio-store';
 import { buildWhiteboardEpisodeTimeline } from '@/lib/server/teaching-package/whiteboard-episode/timeline';
 import { readNativeWhiteboardAuthorPreview } from '@/lib/server/teaching-package/whiteboard-episode/comparison-preview';
+import {
+  BOARD_PLAN_REASONS,
+  PLACEMENT_REASONS,
+} from '@/lib/server/teaching-package/whiteboard-episode/layout-engine';
 import type { LegacySpeechAction } from '@/lib/types/action';
 import { makeScene, type AppScene } from '@/lib/types/stage';
 import type { TeachingFlowEntry } from '@/lib/types/teaching-package';
@@ -520,6 +524,66 @@ describe('Whiteboard-Only scene editing through the authorized services', () => 
     },
     30000,
   );
+
+  // The board is placed inside the Writer step. These boards are not relational, so the
+  // refusal is raised where the same step reads the reply.
+  async function refuseBoard(message: string) {
+    const repair = await import('@/lib/server/teaching-package/whiteboard-episode/writer-repair');
+    const refused = vi.spyOn(repair, 'bindEpisodeAnchors').mockImplementation(() => {
+      throw new WhiteboardWriterError(
+        'WHITEBOARD_WRITER_INVALID_PROGRAM',
+        '/program/steps/0/ops/0',
+        message,
+      );
+    });
+    onTestFinished(() => refused.mockRestore());
+  }
+  const refusedPlan = {
+    code: 'SCENE_CONTENT_GENERATION_FAILED',
+    details: {
+      boardReview: {
+        code: 'WB_PLAN_OVERLAP_S1_O1',
+        message: expect.stringContaining('الخطوة 1، العملية 1'),
+        step: 1,
+        opIndex: 0,
+      },
+    },
+  };
+
+  it.each([
+    ['the planner', BOARD_PLAN_REASONS.overlap, 1, refusedPlan],
+    [
+      'the Writer check',
+      PLACEMENT_REASONS.overlap,
+      2,
+      { code: 'WHITEBOARD_WRITER_INVALID_PROGRAM' },
+    ],
+  ] as const)('keeps the saved board when %s fails', async (_, message, count, seen) => {
+    await refuseBoard(message);
+    const before = (await store.loadDocument(id))!.scenes;
+    await expect(
+      regenerate(() => episode('axis', changedSpeech, [write('axis-line')])),
+    ).rejects.toMatchObject(seen);
+    expect(stages).toEqual(Array(count).fill('scene-actions'));
+    expect((await store.loadDocument(id))!.scenes).toEqual(before);
+  });
+
+  it.each([
+    ['the planner', BOARD_PLAN_REASONS.overlap, 1, refusedPlan],
+    [
+      'the Writer check',
+      PLACEMENT_REASONS.overlap,
+      2,
+      { message: 'the slide could not be generated; nothing was written' },
+    ],
+  ] as const)('inserts nothing when %s refuses the board', async (_, message, count, seen) => {
+    await refuseBoard(message);
+    await expect(
+      insert(() => episode(insertionId, 'Study the marks on the line.', [refer('axis-line')])),
+    ).rejects.toMatchObject(seen);
+    expect(stages).toEqual(['scene-outlines-stream', ...Array(count).fill('scene-actions')]);
+    expect((await store.loadDocument(id))!.scenes).toHaveLength(3);
+  });
 
   it('regenerates natively, invalidates exactly the authored dependents, and removes stale voice', async () => {
     const unrelatedRev = await sceneRevision(other.id);

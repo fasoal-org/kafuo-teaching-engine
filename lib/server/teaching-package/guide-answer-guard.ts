@@ -53,6 +53,7 @@
  */
 import {
   announcesGuideAnswer,
+  arabicNumberWords,
   compareGuideAnswer,
   guideAnswerShown,
   leaksGuideAnswer,
@@ -238,6 +239,10 @@ export interface GuideAnswerGuard {
    */
   writtenQuestionsOf(outlineId: string): QuizQuestion[];
 }
+
+/** What a question says right after an answer word: «(الجواب: 4)», «الإجابة هي أربعة.» */
+const TOLD_ANSWER =
+  /(?:الجواب|الإجابة|الاجابة|\banswer)\s*(?:هو|هي|is)?\s*[:=]?\s*([^\n()؟?،؛.]+(?:\.\d+)?)/giu;
 
 const GUIDE_LEAK_ISSUE_HEAD = 'this slide may state the answer of item ';
 const GUIDE_LEAK_ISSUE_TAIL =
@@ -848,7 +853,20 @@ export function createGuideAnswerGuard(options: {
   unitTexts: ReadonlyMap<string, string>;
   /** Called once per settled outline (for the attempt snapshot and the log). */
   onSettled?: (settlement: GuideAnswerSettlement) => void;
+  /**
+   * Mathematics Planner V3 only. An item that lost its key in the settlement is still read for
+   * its answer in the question itself, and every question taken out of an attempt is recorded.
+   * Every other lesson keeps what it does today: such a question stays, and only an attempt
+   * that is left with none is recorded.
+   */
+  strictAttempts?: boolean;
+  /**
+   * Mathematics Planner V3 only: reads an item's own question with its values in brackets
+   * whole. Absent: `guideItemQuestionText`.
+   */
+  questionTextOf?: typeof guideItemQuestionText;
 }): GuideAnswerGuard {
+  const questionTextOf = options.questionTextOf ?? guideItemQuestionText;
   let plans: ReadonlyMap<string, GuideOutlinePlan> = new Map();
   /** Exercise items that left the lesson (their attempt question and solution item). */
   const removed = new Set<string>();
@@ -896,7 +914,7 @@ export function createGuideAnswerGuard(options: {
     const key = guideItemKey(item);
     let text = ownTexts.get(key);
     if (text === undefined) {
-      text = guideItemQuestionText(options.unitTexts.get(item.contentUnitId) ?? '', item);
+      text = questionTextOf(options.unitTexts.get(item.contentUnitId) ?? '', item);
       ownTexts.set(key, text);
     }
     return text;
@@ -904,7 +922,7 @@ export function createGuideAnswerGuard(options: {
 
   /** An exercise item's numbers in its OWN book question (its question number out). */
   const givensOf = (item: KeyedGuideItem, number: number | null): Set<string> => {
-    const own = guideItemQuestionText(options.unitTexts.get(item.contentUnitId) ?? '', {
+    const own = questionTextOf(options.unitTexts.get(item.contentUnitId) ?? '', {
       element: item.element,
       number,
       letter: item.letter,
@@ -1150,6 +1168,63 @@ export function createGuideAnswerGuard(options: {
     return findings;
   };
 
+  /**
+   * The questions that still state the answer of an item the attempt no longer keys
+   * (`strictAttempts`). Losing the key took the item out of the plan every check reads, so the
+   * question that gives it away was kept.
+   */
+  const unkeyedLeaks = (
+    original: GuideOutlinePlan,
+    plan: GuideOutlinePlan | undefined,
+    content: unknown,
+  ): GuideAnswerFinding[] => {
+    const keyed = new Set((plan?.items ?? []).map(guideItemKey));
+    const items = original.items.filter((item) => {
+      const key = guideItemKey(item);
+      return !keyed.has(key) && !removed.has(key);
+    });
+    return items.length === 0
+      ? []
+      : attemptFindings({ ...original, items }, content).filter(
+          ({ code, where }) => code === 'GUIDE_ANSWER_LEAK' && where === 'stem',
+        );
+  };
+
+  /**
+   * The questions that say the answer outright, «(الجواب: 4)» or «(الجواب أربعة)»
+   * (`strictAttempts`). A number the exercise prints too is no leak by itself, so the word
+   * before it is what tells.
+   */
+  const toldOutright = (original: GuideOutlinePlan, content: unknown): GuideAnswerFinding[] => {
+    const questions = questionsOf(content);
+    const tied =
+      original.questionCount !== undefined && questions.length === original.questionCount;
+    return questions.flatMap((question, index) => {
+      const stem = typeof question.question === 'string' ? decode(question.question) : '';
+      const told = [...stem.replace(DIACRITICS, '').matchAll(TOLD_ANSWER)].map(([, said]) => said!);
+      if (told.length === 0) return [];
+      return original.items
+        .filter((item) => {
+          const own = tied ? original.questionOf?.[guideItemKey(item)] : null;
+          if (removed.has(guideItemKey(item)) || (typeof own === 'number' && own !== index))
+            return false;
+          const { answer } = item;
+          return told.some(
+            (said) =>
+              compareGuideAnswer(answer, said).match ||
+              (answer.type === 'number' && arabicNumberWords(said).includes(Number(answer.value))),
+          );
+        })
+        .map((item) => ({
+          code: 'GUIDE_ANSWER_LEAK' as const,
+          item,
+          where: 'stem' as const,
+          detail: 'the answer is stated',
+          questions: [index],
+        }));
+    });
+  };
+
   return {
     usePlans(next) {
       plans = next;
@@ -1260,6 +1335,12 @@ export function createGuideAnswerGuard(options: {
     },
     checkContent(outline, content) {
       const plan = effective(outline.id);
+      if (options.strictAttempts && content && plans.get(outline.id)?.role === 'attempt')
+        return [
+          ...(plan ? attemptFindings(plan, content) : []),
+          ...unkeyedLeaks(plans.get(outline.id)!, plan, content),
+          ...toldOutright(plans.get(outline.id)!, content),
+        ];
       if (!plan || !content) return [];
       if (plan.role === 'solution') {
         // Re-review finding 1: its checks tried only later are leak-checked as on a try.
@@ -1470,6 +1551,10 @@ export function createGuideAnswerGuard(options: {
         });
         return { drop: true };
       }
+      if (options.strictAttempts)
+        report(outline, 'questions_removed', [], {
+          removedQuestions: [...faulty].sort((a, b) => a - b),
+        });
       return { content: { ...(content as object), questions: kept } };
     },
     useWrittenAttempts(attempts) {

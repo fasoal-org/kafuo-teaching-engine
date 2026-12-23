@@ -1,7 +1,14 @@
-import type { WhiteboardMarkOp, WhiteboardMarkTarget, WhiteboardOp } from '@openmaic/dsl';
-export const physicalTargets = (t: WhiteboardMarkTarget) => t.members ?? [t.id];
-export function markIds(op: WhiteboardMarkOp) {
-  return [...physicalTargets(op.target), ...(op.to ? physicalTargets(op.to) : [])];
+import {
+  whiteboardMarkSelectors,
+  whiteboardTargetIds,
+  type WhiteboardMarkOp,
+  type WhiteboardOp,
+} from '@openmaic/dsl';
+import type { WhiteboardBridgeAnyMark } from '@/packages/@openmaic/whiteboard-runtime/src/host-protocol';
+export const physicalTargets = whiteboardTargetIds;
+/** Every object a mark names. The delivered form of a mark has the same selectors. */
+export function markIds(op: WhiteboardMarkOp | WhiteboardBridgeAnyMark) {
+  return whiteboardMarkSelectors(op as WhiteboardMarkOp).flatMap(physicalTargets);
 }
 export function gestureIds(op: WhiteboardOp) {
   if (op.op === 'mark') return markIds(op);

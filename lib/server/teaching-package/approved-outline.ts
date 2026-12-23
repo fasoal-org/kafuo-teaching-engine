@@ -30,9 +30,15 @@ import type { Queryable } from '@openmaic/storage/document/pg';
 import type { AppDocumentOutline } from '@/lib/document-store/persistence-types';
 import { readRetainedVersionContext, readVersion } from '@/lib/persistence/teaching-package';
 import { getOwnerScopedDocumentStore } from '@/lib/server/agent-runtime/owner-scoped-documents';
+import type { HeldActivity } from '@/lib/server/teaching-package/attempt-release';
 import { isDevelopmentTeachingModel } from '@/lib/server/teaching-package/book-coverage';
 import { LEARNER_HANDOFF_STATUSES } from '@/lib/server/teaching-package/editor-grant';
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
+import {
+  cachedStageReleaseContext,
+  holdsAttempts,
+  stageHeldSet,
+} from '@/lib/server/teaching-package/learner-attempt-hold';
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
 import {
   deriveNativeEpisodeProgressMetadata,
@@ -57,6 +63,11 @@ export interface OutlineScene {
   hasNarration: boolean;
   /** B12 qualified native structure. Does not carry learner progress or a release. */
   nativeEpisode?: NativeEpisodeProgressMetadata;
+  /**
+   * The activities whose release this scene waits for, by the id the Backend records. Empty:
+   * nothing is held. Absent: not known, so its title is not public yet.
+   */
+  heldActivityIds?: string[];
 }
 
 export interface ApprovedOutlineResult {
@@ -86,6 +97,7 @@ export function projectOutlineScenes(
   scenes: AppScene[],
   nativePin?: NativeEpisodeRevisionPin,
   plan?: AppDocumentOutline['outlines'],
+  held?: readonly HeldActivity[],
 ): OutlineScene[] {
   const sentencePin =
     nativePin && hasNativeParticipation(scenes)
@@ -122,6 +134,11 @@ export function projectOutlineScenes(
             : null,
         hasNarration: hasSpeech(scene),
         ...(nativeEpisode ? { nativeEpisode } : {}),
+        ...(held && {
+          heldActivityIds: held
+            .filter(({ sceneId }) => sceneId === scene.id)
+            .map(({ activityId }) => activityId),
+        }),
       };
     });
 }
@@ -309,6 +326,13 @@ export async function readApprovedOutline(
       };
     }
   }
+  // The same held set as the learner's own delivery. Without it nothing is said to be public.
+  const held = holdsAttempts(scenes, version.teachingModel?.version ?? null)
+    ? await cachedStageReleaseContext(pool, version.id, request.tenantId).then(
+        (release) => stageHeldSet(scenes, release, document.stage?.subjectCode ?? null).held,
+        () => undefined,
+      )
+    : [];
   return {
     versionId: version.id,
     stageId: version.currentStageId,
@@ -321,6 +345,7 @@ export async function readApprovedOutline(
       scenes,
       nativePin,
       Array.isArray(outline?.outlines) ? outline.outlines : undefined,
+      held,
     ),
   };
 }

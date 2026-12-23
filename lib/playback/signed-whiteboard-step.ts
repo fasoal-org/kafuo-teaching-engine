@@ -22,12 +22,15 @@ import {
 } from '@/packages/@openmaic/whiteboard-runtime/src/host-protocol';
 import { whiteboardRasterSignature } from '@/packages/@openmaic/whiteboard-runtime/src/ext/image';
 import { CLIENT_CAPABILITIES_HEADER, TE_WEB_DOCUMENT_CAPABILITIES } from './attempt-hold';
+import { createWhiteboardThinkingStop, type WhiteboardThinkingStop } from './thinking-stop';
+import { whiteboardReplayMaterial, type WhiteboardReplayMaterial } from './whiteboard-step-replay';
 import {
   validateWhiteboardWebRun,
   type WhiteboardWebAudio,
   type WhiteboardWebNarrationRun,
   type WhiteboardWebRuntimeArtifact,
 } from './whiteboard-episode-bridge';
+import { createWhiteboardReplayAudio, quietOpening } from './whiteboard-replay-audio';
 
 type WhiteboardScene = Extract<Scene, { type: 'whiteboard-episode' }>;
 
@@ -38,6 +41,8 @@ interface SignedWhiteboardStep {
   rasters?: WhiteboardBridgeRaster[];
   position?: SignedWhiteboardPosition & { lastVisibleSentenceId: string };
   activeHold?: SignedWhiteboardHold;
+  /** The recordings this learner was already given, to hear a step again. */
+  replay?: WhiteboardReplayMaterial;
 }
 
 type SignedWhiteboardHold =
@@ -154,6 +159,88 @@ function signedAudioStage(url: unknown): string | undefined {
   return typeof url === 'string' && url.length <= 4600
     ? SIGNED_AUDIO_PATH.exec(url)?.[1]
     : undefined;
+}
+
+const SIGNED_REPLAY_PATH =
+  /^\/api\/classroom-media\/([a-zA-Z0-9_-]+)\/audio\/tts-[a-zA-Z0-9_-]+\.(?:wav|mp3)\?wbReplay=[a-zA-Z0-9_-]+\.[a-f0-9]{64}$/;
+
+function signedReplayStage(url: unknown): string | undefined {
+  return typeof url === 'string' && url.length <= 4600
+    ? SIGNED_REPLAY_PATH.exec(url)?.[1]
+    : undefined;
+}
+
+/**
+ * Released recordings, each checked like a live one against the delivered board. A list that
+ * does not check leaves the lesson as it is and offers no replay.
+ */
+function parseReleasedRecordings(
+  input: unknown,
+  stageId: string,
+  episode: WhiteboardBridgeEpisode,
+): WhiteboardReplayMaterial | undefined {
+  if (!isObject(input) || !Array.isArray(input.clips) || !Array.isArray(input.sections)) return;
+  const { program, episodeId } = episode;
+  const known = new Map(program.steps.map((step) => [step.id, step]));
+  const clips: Parameters<typeof whiteboardReplayMaterial>[1][number][] = [];
+  for (const clip of input.clips as unknown[]) {
+    const step = isObject(clip) && typeof clip.stepId === 'string' && known.get(clip.stepId);
+    if (
+      !isObject(clip) ||
+      !step ||
+      signedReplayStage(clip.audioUrl) !== stageId ||
+      typeof clip.durationMs !== 'number' ||
+      !Array.isArray(clip.sentences) ||
+      !clip.sentences.length
+    )
+      return;
+    const loaded = parseWhiteboardHostMessage({
+      channel: WHITEBOARD_BRIDGE_CHANNEL,
+      v: WHITEBOARD_BRIDGE_VERSION,
+      kind: 'load',
+      episodes: [{ episodeId, program, timeline: clip.timeline }],
+    });
+    const timeline = loaded?.kind === 'load' ? loaded.episodes[0]?.timeline : undefined;
+    const spoken = new Set(step.sentences.map(({ id }) => id));
+    let before = 0;
+    const windows: WhiteboardWebNarrationRun['windows'][number][] = [];
+    for (const window of clip.sentences as unknown[]) {
+      if (
+        !isObject(window) ||
+        typeof window.sentenceId !== 'string' ||
+        !spoken.delete(window.sentenceId) ||
+        typeof window.startMs !== 'number' ||
+        typeof window.endMs !== 'number' ||
+        !(window.startMs >= before && window.endMs > window.startMs)
+      )
+        return;
+      before = window.endMs;
+      windows.push({
+        sentenceId: window.sentenceId,
+        startMs: window.startMs,
+        endMs: window.endMs,
+      });
+    }
+    if (!timeline || before !== clip.durationMs) return;
+    const url = clip.audioUrl as string;
+    clips.push({
+      durationMs: clip.durationMs,
+      windows,
+      entries: timeline.entries,
+      open: async () => url,
+    });
+  }
+  const sections: { stepId: string; title: string }[] = [];
+  for (const section of input.sections as unknown[]) {
+    if (
+      !isObject(section) ||
+      typeof section.stepId !== 'string' ||
+      known.get(section.stepId)?.title !== section.title
+    )
+      return;
+    sections.push({ stepId: section.stepId, title: section.title as string });
+  }
+  return whiteboardReplayMaterial(episodeId, clips, sections) ?? undefined;
 }
 
 async function verifyRaster(raster: WhiteboardBridgeRaster): Promise<boolean> {
@@ -352,12 +439,14 @@ async function parseSignedWhiteboardStep(
     },
     actions: [],
   };
+  const replay = parseReleasedRecordings(narration.replay, stageId, episode);
   return {
     scene,
     run,
     predecessors: loadedPredecessors,
     position,
     activeHold,
+    ...(replay && { replay }),
     ...(episode.rasters !== undefined ? { rasters: episode.rasters } : {}),
   };
 }
@@ -558,6 +647,8 @@ export function startSignedWhiteboardAutoPause(
   reached: boolean,
   recheck: (advancedCursor?: number) => void,
   continueThinking?: () => void,
+  /** The time of an optional stop, for the learner who asks for more of it. */
+  onThinking?: (stop: WhiteboardThinkingStop | null) => void,
 ): () => void {
   if (pause.action.resume !== 'auto' || (!reached && pause.autoPauseRemainingMs === null))
     return () => {};
@@ -566,10 +657,14 @@ export function startSignedWhiteboardAutoPause(
     // The signed cursor is learner-controlled for this interval. Never prefetch the
     // solution or start the deadline before both narration and ink have finished.
     if (!reached || !continueThinking) return () => {};
-    const deadline = setTimeout(() => {
+    const stop = createWhiteboardThinkingStop(optionalMs, () => {
       if (readGrantLearnerKeyCookie() === learnerKey) continueThinking();
-    }, optionalMs);
-    return () => clearTimeout(deadline);
+    });
+    onThinking?.(stop);
+    return () => {
+      stop.dispose();
+      onThinking?.(null);
+    };
   }
   const request = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -654,14 +749,26 @@ export function createComparisonWhiteboardAudio() {
   return createProtectedWhiteboardAudio((url) => comparisonWhiteboardAudioStage(url) !== undefined);
 }
 
+/** Its own element, so hearing a part again never touches the lesson's recording. */
+export function createReplayWhiteboardAudio() {
+  return createWhiteboardReplayAudio(async (url) =>
+    signedReplayStage(url) !== undefined || comparisonWhiteboardAudioStage(url) !== undefined
+      ? url
+      : null,
+  );
+}
+
 function createProtectedWhiteboardAudio(validUrl: (url: string) => boolean) {
   let media: HTMLAudioElement | undefined;
   let ended: (() => void) | undefined;
   let rate = 1;
   let volume = 1;
   let muted = false;
+  /** Opening at another moment. The learner's own sound switch waits for its end. */
+  let silent = false;
   const audio = {
     async play(url: string) {
+      const opensSilent = silent;
       audio.stop();
       if (!validUrl(url)) return false;
       const next = new Audio();
@@ -673,7 +780,8 @@ function createProtectedWhiteboardAudio(validUrl: (url: string) => boolean) {
       next.src = url;
       next.playbackRate = rate;
       next.volume = volume;
-      next.muted = muted;
+      silent = opensSilent;
+      next.muted = muted || silent;
       try {
         await next.play();
         return media === next;
@@ -697,7 +805,7 @@ function createProtectedWhiteboardAudio(validUrl: (url: string) => boolean) {
     getPlaybackRate: () => rate,
     setMuted(next: boolean) {
       muted = next;
-      if (media) media.muted = next;
+      if (media) media.muted = next || silent;
     },
     setVolume(next: number) {
       volume = next;
@@ -710,6 +818,7 @@ function createProtectedWhiteboardAudio(validUrl: (url: string) => boolean) {
       void media?.play().catch(() => {});
     },
     stop() {
+      silent = false;
       if (!media) return;
       media.onended = null;
       media.pause();
@@ -719,6 +828,13 @@ function createProtectedWhiteboardAudio(validUrl: (url: string) => boolean) {
     },
     getCurrentTime: () => (media?.currentTime ?? 0) * 1000,
     isPlaying: () => media !== undefined && !media.paused && !media.ended,
+    quiet: quietOpening(
+      () => media,
+      (next) => {
+        silent = next;
+        if (media) media.muted = muted || next;
+      },
+    ),
   } satisfies WhiteboardWebAudio & {
     setMuted(value: boolean): void;
     setVolume(value: number): void;

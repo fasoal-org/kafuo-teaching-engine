@@ -1189,4 +1189,468 @@ describe('saved guided board pages', () => {
     acknowledge();
     camera.dispose();
   });
+
+  it('opens the view of a later recording, whose times start at zero again', () => {
+    const twoRuns: WhiteboardProgram = {
+      ...planned,
+      boardView: { v: 1, width: 1600, height: 900, tops: [0, 1000], tones: [], bottom: 1900 },
+      steps: [
+        {
+          ...planned.steps[0]!,
+          id: 'first',
+          sentences: [{ id: 'one', text: 'one' }],
+          ops: [
+            { op: 'write', id: 'a', x: 40, y: 100, text: 'a' },
+            { op: 'write', id: 'b', x: 40, y: 300, text: 'b' },
+          ],
+        },
+        {
+          ...planned.steps[0]!,
+          id: 'second',
+          sentences: [{ id: 'two', text: 'two' }],
+          ops: [
+            { op: 'write', id: 'c', x: 40, y: 1200, text: 'c' },
+            { op: 'write', id: 'd', x: 40, y: 300, text: 'd' },
+          ],
+        },
+      ],
+    };
+    const entry = (stepId: string, opIndex: number, sentenceId: string, startMs: number) => ({
+      kind: 'op' as const,
+      stepId,
+      opIndex,
+      sentenceId,
+      startMs,
+      endMs: startMs + 200,
+    });
+    const sent: WhiteboardHostMessage[] = [];
+    const camera = createWhiteboardEpisodeCamera({
+      episode: {
+        episodeId: twoRuns.episodeId,
+        program: twoRuns,
+        timeline: {
+          entries: [
+            entry('first', 0, 'one', 100),
+            entry('first', 1, 'one', 9000),
+            entry('second', 0, 'two', 200),
+            entry('second', 1, 'two', 5000),
+          ],
+        },
+      },
+      programs: [twoRuns],
+      send: (message) => sent.push(message),
+      onView: vi.fn(),
+      viewHeight: 900,
+    });
+    const top = () => sent.findLast((message) => message.kind === 'view')!.top;
+    camera.start(400, 'one');
+    expect(top()).toBe(0);
+    camera.start(400, 'two');
+    expect(top()).toBe(1000);
+    camera.start(5100, 'two');
+    expect(top()).toBe(0);
+    camera.dispose();
+  });
+
+  describe('a jump on a measured board', () => {
+    const at = (sentenceId: string) => ({ sentenceId, text: sentenceId, occurrence: 1 });
+    const board: WhiteboardProgram = {
+      ...planned,
+      penGestures: true,
+      guidedBoard: true,
+      boardView: { v: 1, width: 1600, height: 900, tops: [0, 1000], tones: [], bottom: 2400 },
+      steps: [
+        {
+          ...planned.steps[0]!,
+          id: 'first',
+          sentences: [{ id: 'one', text: 'one' }],
+          ops: [
+            { op: 'equation', id: 'a', x: 40, y: 100, latex: 'a', cue: at('one') },
+            { op: 'equation', id: 'b', x: 40, y: 1100, latex: 'b', cue: at('one') },
+          ],
+        },
+        {
+          ...planned.steps[0]!,
+          id: 'second',
+          sentences: [{ id: 'two', text: 'two' }],
+          ops: [
+            // Below what a 600 unit window shows from the last safe start.
+            { op: 'equation', id: 'c', x: 40, y: 1700, latex: 'c', cue: at('two') },
+            {
+              op: 'mark',
+              id: 'm',
+              style: 'underline',
+              persistence: 'temporary',
+              target: { id: 'a' },
+              cue: at('two'),
+            },
+            { op: 'rect', id: 'r', x: 40, y: 1300, w: 200, h: 300, cue: at('two') },
+            {
+              op: 'mark',
+              id: 'n',
+              style: 'underline',
+              persistence: 'temporary',
+              target: { id: 'b' },
+              cue: at('two'),
+            },
+          ],
+        },
+      ],
+    };
+    const all = [
+      ['first', 0, 'one', 100],
+      ['first', 1, 'one', 3000],
+      ['second', 0, 'two', 200],
+      ['second', 1, 'two', 4000],
+      ['second', 2, 'two', 8000],
+      ['second', 3, 'two', 9000],
+    ] as const;
+    const open = (
+      viewHeight: number,
+      times: readonly (typeof all)[number][] = all,
+      placed: WhiteboardProgram = board,
+    ) => {
+      const sent: WhiteboardHostMessage[] = [];
+      const camera = createWhiteboardEpisodeCamera({
+        episode: {
+          episodeId: placed.episodeId,
+          program: placed as never,
+          timeline: {
+            entries: times.map(([stepId, opIndex, sentenceId, startMs]) => ({
+              kind: 'op' as const,
+              stepId,
+              opIndex,
+              sentenceId,
+              startMs,
+              endMs: startMs + 200,
+            })),
+          },
+        },
+        programs: [placed],
+        send: (message) => sent.push(message),
+        onView: vi.fn(),
+        viewHeight,
+      });
+      const jump = (ms: number, sentenceId?: string) => {
+        camera.start(ms, sentenceId);
+        return sent.findLast((message) => message.kind === 'view')!.top;
+      };
+      return { camera, jump, sent };
+    };
+
+    it('gives a learner their own place back, also on a board of another width', () => {
+      const paint = (
+        camera: ReturnType<typeof open>['camera'],
+        sent: readonly WhiteboardHostMessage[],
+      ) => {
+        const view = sent.findLast((message) => message.kind === 'view')!;
+        camera.painted(whiteboardRuntimeMessage('view-painted', view) as never);
+        return view.top;
+      };
+      const { camera, jump, sent } = open(900);
+      jump(3500, 'one');
+      paint(camera, sent);
+      camera.setPaused(true);
+      // The lesson's own view is not a place the learner chose.
+      expect(camera.ownView).toBeNull();
+      camera.explore(80);
+      expect(paint(camera, sent)).toBe(80);
+      const own = camera.ownView!;
+      camera.explore(400);
+      paint(camera, sent);
+      camera.showOwnView(own);
+      expect(paint(camera, sent)).toBe(80);
+
+      // The same lines, placed lower on a narrow board.
+      const narrow = {
+        ...board,
+        steps: board.steps.map((step) => ({
+          ...step,
+          ops: step.ops.map((op) => ('y' in op ? { ...op, y: op.y! + 300 } : op)),
+        })),
+      } as WhiteboardProgram;
+      const turned = open(900, all, narrow);
+      turned.jump(3500, 'one');
+      paint(turned.camera, turned.sent);
+      turned.camera.setPaused(true);
+      turned.camera.showOwnView(own);
+      expect(paint(turned.camera, turned.sent)).toBe(380);
+    });
+
+    it('shows the current line in a window shorter than the planned view', () => {
+      const { camera, jump } = open(600);
+      const top = jump(400, 'two');
+      expect(top).toBeGreaterThan(1755 - 600);
+      expect(top).toBeLessThan(1700);
+      camera.dispose();
+    });
+
+    it.each([260, 330, 420, 600, 739, 900])(
+      'opens exactly the view that playing reached, in a window of %i units',
+      (viewHeight) => {
+        // Eight lines and a gesture back. What the page measures is never quite the estimate.
+        const lines = Array.from({ length: 8 }, (_, i) => ({
+          op: 'equation' as const,
+          id: 'l' + i,
+          x: 40,
+          y: 100 + 130 * i,
+          latex: 'l' + i,
+          cue: at('two'),
+        }));
+        const back = {
+          op: 'mark' as const,
+          id: 'm',
+          style: 'underline' as const,
+          persistence: 'temporary' as const,
+          target: { id: 'l2' },
+          cue: at('two'),
+        };
+        const long: WhiteboardProgram = {
+          ...board,
+          boardView: { ...board.boardView!, tops: [0, 560], bottom: 1200 },
+          steps: [
+            { ...board.steps[1]!, ops: [...lines, back, { ...lines[7]!, id: 'l8', y: 1140 }] },
+          ],
+        };
+        const { ops } = long.steps[0]!;
+        const times = ops.map((_, i) => ['second', i, 'two', 1000 * i + 100] as const);
+        const measured = (i: number, n: number) => ({
+          id: 'l' + i,
+          x: 40,
+          y: 108 + 130 * i + ((n * 7 + i * 5) % 13) - 6,
+          w: 60,
+          h: 47 + ((n + i) % 5),
+        });
+        const played = open(viewHeight, times as never, long);
+        const last = () => played.sent.findLast((message) => message.kind === 'view')!;
+        const paint = () =>
+          played.camera.painted(whiteboardRuntimeMessage('view-painted', last()) as never);
+        played.jump(0, 'two');
+        paint();
+        ops.forEach((op, i) => {
+          const gesture = op.op === 'mark';
+          const boxes = ops
+            .slice(0, i + 1)
+            .flatMap((item, k) => (item.op === 'mark' ? [] : [measured(k > 8 ? 8 : k, i)]));
+          played.camera.cue(
+            whiteboardRuntimeMessage('camera-cue', {
+              requestId: played.sent.findLast((message) => message.kind === 'camera-follow')!
+                .requestId,
+              episodeId: board.episodeId,
+              stepId: 'second',
+              opIndex: i,
+              height: 1200,
+              phase: gesture ? 'before' : 'after',
+              boxes,
+              ...(gesture && { targetBoxes: [{ ...measured(2, i), id: 'target:0' }] }),
+            }),
+          );
+          paint();
+          const jumped = open(viewHeight, times as never, long);
+          expect({ i, top: last().top }).toEqual({ i, top: jumped.jump(1000 * i + 150, 'two') });
+          jumped.camera.dispose();
+        });
+        played.camera.dispose();
+      },
+    );
+
+    describe('with a wide table', () => {
+      const grid = (
+        columns: { left: number; top: number; width: number }[],
+        frame: { x: number; w: number; h: number },
+        rows: number[],
+        room?: { left: number; width: number; side: 'right' },
+      ): WhiteboardProgram => ({
+        ...board,
+        boardView: {
+          ...board.boardView!,
+          tops: [0, 900],
+          bottom: 2600,
+          tables: [
+            { id: 'grid', lines: [], cells: [], columns, rowHeight: 80, ...(room && { room }) },
+          ],
+        },
+        steps: [
+          {
+            ...board.steps[1]!,
+            ops: [
+              { op: 'rect', id: 'grid', y: 1000, ...frame, cue: at('two') },
+              ...rows.map((row) => ({
+                op: 'mark' as const,
+                id: 'row' + row,
+                style: 'box' as const,
+                persistence: 'temporary' as const,
+                // As a lesson stores it: the frame is the only member, and the share of the frame
+                // is that of the main board.
+                target: {
+                  id: 'grid',
+                  row,
+                  members: ['grid'],
+                  area: { x: 0, y: 0.9, w: 1, h: 0.1 },
+                },
+                cue: at('two'),
+              })),
+            ],
+          },
+        ],
+      });
+      /** Teaches each operation, and gives the view of it and the one a jump there opens. */
+      const both = (
+        placed: WhiteboardProgram,
+        viewHeight: number,
+        frame: { x: number; w: number; h: number },
+        shows: (row: number) => number[],
+      ) => {
+        const { ops } = placed.steps[0]!;
+        const times = ops.map((_, i) => ['second', i, 'two', 1000 * i + 100] as const);
+        const played = open(viewHeight, times as never, placed);
+        const last = () => played.sent.findLast((message) => message.kind === 'view')!;
+        const paint = () =>
+          played.camera.painted(whiteboardRuntimeMessage('view-painted', last()) as never);
+        played.jump(0, 'two');
+        paint();
+        const views = ops.map((op, i) => {
+          const row = op.op === 'mark' ? (op.target as { row: number }).row : null;
+          played.camera.cue(
+            whiteboardRuntimeMessage('camera-cue', {
+              requestId: played.sent.findLast((message) => message.kind === 'camera-follow')!
+                .requestId,
+              episodeId: board.episodeId,
+              stepId: 'second',
+              opIndex: i,
+              height: 2600,
+              phase: row === null ? 'after' : 'before',
+              boxes: [{ id: 'grid', x: frame.x, y: 1000, w: frame.w, h: frame.h }],
+              ...(row !== null && {
+                targetBoxes: shows(row).map((y) => ({
+                  id: 'target:0',
+                  x: frame.x,
+                  y,
+                  w: frame.w,
+                  h: 80,
+                })),
+              }),
+            }),
+          );
+          paint();
+          const jumped = open(viewHeight, times as never, placed);
+          const jump = jumped.jump(1000 * i + 150, 'two');
+          jumped.camera.dispose();
+          return { row, played: last().top, jump };
+        });
+        played.camera.dispose();
+        return views;
+      };
+
+      it.each([600, 900])('shows the row that is named, in a window of %i units', (viewHeight) => {
+        const frame = { x: -300, w: 1860, h: 720 };
+        const columns = [
+          { left: 1300, top: 1000, width: 260 },
+          { left: -300, top: 1000, width: 1600 },
+        ];
+        const placed = grid(columns, frame, [0, 8, 4], { left: 40, width: 1520, side: 'right' });
+        const row = (n: number) => 1000 + 80 * n;
+        for (const { row: named, played, jump } of both(
+          placed,
+          viewHeight,
+          { x: 40, w: 1520, h: 720 },
+          (n) => [row(n)],
+        )) {
+          expect([named, jump]).toEqual([named, played]);
+          if (named === null) continue;
+          expect(played).toBeLessThanOrEqual(row(named));
+          expect(played + viewHeight).toBeGreaterThanOrEqual(row(named) + 80);
+        }
+      });
+
+      it('shows a row of a table in parts at each of its places', () => {
+        // Two parts of three rows, 300 units apart, and the second row marked.
+        const frame = { x: 40, w: 1160, h: 240 };
+        const columns = [
+          { left: 40, top: 1000, width: 260 },
+          { left: 300, top: 1000, width: 900 },
+          { left: 300, top: 1300, width: 900 },
+        ];
+        const [, named] = both(grid(columns, frame, [1]), 420, frame, () => [1080, 1380]);
+        expect(named!.jump).toBe(named!.played);
+        expect(named!.played).toBeLessThanOrEqual(1080);
+        expect(named!.played + 420).toBeGreaterThanOrEqual(1460);
+      });
+    });
+
+    it('trusts what was measured when the line would not be in the window', () => {
+      const { camera, jump, sent } = open(600);
+      const taught = jump(400, 'two');
+      const tall = { id: 'r', x: 40, y: 1900, w: 200, h: 300 };
+      camera.cue(
+        whiteboardRuntimeMessage('camera-cue', {
+          requestId: sent.findLast((message) => message.kind === 'camera-follow')!.requestId,
+          episodeId: board.episodeId,
+          stepId: 'second',
+          opIndex: 2,
+          height: 2400,
+          phase: 'after',
+          boxes: [
+            { id: 'a', x: 40, y: 108, w: 60, h: 47 },
+            { id: 'b', x: 40, y: 1108, w: 60, h: 47 },
+            { id: 'c', x: 40, y: 1708, w: 60, h: 47 },
+            tall,
+          ],
+        }),
+      );
+      camera.painted(
+        whiteboardRuntimeMessage(
+          'view-painted',
+          sent.findLast((message) => message.kind === 'view')!,
+        ) as never,
+      );
+      const { top } = sent.findLast((message) => message.kind === 'view')!;
+      expect(top).not.toBe(taught);
+      expect(top).toBeLessThanOrEqual(1900);
+      expect(top + 600).toBeGreaterThanOrEqual(2200);
+      camera.dispose();
+    });
+
+    it('goes where a gesture and a drawing took the lesson', () => {
+      const { camera, jump } = open(900);
+      expect(jump(400, 'two')).toBe(1000);
+      expect(jump(4100, 'two')).toBe(0);
+      expect(jump(8100, 'two')).toBe(1000);
+      camera.dispose();
+    });
+
+    it('keeps the taught view when the next gesture is measured before it is painted', () => {
+      const { camera, jump, sent } = open(1300);
+      expect(jump(8100, 'two')).toBe(1000);
+      const b = { x: 40, y: 1108, w: 60, h: 47 };
+      camera.cue(
+        whiteboardRuntimeMessage('camera-cue', {
+          requestId: sent.findLast((message) => message.kind === 'camera-follow')!.requestId,
+          episodeId: board.episodeId,
+          stepId: 'second',
+          opIndex: 3,
+          height: 2400,
+          phase: 'before',
+          boxes: [
+            { id: 'a', x: 40, y: 108, w: 60, h: 47 },
+            { id: 'b', ...b },
+            { id: 'c', x: 40, y: 1708, w: 60, h: 47 },
+            { id: 'r', x: 40, y: 1300, w: 200, h: 300 },
+          ],
+          targetBoxes: [{ id: 'target:0', ...b }],
+        }),
+      );
+      // The window still shows the first view, which holds the gesture but not the work.
+      expect(sent.findLast((message) => message.kind === 'view')!.top).toBe(1000);
+      camera.dispose();
+    });
+
+    it('opens the taught view when only the current step is timed', () => {
+      const signed = open(900, all.slice(2));
+      expect(signed.jump(0)).toBe(1000);
+      expect(signed.jump(400, 'two')).toBe(1000);
+      expect(signed.jump(4100, 'two')).toBe(0);
+      signed.camera.dispose();
+    });
+  });
 });

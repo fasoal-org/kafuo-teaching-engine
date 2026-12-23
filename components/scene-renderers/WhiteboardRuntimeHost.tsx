@@ -27,6 +27,7 @@ export type WhiteboardRuntimeCameraMessage = Extract<
   WhiteboardRuntimeMessage,
   { kind: 'camera-cue' | 'view-painted' | 'size' }
 >;
+export type WhiteboardRuntimeTraced = Extract<WhiteboardRuntimeMessage, { kind: 'traced' }>;
 export type WhiteboardWidgetTransport = {
   readonly deliveryRef: object;
   readonly send: (message: WhiteboardHostMessage) => void;
@@ -66,7 +67,18 @@ export async function verifyWhiteboardRuntimeArtifact(
 
 // Keep the outer page stable when the camera fits a slightly taller diagram.
 // Padding belongs to the web viewport, never to the authored SVG or exported ink.
-export function frameWebBoard(verifiedDocument: string): string {
+export function frameWebBoard(verifiedDocument: string, measured = false): string {
+  // A measured board was placed for this window. It fills the window at one fixed scale.
+  if (measured)
+    return verifiedDocument.replace(
+      '</head>',
+      `<style>
+.boardonly { background: #fffefa; }
+.boardonly #wrap { box-sizing: border-box; height: 100dvh; padding: 0 !important; }
+.boardonly #frame { box-sizing: border-box; height: 100%; }
+.boardonly #frame > svg#board { display: block; width: 100%; height: 100%; aspect-ratio: auto; max-height: none; }
+</style></head>`,
+    );
   return verifiedDocument.replace(
     '</head>',
     `<style>
@@ -116,6 +128,9 @@ interface WhiteboardRuntimeHostProps {
   readonly onWidgetTransport?: (transport: WhiteboardWidgetTransport | null) => void;
   readonly onWidgetEvent?: (message: WhiteboardWidgetEvent, deliveryRef: object) => void;
   readonly evidenceCapture?: WhiteboardRuntimeEvidenceCapture;
+  /** The delivery is placed for this window (`useMeasuredBoard`). */
+  readonly measured?: boolean;
+  readonly onTraced?: (message: WhiteboardRuntimeTraced) => void;
 }
 
 type LoadMessage = Extract<WhiteboardHostMessage, { kind: 'load' }>;
@@ -151,7 +166,7 @@ interface PreviewDelivery {
 }
 
 export function WhiteboardRuntimeHost(props: WhiteboardRuntimeHostProps) {
-  const { artifact, episode, predecessors, t } = props;
+  const { artifact, episode, predecessors, t, measured = false } = props;
   const { html: artifactHtml, sha256 } = artifact;
   const [verified, setVerified] = useState<{
     html: string;
@@ -159,8 +174,12 @@ export function WhiteboardRuntimeHost(props: WhiteboardRuntimeHostProps) {
     document: string;
   } | null>(null);
   const observed = Boolean(props.onObservedSentence);
-  const verifiedHtml =
+  const verifiedDocument =
     verified?.html === artifactHtml && verified.sha256 === sha256 ? verified.document : null;
+  const verifiedHtml = useMemo(
+    () => verifiedDocument && frameWebBoard(verifiedDocument, measured),
+    [verifiedDocument, measured],
+  );
   const html = useMemo(
     () =>
       verifiedHtml && observed ? observeVerifiedWhiteboardDocument(verifiedHtml) : verifiedHtml,
@@ -229,8 +248,7 @@ export function WhiteboardRuntimeHost(props: WhiteboardRuntimeHostProps) {
     const timeout = setTimeout(() => reject('artifact_verification_timeout'), DOCUMENT_TIMEOUT_MS);
     verifyWhiteboardRuntimeArtifact({ html: artifactHtml, sha256 }).then(
       (document) => {
-        if (finishVerification())
-          setVerified({ html: artifactHtml, sha256, document: frameWebBoard(document) });
+        if (finishVerification()) setVerified({ html: artifactHtml, sha256, document });
       },
       () => reject('artifact_invalid'),
     );
@@ -428,6 +446,14 @@ export function WhiteboardRuntimeHost(props: WhiteboardRuntimeHostProps) {
         message.episodeId === latest.current.episode.episodeId
       ) {
         latest.current.onWidgetEvent?.(message, attached);
+      } else if (
+        message.kind === 'traced' &&
+        attached &&
+        !inFlight &&
+        attached.key === desired.current?.key &&
+        message.episodeId === latest.current.episode.episodeId
+      ) {
+        latest.current.onTraced?.(message);
       } else if (
         attached &&
         attached.key === desired.current?.key &&

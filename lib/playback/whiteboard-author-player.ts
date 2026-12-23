@@ -1,9 +1,13 @@
 import type { ActivityAction, PauseAction, WhiteboardEpisodeContent } from '@openmaic/dsl';
-import { authoredPauseMs } from '@/lib/choreography/pause';
+import { authoredPauseMs, optionalThinkingMs } from '@/lib/choreography/pause';
 import type { WhiteboardEvidenceScope } from '@/lib/whiteboard/post-whiteboard-evidence';
 import { whiteboardHostMessage } from '@/packages/@openmaic/whiteboard-runtime/src/host-protocol';
 import type { openAuthorWhiteboardRun } from './comparison-whiteboard-preview';
+import { createWhiteboardThinkingStop, type WhiteboardThinkingStop } from './thinking-stop';
 import {
+  buildResumeMessage,
+  buildSeekMessage,
+  buildSentenceMessage,
   createWhiteboardWebPlayer,
   validateWhiteboardWebRun,
   type WhiteboardWebPlaybackMode,
@@ -34,14 +38,24 @@ export interface WhiteboardAuthorPlayback {
      * boundary. Nothing after the hold is named or counted.
      */
     hold?: { lastSentenceId?: string; sentenceCount: number },
+    /** The time of an optional thinking stop. Absent for every other hold. */
+    thinking?: WhiteboardThinkingStop,
   ) => () => void;
+}
+
+export interface WhiteboardAuthorPlayer extends WhiteboardWebPlayer {
+  /** Open a recording this preview already reached, to hear a part of it again. */
+  openReached(runIndex: number, signal: AbortSignal): Promise<string | null>;
 }
 
 /** Use the standard Web player for each verified clip. Only the hold authority starts the next. */
 export function createWhiteboardAuthorPlayer(
-  base: WhiteboardWebPlayerOptions,
+  base: WhiteboardWebPlayerOptions & {
+    /** A recording starts, by its place in the lesson. */
+    readonly onRun?: (runIndex: number) => void;
+  },
   author: WhiteboardAuthorPlayback,
-): WhiteboardWebPlayer {
+): WhiteboardAuthorPlayer {
   const { scope, plan, content, presentHold } = author;
   const identity = {
     stageId: scope.stageId,
@@ -51,6 +65,8 @@ export function createWhiteboardAuthorPlayer(
   };
   let alive = true;
   let pausedWhileOpening = false;
+  /** A moment chosen while the next recording is still being fetched. */
+  let opensAt: number | undefined;
   let active: WhiteboardWebPlayer | undefined;
   let clearHold: (() => void) | undefined;
   let resumeHold: (() => void) | undefined;
@@ -58,6 +74,9 @@ export function createWhiteboardAuthorPlayer(
   let rate = base.initialRate ?? 1;
   let reduced = false;
   let mode: WhiteboardWebPlaybackMode = 'idle';
+  const reached = new Map<number, WhiteboardPreviewRunRequest>();
+  /** The recording whose board is on the screen now. */
+  let shown: WhiteboardPreviewRunRequest | undefined;
   const publish = (next: WhiteboardWebPlaybackMode) => {
     mode = next;
     base.onPlayback(next);
@@ -76,6 +95,9 @@ export function createWhiteboardAuthorPlayer(
     speechActionIds: plan.speechActionIds,
     openRun: author.openRun,
     playRun(request, audioId, signals) {
+      reached.set(request.runIndex, request);
+      shown = request;
+      base.onRun?.(request.runIndex);
       const run = {
         ...base.run,
         audioId,
@@ -94,7 +116,9 @@ export function createWhiteboardAuthorPlayer(
           else publish(next);
         },
         onAudioFailure: signals.failed,
+        opensAt,
       });
+      opensAt = undefined;
       active = player;
       player.setReducedMotion(reduced);
       if (!pausedWhileOpening) player.playPause();
@@ -126,17 +150,25 @@ export function createWhiteboardAuthorPlayer(
       };
       // Only the runs already played are read: what has been heard, never what follows.
       const heard = plan.timeMap.runs.slice(0, Math.max(0, entry.runBoundary));
-      const hide = presentHold(action, proceed, {
-        lastSentenceId: heard.at(-1)?.sentences.at(-1)?.sentenceId,
-        sentenceCount: heard.reduce((total, run) => total + run.sentences.length, 0),
-      });
-      if (author.resumeHoldOnPlay && action.type === 'pause') resumeHold = proceed;
+      const optionalMs = action.type === 'pause' ? optionalThinkingMs(action) : 0;
+      const thinking = optionalMs ? createWhiteboardThinkingStop(optionalMs, proceed) : undefined;
+      const hide = presentHold(
+        action,
+        proceed,
+        {
+          lastSentenceId: heard.at(-1)?.sentences.at(-1)?.sentenceId,
+          sentenceCount: heard.reduce((total, run) => total + run.sentences.length, 0),
+        },
+        ...(thinking ? ([thinking] as const) : []),
+      );
+      if (author.resumeHoldOnPlay) resumeHold = proceed;
       const deadline =
-        action.type === 'pause' && action.resume === 'auto'
+        !thinking && action.type === 'pause' && action.resume === 'auto'
           ? setTimeout(proceed, authoredPauseMs(action))
           : undefined;
       clearHold = () => {
         settled = true;
+        thinking?.dispose();
         if (deadline !== undefined) clearTimeout(deadline);
         hide();
       };
@@ -161,12 +193,27 @@ export function createWhiteboardAuthorPlayer(
     if (!alive) return;
     dismiss();
     armedRecheck = undefined;
+    opensAt = undefined;
+    shown = undefined;
     base.send(whiteboardHostMessage('seek', { episodeId: identity.episodeId, sentenceId: null }));
     sequence.reset();
   };
   return {
     get mode() {
       return mode;
+    },
+    get seekable() {
+      return active?.seekable ?? false;
+    },
+    get opening() {
+      return active ? !active.seekable && mode !== 'finished' : sequence.state === 'loading';
+    },
+    choose(timeMs: number): boolean {
+      if (active) return active.choose(timeMs);
+      if (sequence.state !== 'loading' || !base.episode.program.boardView || !base.audio.quiet)
+        return false;
+      opensAt = timeMs;
+      return true;
     },
     playPause() {
       if (active) active.playPause();
@@ -185,6 +232,20 @@ export function createWhiteboardAuthorPlayer(
       }
     },
     restart,
+    seek(timeMs) {
+      active?.seek(timeMs);
+    },
+    async openReached(runIndex, signal) {
+      const request = reached.get(runIndex);
+      if (!alive || !request) return null;
+      const opened = await author.openRun(request, signal);
+      return alive &&
+        !signal.aborted &&
+        opened?.runIndex === runIndex &&
+        opened.speechActionId === request.speechActionId
+        ? opened.audioId
+        : null;
+    },
     next() {},
     setAuto() {},
     finish() {},
@@ -200,7 +261,25 @@ export function createWhiteboardAuthorPlayer(
       active?.painted(sentenceId);
     },
     reattachBoard() {
-      active?.reattachBoard();
+      if (active) {
+        active.reattachBoard();
+        return;
+      }
+      // Between two recordings, at a hold or after the last one: what was heard stays written.
+      const last = shown?.windows.at(-1);
+      if (!last) return;
+      const { send } = base;
+      const seek = buildSeekMessage(
+        identity.episodeId,
+        last.sentenceId,
+        base.episode.program.penGestures === true ? last.endMs : undefined,
+      );
+      const said = buildSentenceMessage(identity.episodeId, last.sentenceId, last.endMs);
+      send(whiteboardHostMessage('motion', { reduced }));
+      if (seek) send(seek);
+      send(buildResumeMessage());
+      if (said) send(said);
+      send(whiteboardHostMessage('pause', {}));
     },
     destroy() {
       alive = false;

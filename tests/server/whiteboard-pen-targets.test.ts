@@ -124,6 +124,38 @@ it('does not extrapolate repeated, ambiguous or hidden targets', async () => {
   ).rejects.toThrow(PEN_REASONS.target);
   await expect(compile(mark, eq)).rejects.toThrow(PEN_REASONS.target);
 });
+it('names one cell of a linked table, and one whole expression, or refuses', async () => {
+  const table = {
+    op: 'table',
+    id: 't',
+    rows: [
+      ['نوع', 'عدد'],
+      ['قلم', '6'],
+      ['دفتر', '6'],
+    ],
+    place: { relation: 'next', target: null },
+    from: null,
+    cue: { sentenceId: 'a', text: 'نكتب' },
+  };
+  const linked = (target: Row, ink: Row = table) =>
+    resolveBoardPlacement(raw([ink, { ...mark, target }]), {
+      ...config,
+      guidedBoard: true,
+      boardLinks: true,
+    } as never);
+  await expect(linked({ id: 't', text: '6' })).rejects.toThrow(PEN_REASONS.target);
+  await expect(linked({ id: 't', text: '6', occurrence: 3 })).rejects.toThrow(PEN_REASONS.target);
+  await linked({ id: 't', text: '6', occurrence: 2 });
+  await linked({ id: 't', row: 2, column: 1, text: '6' });
+  // An older board keeps the rule it was accepted with.
+  const { from: _from, ...older } = table;
+  await compile(older, { ...mark, target: { id: 't', text: '6' } });
+
+  const sum = (latex: string) => ({ ...eq, latex, from: null });
+  await expect(linked({ id: 'e', math: '40c' }, sum('140c'))).rejects.toThrow(PEN_REASONS.target);
+  await linked({ id: 'e', math: '40c' }, sum('140c+40c'));
+  await compile({ ...eq, latex: '140c' }, { ...mark, target: { id: 'e', math: '40c' } });
+});
 it('distinguishes repeated Arabic words despite partial harakat', async () => {
   const text = { op: 'write', id: 'w', place: eq.place, role: 'body', text: 'سِتّة زائد ستّة' };
   const selected = { id: 'w', text: 'ستة' };

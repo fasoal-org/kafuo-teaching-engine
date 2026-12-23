@@ -584,6 +584,8 @@ export interface WhiteboardWebPlayerOptions {
   readonly onSentence?: (sentenceId: string, text: string) => void;
   readonly onClockReading?: (reading: WhiteboardClockReading) => void;
   readonly onAudioFailure: () => void;
+  /** A moment that was chosen before this recording could be opened. */
+  readonly opensAt?: number;
 }
 
 export interface WhiteboardWebAudio extends WhiteboardClockSource {
@@ -594,6 +596,18 @@ export interface WhiteboardWebAudio extends WhiteboardClockSource {
   pause(): void;
   resume(): void;
   stop(): void;
+  /** Absent: a recording is heard from its own start only. */
+  readonly quiet?: WhiteboardQuietOpening;
+}
+
+/** How a recording opens at another moment than its start. Stopping it ends the silence too. */
+export interface WhiteboardQuietOpening {
+  /** Nothing is heard from now on, whatever the learner's own sound switch says. */
+  begin(): void;
+  /** Stand still at one moment. False when the recording does not get there. */
+  standAt(timeMs: number): Promise<boolean>;
+  /** Go on from where it stands, heard as the learner has set the sound. */
+  goOn(): Promise<boolean>;
 }
 
 export type WhiteboardWebPlaybackMode = 'idle' | 'playing' | 'paused' | 'finished';
@@ -707,6 +721,14 @@ export function createWhiteboardWebPlayer(options: WhiteboardWebPlayerOptions) {
   let reduced = false;
   let finishing: string | null = null;
   let interval: ReturnType<typeof setInterval> | undefined;
+  // An older board opens as it always did.
+  const quiet = episode.program.boardView ? audio.quiet : undefined;
+  /** A moment of this recording. Its end belongs to the stop that follows it. */
+  const inside = (timeMs: number) =>
+    Math.min(run.windows.at(-1)!.endMs - 1, Math.max(run.windows[0]!.startMs, timeMs));
+  const indexAt = (timeMs: number) => run.windows.findLastIndex(({ startMs }) => startMs <= timeMs);
+  /** Where the recording opens. It is not heard before it stands there. */
+  let chosen = quiet && options.opensAt !== undefined ? inside(options.opensAt) : null;
 
   const setMode = (next: WhiteboardWebPlaybackMode) => {
     mode = next;
@@ -751,20 +773,31 @@ export function createWhiteboardWebPlayer(options: WhiteboardWebPlayerOptions) {
     const reading = clock.emitClock();
     if (reading) emitDue(reading.episodeTimeMs);
   };
-  const start = async (index: number) => {
+  /** Put the board, and the next sentence to say, at a moment the recording will open at. */
+  const openAt = (timeMs: number) => {
+    nextIndex = awaitingIndex = indexAt(timeMs);
+    lastPlayed = -1;
+    clock.emitSeek(run.windows[nextIndex]!.sentenceId, gesturePlayback ? timeMs : undefined);
+  };
+  const start = async (index: number, fromMs?: number) => {
     if (disposed || !run.windows[index]) return;
     stop();
     finishing = null;
     const token = generation;
     const window = run.windows[index]!;
+    const beginMs = fromMs ?? window.startMs;
+    chosen = quiet && beginMs > 0 ? beginMs : null;
     nextIndex = index;
     awaitingIndex = index;
     lastPlayed = -1;
     clock.emitSeek(
-      index === 0 && run.stepId === undefined && run.startSentenceId === undefined
+      index === 0 &&
+        fromMs === undefined &&
+        run.stepId === undefined &&
+        run.startSentenceId === undefined
         ? null
         : window.sentenceId,
-      gesturePlayback ? window.startMs : undefined,
+      gesturePlayback ? beginMs : undefined,
     );
     setMode('playing');
     audio.onEnded(() => {
@@ -782,11 +815,28 @@ export function createWhiteboardWebPlayer(options: WhiteboardWebPlayerOptions) {
         options.onNarrationEnd?.();
       }
     });
+    const left = () => disposed || generation !== token || mode !== 'playing';
     try {
       audio.setPlaybackRate(rate);
+      if (chosen !== null) quiet!.begin();
       const began = await audio.play(run.audioId);
-      if (disposed || generation !== token || mode !== 'playing') return;
-      if (!began || !audio.seek(window.startMs)) throw new Error('Audio unavailable');
+      if (left()) return;
+      if (!began) throw new Error('Audio unavailable');
+      let moved = false;
+      // The learner can choose again while it moves. Only the last moment is heard.
+      while (chosen !== null) {
+        const target: number = chosen;
+        const stands = await quiet!.standAt(target);
+        if (left()) return;
+        if (!stands) throw new Error('Audio unavailable');
+        if (chosen !== target) continue;
+        chosen = null;
+        moved = true;
+        const goesOn = await quiet!.goOn();
+        if (left()) return;
+        if (!goesOn) throw new Error('Audio unavailable');
+      }
+      if (!moved && !audio.seek(beginMs)) throw new Error('Audio unavailable');
       active = true;
       clock.emitRate(rate);
       clock.emitResume();
@@ -794,6 +844,7 @@ export function createWhiteboardWebPlayer(options: WhiteboardWebPlayerOptions) {
       interval = setInterval(tick, WHITEBOARD_CLOCK_DEFAULT_INTERVAL_MS);
     } catch {
       if (disposed || generation !== token) return;
+      chosen = null;
       stop();
       setMode('idle');
       onAudioFailure();
@@ -803,6 +854,26 @@ export function createWhiteboardWebPlayer(options: WhiteboardWebPlayerOptions) {
   return {
     get mode() {
       return mode;
+    },
+    /** The lesson's own recording is open, so a moment of it can be chosen. */
+    get seekable() {
+      return active && (mode === 'playing' || mode === 'paused');
+    },
+    /** It was asked to play, and its recording is not open yet. */
+    get opening() {
+      return !active && (mode === 'playing' || mode === 'paused');
+    },
+    /**
+     * A moment that is chosen before the recording is open. The last one counts. False when
+     * this recording can only open at its start.
+     */
+    choose(timeMs: number): boolean {
+      if (disposed || !quiet || active || mode === 'finished' || !Number.isFinite(timeMs))
+        return false;
+      chosen = inside(timeMs);
+      if (mode === 'playing') quiet.begin();
+      openAt(chosen);
+      return true;
     },
     playPause() {
       if (disposed) return;
@@ -823,9 +894,8 @@ export function createWhiteboardWebPlayer(options: WhiteboardWebPlayerOptions) {
         clock.emitResume();
         if (!gesturePlayback) setMode('playing');
         interval = setInterval(tick, WHITEBOARD_CLOCK_DEFAULT_INTERVAL_MS);
-      } else {
-        void start(mode === 'paused' ? awaitingIndex : 0);
-      }
+      } else if (chosen !== null) void start(indexAt(chosen), chosen);
+      else void start(mode === 'paused' ? awaitingIndex : 0);
     },
     pause() {
       if (mode === 'playing') this.playPause();
@@ -840,6 +910,28 @@ export function createWhiteboardWebPlayer(options: WhiteboardWebPlayerOptions) {
     },
     restart() {
       void start(0);
+    },
+    /**
+     * Another moment of this recording. Playing goes on playing, and a paused lesson stays
+     * paused there. It never leaves the recording, so it cannot pass the hold after it.
+     */
+    seek(timeMs: number) {
+      const last = run.windows.at(-1);
+      if (disposed || finishing !== null || !last || !Number.isFinite(timeMs)) return;
+      const target = inside(timeMs);
+      const index = indexAt(target);
+      if (!active || (mode !== 'playing' && mode !== 'paused')) {
+        void start(index, target);
+        return;
+      }
+      if (!audio.seek(target)) return;
+      const { sentenceId } = run.windows[index]!;
+      lastPlayed = index;
+      nextIndex = index + 1;
+      awaitingIndex = index;
+      onSentence?.(sentenceId, sentences.get(sentenceId) ?? '');
+      this.reattachBoard();
+      clock.emitClock();
     },
     setAuto(enabled: boolean) {
       playThrough = enabled;

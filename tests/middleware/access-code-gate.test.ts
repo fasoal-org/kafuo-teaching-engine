@@ -181,6 +181,28 @@ describe('ACCESS_CODE gate', () => {
     expect(GRANT_COOKIE_NAME).toBe(TEACHING_PACKAGE_GRANT_COOKIE);
   });
 
+  it.each(['wbAudio', 'wbReplay'])(
+    'admits only an exact native audio read with one %s token and the Stage grant cookie',
+    async (name) => {
+      process.env.ACCESS_CODE = CODE;
+      const other = name === 'wbAudio' ? 'wbReplay' : 'wbAudio';
+      const root = '/api/classroom-media/stage_1';
+      const exact = `${root}/audio/tts-step_A-1.mp3?${name}=opaque-link`;
+      for (const method of ['GET', 'HEAD'])
+        expect(isOpenApiRequest(request(method, exact, GRANT_COOKIE))).toBe(true);
+      expect(isOpenApiRequest(request('GET', exact))).toBe(false);
+      expect(isOpenApiRequest(request('POST', exact, GRANT_COOKIE))).toBe(false);
+      for (const bad of [
+        `${exact}&${other}=opaque-link`,
+        `${exact}&exp=1&sig=old`,
+        `${root}/audio/tts-step_A-1.mp3?${name}=`,
+        `${root}/audio/subdir/tts-step_A-1.mp3?${name}=opaque-link`,
+        `${root}/media/tts-step_A-1.mp3?${name}=opaque-link`,
+      ])
+        expect(isOpenApiRequest(request('GET', bad, GRANT_COOKIE)), bad).toBe(false);
+    },
+  );
+
   it('admits only an exact native audio read with a token and Stage grant cookie', async () => {
     process.env.ACCESS_CODE = CODE;
     const root = '/api/classroom-media/stage_1';

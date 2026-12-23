@@ -16,6 +16,8 @@
 @source "./slide-renderer-demo/**/*.{tsx,ts,jsx,js}";
 
 @custom-variant dark (&:is(.dark *));
+/* A phone on its side. The board needs the height more than the controls do. */
+@custom-variant short (@media (max-height: 480px));
 
 /* Kafuo colors (owner, 14 Nov 2026). The interface hard-codes Tailwind's violet and
    purple in ~70 files; rather than touch each one, both palettes are re-pointed at a

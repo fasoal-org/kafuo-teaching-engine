@@ -477,6 +477,7 @@ it('paints Arabic table columns from the right and keeps each value under its he
     {
       write(value: string) {
         return {
+          dataset: {},
           setAttribute(name: string, v: string) {
             if (name === 'x') positions.set(value, Number(v));
           },

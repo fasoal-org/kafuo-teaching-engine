@@ -39,11 +39,22 @@ import {
   lessonBudgetLimits,
   type LessonBudgetSnapshotMetrics,
 } from '@/lib/server/teaching-package/lesson-budget';
-import { readRetainedVersionContext } from '@/lib/persistence/teaching-package';
+import {
+  readAllContentUnitsForVersion,
+  readRetainedVersionContext,
+} from '@/lib/persistence/teaching-package';
+import {
+  plannerStatementsOf,
+  plannerWarningGroupsOf,
+  readPlannerJudge,
+  type PlannerDefect,
+} from '@/lib/server/teaching-package/math-planner-delivery';
+import { mathPlannerPin } from '@/lib/server/teaching-package/math-planner-version';
 import {
   boardRenderScopeDigest,
   resolveGateWarnings,
   slideScopeDigest,
+  unitScopeDigest,
   warningAcceptanceRequired,
   type GateWarning,
   type ResolvedWarning,
@@ -509,6 +520,64 @@ export const teachingIntentWarningSource: WarningSource = (context) =>
   teachingIntentWarnings(context);
 
 /**
+ * Mathematics Planner V3 only: what the lesson does not deliver and is not refused for. A quiz
+ * the run dropped, its key not verified, leaves its objective without an assessment, and a
+ * check inside an example may stop for the learner and grade nothing. A person says that the
+ * lesson may go on so. Everything else a V3 lesson lacks is a refusal (`plannerDeliveryRefusal`).
+ */
+export const plannerDeliveryWarnings: WarningSource = async (context) => {
+  const { version, queryable, gate } = context;
+  // The one Teaching Model V3 is admitted on (`whiteboard-instruction-profile.ts`).
+  if (!isDevelopmentTeachingModel(version.teachingModel)) return [];
+  const scope = { tenantId: version.tenantId };
+  const snapshot = (await readRetainedVersionContext(queryable, version.id, scope))?.inputSnapshot;
+  if (!snapshot || mathPlannerPin(snapshot) !== 'v3') return [];
+  const scenes = await context.scenes();
+  const stageId = version.currentStageId;
+  const { units } = await readAllContentUnitsForVersion(queryable, version.id, scope);
+  const { defectsOf } = await readPlannerJudge(queryable, version, snapshot, units, {
+    outline: await readStoredRecordOn(queryable, 'document_outlines', stageId),
+    language: (await readStoredRecordOn(queryable, 'document_stages', stageId))?.language as
+      | string
+      | undefined,
+  });
+  const positions = scenePlayPositions(scenes);
+  return plannerWarningGroupsOf(defectsOf(scenes)).map((group): GateWarning => {
+    const [defect] = group as [PlannerDefect];
+    const said = plannerStatementsOf(group, scenes, snapshot.learningObjectives);
+    const scene = scenes.find(({ id }) => id === defect.sceneId);
+    const unitIds = [...new Set(group.flatMap((entry) => entry.unitIds ?? []))];
+    return {
+      code: defect.code,
+      gate,
+      scope: {
+        kind: scene ? 'slides' : 'units',
+        sceneIds: scene ? [scene.id] : [],
+        unitIds: scene ? [] : unitIds,
+        digest: scene ? slideScopeDigest([scene]) : unitScopeDigest(unitIds),
+        key: `math-planner:${defect.outlineId ?? defect.objectiveRef ?? ''}`.slice(0, 128),
+      },
+      messageKey: 'teachingPackage.warnings.mathPlannerDelivery',
+      message: [...new Set(said.map(({ text }) => text))].join(' '),
+      params: { code: defect.code },
+      ...(scene
+        ? {
+            scenes: [
+              {
+                id: scene.id,
+                position: positions.get(scene.id) ?? 1,
+                title: scene.title ?? null,
+              },
+            ],
+          }
+        : {}),
+      accepterRole: gate === 'approve' ? 'reviewer' : 'teacher',
+      reasonRequired: true,
+    };
+  });
+};
+
+/**
  * Each gate's warning sources, in the order the gate reads them.
  * SCI-02 (29 Nov 2026): `inconclusiveScientificIssueReportsSource` is registered
  * on both `submit` and `approve` (g5.v12 only, gated by `resolveGate`).
@@ -524,6 +593,7 @@ export const WARNING_SOURCES: Record<WarningGate, WarningSource[]> = {
     whiteboardRenderedEvidenceWarnings,
     boardIssueWarnings,
     whiteboardPredecessorWarnings,
+    plannerDeliveryWarnings,
     // Owner, 17 Dec 2026: the teacher's approval approves the package, so Submit raises it too.
     openReviewFindingsWarnings,
   ],
@@ -535,21 +605,34 @@ export const WARNING_SOURCES: Record<WarningGate, WarningSource[]> = {
     whiteboardRenderedEvidenceWarnings,
     boardIssueWarnings,
     whiteboardPredecessorWarnings,
+    plannerDeliveryWarnings,
     // Decision 5 (owner, 28 Nov and 17 Dec 2026).
     openReviewFindingsWarnings,
   ],
 };
 
-/** The subject of a Stage, read on the caller's own connection (`null`: none stored). */
-async function readStageSubjectOn(queryable: Queryable, stageId: string): Promise<string | null> {
+/** A Stage's own row or its plan's, read on the caller's own connection (`null`: none stored). */
+async function readStoredRecordOn(
+  queryable: Queryable,
+  table: 'document_stages' | 'document_outlines',
+  stageId: string,
+): Promise<Record<string, unknown> | null> {
   const result = await queryable.query<{ data: unknown }>(
-    'SELECT data FROM document_stages WHERE id = $1',
+    table === 'document_stages'
+      ? 'SELECT data FROM document_stages WHERE id = $1'
+      : 'SELECT data FROM document_outlines WHERE stage_id = $1',
     [stageId],
   );
   const raw = result.rows[0]?.data;
-  const data = (typeof raw === 'string' ? JSON.parse(raw) : raw) as {
-    subjectCode?: unknown;
-  } | null;
+  return ((typeof raw === 'string' ? JSON.parse(raw) : raw) ?? null) as Record<
+    string,
+    unknown
+  > | null;
+}
+
+/** The subject of a Stage (`null`: none stored). */
+async function readStageSubjectOn(queryable: Queryable, stageId: string): Promise<string | null> {
+  const data = await readStoredRecordOn(queryable, 'document_stages', stageId);
   return typeof data?.subjectCode === 'string' ? data.subjectCode : null;
 }
 

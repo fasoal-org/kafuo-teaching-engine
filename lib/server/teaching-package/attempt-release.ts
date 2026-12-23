@@ -415,6 +415,8 @@ export function withholdScene<T extends SceneLike>(
   };
   return {
     ...scene,
+    // A title can say the withheld answer. The released scene has its own again.
+    ...('title' in scene ? { title: '' } : {}),
     actions: keptActions,
     ...(content && canvas && elements
       ? {

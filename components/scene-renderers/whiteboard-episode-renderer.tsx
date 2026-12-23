@@ -14,9 +14,11 @@ import {
 import { Pause, Play, Settings2, RotateCcw, ZoomIn, ZoomOut } from 'lucide-react';
 import { BoardScroll } from '@/components/whiteboard/BoardScroll';
 import { boardZoomOffset, lessonTime, type LessonFlow } from '@/components/whiteboard/lesson-flow';
+import { cn } from '@/lib/utils';
+import { useMeasuredBoard } from '@/components/whiteboard/use-measured-board';
+import { useLinkedBoard } from '@/components/whiteboard/use-linked-board';
 import { useReducedMotion } from 'motion/react';
 import { useTranslation } from 'react-i18next';
-import { isWhiteboardEpisodeContent, WHITEBOARD_EPISODE_FORMAT_VERSION } from '@openmaic/dsl';
 import type { Scene, Stage } from '@/lib/types/stage';
 import type { TeachingModelLineage } from '@/lib/types/teaching-package';
 import {
@@ -32,7 +34,12 @@ import {
 import {
   createWhiteboardAuthorPlayer,
   type WhiteboardAuthorPlayback,
+  type WhiteboardAuthorPlayer,
 } from '@/lib/playback/whiteboard-author-player';
+import type { WhiteboardThinkingStop } from '@/lib/playback/thinking-stop';
+import type { WhiteboardReplayAudio } from '@/lib/playback/whiteboard-replay-audio';
+import type { WhiteboardReplayMaterial } from '@/lib/playback/whiteboard-step-replay';
+import { whiteboardCameraPrograms } from '@/lib/whiteboard/whiteboard-camera-programs';
 import {
   parseWhiteboardHostMessage,
   whiteboardHostMessage,
@@ -99,6 +106,16 @@ export interface WhiteboardEpisodePlaybackContextValue {
   readonly authorPlayback?: WhiteboardAuthorPlayback;
   /** Fixed to the visible board, independent of the ink's zoom and the controls below. */
   readonly thinkingOverlay?: ReactNode;
+  /** The same optional stop, for a board that keeps it in its own bar, away from the ink. */
+  readonly thinking?: {
+    readonly stop: WhiteboardThinkingStop;
+    readonly durationMs: number;
+    readonly onContinue: () => void;
+  };
+  /** The recordings a learner was already given. Never what follows their place. */
+  readonly replay?: WhiteboardReplayMaterial;
+  /** A second player with the lesson's volume. Without one a released step is not replayed. */
+  readonly replayAudio?: WhiteboardReplayAudio;
   /**
    * A learner hold is on screen for this step (D14). The camera frames the step's own
    * ink with the objects it pointed at, above the docked card. `overlay` reads the card's
@@ -346,7 +363,7 @@ function EpisodePlayer({
   useLayoutEffect(() => {
     latest.current = context;
   }, [context]);
-  const player = useRef<WhiteboardWebPlayer | null>(null);
+  const player = useRef<WhiteboardWebPlayer | WhiteboardAuthorPlayer | null>(null);
   const camera = useRef<ReturnType<typeof createWhiteboardEpisodeCamera> | null>(null);
   // Counts camera creations, so a hold shown before the board was ready is framed once it is.
   const [cameraEpoch, setCameraEpoch] = useState(0);
@@ -370,6 +387,9 @@ function EpisodePlayer({
   const [settings, setSettings] = useState(false);
   const [zoom, setZoom] = useState(false);
   const viewport = useRef<HTMLDivElement>(null);
+  // `null` for an older board. The player keeps the delivered program whatever the page shows.
+  const board = useMeasuredBoard(viewport, episode, context.predecessors);
+  const measured = board !== null;
   useLayoutEffect(() => {
     const el = viewport.current;
     if (el)
@@ -387,6 +407,24 @@ function EpisodePlayer({
   }, [rate]);
   const reduced = useReducedMotion() === true;
   const { run, audio, authorPlayback, artifact, predecessors } = context;
+  const linked = useLinkedBoard({
+    enabled: measured,
+    context,
+    episode,
+    board,
+    mode,
+    rate,
+    reduced,
+    t,
+    failureScope,
+    playerRef: player,
+    cameraRef: camera,
+    transportRef: transport,
+  });
+  const latestLinked = useRef(linked);
+  useLayoutEffect(() => {
+    latestLinked.current = linked;
+  }, [linked]);
   const delivery = useMemo(
     () => ({ artifact, episode, predecessors }),
     [artifact, episode, predecessors],
@@ -394,12 +432,18 @@ function EpisodePlayer({
   const [failedDelivery, setFailedDelivery] = useState<typeof delivery | null>(null);
   const fallback = still && still.run === run ? still.bands : null;
   const restrictedControls = run?.stepId !== undefined || authorPlayback !== undefined;
+  /** The window is too small to read the board in. The lesson waits at its place. */
+  const unreadable = board?.readable === false;
+  useEffect(() => {
+    if (unreadable) player.current?.pause();
+  }, [unreadable]);
   const waitingForBoard =
-    restrictedControls &&
-    !attached &&
-    !fallback &&
-    artifact !== undefined &&
-    failedDelivery !== delivery;
+    unreadable ||
+    (restrictedControls &&
+      !attached &&
+      !fallback &&
+      artifact !== undefined &&
+      failedDelivery !== delivery);
   const learnerKey = context.pdfExport?.learnerKey;
   useLayoutEffect(() => {
     replayCount.current = 0;
@@ -465,10 +509,15 @@ function EpisodePlayer({
       initialRate: latestRate.current,
       send: (message) => {
         transport.current?.(message);
-        if (message.kind === 'seek') camera.current?.start('episodeTimeMs' in message ? message.episodeTimeMs : 0);
+        if (message.kind === 'seek')
+          camera.current?.start(
+            'episodeTimeMs' in message ? message.episodeTimeMs : 0,
+            message.sentenceId,
+          );
       },
       onPlayback: (next) => {
         camera.current?.setPaused(next === 'paused' || next === 'finished');
+        latestLinked.current.onMode(next);
         if (next === 'playing') {
           setReview((old) => (old === 'idle' ? old : 'closed'));
           setExploring(false);
@@ -478,16 +527,23 @@ function EpisodePlayer({
         setMode(next);
         latest.current.onPlayback(next);
       },
-      onSentence: (_id, text) => latest.current.onSpeech(text),
+      onSentence: (_id, text) => {
+        latestLinked.current.onSentence(text);
+        latest.current.onSpeech(text);
+      },
       onNarrationEnd: () => latest.current.lesson?.onEnded(),
       onClockReading: ({ episodeTimeMs }) => {
         camera.current?.tick(episodeTimeMs);
+        latestLinked.current.onClock(episodeTimeMs);
         if (latest.current.lesson) setSeconds(Math.floor(episodeTimeMs / 1000));
       },
       onAudioFailure: () => setAudioFailed(true),
     };
     const controller = authorPlayback
-      ? createWhiteboardAuthorPlayer(options, authorPlayback)
+      ? createWhiteboardAuthorPlayer(
+          { ...options, onRun: (index) => latestLinked.current.onRun(index) },
+          authorPlayback,
+        )
       : createWhiteboardWebPlayer(options);
     player.current = controller;
     if (restrictedControls && transport.current && latest.current.lesson?.consumeStart())
@@ -557,6 +613,40 @@ function EpisodePlayer({
   const interactive = episode.program.steps.some((step) =>
     step.ops.some((op) => op.op === 'widget'),
   );
+  // Give the delivered board its camera. A page of another height gets a new one.
+  const attachCamera = () => {
+    const send = transport.current;
+    if (!send || !context.followCamera) return;
+    const shown = board ?? { episode, predecessors: context.predecessors };
+    const programs = whiteboardCameraPrograms(shown.episode, shown.predecessors);
+    if (!programs) return;
+    camera.current?.dispose();
+    camera.current = createWhiteboardEpisodeCamera({
+      episode: shown.episode,
+      programs,
+      send,
+      onView: setView,
+      ...(board && { viewHeight: board.size.viewHeight }),
+    });
+    camera.current.start();
+    if (board && mode !== 'playing') camera.current.setPaused(true);
+    setCameraEpoch((epoch) => epoch + 1);
+  };
+  const latestAttach = useRef(attachCamera);
+  useLayoutEffect(() => {
+    latestAttach.current = attachCamera;
+  });
+  const viewHeight = board?.size.viewHeight;
+  const framedHeight = useRef(viewHeight);
+  useEffect(() => {
+    if (framedHeight.current === viewHeight) return;
+    framedHeight.current = viewHeight;
+    // Another width reloads the board, which attaches its camera when it is ready.
+    if (!camera.current || !transport.current) return;
+    latestAttach.current();
+    latestLinked.current.onBoard();
+    player.current?.reattachBoard();
+  }, [viewHeight]);
   const restart = () => {
     if (player.current && mode !== 'idle') replayCount.current++;
     player.current?.restart();
@@ -616,13 +706,15 @@ function EpisodePlayer({
                   />
                 ))}
               </div>
-            ) : context.artifact ? (
+            ) : context.artifact && board === undefined ? null : context.artifact ? (
               <WhiteboardRuntimeHost
                 key={context.artifact.sha256}
                 artifact={context.artifact}
                 t={t}
-                episode={episode}
-                predecessors={context.predecessors}
+                episode={board?.episode ?? episode}
+                predecessors={board?.predecessors ?? context.predecessors}
+                measured={measured}
+                onTraced={linked.onTraced}
                 failureScope={failureScope}
                 evidenceCapture={
                   evidenceScope
@@ -653,46 +745,9 @@ function EpisodePlayer({
                 }}
                 onLoaded={() => {
                   setFailedDelivery(null);
-                  const send = transport.current;
-                  if (send && context.followCamera) {
-                    // Replay boards carry no authored cues. Their transient effects do not change
-                    // Camera geometry and need no place in the authored-program validation.
-                    const previous = (context.predecessors ?? []).map(({ program }) => ({
-                      ...program,
-                      steps: program.steps.map((step) => ({
-                        ...step,
-                        ops: step.ops.filter(
-                          ({ op }) => op !== 'spotlight' && op !== 'laser' && op !== 'mark',
-                        ),
-                      })),
-                    }));
-                    const cameraProgram = {
-                      ...episode.program,
-                      steps: episode.program.steps.map((step, index) =>
-                        index === episode.program.steps.length - 1
-                          ? step
-                          : {
-                              ...step,
-                              ops: step.ops.filter((op) => op.op !== 'mark' || op.cue),
-                            },
-                      ),
-                    };
-                    const contents = [...previous, cameraProgram].map((program) => ({
-                      type: 'whiteboard-episode',
-                      formatVersion: WHITEBOARD_EPISODE_FORMAT_VERSION,
-                      program,
-                    }));
-                    if (contents.every(isWhiteboardEpisodeContent)) {
-                      camera.current = createWhiteboardEpisodeCamera({
-                        episode,
-                        programs: contents.map(({ program }) => program),
-                        send,
-                        onView: setView,
-                      });
-                      camera.current.start();
-                      setCameraEpoch((epoch) => epoch + 1);
-                    }
-                  }
+                  framedHeight.current = viewHeight;
+                  attachCamera();
+                  linked.onBoard();
                   player.current?.reattachBoard();
                   if (
                     latest.current.lesson?.reviewing &&
@@ -715,6 +770,7 @@ function EpisodePlayer({
                 }}
                 onPainted={(sentenceId) => {
                   player.current?.painted(sentenceId);
+                  linked.onPainted();
                   context.onWidgetPainted?.();
                 }}
                 onFailure={
@@ -756,9 +812,18 @@ function EpisodePlayer({
             )}
           </div>
         </div>
-        {context.thinkingOverlay}
+        {unreadable && !fallback && (
+          <div
+            role="status"
+            className="absolute inset-0 z-20 flex items-center justify-center bg-[#fffefa] p-4 text-center"
+          >
+            {t('whiteboard.episodeUnavailable')}
+          </div>
+        )}
+        {linked.chrome ? null : context.thinkingOverlay}
         {lesson &&
           mode === 'idle' &&
+          !linked.reviewing &&
           !reviewing &&
           !exploring &&
           !fallback &&
@@ -778,10 +843,13 @@ function EpisodePlayer({
               </Button>
             </div>
           )}
-        {lesson && !fallback && (view.maxTop > 0 || zoom) && (
+        {!fallback && (measured || (lesson && (view.maxTop > 0 || zoom))) && (
           <BoardScroll
             view={view}
             interactive={interactive}
+            viewHeight={viewHeight}
+            onTap={measured ? (point) => linked.tap(point, view.top) : undefined}
+            onSlide={linked.slide}
             pan={
               zoom
                 ? (dx) => {
@@ -798,7 +866,8 @@ function EpisodePlayer({
             }}
           />
         )}
-        {lesson && !fallback && !interactive && (
+        {!fallback && linked.layer(view.top, interactive)}
+        {lesson && !fallback && !interactive && !measured && (
           <Button
             size="icon"
             variant="secondary"
@@ -822,7 +891,9 @@ function EpisodePlayer({
             {t('whiteboard.returnToTeacher')}
           </Button>
         )}
+        {!fallback && linked.reviewBoard}
       </div>
+      {linked.captions}
       {!reviewing &&
         lesson &&
         mode === 'paused' &&
@@ -847,8 +918,32 @@ function EpisodePlayer({
         ) : null)}
       {audioFailed && <div role="status">{t('whiteboard.episodeAudioUnavailable')}</div>}
       {!reviewing && (
-        <div className="relative flex shrink-0 flex-wrap items-center justify-center gap-2 border-t bg-background px-3 py-2 sm:gap-4 sm:px-6">
-          {lesson && (
+        <div
+          className={cn(
+            'relative flex shrink-0 flex-wrap items-center justify-center gap-2 border-t bg-background px-3 py-2 sm:gap-4 sm:px-6',
+            linked.chrome && 'pt-0 pb-[max(0.5rem,env(safe-area-inset-bottom))] short:py-0',
+          )}
+        >
+          {linked.bar({
+            disabled: waitingForBoard,
+            playPause,
+            restart,
+            rate,
+            rates: profile.rates,
+            setRate: (value) => {
+              const next = whiteboardEpisodePlaybackRate(profile, value);
+              lesson?.setRate(next);
+              setSelectedRate(next);
+            },
+            settings: { open: settings, toggle: () => setSettings((open) => !open) },
+            next:
+              mode === 'finished' && context.onAdvanceStep ? (
+                <Button size="sm" onClick={context.onAdvanceStep}>
+                  {t('whiteboard.episodeNext')}
+                </Button>
+              ) : undefined,
+          })}
+          {lesson && !linked.chrome && (
             <>
               <Button
                 className="rounded-full bg-teal-700 text-white hover:bg-teal-800"
@@ -926,6 +1021,7 @@ function EpisodePlayer({
                   : 'contents'
               }
             >
+              {!lesson && linked.row}
               {!lesson && (
                 <>
                   <Button

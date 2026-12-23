@@ -11,6 +11,12 @@ import {
 } from '@/components/scene-renderers/whiteboard-episode-renderer';
 import type { WhiteboardAuthorPlayback } from '@/lib/playback/whiteboard-author-player';
 import type { WhiteboardWebAudio } from '@/lib/playback/whiteboard-episode-bridge';
+import {
+  linkedBoardContent,
+  linkedBoardTimeline,
+  LINKED_BOARD_WINDOWS,
+  wideLinkedBoardContent,
+} from '../fixtures/whiteboard-episode/linked-board';
 
 vi.mock('react-i18next', async (original) => ({
   ...(await original<typeof import('react-i18next')>()),
@@ -180,6 +186,43 @@ it.each(['signed step', 'author playback', 'pause during authorization'])(
     }
   },
 );
+
+it.each([
+  ['with a wide equation', wideLinkedBoardContent(), 'touch-none'],
+  ['where every equation fits', linkedBoardContent(), 'touch-pan-x'],
+])('gives a board %s its own touch surface', async (_name, content, touch) => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  try {
+    await act(async () =>
+      root.render(
+        createElement(
+          WhiteboardEpisodePlaybackContext.Provider,
+          {
+            value: {
+              artifact: { html: 'invalid runtime document', sha256: '0'.repeat(64) },
+              run: { audioId, windows: LINKED_BOARD_WINDOWS, timeline: linkedBoardTimeline() },
+              audio: { stop: vi.fn(), setPlaybackRate: vi.fn() },
+              teachingMode: 'whiteboard',
+              rate: 1,
+              register: vi.fn(),
+              onPlayback: vi.fn(),
+              onSpeech: vi.fn(),
+            } as never,
+          },
+          createElement(WhiteboardEpisodeRenderer, { scene: { ...scene, content } }),
+        ),
+      ),
+    );
+    expect(host.querySelector('div.select-none')?.className).toContain(touch);
+  } finally {
+    await act(async () => root.unmount());
+    warn.mockRestore();
+    vi.unstubAllGlobals();
+  }
+});
 
 it('requires three replays and an observed sentence in the active signed step', () => {
   const run = { audioId, stepId: 'step', timeline, windows: [sentenceWindow], canFinish: false };

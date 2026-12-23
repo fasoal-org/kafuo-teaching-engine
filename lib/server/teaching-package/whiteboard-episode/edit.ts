@@ -1,7 +1,12 @@
 import { createLogger } from '@/lib/logger';
-import { boardLayoutIssue } from '@/lib/whiteboard/review-details';
+import { boardPlanRefusal } from '@/lib/i18n/whiteboard-partial-ar';
+import { boardLayoutIssue, type BoardReviewDetail } from '@/lib/whiteboard/review-details';
+import { boardPlanCode } from './pending-reason';
+import { boardPlanIssue } from './writer-repair';
 import { timingWarning } from './timing-repair';
 import { attemptReviewContext } from '../attempt-quizzes';
+import { writerBoardAt } from './board-replay';
+import { markIds } from './pen-members';
 import { episodeActions, nativeQuestionScope } from './questions';
 import type { BoardAICall } from './writer-output';
 import type { WriterIssues } from '@/lib/server/teaching-package/whiteboard-episode/writer-repair';
@@ -96,6 +101,8 @@ interface NativeSceneWriterInput {
   registerPolicy: SpeechRegisterPolicy | null;
   /** The package's own instruction profile, from its retained attempt snapshot. */
   whiteboardInstructionProfile?: string;
+  /** The package's own board capability, from the same retained snapshot. */
+  whiteboardBoardCapability?: string;
   aiCallFor: (stage: string, whiteboardWriter?: boolean) => BoardAICall;
   assertRouteAvailable?: () => void;
   onNarrationIssues?: WriterIssues;
@@ -176,9 +183,7 @@ function referenceEvidence(id: string, board: WriterBoard, seen = new Set<string
 function operationEvidence(op: WhiteboardOp, board: WriterBoard, updated: WriterBoard): unknown {
   switch (op.op) {
     case 'mark':
-      return [op.target, op.to].flatMap((t) =>
-        t ? (t.members ?? [t.id]).map((id) => referenceEvidence(id, board)) : [],
-      );
+      return markIds(op).map((id) => referenceEvidence(id, board));
     case 'refer':
       return op.ids.map((id) => referenceEvidence(id, board));
     case 'connector':
@@ -270,6 +275,13 @@ export async function validateEpisodeEdit(
   return dependents;
 }
 
+/** What the Writer may edit. The measured view is derived again from the new reply. */
+function authoredContent(content: AppScene['content']) {
+  if (content.type !== 'whiteboard-episode' || !content.program.boardView) return content;
+  const { boardView: _view, boardLayouts: _layouts, ...program } = content.program;
+  return { ...content, program };
+}
+
 /** The same routed Writer, speech checks and C1 screen used for a native first build. */
 export async function writeEditedWhiteboardEpisode(input: NativeSceneWriterInput) {
   const { outline, previous, stage } = input;
@@ -341,7 +353,7 @@ export async function writeEditedWhiteboardEpisode(input: NativeSceneWriterInput
     previous &&
       [
         'Current native program (editable only within the approved task):',
-        untrustedText(JSON.stringify(previous.content)),
+        untrustedText(JSON.stringify(authoredContent(previous.content))),
       ].join('\n'),
     !previous &&
       'Keep all prior board objects intact. Erase and transform only objects created by this new episode.',
@@ -366,6 +378,7 @@ export async function writeEditedWhiteboardEpisode(input: NativeSceneWriterInput
       {
         questions: nativeQuestionScope(safe, guide, sourceUnits, stage.subjectCode),
         whiteboardInstructionProfile: input.whiteboardInstructionProfile,
+        whiteboardBoardCapability: input.whiteboardBoardCapability,
         // A safe fallback on an edit or a repair is said in the log too (review fix CR-09).
         logger: log,
         episodeId: safe.id,
@@ -396,6 +409,7 @@ export async function writeEditedWhiteboardEpisode(input: NativeSceneWriterInput
           includeCitations: true,
         }),
         predecessorBoard: prefix,
+        predecessorBoardAt: writerBoardAt(prior.map(({ program }) => program)),
         correctiveContext,
         sectionAssets: new Map(visuals.map(({ id, servingPath }) => [id, servingPath])),
         reviewedMarkSource: { sourceUnits, visuals },
@@ -413,7 +427,18 @@ export async function writeEditedWhiteboardEpisode(input: NativeSceneWriterInput
     input.assertRouteAvailable?.();
   } catch (error) {
     input.assertRouteAvailable?.();
-    throw error;
+    const plan = boardPlanIssue(error);
+    if (!plan) throw error;
+    const boardReview: BoardReviewDetail = {
+      code: boardPlanCode(plan),
+      message: boardPlanRefusal(plan),
+      ...(plan.step && { step: plan.step }),
+      ...(plan.operation && { opIndex: plan.operation - 1 }),
+    };
+    throw new TeachingPackageError('SCENE_CONTENT_GENERATION_FAILED', boardReview.message, {
+      outlineId: safe.id,
+      boardReview,
+    });
   }
   // A static edit cannot silently remove the saved teacher-pen capability,
   // even when changed skill bytes now select the historical writer.

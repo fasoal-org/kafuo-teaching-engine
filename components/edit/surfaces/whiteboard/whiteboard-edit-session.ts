@@ -79,6 +79,14 @@ function currentPredecessors(scene: WhiteboardEditScene): WhiteboardEpisodeConte
   return null;
 }
 
+/** The board episodes that come after this one. */
+function currentSuccessors(scene: WhiteboardEditScene): WhiteboardEpisodeContent[] {
+  return [...useStageStore.getState().scenes]
+    .filter(({ stageId, order }) => stageId === scene.stageId && order > scene.order)
+    .sort((a, b) => a.order - b.order)
+    .flatMap((entry) => (entry.type === 'whiteboard-episode' ? [entry.content] : []));
+}
+
 /** The workspace owns this local session. A different live source ends its draft. */
 export const useWhiteboardEditSession = create<WhiteboardEditSession>((set, get) => {
   const empty = { source: null, history: null, selection: null, failure: null, saveAnchor: null };
@@ -135,6 +143,7 @@ export const useWhiteboardEditSession = create<WhiteboardEditSession>((set, get)
         selection,
         changes,
         predecessors,
+        currentSuccessors(source),
       );
       if (!result.ok) {
         set({ failure: result.reason });

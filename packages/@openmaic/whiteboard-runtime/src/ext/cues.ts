@@ -11,6 +11,20 @@ export function whiteboardTextLayout(text: string, fallbackFont: string) {
   };
 }
 
+// linked-board:begin
+/**
+ * Every text of a linked board is drawn in the bundled faces, not only the Arabic one, so
+ * each device shows the widths that were measured. The math face has what the text face
+ * has not: arrows and Greek capitals.
+ */
+export function linkedTextLayout(text: string, fallbackFont: string) {
+  const layout = whiteboardTextLayout(text, fallbackFont);
+  return {
+    direction: layout?.direction ?? 'ltr',
+    font: PLAYPEN + ',"Kafuo Math",' + fallbackFont,
+  };
+}
+// linked-board:end
 interface WhiteboardRevealRun {
   left: number;
   right: number;

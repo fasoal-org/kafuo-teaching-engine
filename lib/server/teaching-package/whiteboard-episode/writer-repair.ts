@@ -16,11 +16,13 @@ import {
 } from '@openmaic/generation';
 import { isRenderableText } from '@/lib/server/teaching-model/renderability';
 import { boardContract, type BoardFormat } from './writer-output';
-import { PLACEMENT_REASONS } from './layout-engine';
+import type { BoardPlanIssue } from '@/lib/i18n/whiteboard-partial-ar';
+import { BOARD_PLAN_REASONS, isBoardPlanFailure, PLACEMENT_REASONS } from './layout-engine';
 import { PROGRESSIVE_TABLE_REASONS } from './progressive-table';
 import { FIGURE_REASONS } from './figure-engine';
 import { PEN_REASONS } from './pen-targets';
 import { GUIDED_REASONS } from './guided-board-authoring';
+import { isLinkRejection, LINK_REASONS } from './board-links';
 import { cleanWriterFields } from './writer-fields';
 import { createLogger } from '@/lib/logger';
 
@@ -66,6 +68,7 @@ export function bindEpisodeAnchors(
         blockLayout?: boolean;
         semanticMarks?: boolean;
         guidedBoard?: boolean;
+        boardLinks?: boolean;
       }
     | 'patch',
 ) {
@@ -95,6 +98,7 @@ export function bindEpisodeAnchors(
       context?.blockLayout === true,
       context?.semanticMarks === true,
       context?.guidedBoard === true,
+      context?.boardLinks === true,
     );
     if (!record(cleaned)) return raw;
     root = cleaned;
@@ -174,17 +178,41 @@ const knownReasons = new Set([
   'sentence must be an object',
   // The relational layout engine's fixed reasons (math-board-8).
   ...Object.values(PLACEMENT_REASONS),
+  ...Object.values(BOARD_PLAN_REASONS),
   ...Object.values(PROGRESSIVE_TABLE_REASONS),
   ...Object.values(FIGURE_REASONS),
   ...Object.values(PEN_REASONS),
   ...Object.values(GUIDED_REASONS),
+  ...Object.values(LINK_REASONS),
 ]);
 
-/** Gesture errors never consume another paid Writer request. */
+/** Why the planner refused a board, and where, from its own error or from a section's. */
+export function boardPlanIssue(error: unknown): BoardPlanIssue | undefined {
+  if (!(error instanceof Error)) return undefined;
+  if (!isBoardPlanFailure(error)) {
+    const details = 'details' in error ? error.details : undefined;
+    return record(details) && record(details.boardPlan)
+      ? (details.boardPlan as unknown as BoardPlanIssue)
+      : undefined;
+  }
+  const reasons = Object.keys(BOARD_PLAN_REASONS) as BoardPlanIssue['reason'][];
+  const [, step, operation] =
+    /^\/program\/steps\/(\d+)(?:\/ops\/(\d+))?(?:\/|$)/.exec(
+      (error as WhiteboardWriterError).path,
+    ) ?? [];
+  return {
+    reason: reasons.find((reason) => BOARD_PLAN_REASONS[reason] === error.message)!,
+    ...(step && { step: Number(step) + 1 }),
+    ...(operation && { operation: Number(operation) + 1 }),
+  };
+}
+
+/** Gesture and source errors never consume another paid Writer request. */
 export function isPenRejection(error: unknown): boolean {
   return (
     error instanceof WhiteboardWriterError &&
-    ((Object.values(PEN_REASONS) as string[]).includes(error.message) ||
+    (isLinkRejection(error) ||
+      (Object.values(PEN_REASONS) as string[]).includes(error.message) ||
       error.path === '/program/penGestures' ||
       (!!error.failure &&
         'operation' in error.failure &&
@@ -241,7 +269,7 @@ export function rejectionPolicy(error: WhiteboardWriterError) {
     .split('/')
     .slice(1, 12)
     .map((part) =>
-      /^(?:\d{1,6}|program|formatVersion|type|title|steps|ops|cue|occurrence|text|sentenceId|id|sentences|delivery|say|lang|episodeId|checks|scientificIssueReports|params|ids|region|rows|latex|src|alt|target)$/.test(
+      /^(?:\d{1,6}|program|formatVersion|type|title|steps|ops|cue|occurrence|text|sentenceId|id|sentences|delivery|say|lang|episodeId|checks|scientificIssueReports|params|ids|region|rows|latex|src|alt|target|from|boardLinks)$/.test(
         part,
       )
         ? part

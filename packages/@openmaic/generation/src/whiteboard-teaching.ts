@@ -12,6 +12,7 @@ import { flowInstructionsForRole } from './flow-role-instructions.js';
 import { CHEMICAL_READINGS, classifySceneTransition } from './narration-script.js';
 import type { SceneOutline } from './outline-types.js';
 import { buildSceneSkillContext, type ResolvedSkillDefinition } from './teaching-rules.js';
+import { whiteboardBoardFeatures } from './whiteboard-board-capability.js';
 import { whiteboardInstructionFeatures } from './whiteboard-instruction-profile.js';
 import type { WhiteboardWriterOptions } from './whiteboard-writer.js';
 
@@ -262,7 +263,15 @@ export function whiteboardTeaching(
     subjectCode === 'MATH';
   if (known && eligible && !lessonSkill)
     options.logger?.warn('WB_INSTRUCTION_PROFILE_INELIGIBLE', { reason: 'lesson_skill' });
-  const profile = eligible && lessonSkill ? known : undefined;
+  // The board capability adds board mechanics and the approved board wording only. The
+  // server checks the teaching model and the board mode before it passes the label on.
+  const profile = recovery
+    ? undefined
+    : whiteboardBoardFeatures(
+        eligible && lessonSkill ? known : undefined,
+        options.whiteboardBoardCapability,
+        subjectCode,
+      );
   const teaching = profile?.teaching === true;
   const drawing = profile?.drawing === true;
   const unifiedBoardRules = profile?.unifiedBoardRules === true;
@@ -358,6 +367,8 @@ export function whiteboardTeaching(
   const najdiWhiteboard = register === 'saudi-white-spoken';
   const minimalTeacher =
     profile?.minimalPersona && najdiWhiteboard ? minimalMathTeacher(options.learnerLevel) : '';
+  // The approved linked board wording fits the concise board text, with either teacher.
+  const compactBoard = !!minimalTeacher || profile?.boardLinks === true;
   const historicalSaudiPolicy = useSaudi && !boardLanguage;
   const saudiExamples =
     !boardLanguage && (useSaudi || spokenScript?.register === 'saudi-white-spoken');
@@ -381,6 +392,23 @@ export function whiteboardTeaching(
     ...(reviewedBoardRules && { decimalExample: arabic }),
     mathReview: math,
     minimalTeacher,
+    omitSpokenSections: !!minimalTeacher && profile?.omitSpokenSections === true,
+    omitTopicSignposting: !!minimalTeacher && profile?.omitTopicSignposting === true,
+    compactTeachingNarration: !!minimalTeacher && profile?.compactTeachingNarration === true,
+    compactPlacementRules: compactBoard && profile?.compactPlacementRules === true,
+    compactCaptionRule: compactBoard && profile?.compactCaptionRule === true,
+    compactBelowRule: compactBoard && profile?.compactBelowRule === true,
+    compactInsideRule: compactBoard && profile?.compactInsideRule === true,
+    compactTargetRule: compactBoard && profile?.compactTargetRule === true,
+    compactRoleRule: compactBoard && profile?.compactRoleRule === true,
+    compactSubstitutionExample: compactBoard && profile?.compactSubstitutionExample === true,
+    shapeBeforeCoordinateLabels: compactBoard && profile?.shapeBeforeCoordinateLabels === true,
+    clarifyPointLabelAnchor: compactBoard && profile?.clarifyPointLabelAnchor === true,
+    preferFigureLabelSizes: compactBoard && profile?.preferFigureLabelSizes === true,
+    compactFigureLabelSpacing: compactBoard && profile?.compactFigureLabelSpacing === true,
+    compactOperationNotes: compactBoard && profile?.compactOperationNotes === true,
+    compactSceneMathFlow: !!minimalTeacher && compactMathFlow && profile?.compactSceneMathFlow === true,
+    compactEpisodeContract: !!minimalTeacher && profile?.compactEpisodeContract === true,
     unifiedTeacher: unifiedTeacher && !minimalTeacher,
     reviewNajdiSpeech: unifiedTeacher && najdiWhiteboard && !minimalTeacher,
     teacherBehavior:
@@ -459,6 +487,8 @@ export function whiteboardTeaching(
     semanticFigures: profile?.semanticFigures === true,
     semanticMarks: profile?.semanticMarks === true,
     guidedBoard: profile?.guidedBoard === true,
+    boardLinks: profile?.boardLinks === true,
+    boardOnly: profile?.boardOnly === true,
     legacyFormulaParts: profile?.guidedBoard !== true,
     legacyEffects: profile?.semanticMarks !== true,
     ...(profile?.semanticMarks && {

@@ -132,6 +132,14 @@ export function loadPromptAsset(
   return readFileSync(join(promptsDir, relativePath), 'utf-8').trim();
 }
 
+/** The exact bytes of a packaged asset, for a value that is pinned by its digest. */
+export function readPromptAssetBytes(
+  relativePath: string,
+  promptsDir: string = DEFAULT_PROMPTS_DIR,
+): Buffer {
+  return readFileSync(join(promptsDir, relativePath));
+}
+
 /** Load a snippet by ID. */
 export function loadSnippet(
   snippetId: SnippetId,

@@ -32,6 +32,13 @@ import {
 import { guideWrittenAttempts } from '@/lib/server/teaching-package/guide-written-attempts';
 import type { BookUnitFacts } from '@/lib/server/teaching-package/hidden-step-types';
 import { stripProviderImageDescriptions } from '@/lib/server/teaching-package/learner-first-source';
+import { mathPlannerPin, plannerGuideOf } from '@/lib/server/teaching-package/math-planner-pin';
+import {
+  plannerQuestionText,
+  plannerUnitFactsOf,
+  textsWithValuesGuarded,
+  withWrittenRestored,
+} from '@/lib/server/teaching-package/math-planner-values';
 import { withoutSacredItems } from '@/lib/server/teaching-package/sacred-text';
 import type { SceneOutline } from '@/lib/types/generation';
 import type {
@@ -50,6 +57,8 @@ export interface GuideAnswerContext {
   slideQuestions?: ReadonlyArray<Readonly<Record<string, number[]>>>;
   /** g5.v13 MATH only (C2): one-slide checks receive guide answers on their worked_example slide. */
   oneSlideChecks?: boolean;
+  /** Mathematics Planner V3 only (`createGuideAnswerGuard`). */
+  strictAttempts?: boolean;
   /** The latest run's pinned settlements. */
   settlements: GuideAnswerSettlementRecord[];
 }
@@ -118,6 +127,8 @@ export function guideAnswerContextOf(input: {
   snapshot:
     | {
         teacherGuide?: KafuoTeacherGuide;
+        /** A mathematics Planner V3 lesson reads approved answers only (`plannerGuideOf`). */
+        mathPlannerPromptVersion?: string;
         bookStructure?: KafuoBookStructure;
         subjectCode?: string | null;
         guideAnswerSettlements?: GuideAnswerSettlementRecord[];
@@ -133,7 +144,7 @@ export function guideAnswerContextOf(input: {
   }>;
   language: string | null | undefined;
 }): GuideAnswerContext | null {
-  const guide = input.snapshot?.teacherGuide;
+  const guide = plannerGuideOf(input.snapshot);
   // Lesson 2-5 (17 Nov 2026): the run's typed practice units («تأكد», a «تدرب» part).
   const book = withTypedPracticeUnits(
     input.snapshot?.bookStructure,
@@ -146,7 +157,8 @@ export function guideAnswerContextOf(input: {
     input.teachingModel,
   );
   if (!isGuideAnswerModel(input.teachingModel) || !guide || !book) return null;
-  const facts = bookUnitFactsOf(
+  const isPlannerV3 = mathPlannerPin(input.snapshot) === 'v3';
+  const facts = (isPlannerV3 ? plannerUnitFactsOf : bookUnitFactsOf)(
     book,
     input.units.map((unit) => ({ id: String(unit.unitId), text: unit.normalizedText })),
     // Lesson 2-5: the g5.v11 run's count of questions that share a book line.
@@ -180,6 +192,7 @@ export function guideAnswerContextOf(input: {
     unitTexts,
     ...(slideQuestions ? { slideQuestions } : {}),
     ...(coverage?.oneSlideChecks === true ? { oneSlideChecks: true } : {}),
+    ...(isPlannerV3 ? { strictAttempts: true } : {}),
     settlements: latestRunSettlements(input.snapshot?.guideAnswerSettlements),
   };
 }
@@ -190,24 +203,30 @@ export function guideAnswerGuardFor(
   outlines: readonly SceneOutline[],
   onSettled?: (settlement: GuideAnswerSettlement) => void,
 ): GuideAnswerGuard {
+  // Planner V3 (`strictAttempts`): the run read its labels in the same protected texts.
+  const labelTexts = context.strictAttempts
+    ? textsWithValuesGuarded(context.unitTexts)
+    : context.unitTexts;
   const guard = createGuideAnswerGuard({
     unitTexts: context.unitTexts,
+    ...(context.strictAttempts
+      ? { strictAttempts: true, questionTextOf: plannerQuestionText }
+      : {}),
     ...(onSettled ? { onSettled } : {}),
   });
   const plans = guideOutlinePlans(outlines, context.book, context.resolved, {
     ...(context.slideQuestions ? { slideQuestions: context.slideQuestions } : {}),
     facts: context.facts,
-    unitTexts: context.unitTexts,
+    unitTexts: labelTexts,
     ...(context.oneSlideChecks === true ? { oneSlideChecks: true } : {}),
   });
   guard.usePlans(plans);
   guard.restore(context.settlements);
   // Owner (17 Nov 2026): the written attempts, minted exactly as the run minted them.
-  guard.useWrittenAttempts(
-    guideWrittenAttempts(outlines, plans, {
-      guideId: context.resolved.guideId,
-      unitTexts: context.unitTexts,
-    }),
-  );
+  const written = guideWrittenAttempts(outlines, plans, {
+    guideId: context.resolved.guideId,
+    unitTexts: labelTexts,
+  });
+  guard.useWrittenAttempts(context.strictAttempts ? withWrittenRestored(written) : written);
   return guard;
 }

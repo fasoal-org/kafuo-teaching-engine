@@ -43,6 +43,54 @@ export interface WhiteboardInstructionFeatures {
   /** Guided equation reveals, inline math and precise teaching labels. */
   readonly guidedBoard?: boolean;
   /**
+   * New written content names the exact earlier parts it comes from, and the teacher pen
+   * adds a brace and a distribution. Never set by a profile in this table: only the
+   * attempt's board capability adds it (`whiteboard-board-capability.ts`).
+   */
+  readonly boardLinks?: boolean;
+  /** The board capability of a subject without a profile: board text only, no teaching text. */
+  readonly boardOnly?: boolean;
+  /** Omit the two separate spoken-language and spoken-script Writer sections. */
+  readonly omitSpokenSections?: boolean;
+  /** Omit the separate Writer section prescribing topic signposting. */
+  readonly omitTopicSignposting?: boolean;
+  /** Use the deduplicated teaching and narration Writer section. */
+  readonly compactTeachingNarration?: boolean;
+  /** Use shorter next and beside placement explanations. */
+  readonly compactPlacementRules?: boolean;
+  /** Use a concise description of explanatory captions. */
+  readonly compactCaptionRule?: boolean;
+  /** Use a concise description of below placement. */
+  readonly compactBelowRule?: boolean;
+  /** Use a concise description of inside placement. */
+  readonly compactInsideRule?: boolean;
+  /** Use the concise target-reference placement rules. */
+  readonly compactTargetRule?: boolean;
+  /** Use the concise written-element role descriptions. */
+  readonly compactRoleRule?: boolean;
+  /** Show the concise substitution example with its explicit wire colour. */
+  readonly compactSubstitutionExample?: boolean;
+  /** Draw the relevant shape before its coordinate labels. */
+  readonly shapeBeforeCoordinateLabels?: boolean;
+  /** Clarify that point labels always take the middle anchor. */
+  readonly clarifyPointLabelAnchor?: boolean;
+  /** Express figure-label sizes as a preference. */
+  readonly preferFigureLabelSizes?: boolean;
+  /** Keep a clear gap between figure strokes and labels. */
+  readonly compactFigureLabelSpacing?: boolean;
+  /** Use the concise approved write, erase and column guidance. */
+  readonly compactOperationNotes?: boolean;
+  /** Use the reviewed concise Native Kafuo contract after strict schema compaction. */
+  readonly compactNativeContract?: boolean;
+  /** Select the reviewed math objective Flow guidance by cited scene content. */
+  readonly compactSceneMathFlow?: boolean;
+  /** Use the episode-specific learner and assessment contract guidance. */
+  readonly compactEpisodeContract?: boolean;
+  /** Use the approved concise mission, learner checks and final review. */
+  readonly compactRemainingSections?: boolean;
+  /** Short, ungraded learner turns within fully sourced worked examples. */
+  readonly workedExampleTurns?: boolean;
+  /**
    * The profile's own approved mathematics board text, a file beside the baseline method.
    * Absent selects the baseline method. Null omits the subject skill from the
    * episode Writer, including the full skill fallback.
@@ -68,6 +116,45 @@ const mathBoard9 = {
   relationalLayout: true,
   blockLayout: true,
 } as const;
+
+const mathBoard12 = { ...mathBoard9, semanticFigures: true, semanticMarks: true, guidedBoard: true } as const;
+
+const mathBoard13 = { ...mathBoard12, omitSpokenSections: true } as const;
+
+const mathBoard14 = { ...mathBoard13, omitTopicSignposting: true } as const;
+
+const mathBoard15 = { ...mathBoard14, compactTeachingNarration: true } as const;
+
+const mathBoard16 = { ...mathBoard15, compactPlacementRules: true } as const;
+
+const mathBoard17 = { ...mathBoard16, compactCaptionRule: true } as const;
+
+const mathBoard18 = { ...mathBoard17, compactBelowRule: true } as const;
+
+const mathBoard19 = { ...mathBoard18, compactInsideRule: true } as const;
+
+const mathBoard20 = { ...mathBoard19, compactTargetRule: true } as const;
+
+const mathBoard21 = { ...mathBoard20, compactRoleRule: true } as const;
+
+const mathBoard22 = { ...mathBoard21, compactSubstitutionExample: true } as const;
+
+const mathBoard23 = { ...mathBoard22, shapeBeforeCoordinateLabels: true } as const;
+
+const mathBoard24 = { ...mathBoard23, clarifyPointLabelAnchor: true } as const;
+
+const mathBoard25 = { ...mathBoard24, preferFigureLabelSizes: true } as const;
+
+const mathBoard26 = { ...mathBoard25, compactFigureLabelSpacing: true } as const;
+
+const mathBoard27 = { ...mathBoard26, compactOperationNotes: true } as const;
+
+const mathBoard28 = { ...mathBoard27, compactNativeContract: true } as const;
+
+const mathBoard29 = { ...mathBoard28, compactSceneMathFlow: true } as const;
+
+const mathBoard30 = { ...mathBoard29, compactEpisodeContract: true } as const;
+const mathBoard31 = { ...mathBoard30, compactRemainingSections: true } as const;
 
 const profiles: Readonly<Record<string, WhiteboardInstructionFeatures>> = {
   // Mechanism rehearsal: a labelled attempt that renders the baseline bytes.
@@ -107,7 +194,27 @@ const profiles: Readonly<Record<string, WhiteboardInstructionFeatures>> = {
   'math-board-9': mathBoard9,
   'math-board-10': { ...mathBoard9, semanticFigures: true },
   'math-board-11': { ...mathBoard9, semanticFigures: true, semanticMarks: true },
-  'math-board-12': { ...mathBoard9, semanticFigures: true, semanticMarks: true, guidedBoard: true },
+  'math-board-12': mathBoard12,
+  'math-board-13': mathBoard13,
+  'math-board-14': mathBoard14,
+  'math-board-15': mathBoard15,
+  'math-board-16': mathBoard16,
+  'math-board-17': mathBoard17,
+  'math-board-18': mathBoard18,
+  'math-board-19': mathBoard19,
+  'math-board-20': mathBoard20,
+  'math-board-21': mathBoard21,
+  'math-board-22': mathBoard22,
+  'math-board-23': mathBoard23,
+  'math-board-24': mathBoard24,
+  'math-board-25': mathBoard25,
+  'math-board-26': mathBoard26,
+  'math-board-27': mathBoard27,
+  'math-board-28': mathBoard28,
+  'math-board-29': mathBoard29,
+  'math-board-30': mathBoard30,
+  'math-board-31': mathBoard31,
+  'math-board-32': { ...mathBoard31, workedExampleTurns: true },
 };
 
 /** The features of a known profile. Undefined for no label and for an unknown one. */

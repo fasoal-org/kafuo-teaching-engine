@@ -145,6 +145,9 @@ export function drawGuidedEquation(op:{id:string;latex:string;x:number;y:number;
   const contents=doc.createElementNS('http://www.w3.org/1999/xhtml','div') as HTMLDivElement;
   contents.dir='ltr';contents.style.display='inline-block';contents.style.width='max-content';contents.style.fontSize=`${op.size??40}px`;contents.style.color=drawing.color;
   contents.innerHTML=guidedRenderMath(full);
+  // linked-board:begin
+  setLinkedMathFaces(contents);
+  // linked-board:end
   const owner=guidedForeignObject(op,drawing,contents,'ltr');
   const atoms=guidedMathAtoms(contents),stages=new Map<string,number>();
   let last=0;
@@ -166,6 +169,9 @@ function guidedRangeRect(element:Element,from:number,to:number):DOMRect {
 }
 export function drawGuidedInlineWrite(op:{id:string;text:string;x:number;y:number;size?:number;anchor?:WhiteboardBridgeTextAnchor},drawing:{group:SVGGElement;color:string;reveal:(element:SVGGraphicsElement,duration:number)=>void}):GuidedInlinePlan {
   const contents=createGuidedInlineRows(drawing.group.ownerDocument,op.text,op.size??40,op.anchor,drawing.color,guidedRenderMath);
+  // linked-board:begin
+  setLinkedMathFaces(contents);
+  // linked-board:end
   const owner=guidedForeignObject(op,drawing,contents,contents.dataset.wbInlineDirection==='rtl'?'rtl':'ltr');
   const board=drawing.group.ownerSVGElement!;const units:GuidedInlineUnit[]=[];
   for(const span of contents.querySelectorAll<HTMLElement>('[data-wb-inline-kind]')){
@@ -253,3 +259,79 @@ export function paintGuidedInk(plan:GuidedInkPlan,count:number):Vec|undefined {
 export function finishGuidedInline(plan:GuidedInkPlan){
   if(plan.kind==='inline'){plan.owner.removeAttribute('clip-path');plan.clip?.remove();plan.clip=undefined;}
 }
+// linked-board:begin
+/**
+ * One letter is italic and every other symbol upright, in the bundled KaTeX faces. The
+ * measuring page and both players run this same function, so their widths agree. Words
+ * around the math take from the math face what their own bundled face has not.
+ */
+export function setLinkedMathFaces(root: Element): void {
+  const words = root as HTMLElement;
+  if (words.dataset.wbInlineDirection)
+    words.style.fontFamily = words.style.fontFamily.replace(',', ',"Kafuo Math",');
+  for (const node of root.querySelectorAll('math mi')) {
+    if (node.hasAttribute('mathvariant') || !/^[\p{Script=Latin}\p{Script=Greek}]$/u.test(node.textContent ?? ''))
+      continue;
+    // An engine that maps one letter to its own italic glyph would skip the bundled face.
+    node.setAttribute('mathvariant', 'normal');
+    node.setAttribute('data-wb-italic', '');
+  }
+}
+/** The elements and the visible ink of one appended range of an equation. */
+export function linkedRange(
+  plan: GuidedInkPlan,
+  from: number,
+  to: number,
+): { elements: HTMLElement[]; boxes: Rect[]; text: string } {
+  const board = plan.owner.ownerSVGElement;
+  if (plan.kind !== 'equation' || !board) return { elements: [], boxes: [], text: '' };
+  let offset = 0;
+  const inside: GuidedMathAtom[] = [];
+  for (const atom of plan.atoms) {
+    const count = atom.offsets.length - 1;
+    if (offset >= from - 1e-6 && offset + count <= to + 1e-6) inside.push(atom);
+    offset += count;
+  }
+  // `+40c` adds the term `40c`: its plus joins the sum. A minus belongs to its term.
+  if (from > 0 && inside.length > 1 && /^[+=]$/.test(inside[0]!.text)) inside.shift();
+  const structures = plan.structures.filter((node) => {
+    const own = plan.atoms.filter((atom) => node.contains(atom.element));
+    return own.length > 0 && own.every((atom) => inside.includes(atom));
+  });
+  const elements = [
+    ...inside.map((atom) => atom.element),
+    ...structures,
+  ] as unknown as HTMLElement[];
+  const shown = inside.every(
+    (atom) => Number(atom.element.dataset.wbGuidedVisible ?? 0) === atom.offsets.length - 1,
+  );
+  if (!inside.length || !shown) return { elements, boxes: [], text: '' };
+  return {
+    elements,
+    boxes: elements
+      .map((node) => guidedBoardRect(node.getBoundingClientRect(), board))
+      .filter((box) => box.w > 0 && box.h > 0),
+    text: inside.map((atom) => atom.text).join(''),
+  };
+}
+/** Every symbol of the current stage of guided ink, for lines that must go around it. */
+export function linkedInk(plan: GuidedInkPlan): Rect[] {
+  const board = plan.owner.ownerSVGElement;
+  if (!board) return [];
+  if (plan.kind === 'inline') {
+    const all = guidedUnion(plan.units.map((unit) => unit.bounds));
+    return all ? [all] : [];
+  }
+  // A symbol still being written already has its place, so a line drawn at any moment of
+  // the stroke, or after a seek, takes the same way.
+  let offset = 0;
+  const boxes: Rect[] = [];
+  for (const atom of plan.atoms) {
+    if (offset >= plan.currentLimit - 1e-6) break;
+    offset += atom.offsets.length - 1;
+    const box = guidedBoardRect(atom.element.getBoundingClientRect(), board);
+    if (box.w > 0 && box.h > 0) boxes.push(box);
+  }
+  return boxes;
+}
+// linked-board:end

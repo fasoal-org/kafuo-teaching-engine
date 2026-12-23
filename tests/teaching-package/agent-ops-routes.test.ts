@@ -154,6 +154,8 @@ vi.mock('@/lib/server/teaching-package/stage-guard', () => ({
 vi.mock('@/lib/persistence/teaching-package', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/persistence/teaching-package')>()),
   readAllContentUnitsForVersion: async () => ({ units: mocks.units }),
+  // No producing attempt: a lesson without a Planner label.
+  readRetainedVersionContext: async () => null,
 }));
 vi.mock('@/lib/server/teaching-package/governed-regeneration', () => ({
   resolveGovernedRegenerationContext: async () => undefined,

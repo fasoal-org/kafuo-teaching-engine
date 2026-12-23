@@ -1,0 +1,100 @@
+--- a/player/index.html
++++ b/player/index.html
+@@ -53,6 +53,10 @@
+ #events{display:none;margin-top:12px;background:#fff;border-radius:10px;padding:10px 14px;font-size:13px;box-shadow:0 1px 4px #0002}
+ #events pre{margin:6px 0 0;max-height:190px;overflow:auto;font:12px Consolas,monospace;white-space:pre-wrap}
+ .boardonly #top,.boardonly #panel,.boardonly .hint,.boardonly #lint,.boardonly #report,.boardonly #statebox{display:none}
++/* The linked board is one clean page: the host owns the frame, controls and captions. */
++#wrap.linked{max-width:none;padding:0!important}
++.linked #frame{border:0;border-radius:0;box-shadow:none;background:#fffefa}
++.linked svg#board{background:#fffefa}
+ </style>
+ <link rel="stylesheet" href="player.css">
+ </head>
+@@ -73,8 +77,11 @@
+ 
+   <div id="frame">
+     <svg id="board" viewBox="0 0 1600 900" xmlns="http://www.w3.org/2000/svg">
++      <defs><pattern id="paper-dots" width="40" height="40" patternUnits="userSpaceOnUse"><circle cx="20" cy="20" r="1.7" fill="#dfe5dc"/></pattern></defs>
++      <rect id="paper" x="-4000" width="12000" height="200000" fill="url(#paper-dots)" aria-hidden="true" pointer-events="none"/>
+       <defs id="defs"></defs>
+       <g id="layer"></g>
++      <g id="linked-trace" aria-hidden="true" pointer-events="none"></g>
+       <g id="native-effects" aria-hidden="true" pointer-events="none">
+         <path id="native-spotlight" fill="#15212a" fill-opacity=".55" fill-rule="evenodd" visibility="hidden"></path>
+         <circle id="native-laser" r="8" fill="#d32f2f" stroke="#fff" stroke-width="3" visibility="hidden"></circle>
+@@ -442,9 +449,9 @@
+     }
+     const {left,right,top,bottom}=box;
+     if(kind==='spotlight'){
+-      const x1=Math.max(0,left-12),x2=Math.min(1600,right+12);
++      const x1=Math.max(0,left-12),x2=Math.min(BOARD_WIDTH,right+12);
+       const y1=Math.max(0,top-12),y2=Math.min(BOARD_HEIGHT,bottom+12);
+-      node.setAttribute('d',`M0 0H1600V${BOARD_HEIGHT}H0Z M${x1} ${y1}H${x2}V${y2}H${x1}Z`);
++      node.setAttribute('d',`M0 0H${BOARD_WIDTH}V${BOARD_HEIGHT}H0Z M${x1} ${y1}H${x2}V${y2}H${x1}Z`);
+     }else{
+       node.setAttribute('cx',(left+right)/2);
+       node.setAttribute('cy',(top+bottom)/2);
+@@ -571,7 +578,8 @@
+ /* ───────── loading scripts ───────── */
+ let INDEX=[],S=null,cursor=0;
+ const HOST_SCRIPTS=new Map();
+-const BASE_BOARD_HEIGHT=900;
++// The delivered placement sets the page: the same program has one geometry per device shape.
++let BOARD_WIDTH=1600,BASE_BOARD_HEIGHT=900;
+ let HOST_EPISODES=[],REDUCED_MOTION=false,BOARD_HEIGHT=BASE_BOARD_HEIGHT,VIEW_BAND={top:0,height:BASE_BOARD_HEIGHT};
+ function isExpandableBoard(){return HOST_EPISODES.length>0&&!CAP;}
+ function growBoard(o){
+@@ -587,7 +595,7 @@
+   VIEW_BAND={top,height};
+   // The root SVG clips the original ink to the exact requested window. Keep the
+   // viewport independent of total board extent and retain original paths and order.
+-  $('#board').setAttribute('viewBox',`0 ${top} 1600 ${height}`);
++  $('#board').setAttribute('viewBox',`0 ${top} ${BOARD_WIDTH} ${height}`);
+ }
+ let DRAWN_STEP=-1;
+ const DRAWN_OPS=new Set();
+@@ -740,7 +748,7 @@
+       if(op.op==='write'&&(op.size||40)<24)add('soft','SMALL_TEXT',si,`${op.id}: font size ${op.size} is small (< 24)`,[op.id],src);
+       if(o.strokes.some(s=>s.len<=0))add('hard','EMPTY_PATH',si,`${op.id} draws nothing (invalid path)`,[op.id],src);
+       const b=o.bb;
+-      if(b.w>0&&(b.x<8||b.y<8||b.x+b.w>1592||(!expandable&&b.y+b.h>892)))
++      if(b.w>0&&(b.x<8||b.y<8||b.x+b.w>BOARD_WIDTH-8||(!expandable&&b.y+b.h>892)))
+         add('hard','OUT_OF_BOARD',si,`${op.id} leaves the board (x ${Math.round(b.x)}–${Math.round(b.x+b.w)}, y ${Math.round(b.y)}–${Math.round(b.y+b.h)})`,[op.id],src);
+       for(const p of present.values()){
+         if(p===o)continue;
+@@ -828,7 +836,7 @@
+       lines.map((ln,i)=>'<text x="36" y="'+(986+i*38)+'" font-family="Segoe UI,Arial,sans-serif" font-size="28" fill="#f2f4f3">'+xmlEsc(ln)+'</text>').join('');
+   }
+   const top=view.top,backgroundTop=top?' y="'+top+'"':'';
+-  return '<svg xmlns="'+NS+'" viewBox="0 '+top+' 1600 '+H+'" width="'+W+'" height="'+Math.round(W*H/1600)+'"><defs>'+defs.innerHTML+'</defs><rect'+backgroundTop+' width="1600" height="'+H+'" fill="#fbfbfa"/>'+layer.innerHTML+penS+extra+'</svg>';
++  return '<svg xmlns="'+NS+'" viewBox="0 '+top+' '+BOARD_WIDTH+' '+H+'" width="'+W+'" height="'+Math.round(W*H/BOARD_WIDTH)+'"><defs>'+defs.innerHTML+'</defs><rect'+backgroundTop+' width="'+BOARD_WIDTH+'" height="'+H+'" fill="#fffefa"/>'+layer.innerHTML+penS+extra+'</svg>';
+ }
+ async function svgToPNG(svg,w,h){
+   const img=new Image();
+@@ -1273,7 +1281,7 @@
+ }
+ 
+ /* ───────── startup ───────── */
+-document.body.classList.add('boardonly');$('#wrap').style.padding='0 28px 36px';
++document.body.classList.add('boardonly');$('#wrap').style.padding='0 28px 36px';$('#wrap').classList.add('linked');
+ setLoading(false);
+ window.__ready=true;
+ window.__wb={loadEntry,lintAll,loadSteps,prepareBoard,lintSim,loadEpisodes,seekTo,playSentence:(...args)=>semanticPlaySentence(...args),stepTo,collectEvidence,
+@@ -1288,7 +1296,7 @@
+   setPaused:(flag)=>{paused=!!flag;HOST_CLOCK?.clock.setPaused(paused);paintNativeEffects();semanticTick();if(!paused)semanticResumeAfterSeek();syncBtn();},
+   setSpeed:(rate)=>{speed=rate;HOST_CLOCK?.clock.setRate(rate);paintNativeEffects();semanticTick();},
+   setReducedMotion:(flag)=>{REDUCED_MOTION=!!flag;semanticTick();},
+-  setView,setCameraView,
++  setView,setCameraView,trace:(request)=>linkedTrace(request),
+   getBoardHeight:()=>BOARD_HEIGHT,
+   setCameraCueListener:(listener,maxBoxes)=>{CAMERA_CUE_LISTENER=listener?{listener,maxBoxes}:null;if(listener)semanticSchedule();},
+   setSemanticErrorListener:(listener)=>{semanticErrorListener=listener;},
+@@ -1305,6 +1313,7 @@
+ <script src="kafuo-extensions.js"></script>
+ <script src="kafuo-semantic-marks.js"></script>
+ <script src="kafuo-guided-board.js"></script>
++<script src="kafuo-linked-board.js"></script>
+ <script src="kafuo-bridge.js"></script>
+ </body>
+ </html>

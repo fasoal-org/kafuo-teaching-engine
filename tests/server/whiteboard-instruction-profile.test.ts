@@ -575,7 +575,10 @@ it('preserves the baseline sizes outside the shared teacher update', async () =>
   expect(seen).toEqual(baselineSizes);
 });
 
-it.each(teachingProfiles)('pins the %s instructions in every format', async (profile) => {
+const pinnedProfiles = teachingProfiles.filter(
+  (name) => !['math-board-13', 'math-board-14', 'math-board-15', 'math-board-16', 'math-board-17', 'math-board-18', 'math-board-19', 'math-board-20', 'math-board-21', 'math-board-22', 'math-board-23', 'math-board-24', 'math-board-25', 'math-board-26', 'math-board-27', 'math-board-28', 'math-board-29', 'math-board-30', 'math-board-31', 'math-board-32'].includes(name),
+);
+it.each(pinnedProfiles)('pins the %s instructions in every format', async (profile) => {
   const seen: Record<string, readonly [number, string, string]> = {};
   for (const format of formats) {
     const { system, user, keys } = await capture(
@@ -597,9 +600,989 @@ it.each(teachingProfiles)('pins the %s instructions in every format', async (pro
   expect(seen).toEqual(profilePins[profile]);
 });
 
+it('keeps math-board-13 byte-identical to math-board-12 except for both spoken sections', async () => {
+  for (const format of formats) {
+    const options = format.includes('checks') ? { questions: eligibleExplanation } : {};
+    const before = await capture('MATH', format, {}, {
+      ...options,
+      whiteboardInstructionProfile: 'math-board-12',
+    });
+    const after = await capture('MATH', format, {}, {
+      ...options,
+      whiteboardInstructionProfile: 'math-board-13',
+    });
+    const start = before.system.indexOf('## Spoken Language — Server Policy (Highest Priority)');
+    const script = before.system.indexOf('## Spoken Script — TTS-ready narration');
+    const end = before.system.indexOf('## Topic Signposting — tell the learner where the lesson is');
+    expect(start).toBeGreaterThan(0);
+    expect(script).toBeGreaterThan(start);
+    expect(end).toBeGreaterThan(script);
+    expect(after.system).toBe(before.system.slice(0, start) + before.system.slice(end));
+    expect(after.user).toBe(before.user);
+    expect(after.keys[0]).toEqual([after.system, after.user]);
+  }
+});
+
+it('keeps math-board-14 byte-identical to math-board-13 except for topic signposting', async () => {
+  for (const format of formats) {
+    const options = format.includes('checks') ? { questions: eligibleExplanation } : {};
+    const before = await capture('MATH', format, {}, {
+      ...options,
+      whiteboardInstructionProfile: 'math-board-13',
+    });
+    const after = await capture('MATH', format, {}, {
+      ...options,
+      whiteboardInstructionProfile: 'math-board-14',
+    });
+    const start = before.system.indexOf('## Topic Signposting — tell the learner where the lesson is');
+    const examples = before.system.indexOf('### How to open naturally');
+    const end = before.system.indexOf('## Teaching and narration');
+    expect(start).toBeGreaterThan(0);
+    expect(examples).toBeGreaterThan(start);
+    expect(end).toBeGreaterThan(examples);
+    expect(after.system).toBe(before.system.slice(0, start) + before.system.slice(end));
+    expect(after.user).toBe(before.user);
+    expect(after.keys[0]).toEqual([after.system, after.user]);
+    const contract = (system: string) => JSON.parse(system.slice(system.lastIndexOf('\n\n') + 2));
+    expect(contract(before.system).transition).toContain('**This Scene:**');
+    expect(contract(after.system).transition).toBe(contract(before.system).transition);
+  }
+});
+
+it('limits math-board-15 changes to the Teaching and narration section', async () => {
+  for (const format of formats) {
+    const options = format.includes('checks') ? { questions: eligibleExplanation } : {};
+    const before = await capture('MATH', format, {}, {
+      ...options,
+      whiteboardInstructionProfile: 'math-board-14',
+    });
+    const after = await capture('MATH', format, {}, {
+      ...options,
+      whiteboardInstructionProfile: 'math-board-15',
+    });
+    const parts = (system: string) => {
+      const start = system.indexOf('## Teaching and narration');
+      const end = system.indexOf('## Board operations');
+      expect(start).toBeGreaterThan(0);
+      expect(end).toBeGreaterThan(start);
+      return [system.slice(0, start), system.slice(start, end), system.slice(end)];
+    };
+    const [prefix, section, suffix] = parts(after.system);
+    const [oldPrefix, oldSection, oldSuffix] = parts(before.system);
+    expect(prefix).toBe(oldPrefix);
+    expect(suffix).toBe(oldSuffix);
+    expect(after.user).toBe(before.user);
+    expect(after.keys[0]).toEqual([after.system, after.user]);
+    expect(section.length).toBeLessThan(oldSection.length);
+    expect(section).not.toContain("this prompt's reading rules");
+    expect(section).not.toContain('Say a formula or an equation');
+    expect(section).not.toContain('Explain in your own words');
+    expect(section).not.toContain('When setting a task, ask directly');
+    expect(section).not.toContain('Teacher monologue only.');
+    expect(section).not.toContain('The approved textbook and cited unit kinds govern curriculum and scientific content in book order.');
+    for (const retained of [
+      'No fabricated learner replies, speaker labels, stage directions or emotional or action cues.',
+      'Follow the cited units in textbook order on the board.',
+      'Never add, merge, split, reorder or omit episodes or activities.',
+      "Preserve exact definitions, terminology, laws, theorems, hypotheses, conditions, relationships, examples, figures, markings, data, notation, values, units, methods and answers.",
+      'Never fabricate facts, names, dates, measurements, results or claims.',
+      'Teach every assigned caution, study tip,',
+      "Use the book's exact wording, including every qualifier, both in the box",
+      'write each meaningful intermediate step in order through the requested final result',
+      'do not name the method or the result before the attempt.',
+      'Only after the stop and when the plan authorizes it',
+    ])
+      expect(section).toContain(retained);
+    expect(section).not.toContain('Follow the supplied teaching tags');
+  }
+});
+
+it.each([
+  { description: 'Explain the slope [open Q1: Why slope?]' },
+  { keyPoints: ['Understand slope [resolve Q1]'] },
+  { narrationPoints: ['Discuss slope [thread T1: graph]'] },
+  { narrationBeats: ['[beat: participation]'] },
+])('keeps teaching tag instructions in math-board-15 when a plan supplies %j', async (scene) => {
+  const before = await capture('MATH', 'episode', scene, {
+    whiteboardInstructionProfile: 'math-board-14',
+  });
+  const after = await capture('MATH', 'episode', scene, {
+    whiteboardInstructionProfile: 'math-board-15',
+  });
+  const tags = (system: string) => system.slice(
+    system.indexOf('Follow the supplied teaching tags'),
+    system.indexOf('## Board operations'),
+  );
+  expect(after.system).toContain('Follow the supplied teaching tags and never speak them:');
+  expect(tags(after.system)).toBe(tags(before.system));
+});
+
+it('keeps math-board-16 byte-identical to math-board-15 except for next and beside placement', async () => {
+  for (const format of formats) {
+    const options = format.includes('checks') ? { questions: eligibleExplanation } : {};
+    for (const scene of [{}, { narrationPoints: ['Discuss slope [thread T1: graph]'] }]) {
+      const before = await capture('MATH', format, scene, {
+        ...options,
+        whiteboardInstructionProfile: 'math-board-15',
+      });
+      const after = await capture('MATH', format, scene, {
+        ...options,
+        whiteboardInstructionProfile: 'math-board-16',
+      });
+      const oldNext = '- "next": starts a new group under everything already on the board. target is null.';
+      const newNext = '- "next": Start a new group. Target is null.';
+      const oldBeside =
+        "- \"beside\": related content in target's row. Arabic text goes to the right of mathematics; anything else continues to its left. The engine moves it to its own line when the row is full.";
+      const newBeside =
+        "- \"beside\": Place related content in the target's row. Provide calculations in reading order. The engine handles placement and spacing.";
+      expect(before.system.split(oldNext)).toHaveLength(2);
+      expect(before.system.split(oldBeside)).toHaveLength(2);
+      expect(after.system).toBe(before.system.replace(oldNext, newNext).replace(oldBeside, newBeside));
+      expect(after.user).toBe(before.user);
+      expect(after.keys[0]).toEqual([after.system, after.user]);
+    }
+  }
+});
+
+it('keeps math-board-17 byte-identical to math-board-16 except for caption placement', async () => {
+  for (const format of formats) {
+    const options = format.includes('checks') ? { questions: eligibleExplanation } : {};
+    for (const scene of [{}, { narrationPoints: ['Discuss slope [thread T1: graph]'] }]) {
+      const before = await capture('MATH', format, scene, {
+        ...options,
+        whiteboardInstructionProfile: 'math-board-16',
+      });
+      const after = await capture('MATH', format, scene, {
+        ...options,
+        whiteboardInstructionProfile: 'math-board-17',
+      });
+      const oldLabel =
+        '- "label": attaches a short caption to target, to its right, or on its own line under target when the row is full.';
+      const newLabel = '- "label": Attach a short explanatory caption to the target.';
+      expect(before.system.split(oldLabel)).toHaveLength(2);
+      expect(after.system).toBe(before.system.replace(oldLabel, newLabel));
+      expect(after.user).toBe(before.user);
+      expect(after.keys[0]).toEqual([after.system, after.user]);
+    }
+  }
+});
+
+it('keeps math-board-18 byte-identical to math-board-17 except for below placement', async () => {
+  for (const format of formats) {
+    const options = format.includes('checks') ? { questions: eligibleExplanation } : {};
+    for (const scene of [{}, { narrationPoints: ['Discuss slope [thread T1: graph]'] }]) {
+      const before = await capture('MATH', format, scene, {
+        ...options,
+        whiteboardInstructionProfile: 'math-board-17',
+      });
+      const after = await capture('MATH', format, scene, {
+        ...options,
+        whiteboardInstructionProfile: 'math-board-18',
+      });
+      const oldBelow = '- "below": follows target vertically, aligned with it, in its group.';
+      const newBelow = '- "below": Continue the explanation or calculation below the target.';
+      expect(before.system.split(oldBelow)).toHaveLength(2);
+      expect(after.system).toBe(before.system.replace(oldBelow, newBelow));
+      expect(after.user).toBe(before.user);
+      expect(after.keys[0]).toEqual([after.system, after.user]);
+    }
+  }
+});
+
+it('keeps math-board-19 byte-identical to math-board-18 except for inside placement', async () => {
+  for (const format of formats) {
+    const options = format.includes('checks') ? { questions: eligibleExplanation } : {};
+    for (const scene of [{}, { narrationPoints: ['Discuss slope [thread T1: graph]'] }]) {
+      const before = await capture('MATH', format, scene, {
+        ...options,
+        whiteboardInstructionProfile: 'math-board-18',
+      });
+      const after = await capture('MATH', format, scene, {
+        ...options,
+        whiteboardInstructionProfile: 'math-board-19',
+      });
+      const oldInside =
+        '- "inside": places content inside a rect drawn earlier in this episode. When you move the rect, its live attached content moves with it automatically; transform only the rect for that movement.';
+      const newInside =
+        '- "inside": Place content inside an existing rect. To move them together, transform only the rect.';
+      expect(before.system.split(oldInside)).toHaveLength(2);
+      expect(after.system).toBe(before.system.replace(oldInside, newInside));
+      expect(after.user).toBe(before.user);
+      expect(after.keys[0]).toEqual([after.system, after.user]);
+    }
+  }
+});
+
+it('keeps math-board-20 byte-identical to math-board-19 except for target placement', async () => {
+  for (const format of formats) {
+    const options = format.includes('checks') ? { questions: eligibleExplanation } : {};
+    for (const scene of [{}, { narrationPoints: ['Discuss slope [thread T1: graph]'] }]) {
+      const before = await capture('MATH', format, scene, {
+        ...options,
+        whiteboardInstructionProfile: 'math-board-19',
+      });
+      const after = await capture('MATH', format, scene, {
+        ...options,
+        whiteboardInstructionProfile: 'math-board-20',
+      });
+      const oldTarget =
+        'target is the id of an element painted before this one. "below" may also name a live object of an earlier episode. "beside", "label" and "inside" name an element of this episode.';
+      const newTarget =
+        'Except for "next", target an existing live element by ID. Only "below" may reference a previous episode. "column" requires an element positioned with "place".';
+      expect(before.system.split(oldTarget)).toHaveLength(2);
+      expect(after.system).toBe(before.system.replace(oldTarget, newTarget));
+      expect(after.user).toBe(before.user);
+      expect(after.keys[0]).toEqual([after.system, after.user]);
+    }
+  }
+});
+
+it('keeps math-board-21 byte-identical to math-board-20 except for role descriptions', async () => {
+  for (const format of formats) {
+    const options = format.includes('checks') ? { questions: eligibleExplanation } : {};
+    for (const scene of [{}, { narrationPoints: ['Discuss slope [thread T1: graph]'] }]) {
+      const before = await capture('MATH', format, scene, {
+        ...options,
+        whiteboardInstructionProfile: 'math-board-20',
+      });
+      const after = await capture('MATH', format, scene, {
+        ...options,
+        whiteboardInstructionProfile: 'math-board-21',
+      });
+      const oldRole =
+        'role is the visual role: "title", "body", "step" (a line of working), "result" (the line that gives an answer) or "note" (a short side remark or caption).';
+      const newRole =
+        'Use "title" for headings, "body" for explanations, "step" for intermediate work, "result" for answers and "note" for short remarks or captions.';
+      expect(before.system.split(oldRole)).toHaveLength(2);
+      expect(after.system).toBe(before.system.replace(oldRole, newRole));
+      expect(after.user).toBe(before.user);
+      expect(after.keys[0]).toEqual([after.system, after.user]);
+    }
+  }
+});
+
+it('keeps math-board-22 byte-identical to math-board-21 except for substitution example', async () => {
+  for (const format of formats) {
+    const options = format.includes('checks') ? { questions: eligibleExplanation } : {};
+    for (const scene of [{}, { narrationPoints: ['Discuss slope [thread T1: graph]'] }]) {
+      const before = await capture('MATH', format, scene, {
+        ...options,
+        whiteboardInstructionProfile: 'math-board-21',
+      });
+      const after = await capture('MATH', format, scene, {
+        ...options,
+        whiteboardInstructionProfile: 'math-board-22',
+      });
+      const oldSubstitution =
+        'For example, the substitution line goes under the original equation:\n{"op":"equation","id":"eq2","latex":"f(6)=(6)^2+8(6)-24","place":{"relation":"below","target":"eq1"},"role":"step"}';
+      const newSubstitution =
+        'Substitution below existing equation eq1\n{"op":"equation","id":"eq2","latex":"f(6)=(6)^2+8(6)-24","color":null,"place":{"relation":"below","target":"eq1"},"role":"step"}';
+      expect(before.system.split(oldSubstitution)).toHaveLength(2);
+      expect(after.system).toBe(before.system.replace(oldSubstitution, newSubstitution));
+      expect(after.user).toBe(before.user);
+      expect(after.keys[0]).toEqual([after.system, after.user]);
+    }
+  }
+});
+
+it('keeps math-board-23 byte-identical to math-board-22 except for coordinate label sequencing', async () => {
+  for (const format of formats) {
+    const options = format.includes('checks') ? { questions: eligibleExplanation } : {};
+    for (const scene of [{}, { narrationPoints: ['Discuss slope [thread T1: graph]'] }]) {
+      const before = await capture('MATH', format, scene, {
+        ...options,
+        whiteboardInstructionProfile: 'math-board-22',
+      });
+      const after = await capture('MATH', format, scene, {
+        ...options,
+        whiteboardInstructionProfile: 'math-board-23',
+      });
+      const oldSequence = 'Sequence labels before the associated drawing where needed for understanding.';
+      const newSequence = 'Draw the relevant shape before placing its coordinate labels.';
+      expect(before.system.split(oldSequence)).toHaveLength(2);
+      expect(after.system).toBe(before.system.replace(oldSequence, newSequence));
+      expect(after.user).toBe(before.user);
+      expect(after.keys[0]).toEqual([after.system, after.user]);
+    }
+  }
+});
+
+it('keeps math-board-24 byte-identical to math-board-23 except for figure-label anchors', async () => {
+  for (const format of formats) {
+    const options = format.includes('checks') ? { questions: eligibleExplanation } : {};
+    for (const scene of [{}, { narrationPoints: ['Discuss slope [thread T1: graph]'] }]) {
+      const before = await capture('MATH', format, scene, {
+        ...options,
+        whiteboardInstructionProfile: 'math-board-23',
+      });
+      const after = await capture('MATH', format, scene, {
+        ...options,
+        whiteboardInstructionProfile: 'math-board-24',
+      });
+      const oldAnchor =
+        'Use "middle" (x is the centre) for Arabic text and point labels, and "start" (x is the left edge) for Latin text and numbers.';
+      const newAnchor =
+        'Use "middle" (x at centre) for all point labels and Arabic text. Use "start" (x at left edge) for other Latin text and numbers.';
+      expect(before.system.split(oldAnchor)).toHaveLength(2);
+      expect(after.system).toBe(before.system.replace(oldAnchor, newAnchor));
+      expect(after.user).toBe(before.user);
+      expect(after.keys[0]).toEqual([after.system, after.user]);
+    }
+  }
+});
+
+it('keeps math-board-25 byte-identical to math-board-24 except for label sizes', async () => {
+  for (const format of formats) {
+    const options = format.includes('checks') ? { questions: eligibleExplanation } : {};
+    for (const scene of [{}, { narrationPoints: ['Discuss slope [thread T1: graph]'] }]) {
+      const before = await capture('MATH', format, scene, {
+        ...options,
+        whiteboardInstructionProfile: 'math-board-24',
+      });
+      const after = await capture('MATH', format, scene, {
+        ...options,
+        whiteboardInstructionProfile: 'math-board-25',
+      });
+      const oldSize = 'Label sizes are 28–34, never below 24.';
+      const newSize = 'Prefer label sizes 28–34.';
+      expect(before.system.split(oldSize)).toHaveLength(2);
+      expect(after.system).toBe(before.system.replace(oldSize, newSize));
+      expect(after.user).toBe(before.user);
+      expect(after.keys[0]).toEqual([after.system, after.user]);
+    }
+  }
+});
+
+it('keeps math-board-26 byte-identical to math-board-25 except for figure-label spacing', async () => {
+  for (const format of formats) {
+    const options = format.includes('checks') ? { questions: eligibleExplanation } : {};
+    for (const scene of [{}, { narrationPoints: ['Discuss slope [thread T1: graph]'] }]) {
+      const before = await capture('MATH', format, scene, {
+        ...options,
+        whiteboardInstructionProfile: 'math-board-25',
+      });
+      const after = await capture('MATH', format, scene, {
+        ...options,
+        whiteboardInstructionProfile: 'math-board-26',
+      });
+      const oldSpacing =
+        '- Keep figures and their labels from obscuring one another. Leave space between figures and their labels.';
+      const newSpacing = '- Leave a clear gap between labels and figure strokes.';
+      expect(before.system.split(oldSpacing)).toHaveLength(2);
+      expect(after.system).toBe(before.system.replace(oldSpacing, newSpacing));
+      expect(after.user).toBe(before.user);
+      expect(after.keys[0]).toEqual([after.system, after.user]);
+    }
+  }
+});
+
+it('keeps math-board-27 byte-identical to math-board-26 except for write, erase and column guidance', async () => {
+  for (const format of formats) {
+    const options = format.includes('checks') ? { questions: eligibleExplanation } : {};
+    for (const scene of [{}, { narrationPoints: ['Discuss slope [thread T1: graph]'] }]) {
+      const before = await capture('MATH', format, scene, {
+        ...options,
+        whiteboardInstructionProfile: 'math-board-26',
+      });
+      const after = await capture('MATH', format, scene, {
+        ...options,
+        whiteboardInstructionProfile: 'math-board-27',
+      });
+      const changes = [
+        [
+          'Non-empty plain text. Use the equation operation for typeset mathematics. Use \\n only for a line break the content itself needs',
+          'Non-empty text. Use equation for standalone maths. In Arabic prose, wrap only inline maths in literal \\( and \\) within write.text (double each backslash in JSON). Use \\n only for necessary line breaks.',
+        ],
+        [
+          'For Arabic prose that needs an embedded symbol or expression, put it inside literal \\( and \\) in write.text (JSON escapes each backslash); the engine renders that math independently in its reading direction. Keep prose outside the delimiters. ',
+          '',
+        ],
+        [
+          'Removes the named live objects. Erase only temporary aids, by id',
+          'Remove only temporary aids or persistent marks via ids. Erase a persistent mark before removing its target.',
+        ],
+        [
+          '- "inside": Place content inside an existing rect. To move them together, transform only the rect.',
+          '- "column": Start a comparison column to the left of the target group. Continue with "below". Columns stack inside a shared rect or when space is tight.\n- "inside": Place content inside an existing rect. To move them together, transform only the rect.',
+        ],
+        [
+          ' "column" starts a second column to the left of an earlier target; use "below" to continue that column. Columns stack when space is insufficient.',
+          '',
+        ],
+      ] as const;
+      let expected = before.system;
+      for (const [previous, replacement] of changes) {
+        expect(expected.split(previous)).toHaveLength(2);
+        expected = expected.replace(previous, replacement);
+      }
+      expect(after.system).toBe(expected);
+      expect(after.user).toBe(before.user);
+      expect(after.keys[0]).toEqual([after.system, after.user]);
+      expect(after.system).toContain('For tables and approved images, use place without role, groupId, coordinates or size.\n');
+    }
+  }
+});
+
+const approvedNativeContract = readFileSync(
+  'packages/@openmaic/generation/templates/whiteboard-episode/native-contract-math-board-28.md',
+  'utf8',
+);
+
+function previousNativeContract(system: string) {
+  const start = system.indexOf('## Native Kafuo contract\n');
+  const lastLine = '- When shifting an origin, distinguish a fixed physical point from its new coordinate.\n\n';
+  const end = system.indexOf(lastLine, start);
+  expect(start).toBeGreaterThan(0);
+  expect(end).toBeGreaterThan(start);
+  return system.slice(start, end + lastLine.length);
+}
+
+it('keeps math-board-28 byte-identical to math-board-27 except for the approved Native Kafuo contract', async () => {
+  expect(hash(approvedNativeContract)).toBe('a967e9c4f645270233513f3d194cb9e8660190415e9fe1e5ee926c3d40253cb3');
+  for (const format of formats) {
+    const options = format.includes('checks') ? { questions: eligibleExplanation } : {};
+    for (const scene of [{}, { narrationPoints: ['Discuss slope [thread T1: graph]'] }]) {
+      const before = await capture('MATH', format, scene, {
+        ...options,
+        whiteboardInstructionProfile: 'math-board-27',
+      });
+      const after = await capture('MATH', format, scene, {
+        ...options,
+        whiteboardInstructionProfile: 'math-board-28',
+      });
+      expect(after.system).toBe(before.system.replace(previousNativeContract(before.system), () => approvedNativeContract));
+      expect(after.user).toBe(before.user);
+      expect(after.keys[0]).toEqual([after.system, after.user]);
+    }
+  }
+});
+
+it('preserves source-verified mark selectors byte-for-byte in the math-board-28 contract', async () => {
+  const markApprovals = {
+    solutionSteps: [
+      {
+        id: 'cancel-term',
+        sourceUnitId: 'line',
+        equationLatex: '3x-3x',
+        terms: [{ math: '3x', occurrence: 1 }, { math: '3x', occurrence: 2 }],
+      },
+      {
+        id: 'not-admitted',
+        sourceUnitId: 'another-unit',
+        equationLatex: '2x-2x',
+        terms: [{ math: '2x', occurrence: 1 }],
+      },
+    ],
+  };
+  const options = { markApprovals };
+  const before = await capture('MATH', 'episode_checks_reports', {}, {
+    ...options,
+    whiteboardInstructionProfile: 'math-board-27',
+  });
+  const after = await capture('MATH', 'episode_checks_reports', {}, {
+    ...options,
+    whiteboardInstructionProfile: 'math-board-28',
+  });
+  const previous = previousNativeContract(before.system);
+  const selectorLine = previous.match(/^Source-verified mark selectors for this episode: .+$/m)?.[0];
+  expect(selectorLine).toContain('cancel-term');
+  expect(selectorLine).not.toContain('not-admitted');
+  expect(after.system).toBe(
+    before.system.replace(previous, () => approvedNativeContract.trimEnd() + '\n' + selectorLine + '\n\n'),
+  );
+  expect(after.user).toBe(before.user);
+  expect(after.keys[0]).toEqual([after.system, after.user]);
+});
+
+it('ignores the math-board-28 replacement outside the minimal persona even if supplied data quotes its header', async () => {
+  const header = 'The persona below governs the spoken text in sentence parts only.';
+  const options = {
+    registerPolicy: null,
+    spokenScript: { language: 'arabic', register: 'msa' } as const,
+    markApprovals: {
+      solutionSteps: [
+        {
+          id: header,
+          sourceUnitId: 'line',
+          equationLatex: '3x-3x',
+          terms: [{ math: '3x', occurrence: 1 }],
+        },
+      ],
+    },
+  };
+  const before = await capture('MATH', 'episode', {}, {
+    ...options,
+    whiteboardInstructionProfile: 'math-board-27',
+  });
+  const after = await capture('MATH', 'episode', {}, {
+    ...options,
+    whiteboardInstructionProfile: 'math-board-28',
+  });
+  expect(before.system).toContain(header);
+  expect(before.system.indexOf(header)).toBeGreaterThan(before.system.indexOf('## Native Kafuo contract'));
+  expect(after.system).toBe(before.system);
+  expect(after.user).toBe(before.user);
+});
+
+const approvedWorkedFlow = readFileSync(
+  'packages/@openmaic/generation/templates/whiteboard-episode/flow-worked-example-math-board-29.md',
+  'utf8',
+);
+
+const formulaExample = 'مثال ٤\nأوجد قيمة الدالة f(x) = x^2 + 8x - 24 عند f(6).\nعوض 6 مكان x، ثم بسّط.';
+
+function mathFlowFixture(
+  text: string,
+  title = 'قيم الدالة',
+  subtype = 'STANDARD_EXAMPLE',
+  teachingRole: SceneOutline['teachingRole'] = 'worked_example',
+) {
+  const scene = { title, description: title, teachingRole, sourceContentUnitIds: ['line'] };
+  const units = [{ id: 'line', text, subtype }];
+  return {
+    scene,
+    options: {
+      sourceContext: buildSceneSourceContext(
+        { type: 'whiteboard-episode', ...scene },
+        units,
+        { includeCitations: true },
+      ),
+      readingSources: units,
+    },
+  };
+}
+
+const teachingFlow = (system: string) => {
+  const match = system.match(/^## Teaching Model Flow — Teaching Requirements\n[\s\S]*?(?=^## |(?![\s\S]))/m);
+  expect(match).toBeTruthy();
+  return match![0];
+};
+
+async function compareMathFlow(
+  format: (typeof formats)[number],
+  scene: Partial<SceneOutline>,
+  options: Partial<ClassroomWhiteboardWriterOptions>,
+) {
+  const before = await capture('MATH', format, scene, { ...options, whiteboardInstructionProfile: 'math-board-28' });
+  const after = await capture('MATH', format, scene, { ...options, whiteboardInstructionProfile: 'math-board-29' });
+  const oldFlow = teachingFlow(before.system);
+  const newFlow = teachingFlow(after.system);
+  expect(after.system).toBe(before.system.replace(oldFlow, () => newFlow));
+  expect(after.user).toBe(before.user);
+  expect(after.keys[0]).toEqual([after.system, after.user]);
+  return { before, after, oldFlow, newFlow };
+}
+
+it('keeps math-board-29 byte-identical to math-board-28 except for the approved worked-example Flow', async () => {
+  expect(hash(approvedWorkedFlow)).toBe('e11a4743b49c7c98fab3875c2a5e5e72288e9ad0687aa89cbbf0583d9d146adb');
+  const fixture = mathFlowFixture(formulaExample);
+  for (const format of formats) {
+    for (const narrationPoints of [[], ['[open Q1: ما قيمة الدالة؟]', '[resolve Q1]', '[visual: التعويض]']]) {
+      const { newFlow } = await compareMathFlow(format, { ...fixture.scene, narrationPoints }, fixture.options);
+      expect(newFlow).toBe(approvedWorkedFlow);
+    }
+  }
+});
+
+it.each([
+  ['ميل المستقيم', 'مثال: أوجد ميل المستقيم والمقطع الصادي من معادلة المستقيم', 'For a non-vertical line', 'Before a counterexample'],
+  ['تخمين', 'مثال: اكتب تخمينا ثم اختبره بمثال مضاد', 'Before a counterexample', 'For a non-vertical line'],
+  ['أيام الأسبوع', 'مثال: رتب أيام الأسبوع ثم أوجد الاسم المطلوب', 'Terms from an ordered named set', 'Clock times are worked'],
+  ['حساب الوقت', 'مثال: الساعة 8:30 صباحا، أوجد الوقت بعد ساعتين', 'Clock times are worked', 'Terms from an ordered named set'],
+  ['نمط عددي', 'مثال: أكمل نمط عددي 2، 4، 8، 16', 'A number pattern shows the difference or ratio', 'Before a counterexample'],
+  ['تقدير', 'مثال: أوجد تقدير عدد السكان من البيانات المطبوعة', 'An estimate from data shows the calculation', 'For a non-vertical line'],
+  ['عدد زوجي', 'مثال: حدد هل 12 عدد زوجي', 'A recalled property', 'Clock times are worked'],
+] as const)('keeps math-board-29 topic-specific working for %s', async (title, book, retained, omitted) => {
+  const fixture = mathFlowFixture(book, title);
+  const { newFlow } = await compareMathFlow('episode_checks', fixture.scene, fixture.options);
+  expect(newFlow).toContain('### Worked example');
+  expect(newFlow).toContain(retained);
+  expect(newFlow).not.toContain(omitted);
+});
+
+it('keeps the math-board-29 concept and learner task requirements where the cited content calls for them', async () => {
+  const concept = mathFlowFixture('معادلة المستقيم: المقطع الصادي هو قيمة y عندما x = 0.', 'معادلة المستقيم', 'CORE_CONCEPT', 'explanation');
+  const conceptFlow = await compareMathFlow('episode', concept.scene, concept.options);
+  expect(conceptFlow.newFlow).toContain('### Introducing a Concept');
+  expect(conceptFlow.newFlow).toContain('State applicability and limits.');
+  expect(conceptFlow.newFlow).toContain('For a non-vertical line');
+  expect(conceptFlow.newFlow).not.toContain('### Worked example');
+  expect(conceptFlow.newFlow).toContain('only after the definition');
+
+  const task = mathFlowFixture('تحقق من فهمك: توقع العدد التالي في نمط عددي 2، 4، 8.', 'نمط عددي', 'CHECK_UNDERSTANDING');
+  const taskFlow = await compareMathFlow('episode_checks', task.scene, task.options);
+  expect(taskFlow.newFlow).toContain('### Learner task');
+  expect(taskFlow.newFlow).toContain('A number pattern shows the difference or ratio');
+  expect(taskFlow.newFlow).toContain('give a reasoned number, say it is an estimate');
+  expect(taskFlow.newFlow).toContain('authorized check solution');
+  expect(taskFlow.after.system).toContain('Never steer, hint or show solution steps.');
+});
+
+it.each([
+  'mixed topic within a unit',
+  'mixed definite number pattern',
+  'mixed prime number',
+  'mixed complementary angles',
+  'mixed vertical angles',
+  'mixed Hijri months',
+  'embedded definition',
+  'embedded check',
+  'unknown topic',
+  'missing classification',
+  'clipped source',
+  'mixed assigned units',
+  'custom flow',
+] as const)('keeps math-board-29 fully on the prior Flow for %s', async (scenario) => {
+  const fixture = mathFlowFixture(formulaExample);
+  let options: Partial<ClassroomWhiteboardWriterOptions> = { ...fixture.options };
+  let scene: Partial<SceneOutline> = fixture.scene;
+  if (scenario === 'mixed topic within a unit') {
+    options = mathFlowFixture(formulaExample + '\nالساعة 8:30.').options;
+  } else if (scenario.startsWith('mixed ') && scenario !== 'mixed assigned units') {
+    const extra = {
+      'mixed definite number pattern': 'النمط العددي',
+      'mixed prime number': 'العدد الأولي',
+      'mixed complementary angles': 'الزاويتان المتتامتان',
+      'mixed vertical angles': 'متقابلتان بالرأس',
+      'mixed Hijri months': 'الأشهر الهجرية',
+    }[scenario as 'mixed definite number pattern' | 'mixed prime number' | 'mixed complementary angles' | 'mixed vertical angles' | 'mixed Hijri months'];
+    options = mathFlowFixture(formulaExample + '\n' + extra).options;
+  } else if (scenario === 'embedded definition' || scenario === 'embedded check') {
+    const extra = scenario === 'embedded definition' ? '\nتعريف: عبارة جديدة' : '\nتحقق من فهمك: أوجد f(3).';
+    options = mathFlowFixture(formulaExample + extra).options;
+  } else if (scenario === 'unknown topic') {
+    const unknown = mathFlowFixture('مثال: أوجد طول الضلع.', 'طول الضلع');
+    scene = unknown.scene;
+    options = unknown.options;
+  } else if (scenario === 'missing classification') {
+    options = { ...options, readingSources: [{ id: 'line', text: formulaExample }] };
+  } else if (scenario === 'clipped source') {
+    options = { ...options, sourceContext: { ...fixture.options.sourceContext, clippedUnitIds: ['line'] } };
+  } else if (scenario === 'mixed assigned units') {
+    const units = [
+      { id: 'line', text: formulaExample, subtype: 'STANDARD_EXAMPLE' },
+      { id: 'note', text: 'تنبيه! اذكر القاعدة.', subtype: 'CAUTION' },
+    ];
+    scene = { ...scene, sourceContentUnitIds: ['line', 'note'] };
+    options = {
+      ...options,
+      sourceContext: buildSceneSourceContext({ type: 'whiteboard-episode', teachingRole: 'worked_example', sourceContentUnitIds: ['line', 'note'] }, units),
+      readingSources: units,
+    };
+  } else {
+    options = { ...options, flowContext: { ...objective('MATH'), instructions: objective('MATH').instructions + ' Custom instruction.' } };
+  }
+  const { before, after } = await compareMathFlow('episode_checks', scene, options);
+  expect(after.system).toBe(before.system);
+});
+
+it('supports real generated objective labels and budget figures in math-board-29', async () => {
+  const fixture = mathFlowFixture(formulaExample);
+  const instructions = objective('MATH').instructions
+    .replace("For Learning Objective 1: 'Understand the concept.'.", "For Learning Objective 2: 'يحسب قيمة الدالة'.")
+    .replace('About 30 scenes', 'About 57 scenes')
+    .replace('about 30 minutes', 'about 42 minutes');
+  const { newFlow } = await compareMathFlow('episode', fixture.scene, {
+    ...fixture.options,
+    flowContext: { ...objective('MATH'), instructions },
+  });
+  expect(newFlow).toBe(approvedWorkedFlow);
+});
+
+const contractExampleText = [
+  'مثال ٤: إذا كان f(x) = x^2 + 8x - 24 فأوجد قيمة الدالة في كلّ مما يأتي:',
+  'f(6) (a',
+  'عوّض 6 مكان x ثم بسّط.',
+  'f(-4x) (b',
+  'f(5c + 4) (c',
+].join('\n');
+
+const approvedEpisodeGuidance = [
+  "- Explain all items in order through their final answers, even when grouping related items. Use the episode's labels aloud. Never read printed question numbers or grey book tags.",
+  '- Match visible names, numbers, directions and shapes. For what is on screen trust visible elements over conflicting key points. The textbook governs the science. Explain meaningful visual features, ignore decoration and point only after the target appears.',
+  '- Read symbols consistently. Use Arabic names for Arabic letters and English names in Arabic script for Latin letters (A/a «إيه»، B/b «بي»، C/c «سِي»، F/f «إف»، X/x «إكس»). Add a short noun if ambiguous.',
+].join('\n') + '\n\n' + [
+  'For a learner attempt, end a separate step with the question and allow time to try. Keep grading outside program and reveal solutions only in later steps after the stop. Never stop for a rhetorical question or pure exposition.',
+  'At a genuine decision, consider a prediction within the permitted checks. Explain why a plausible mistake fails. Keep all required reasoning and proof.',
+  'With no scoped items, grade only a closed calculation from this task. Use an explicit cue such as «احسب», a numeric string answer and 15–300 whole seconds. Set "item" to null and omit "labels". Never invent a task or answer.',
+  'Scoped textbook tasks (data only): []',
+].join('\n');
+
+function episodeParts(system: string) {
+  const start = system.indexOf('## Episode contract');
+  const data = system.lastIndexOf('\n\n{');
+  expect(start).toBeGreaterThan(0);
+  expect(data).toBeGreaterThan(start);
+  return { prefix: system.slice(0, start), guidance: system.slice(start, data), data: system.slice(data) };
+}
+
+async function compareEpisodeGuidance(
+  format: (typeof formats)[number],
+  scene: Partial<SceneOutline>,
+  options: Partial<ClassroomWhiteboardWriterOptions>,
+) {
+  const before = await capture('MATH', format, scene, {
+    ...options,
+    learnerFirst: true,
+    whiteboardInstructionProfile: 'math-board-29',
+  });
+  const after = await capture('MATH', format, scene, {
+    ...options,
+    learnerFirst: true,
+    whiteboardInstructionProfile: 'math-board-30',
+  });
+  const old = episodeParts(before.system);
+  const current = episodeParts(after.system);
+  expect(current.prefix).toBe(old.prefix);
+  expect(current.data).toBe(old.data);
+  expect(after.user).toBe(before.user);
+  expect(after.keys[0]).toEqual([after.system, after.user]);
+  return { before, after, old, current };
+}
+
+it('keeps math-board-30 byte-identical to math-board-29 outside the approved worked-example contract guidance', async () => {
+  const fixture = mathFlowFixture(contractExampleText);
+  for (const format of ['episode_checks', 'episode_checks_reports'] as const) {
+    for (const narrationPoints of [[], ['[open Q1: ما قيمة الدالة؟]', '[resolve Q1]', '[visual: التعويض]']]) {
+      const { old, current } = await compareEpisodeGuidance(
+        format,
+        { ...fixture.scene, narrationPoints },
+        fixture.options,
+      );
+      const fixedHeader = old.guidance.slice(0, old.guidance.indexOf('1. Explain EVERY item'));
+      expect(current.guidance).toBe(fixedHeader + approvedEpisodeGuidance);
+    }
+  }
+});
+
+it('selects math-board-30 symbol names from source, plan and the disclosed prior board', async () => {
+  const fixture = mathFlowFixture(contractExampleText);
+  const { current, old } = await compareEpisodeGuidance(
+    'episode',
+    { ...fixture.scene, narrationPoints: ['اكتب Q + ص'] },
+    {
+      ...fixture.options,
+      predecessorBoard: [
+        { id: 'old', episodeId: 'prior', drawing: { op: 'write', id: 'old', x: 10, y: 10, text: 'Y + س' } },
+      ],
+    },
+  );
+  expect(current.guidance).toContain('Q/q «كيو»');
+  expect(current.guidance).toContain('Y/y «واي»');
+  expect(current.guidance).toContain('س «سين»');
+  expect(current.guidance).toContain('ص «صاد»');
+  expect(current.guidance).not.toContain('D/d «دي»');
+  expect(current.guidance).toContain('Reuse live objects in paint order by drawing.id, applying offsets and replacements.');
+  expect(current.data).toBe(old.data);
+});
+
+it.each([
+  ['الوقت', 'مثال: الساعة 8:30 صباحًا، أوجد الوقت بعد ساعتين.', 'الثامنة والنصف', 'الأمثلة لا تثبت التخمين'],
+  ['التخمين', 'مثال: اكتب تخمينا واختبره بمثال مضاد.', 'المثال يؤيد التخمين', 'الثامنة والنصف'],
+  ['الأشهر الهجرية', 'مثال: أوجد الشهر التالي بعد صَفَر.', '«صَفَر» مع', 'الثامنة والنصف'],
+] as const)('keeps math-board-30 applicable topic pronunciation for %s', async (title, text, present, absent) => {
+  const fixture = mathFlowFixture(text, title);
+  const { current } = await compareEpisodeGuidance('episode', fixture.scene, fixture.options);
+  expect(current.guidance).toContain(present === '«صَفَر» مع' ? 'write «صَفَر» with its vowels' : present);
+  expect(current.guidance).not.toContain(absent);
+});
+
+it('keeps the full math-board-30 pronunciation fallback for missing or clipped evidence', async () => {
+  const fixture = mathFlowFixture(contractExampleText);
+  for (const sourceContext of [
+    undefined,
+    { ...fixture.options.sourceContext, clippedUnitIds: ['line'] },
+  ]) {
+    const { current } = await compareEpisodeGuidance('episode', fixture.scene, {
+      ...fixture.options,
+      sourceContext,
+    });
+    expect(current.guidance).toContain('A/a = «إيه»');
+    expect(current.guidance).toContain('Z/z = «زد»');
+    expect(current.guidance).toContain('C/c = «سِي»');
+    expect(current.guidance).toContain('الأمثلة لا تثبت التخمين');
+    expect(current.guidance).toContain('الثامنة والنصف');
+    expect(current.guidance).toContain('write «صَفَر» with its vowels');
+  }
+});
+
+it('limits math-board-30 optional thinking stops to the authorized ungraded mode', async () => {
+  const fixture = mathFlowFixture('مفهوم: أوجد قيمة الدالة.', 'قيم الدالة', 'CORE_CONCEPT', 'explanation');
+  const { current } = await compareEpisodeGuidance('episode_checks', fixture.scene, {
+    ...fixture.options,
+    questions: { required: false, items: [], subject: 'MATH', optionalStop: true },
+  });
+  expect(current.guidance).toContain('Use {"afterStepId":"...","think":"prediction"}');
+  expect(current.guidance).toContain('No extra quiz or guided practice.');
+  expect(current.guidance).not.toContain('grade only a closed calculation');
+  expect(current.guidance).not.toContain('"answer":');
+  expect(current.guidance).not.toContain('"think":true');
+});
+
+it('retains math-board-30 assigned learner safeguards, exact task metadata, and typed numeric or choice instructions', async () => {
+  const fixture = mathFlowFixture('تحقق من فهمك: أوجد قيمة الدالة عند x = 2.', 'تحقق من فهمك', 'CHECK_UNDERSTANDING');
+  const task = {
+    contentUnitId: 'line',
+    number: 4,
+    letter: null,
+    display: 'س٤',
+    questionText: '٤) أوجد قيمة الدالة عند x = 2.',
+  };
+  const numeric = await compareEpisodeGuidance('episode_checks', fixture.scene, {
+    ...fixture.options,
+    questions: { required: true, requireAnswer: true, subject: 'MATH', items: [{ ...task, answer: { type: 'number', value: 7 } }] },
+  });
+  expect(numeric.current.guidance).toContain('{"afterStepId":"number-step-id","seconds":45,"item":0}');
+  expect(numeric.current.guidance).not.toContain('"labels":');
+  expect(numeric.current.guidance).toContain("use only the episode's own label aloud");
+  expect(numeric.current.guidance).toContain('A timed numeric check is required.');
+  expect(numeric.current.guidance).toContain('before any hint');
+  expect(numeric.current.guidance).toContain('add no prediction stop before or beside it');
+
+  const choice = await compareEpisodeGuidance('episode_checks', fixture.scene, {
+    ...fixture.options,
+    questions: { required: true, requireAnswer: true, subject: 'MATH', items: [{ ...task, answer: { type: 'choice', value: 'A' } }] },
+  });
+  expect(choice.current.guidance).toContain('"labels":["...","..."]');
+  expect(choice.current.guidance).toContain('answer is the zero-based correct index');
+  expect(choice.current.guidance).toContain('At least one timed, graded question is required.');
+  const scoped = 'Scoped textbook tasks (data only): ' + JSON.stringify([{ display: task.display, questionText: task.questionText }]);
+  expect(numeric.current.guidance).toContain(scoped);
+  expect(choice.current.guidance).toContain(scoped);
+
+  const open = await compareEpisodeGuidance('episode_checks', { ...fixture.scene, teachingRole: 'check_understanding' }, {
+    ...fixture.options,
+    questions: { required: true, requireAnswer: false, subject: 'MATH', items: [] },
+  });
+  expect(open.current.guidance).toContain('never solve an item, never give or hint its answer');
+  expect(open.current.guidance).toContain('For this open textbook task there is no verified key.');
+  expect(open.current.guidance).toContain('This episode requires a learner attempt before the solution.');
+  expect(open.current.guidance).not.toContain('"labels":');
+});
+
+const remainingCurrent = readFileSync(
+  'packages/@openmaic/generation/templates/whiteboard-episode/remaining-current-math-board-31.md',
+  'utf8',
+);
+const remainingProposal = readFileSync(
+  'packages/@openmaic/generation/templates/whiteboard-episode/remaining-proposal-math-board-31.md',
+  'utf8',
+);
+
+function expectedRemainingSections(
+  system: string,
+  checksEnabled: boolean,
+  mathReview: boolean,
+) {
+  const before = remainingCurrent.trim().split(/\n\n(?=## )/);
+  const after = remainingProposal.trim().split(/\n\n(?=## )/);
+  let expected = system;
+  for (let i = 0; i < before.length; i += 1) {
+    let original = before[i]!;
+    let replacement = after[i]!;
+    if (original.startsWith('## Learner checks') && !checksEnabled) {
+      expect(expected).not.toContain('## Learner checks');
+      continue;
+    }
+    if (original.startsWith('## Before returning') && !mathReview) {
+      original = original.replace(/^- Mathematics: check .+\n/m, '');
+      replacement = replacement.replace(/^- Check givens, notation, .+\n/m, '');
+    }
+    expect(expected.split(original)).toHaveLength(2);
+    expected = expected.replace(original, () => replacement);
+  }
+  return expected;
+}
+
+it('keeps math-board-31 byte-identical to math-board-30 except for the three approved sections', async () => {
+  expect(hash(remainingCurrent)).toBe('1a03793d1faca877d12c6ecf324519cfe5768762e70ac8ca5d2ae907141b9201');
+  expect(hash(remainingProposal)).toBe('2d3627c15d609be62af637595dfe8f3206d6a5600377a41d6446e4a2735064c9');
+  const fixture = mathFlowFixture(contractExampleText);
+  for (const format of formats) {
+    for (const narrationPoints of [[], ['[open Q1: ما قيمة الدالة؟]', '[resolve Q1]', '[visual: التعويض]']]) {
+      const scene = { ...fixture.scene, narrationPoints };
+      const options = { ...fixture.options, learnerFirst: true };
+      const before = await capture('MATH', format, scene, {
+        ...options, whiteboardInstructionProfile: 'math-board-30',
+      });
+      const after = await capture('MATH', format, scene, {
+        ...options, whiteboardInstructionProfile: 'math-board-31',
+      });
+      expect(after.system).toBe(expectedRemainingSections(before.system, format.includes('checks'), true));
+      expect(after.user).toBe(before.user);
+      expect(after.keys[0]).toEqual([after.system, after.user]);
+    }
+  }
+});
+
+it('preserves sacred-text instructions and authorized optional checks in math-board-31', async () => {
+  const fixture = mathFlowFixture('مفهوم: قيمة الدالة.', 'قيم الدالة', 'CORE_CONCEPT', 'explanation');
+  const options: Partial<ClassroomWhiteboardWriterOptions> = {
+    ...fixture.options,
+    learnerFirst: true,
+    sacredText: { mode: 'full', quotes: [] },
+    questions: { required: false, optionalStop: true, items: [], subject: 'MATH' },
+  };
+  const before = await capture('MATH', 'episode_checks_reports', fixture.scene, {
+    ...options, whiteboardInstructionProfile: 'math-board-30',
+  });
+  const after = await capture('MATH', 'episode_checks_reports', fixture.scene, {
+    ...options, whiteboardInstructionProfile: 'math-board-31',
+  });
+  expect(before.system).toContain('لا تؤلّف آياتٍ قرآنية');
+  expect(after.system).toBe(expectedRemainingSections(before.system, true, true));
+  expect(after.system).toContain('Use [] when there is no learner attempt or authorized thinking stop.');
+  expect(after.system).toContain('Use {"afterStepId":"...","think":"prediction"}');
+  expect(after.user).toBe(before.user);
+});
+
+it('omits the Mathematics review bullet in structural math-board-31 episodes', async () => {
+  const scene = {
+    teachingRole: 'orientation' as const,
+    teachingSkills: { classification: 'non-instructional' as const },
+  };
+  const before = await capture('MATH', 'episode', scene, {
+    whiteboardInstructionProfile: 'math-board-30',
+  });
+  const after = await capture('MATH', 'episode', scene, {
+    whiteboardInstructionProfile: 'math-board-31',
+  });
+  expect(before.system).not.toContain('- Mathematics: check');
+  expect(after.system).toBe(expectedRemainingSections(before.system, false, false));
+  expect(after.system).not.toContain('- Check givens, notation');
+  expect(after.system).not.toContain('## Learner checks');
+  expect(after.user).toBe(before.user);
+});
+
 // Relational board (math-board-8): the example the prompt shows is valid under the exact
 // strict schema the call sends, and so is the placed operation the prompt quotes.
-it.each(['math-board-8', 'math-board-9', 'math-board-10', 'math-board-11', 'math-board-12'])(
+it.each([
+  'math-board-8',
+  'math-board-9',
+  'math-board-10',
+  'math-board-11',
+  'math-board-12',
+  'math-board-13',
+  'math-board-14',
+  'math-board-15',
+  'math-board-16',
+  'math-board-17',
+  'math-board-18',
+  'math-board-19',
+  'math-board-20',
+  'math-board-21',
+  'math-board-22',
+  'math-board-23',
+  'math-board-24',
+  'math-board-25',
+  'math-board-26',
+  'math-board-27',
+  'math-board-28',
+  'math-board-29',
+  'math-board-30',
+  'math-board-31',
+  'math-board-32',
+])(
   'keeps the %s prompt, example and strict wire schema consistent',
   async (profile) => {
     for (const format of formats) {
@@ -624,26 +1607,38 @@ it.each(['math-board-8', 'math-board-9', 'math-board-10', 'math-board-11', 'math
                 : 'episode_placed',
       ) as BoardFormat;
       if (blocks) {
-        expect(system).toContain('"column" starts a second column');
-        expect(system).toContain('Fill a previously blank cell');
+        if (features.compactOperationNotes) {
+          expect(system).toContain(
+            '- "column": Start a comparison column to the left of the target group. Continue with "below". Columns stack inside a shared rect or when space is tight.',
+          );
+          expect(system).not.toContain('"column" starts a second column');
+        } else {
+          expect(system).toContain('"column" starts a second column');
+        }
+        expect(system).toContain(features.compactNativeContract ? 'Use cell once per blank at its teaching cue' : 'Fill a previously blank cell');
         expect(system).not.toContain('x,y is the top-left corner. rows');
       }
       if (features.semanticFigures) {
-        expect(system).toContain('The declaration shows nothing.');
+        expect(system).toContain(features.compactNativeContract ? 'Nothing appears until reveal.' : 'The declaration shows nothing.');
         expect(system).toContain('Never include an inferred answer or reveal a result early.');
         expect(system).toContain('plot.curve-1');
       } else {
         expect(system).not.toContain('The declaration shows nothing.');
       }
       if (features.semanticMarks) {
-        expect(system).toContain('double_underline');
-        expect(system).toContain('sourceStep and its exact approved matching term');
+        if (features.compactNativeContract) {
+          expect(system).toContain('Cancel only the exact approved term with its sourceStep.');
+          expect(system).toContain('Use mark at the spoken cue.');
+        } else {
+          expect(system).toContain('double_underline');
+          expect(system).toContain('sourceStep and its exact approved matching term');
+        }
         expect(system).not.toContain('| spotlight |');
       }
       if (features.guidedBoard) {
-        expect(system).toContain('append only the newly taught suffix with extend');
+        expect(system).toContain(features.compactNativeContract ? 'use extend to append only the new suffix to the live equation' : 'append only the newly taught suffix with extend');
         expect(system).toContain('avoid repeating vague بسّط');
-        expect(system).toContain('Choose pen gestures for teaching');
+        expect(system).toContain(features.compactNativeContract ? 'Target difficult steps precisely.' : 'Choose pen gestures for teaching');
         expect(system).not.toContain('Keep each spoken formula in one part');
       }
       const wire = await boardContract(placed).output.responseFormat;
@@ -655,7 +1650,13 @@ it.each(['math-board-8', 'math-board-9', 'math-board-10', 'math-board-11', 'math
       const quoted = JSON.parse(system.match(/^\{"op":"equation","id":"eq2".+\}$/m)![0]!);
       expect(quoted.place).toEqual({ relation: 'below', target: 'eq1' });
       const withQuoted = structuredClone(example);
-      withQuoted.program.steps[0].sentences[0].parts[1].ops.push({ ...quoted, color: null });
+      if (features.compactSubstitutionExample) {
+        expect(quoted.color).toBeNull();
+        withQuoted.program.steps[0].sentences[0].parts[1].ops.push(quoted);
+        expect(schema.parse(withQuoted)).toEqual(withQuoted);
+      } else {
+        withQuoted.program.steps[0].sentences[0].parts[1].ops.push({ ...quoted, color: null });
+      }
       expect(boardSchema(placed).safeParse(withQuoted).success).toBe(true);
       // Placed writes and equations take no coordinates in the instructions either.
       expect(system).toContain('Never give x, y, size or anchor for them');
@@ -676,8 +1677,27 @@ it.each(teachingProfiles)(
       expect(labelled.keys.some((key) => same(key, plain.keys[0]!))).toBe(false);
       expect(plain.keys.some((key) => same(key, labelled.keys[0]!))).toBe(false);
       for (const other of teachingProfiles.filter((name) => name !== profile)) {
-        const sibling = await capture('MATH', format, {}, { whiteboardInstructionProfile: other });
-        expect(labelled.keys.some((key) => same(key, sibling.keys[0]!))).toBe(false);
+        if ([profile, other].includes('math-board-32') && [profile, other].includes('math-board-31')) {
+          const { scene, options } = mathFlowFixture(formulaExample);
+          const selected = await capture('MATH', format, scene, { ...options, learnerFirst: true, whiteboardInstructionProfile: profile });
+          const sibling = await capture('MATH', format, scene, { ...options, learnerFirst: true, whiteboardInstructionProfile: other });
+          if (!format.includes('checks')) expect(selected.system).toBe(sibling.system);
+          else expect(selected.keys.some((key) => same(key, sibling.keys[0]!))).toBe(false);
+          continue;
+        }
+        if (['math-board-29', 'math-board-30'].includes(profile) || ['math-board-29', 'math-board-30'].includes(other)) {
+          const { scene, options } = mathFlowFixture(formulaExample);
+          const selected = await capture('MATH', format, scene, {
+            ...options, learnerFirst: true, whiteboardInstructionProfile: profile,
+          });
+          const sibling = await capture('MATH', format, scene, {
+            ...options, learnerFirst: true, whiteboardInstructionProfile: other,
+          });
+          expect(selected.keys.some((key) => same(key, sibling.keys[0]!))).toBe(false);
+        } else {
+          const sibling = await capture('MATH', format, {}, { whiteboardInstructionProfile: other });
+          expect(labelled.keys.some((key) => same(key, sibling.keys[0]!))).toBe(false);
+        }
       }
     }
   },
@@ -908,10 +1928,16 @@ it.each(teachingProfiles)(
         'Never assume you heard an answer.',
         'The supplied textbook is your sole academic authority.',
         'التشكيل الجزئي',
-        'Keep humor away from sensitive or sacred passages.',
-        'Give no clues before an authorized reveal.',
       ])
         expect(system).toContain(phrase);
+      for (const phrase of [
+        'Keep humor away from sensitive or sacred passages.',
+        'Give no clues before an authorized reveal.',
+      ]) {
+        if (whiteboardInstructionFeatures(profile)!.omitSpokenSections)
+          expect(system).not.toContain(phrase);
+        else expect(system).toContain(phrase);
+      }
       return;
     }
     const natural = whiteboardInstructionFeatures(profile)!.naturalHumor === true;
@@ -1011,9 +2037,15 @@ it.each(teachingProfiles)('keeps the opening rules of %s consistent', async (pro
       },
     },
   );
-  expect(system).toContain(
-    'Opening episode: greet once (the only greeting of the session) and introduce the lesson or its first topic by name.',
-  );
+  const openingRule =
+    'Opening episode: greet once (the only greeting of the session) and introduce the lesson or its first topic by name.';
+  if (whiteboardInstructionFeatures(profile)!.omitTopicSignposting) {
+    expect(system).not.toContain(openingRule);
+    expect(system).not.toContain('## Topic Signposting');
+    expect(system).not.toContain('### How to open naturally');
+  } else {
+    expect(system).toContain(openingRule);
+  }
   expect(system).toContain(
     "pose the textbook's exact question without answering or adding a story.",
   );
@@ -1420,6 +2452,24 @@ it.each(teachingProfiles)(
     const drawing =
       "either new or already on the board. Draw a figure natively only when the source text states every relationship, label and marking in it. Otherwise use the textbook's approved figure. If the image is unavailable,";
     expect(plain.system.split(standard)).toHaveLength(2);
+    if (whiteboardInstructionFeatures(profile)!.compactNativeContract) {
+      const [board, rest] = system.split('## Teaching Model Flow');
+      expect(board).toContain('### Figures and textbook images');
+      expect(board).toContain('Draw only legible figures whose relationships, labels, markings and values are fully established by the source.');
+      expect(board).toContain('Otherwise use the approved textbook image as supplied, even if cropped or in another language.');
+      expect(board).toContain('If an image is unavailable, reconstruct only from complete source details.');
+      expect(board).toContain('If the book supplies no figure, use its examples or data under the same rule.');
+      expect(board).toContain('Never guess. A missing drawing alone is not an error.');
+      expect(board).toContain('Never crop away an answer. Target image parts only by approved region.');
+      expect(board).toContain('Never estimate pixels, guess targets or substitute an unapproved region or cancellation.');
+      expect(board).toContain('Keep colours consistent and pair them with labels, markings or other visible distinctions.');
+      expect(rest).not.toMatch(/Figures: draw natively|Draw a figure natively|If the image is unavailable/);
+      expect(rest).toContain('Explain how to read the visual while pointing to its parts.');
+      expect(system).toContain('Colours: ink (black, default), blue, red, green, gray.');
+      expect(system).toContain('Never replace a required visual with a story.');
+      expect(system).not.toMatch(/\b(?:orange|purple)\b/i);
+      return;
+    }
     if (whiteboardInstructionFeatures(profile)!.unifiedBoardRules) {
       const [board, rest] = system.split('## Teaching Model Flow');
       expect(board).toContain('### Figures and textbook images');
@@ -1522,7 +2572,11 @@ it.each(teachingProfiles)(
     }
     if (!stops) return;
     if (whiteboardInstructionFeatures(profile)!.boardMethod === null) {
-      expect(labelled.system).toContain('no learner attempt and no authorized thinking stop.');
+      expect(labelled.system).toContain(
+        whiteboardInstructionFeatures(profile)!.compactRemainingSections
+          ? 'no learner attempt or authorized thinking stop.'
+          : 'no learner attempt and no authorized thinking stop.',
+      );
       expect(labelled.system).not.toContain('no learner attempt.');
       expect(labelled.system).not.toContain('One exception: an explanation with no learner task');
     } else {
@@ -1859,4 +2913,30 @@ it('holds the same pinned Skill body the generation package holds', () => {
   );
   const pinned = register.match(/'mathematics-academic-teaching@v6':\s*'([0-9a-f]{64})'/)![1]!;
   expect(guard).toContain(`'${pinned}'`);
+});
+
+it('math-board-32 invites ungraded turns only in fully sourced ordinary examples', async () => {
+  const { scene, options } = mathFlowFixture(contractExampleText);
+  const compare = async (extra: Partial<ClassroomWhiteboardWriterOptions> = {}) => {
+    const get = (whiteboardInstructionProfile: string) => capture('MATH', 'episode_checks_reports', scene, {
+      ...options, learnerFirst: true, ...extra, whiteboardInstructionProfile,
+    });
+    const old = await get('math-board-31');
+    const current = await get('math-board-32');
+    expect(current.user).toBe(old.user);
+    expect(current.system.split('## Episode contract')[0]).toBe(old.system.split('## Episode contract')[0]);
+    return { old, current };
+  };
+  const { current } = await compare();
+  expect(current.system).toContain('try the key move in each distinct case');
+  expect(current.system).toContain('deeperReasoning (15s)');
+  expect(current.system).not.toContain('grade only a closed calculation');
+  for (const overrides of [
+    { questions: { required: true, items: [], subject: 'MATH', requireAnswer: true } },
+    { sourceContext: { ...options.sourceContext, clippedUnitIds: ['line'] } },
+    { readingSources: [] },
+  ]) {
+    const pair = await compare(overrides);
+    expect(pair.current.system).toBe(pair.old.system);
+  }
 });

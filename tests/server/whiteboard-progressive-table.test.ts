@@ -7,6 +7,10 @@ vi.mock('@/lib/server/teaching-package/whiteboard-episode/measured-layout', () =
   measureBoardInk: async (entries: { op: Parameters<typeof registerBoardMeasurement>[0] }[]) => {
     for (const { op } of entries) {
       calls(op);
+      if (op.op === 'write') {
+        registerBoardMeasurement(op, { width: op.text.length * 16, height: 45 });
+        continue;
+      }
       if (op.op !== 'table') throw new Error('Expected column probe');
       const size = op.size ?? 32;
       const columnWidths = op.rows[0]!.map((_, c) =>
@@ -68,6 +72,35 @@ describe('progressive table placement', () => {
       first.map((op: { id: string }) => op.id),
     );
     expect(erase[0].ids).toEqual([...first, ...reveal].map((op: { id: string }) => op.id));
+  });
+
+  it('names a source in a growing table by the writing in that cell', async () => {
+    const line = (from: unknown) => ({
+      op: 'write',
+      id: 'line',
+      text: 'so',
+      role: 'body',
+      place: { relation: 'next' },
+      from,
+    });
+    const sources = async (from: unknown) => {
+      const input = raw([{ ...table, from: null }], [{ ...cell, from: null }], [line([from])]);
+      const result = JSON.parse(
+        await resolveBoardPlacement(input, { ...context, boardLinks: true, semanticMarks: true }),
+      );
+      const ink = result.program.steps[0].ops.concat(result.program.steps[1].ops);
+      const text = (id: string) => ink.find((op: { id: string }) => op.id === id)?.text;
+      const [{ target }] = result.program.boardLinks.links.at(-1).sources;
+      return { ...target, members: target.members.map(text) };
+    };
+    expect(await sources({ id: 'table', row: 1, column: 1 })).toEqual({
+      id: 'table',
+      members: ['long answer'],
+    });
+    expect(await sources({ id: 'table', row: 1 })).toEqual({
+      id: 'table',
+      members: ['1', 'long answer'],
+    });
   });
 
   it('keeps an ordinary table native', async () => {

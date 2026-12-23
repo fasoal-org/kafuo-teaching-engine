@@ -36,8 +36,11 @@
  */
 import {
   compareGuideAnswer,
+  guideNumbers,
   isEquationAnswer,
+  normalizeGuideDigits,
   normalizeGuideText,
+  normalizeGuideUnit,
   statesEquation,
 } from '@/lib/server/teaching-package/guide-answer-compare';
 import {
@@ -97,6 +100,8 @@ export interface CheckQuizReference {
   question: string | null;
   /** Set on a printed-fact reference: the fact's unit, its kind and its text. */
   fact?: { unitId: string; kind: string; text: string };
+  /** Mathematics Planner V3 only: the exact figures the item was bound with. Never shown. */
+  figureIds?: readonly string[];
 }
 
 /** The most printed facts one unit adds to a check quiz. */
@@ -106,7 +111,7 @@ export const FACT_REFERENCES_PER_UNIT = 2;
 const FACT_OPTION_MAX_CHARS = 40;
 
 /** The key a question on a fact is checked against: a definition by its term, the rest as printed. */
-function factKey(fact: BookFact): string {
+export function factReferenceText(fact: BookFact): string {
   return fact.match.type === 'definition' ? (fact.text.split(':')[0] ?? '').trim() : fact.text;
 }
 
@@ -149,7 +154,7 @@ function keyableFactsOf(
   const kinds = new Set<number>();
   const chosen: Array<{ unitId: string; fact: BookFact; key: string }> = facts
     .filter((fact) => fact.examinable)
-    .map((fact) => ({ fact, key: factKey(fact) }))
+    .map((fact) => ({ fact, key: factReferenceText(fact) }))
     .filter(({ key }) => key.length >= 2 && key.length <= FACT_OPTION_MAX_CHARS)
     .sort((a, b) => factRank(a.fact) - factRank(b.fact))
     .filter(({ fact, key }) => {
@@ -368,6 +373,12 @@ export interface CheckQuizVerification {
   failed: Array<{ index: number; tag: string | null; reason: string }>;
   /** The tag of each reference a verified question keyed (g5.v12: which units the quiz tests). */
   verifiedTags: string[];
+  /**
+   * Mathematics Planner V3, only with `deliverUnproven`: those of `verifiedTags` whose key is
+   * the printed fact but whose question nobody proved to ask it. The independent solver has to
+   * reach the key, and a person has to accept a warning.
+   */
+  unprovenTags?: string[];
 }
 
 /**
@@ -399,7 +410,11 @@ export function quizUnitsNotTested(
 
 /** What the re-check reads of a written question: its stem, its explanation, its options' labels. */
 export interface WrittenQuestionText {
+  /** Read by the mathematics Planner V3 only: a typed question has no options. */
+  type?: string;
   question?: string | null;
+  /** Read by the mathematics Planner V3 only: what the explanation claims. */
+  analysis?: string | null;
   /** The correct options' values: only their labels are read (never a distractor's). */
   answer?: readonly (string | number)[] | null;
   options?: ReadonlyArray<{ label?: string | null; value?: string | number | null }> | null;
@@ -573,30 +588,78 @@ function typedKeyFailure(question: QuizQuestion, reference: CheckQuizReference):
     : 'its key is not the approved answer';
 }
 
+/**
+ * Whether a question asks the book item its reference names. `question` is the whole of it:
+ * a printed fact is proved by its right option, and an option can bring in another item.
+ */
+export type QuestionIdentity = (
+  stem: string,
+  reference: CheckQuizReference,
+  question?: WrittenQuestionText,
+) => 'bound' | 'other' | 'unproven';
+
+/** The tag a written question names its reference by. */
+const tagOf = (question: QuizQuestion): string | null => {
+  const raw = (question as unknown as Record<string, unknown>)[REFERENCE_FIELD];
+  return typeof raw === 'string' ? raw.trim().toUpperCase() : null;
+};
+
+/** The reference a written question names, before its tag is stripped. */
+export const referenceNamedBy = (
+  question: QuizQuestion,
+  references: readonly CheckQuizReference[],
+): CheckQuizReference | undefined => {
+  const tag = tagOf(question);
+  return tag ? references.find((reference) => reference.tag === tag) : undefined;
+};
+
 /** Each question's key against its reference; only a verified question is kept. */
 export function verifyCheckQuizKeys(
   questions: readonly QuizQuestion[],
   references: readonly CheckQuizReference[],
-  verification: { typedAnswers?: boolean } = {},
+  verification: {
+    typedAnswers?: boolean;
+    /**
+     * Mathematics Planner V3 only: a quiz bound to exact items. Two items can share one
+     * answer, so a verified key does not say which was asked: a question that is not proved
+     * to ask its own item fails. Absent → keys only.
+     */
+    identityOf?: QuestionIdentity;
+    /**
+     * With `identityOf`: a question on a printed fact that is neither proved nor certainly on
+     * something else is kept and named in `unprovenTags`, for a caller that has it solved.
+     * A question on a book item is never kept unproved.
+     */
+    deliverUnproven?: boolean;
+  } = {},
 ): CheckQuizVerification {
   const byTag = new Map(references.map((reference) => [reference.tag, reference] as const));
   const used = new Set<string>();
   const verified: QuizQuestion[] = [];
   const verifiedTags: string[] = [];
+  const unprovenTags: string[] = [];
   const failed: CheckQuizVerification['failed'] = [];
   questions.forEach((question, index) => {
-    const raw = (question as unknown as Record<string, unknown>)[REFERENCE_FIELD];
-    const tag = typeof raw === 'string' ? raw.trim().toUpperCase() : null;
+    const tag = tagOf(question);
     const fail = (reason: string) => failed.push({ index, tag, reason });
     const reference = tag ? byTag.get(tag) : undefined;
     if (!reference) return fail(tag ? 'names an unknown book item' : 'names no book item');
     if (used.has(reference.tag)) return fail('a second question on the same book item');
+    const identity = verification.identityOf?.(question.question ?? '', reference, question);
+    const isOpen =
+      identity === 'unproven' && !!verification.deliverUnproven && reference.fact !== undefined;
+    if (identity !== undefined && identity !== 'bound' && !isOpen)
+      return fail('it asks another book item');
     if (verification.typedAnswers && isTypedQuestionType(question.type)) {
       const shownText = [question.question, question.analysis ?? ''];
       if (shownText.some((text) => INTERNAL_TAG.test(text ?? ''))) {
         return fail('it shows an internal item tag');
       }
-      const failure = typedKeyFailure(question, reference);
+      const failure =
+        typedKeyFailure(question, reference) ??
+        (verification.identityOf && !typedKeyIsExact(question, reference)
+          ? 'its key is not the approved answer'
+          : null);
       if (failure) return fail(failure);
       used.add(reference.tag);
       const { [REFERENCE_FIELD]: _typedTag, ...typedRest } = question as unknown as Record<
@@ -605,6 +668,7 @@ export function verifyCheckQuizKeys(
       >;
       verified.push(typedRest as unknown as QuizQuestion);
       verifiedTags.push(reference.tag);
+      if (isOpen) unprovenTags.push(reference.tag);
       return;
     }
     if (question.type !== 'single') return fail(`a ${question.type} question cannot be checked`);
@@ -634,11 +698,19 @@ export function verifyCheckQuizKeys(
     if (approved.type === 'bool') {
       // GTP DG5-WP3 T6: the stem rule moved verbatim into `stemStatesBookStatement` so the
       // typed true/false branch applies the same rule.
-      if (!stemStatesBookStatement(question, reference)) {
+      // Planner V3: the book's statement stands with its formulas set apart.
+      const stated = verification.identityOf
+        ? { ...question, question: withoutMathMarks(question.question ?? '') }
+        : question;
+      if (!stemStatesBookStatement(stated, reference)) {
         return fail('its statement is not the book’s own');
       }
     }
-    const comparison = statesApproved(approved, option.label);
+    // Planner V3: an option can be written as mathematics («\\(5\\)»). Every other caller reads it
+    // as it stands.
+    const labelOf = ({ label }: { label: string }) =>
+      verification.identityOf ? keyLabel(approved, label) : label;
+    const comparison = statesApproved(approved, labelOf(option));
     if (!comparison.match) {
       return fail(
         comparison.undecided
@@ -646,16 +718,29 @@ export function verifyCheckQuizKeys(
           : 'its key is not the approved answer',
       );
     }
+    // Planner V3: near the approved answer is not the approved answer.
+    if (verification.identityOf && !statesApprovedExactly(approved, option.label))
+      return fail('its key is not the approved answer');
     // Exactly one option states the approved answer (review M1).
-    if (options.some((entry) => entry !== option && statesApproved(approved, entry.label).match)) {
+    const alsoStates = ({ label }: { label: string }) =>
+      verification.identityOf
+        ? optionStatesApproved(approved, label)
+        : statesApproved(approved, label).match;
+    if (options.some((entry) => entry !== option && alsoStates(entry))) {
       return fail('another option also states the approved answer');
     }
     used.add(reference.tag);
     const { [REFERENCE_FIELD]: _tag, ...rest } = question as unknown as Record<string, unknown>;
     verified.push(rest as unknown as QuizQuestion);
     verifiedTags.push(reference.tag);
+    if (isOpen) unprovenTags.push(reference.tag);
   });
-  return { verified, failed, verifiedTags };
+  return {
+    verified,
+    failed,
+    verifiedTags,
+    ...(verification.deliverUnproven ? { unprovenTags } : {}),
+  };
 }
 
 /**
@@ -713,6 +798,135 @@ export function statesApproved(
     return { match: false };
   }
   return compareGuideAnswer(approved, label);
+}
+
+const PRICE = '[\\d٠-٩۰-۹]+(?:[.,٫][\\d٠-٩۰-۹]+)*';
+/**
+ * Mathematics Planner V3 only: a text without the marks that only set its mathematics apart
+ * (`\\( \\)`, `\\[ \\]`, `$ $`, `$$ $$`). A dollar sign that no second one closes around
+ * mathematics is money: «$5» keeps its currency.
+ */
+export function withoutMathMarks(text: string): string {
+  return text
+    .replace(/\\\$/gu, '\uE000')
+    .replace(/(?<!\\)\\[()[\]]/gu, ' ')
+    .replace(/\$\$([^$]+)\$\$/gu, ' $1 ')
+    .replace(
+      /\$(?!\s)((?:\\text\s*\{[^{}]*\}|[^$\u0621-\u064A])+?)(?<!\s)\$(?![\d٠-٩۰-۹])/gu,
+      ' $1 ',
+    )
+    .replace(new RegExp(`[\uE000$]\\s*(${PRICE})`, 'gu'), ' $1 دولار ')
+    .replace(new RegExp(`(${PRICE})\\s*[\uE000$]`, 'gu'), ' $1 دولار ')
+    .replace(/[\uE000$]/gu, ' ');
+}
+
+/** A dash of any kind that takes nothing away: no value, letter or bracket stands before it. */
+const LEADING_MINUS = '(?<![\\d٠-٩۰-۹\\p{L})\\]}%°]\\s*)[-−–—‑‒﹣－]\\s*';
+const DIGIT = '[\\d٠-٩۰-۹]';
+const TEX_PART = `(?:\\{\\s*(${DIGIT}+)\\s*\\}|(${DIGIT}))`;
+/**
+ * Mathematics Planner V3 only: an option as the shared comparison reads it, without the marks
+ * around its mathematics. That comparison takes a minus only where it touches a digit, so beside
+ * a number «- 5», «—5» and `-\frac{1}{2}` would lose theirs and read as 5 and 1/2.
+ */
+export function keyLabel(approved: KafuoTeacherGuideAnswer, label: string): string {
+  const plain = withoutMathMarks(label);
+  if (approved.type !== 'number') return plain;
+  return plain
+    .replace(
+      new RegExp(`${LEADING_MINUS}\\\\[dt]?frac\\s*${TEX_PART}\\s*${TEX_PART}`, 'gu'),
+      (_all, top?: string, topDigit?: string, bottom?: string, bottomDigit?: string) =>
+        `-${top ?? topDigit}/${bottom ?? bottomDigit}`,
+    )
+    .replace(
+      new RegExp(`${LEADING_MINUS}([¼-¾⅐-⅞])`, 'gu'),
+      (_all, fraction: string) => `-${fraction.normalize('NFKC').replace('⁄', '/')}`,
+    )
+    .replace(new RegExp(`${LEADING_MINUS}(?=${DIGIT})`, 'gu'), '-');
+}
+
+/** The relations a text prints, in order: the shared comparison drops the ones TeX writes. */
+const relationsOf = (text: string) =>
+  (
+    text
+      .replace(/\\(?:leqslant|leq|le)(?![A-Za-z])|<=/gu, '≤')
+      .replace(/\\(?:geqslant|geq|ge)(?![A-Za-z])|>=/gu, '≥')
+      .replace(/\\neq?(?![A-Za-z])/gu, '≠')
+      .replace(/\\lt(?![A-Za-z])/gu, '<')
+      .replace(/\\gt(?![A-Za-z])/gu, '>')
+      .replace(/\\pm(?![A-Za-z])/gu, '±')
+      .match(/[<>≤≥≠±]/gu) ?? []
+  ).join('');
+
+/**
+ * Mathematics Planner V3 only: whether an option states the approved answer in the shared
+ * comparison, with its sign and its relations: `x \ge 3` beside `x \le 3` is another answer.
+ */
+export const optionStatesApproved = (approved: KafuoTeacherGuideAnswer, label: string): boolean =>
+  statesApproved(approved, keyLabel(approved, label)).match &&
+  (approved.type !== 'text' || relationsOf(approved.value) === relationsOf(label));
+
+/** The brackets of every point and interval, which the shared comparison reads as spaces. */
+const bracketed = (text: string) =>
+  (normalizeGuideDigits(text).match(/[([][^()[\]]*[,،;؛][^()[\]]*[)\]]/gu) ?? [])
+    .map((part) => part.replace(/\s+/gu, '').replace(/[،؛;]/gu, ','))
+    .join(' ');
+/** «n» is a line and «N» a point: the shared comparison folds the case of a name. */
+const latinOf = (text: string) =>
+  (text.replace(/\\[A-Za-z]+/gu, ' ').match(/[A-Za-z]/gu) ?? []).join('');
+
+/**
+ * Mathematics Planner V3 only: whether a label says exactly the approved answer. A number is
+ * the same number in the same unit with nothing beside it, never one within the comparison's
+ * tolerance; a text keeps its brackets and the case of its letters.
+ */
+export function statesApprovedExactly(approved: KafuoTeacherGuideAnswer, written: string): boolean {
+  const label = keyLabel(approved, written);
+  if (approved.type === 'choice' || !statesApproved(approved, label).match) return false;
+  if (approved.type === 'bool') return true;
+  if (approved.type === 'text')
+    return (
+      bracketed(approved.value) === bracketed(label) &&
+      relationsOf(approved.value) === relationsOf(label) &&
+      latinOf(`${approved.value}${approved.unit ?? ''}`) === latinOf(label) &&
+      normalizeGuideText(label).endsWith(normalizeGuideText(approved.unit ?? ''))
+    );
+  const plain = normalizeGuideText(label);
+  const numbers = guideNumbers(label);
+  const [number] = numbers;
+  // One number, and after it only its unit.
+  const rest = /^-?\s*[\d./\s]+(\D*)$/u.exec(plain)?.[1];
+  return (
+    numbers.length === 1 &&
+    number!.value === approved.value &&
+    rest !== undefined &&
+    normalizeGuideUnit(rest) === normalizeGuideUnit(approved.unit ?? '')
+  );
+}
+
+/** Mathematics Planner V3 only: a typed number key with exactly the approved unit. */
+function typedKeyIsExact(question: QuizQuestion, reference: CheckQuizReference): boolean {
+  const approved = reference.item.answer;
+  if (question.type !== 'numeric' || approved.type !== 'number') return true;
+  const [key] = answerKeysOfQuestion(question, { gtp11: true });
+  return (
+    key?.type === 'numeric' &&
+    normalizeGuideUnit(key.unit ?? '') === normalizeGuideUnit(approved.unit ?? '')
+  );
+}
+
+/**
+ * Mathematics Planner V3 only: whether a typed question's key is exactly the approved answer
+ * of its reference. Null for a question with options, whose key is read from them.
+ */
+export function typedKeyIsApproved(
+  question: WrittenQuestionText,
+  reference: Omit<CheckQuizReference, 'tag'>,
+): boolean | null {
+  const written = question as unknown as QuizQuestion;
+  if (question.type === undefined || !isTypedQuestionType(written.type)) return null;
+  const tagged = { tag: '', ...reference };
+  return typedKeyFailure(written, tagged) === null && typedKeyIsExact(written, tagged);
 }
 
 /**

@@ -69,6 +69,12 @@ import { BOARD_CONNECTOR_RELATIONS } from './board-connector.js';
 import { BOARD_GROUP_ID } from './board-geometry.js';
 import { resolveTextDirection } from './language.js';
 import type { AssetRef } from './storage.js';
+import { whiteboardBoardLinksError, type WhiteboardBoardLinks } from './whiteboard-board-links.js';
+import {
+  whiteboardBoardViewError,
+  type WhiteboardBoardLayout,
+  type WhiteboardBoardView,
+} from './whiteboard-board-view.js';
 
 /**
  * The version of the board program format inside {@link WhiteboardEpisodeContent}.
@@ -261,6 +267,15 @@ export interface WhiteboardProgram {
   guidedBoard?: true;
   /** Trusted page origins for a measured, fixed-scale guided layout. */
   guidedViewTops?: number[];
+  /**
+   * The saved program names the exact sources of its new content. Present, even with no
+   * link, it is the linked board capability: group marks need it too.
+   */
+  boardLinks?: WhiteboardBoardLinks;
+  /** How the trusted placement presents this board. See {@link WhiteboardBoardView}. */
+  boardView?: WhiteboardBoardView;
+  /** The same operations placed for other board widths. */
+  boardLayouts?: WhiteboardBoardLayout[];
   /** The ordered steps. At least one; no upper limit. */
   steps: WhiteboardProgramStep[];
 }
@@ -550,18 +565,39 @@ export const WHITEBOARD_MARK_STYLES = [
   'box',
   'trace',
   'cancel',
+  'brace',
+  'distribution',
 ] as const;
 export type WhiteboardMarkStyle = (typeof WHITEBOARD_MARK_STYLES)[number];
-export interface WhiteboardMarkOp {
+/** The styles with several targets. They need the saved `boardLinks` capability. */
+export type WhiteboardGroupMarkStyle = 'brace' | 'distribution';
+interface WhiteboardMarkBase {
   op: 'mark';
   id: string;
-  style: WhiteboardMarkStyle;
-  target: WhiteboardMarkTarget;
-  to?: WhiteboardMarkTarget;
   persistence: 'temporary' | 'persistent';
-  sourceStep?: string;
   cue: WhiteboardCue;
 }
+export interface WhiteboardSingleMarkOp extends WhiteboardMarkBase {
+  style: Exclude<WhiteboardMarkStyle, WhiteboardGroupMarkStyle>;
+  target: WhiteboardMarkTarget;
+  to?: WhiteboardMarkTarget;
+  sourceStep?: string;
+}
+/** One brace over at least two distinct parts. */
+export interface WhiteboardBraceMarkOp extends WhiteboardMarkBase {
+  style: 'brace';
+  targets: WhiteboardMarkTarget[];
+}
+/** One common part pointing to at least two distinct parts, in authored order. */
+export interface WhiteboardDistributionMarkOp extends WhiteboardMarkBase {
+  style: 'distribution';
+  target: WhiteboardMarkTarget;
+  destinations: WhiteboardMarkTarget[];
+}
+export type WhiteboardMarkOp =
+  | WhiteboardSingleMarkOp
+  | WhiteboardBraceMarkOp
+  | WhiteboardDistributionMarkOp;
 
 /** A transient effect on an object already visible on the board. */
 export type WhiteboardNativeEffectOp = {
@@ -954,11 +990,32 @@ export function whiteboardMarkTargetError(value: unknown): string | null {
   return null;
 }
 
+/** A group mark names each of its parts once: two equal selectors are one part. */
+function groupTargetsError(first: unknown[], rest: unknown): string | null {
+  if (!Array.isArray(rest) || rest.length < 2) return 'a group mark needs at least two parts';
+  const seen = new Set<string>();
+  for (const part of [...first, ...rest]) {
+    const error = whiteboardMarkTargetError(part);
+    if (error) return error;
+    const { id, text, math, occurrence, row, column, region } = part as WhiteboardMarkTarget;
+    const exact = occurrence ?? (text === undefined && math === undefined ? undefined : 1);
+    const key = JSON.stringify([id, text, math, exact, row, column, region]);
+    if (seen.has(key)) return 'the parts of a group mark must be distinct';
+    seen.add(key);
+  }
+  return null;
+}
+
 function markOpError(op: Fields): string | null {
+  const selectors =
+    op.style === 'brace'
+      ? ['targets']
+      : op.style === 'distribution'
+        ? ['target', 'destinations']
+        : ['target', 'to', 'sourceStep'];
   if (
     Object.keys(op).some(
-      (key) =>
-        !['op', 'id', 'style', 'target', 'to', 'persistence', 'sourceStep', 'cue'].includes(key),
+      (key) => !['op', 'id', 'style', 'persistence', 'cue', ...selectors].includes(key),
     )
   )
     return 'unexpected mark field';
@@ -967,6 +1024,8 @@ function markOpError(op: Fields): string | null {
     return 'unknown mark style';
   if (op.persistence !== 'temporary' && op.persistence !== 'persistent')
     return 'unknown mark persistence';
+  if (op.style === 'brace') return groupTargetsError([], op.targets);
+  if (op.style === 'distribution') return groupTargetsError([op.target], op.destinations);
   const target = whiteboardMarkTargetError(op.target);
   if (target) return target;
   if (op.style === 'arrow') {
@@ -1464,7 +1523,26 @@ export function diagnoseWhiteboardEpisode(content: unknown): WhiteboardEpisodeIs
         path: `/program/steps/${index}/ops`,
         message: 'semantic marks require the saved penGestures capability',
       });
+    if (program.boardLinks === undefined && isPlainObject(step) && Array.isArray(step.ops))
+      step.ops.forEach((op, oi) => {
+        if (
+          isPlainObject(op) &&
+          op.op === 'mark' &&
+          (op.style === 'brace' || op.style === 'distribution')
+        )
+          issues.push({
+            path: `/program/steps/${index}/ops/${oi}`,
+            message: 'group marks require the saved boardLinks capability',
+          });
+      });
   });
+  // The links are read against the operations, so the operations are valid first.
+  if (!issues.length) {
+    const error = whiteboardBoardLinksError(program as unknown as WhiteboardProgram);
+    if (error) issues.push({ path: '/program/boardLinks', message: error });
+    const view = whiteboardBoardViewError(program as unknown as WhiteboardProgram);
+    if (view) issues.push({ path: '/program/boardView', message: view });
+  }
   return issues;
 }
 

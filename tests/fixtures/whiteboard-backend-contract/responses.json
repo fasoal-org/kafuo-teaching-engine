@@ -1,0 +1,186 @@
+{
+  "source": {
+    "repository": "zakrly-backend",
+    "revision": "abaa85ff8f4547e6ecd7b938006146067b6d4c35",
+    "ref": "origin/staging (local, not fetched)",
+    "command": "pytest test_capture_whiteboard_contract.py",
+    "harness": "backend-snapshot/test_capture_whiteboard_contract.py",
+    "realFiles": [
+      "app/__init__.py",
+      "app/config/__init__.py",
+      "app/config/settings.py",
+      "app/modules/__init__.py",
+      "app/modules/configuration/__init__.py",
+      "app/modules/configuration/domain/__init__.py",
+      "app/modules/configuration/domain/agent_unit_evaluation.py",
+      "app/modules/curriculums_management/__init__.py",
+      "app/modules/curriculums_management/domain/__init__.py",
+      "app/modules/curriculums_management/domain/teaching_flow.py",
+      "app/modules/curriculums_management/domain/teaching_model.py",
+      "app/modules/curriculums_management/domain/teaching_package_v2.py",
+      "app/modules/curriculums_management/domain/teaching_presentation.py",
+      "app/modules/event_outbox/__init__.py",
+      "app/modules/event_outbox/domain/__init__.py",
+      "app/modules/event_outbox/domain/enums.py",
+      "app/modules/notifications/domain/inbox_errors.py",
+      "app/modules/notifications/domain/locale.py",
+      "app/modules/notifications/domain/template_errors.py",
+      "app/modules/question_bank/domain/__init__.py",
+      "app/modules/question_bank/domain/ports/__init__.py",
+      "app/modules/question_bank/domain/ports/short_answer_grader.py",
+      "app/modules/student_progress/__init__.py",
+      "app/modules/student_progress/application/__init__.py",
+      "app/modules/student_progress/application/performance_dtos.py",
+      "app/modules/student_progress/application/performance_ports.py",
+      "app/modules/student_progress/application/staff_preview.py",
+      "app/modules/student_progress/application/teaching_activity_releases.py",
+      "app/modules/student_progress/application/teaching_engine_stage_use_cases.py",
+      "app/modules/student_progress/application/teaching_native_progress.py",
+      "app/modules/student_progress/application/teaching_runtime_use_cases.py",
+      "app/modules/student_progress/application/teaching_scene_checkpoint.py",
+      "app/modules/student_progress/application/teaching_session_owner.py",
+      "app/modules/student_progress/application/teaching_stage_activity_outcomes.py",
+      "app/modules/student_progress/application/teaching_stage_guide_grading.py",
+      "app/modules/student_progress/application/teaching_stage_quiz_attempts.py",
+      "app/modules/student_progress/application/teaching_visual_use_cases.py",
+      "app/modules/student_progress/domain/__init__.py",
+      "app/modules/student_progress/domain/errors.py",
+      "app/modules/student_progress/domain/performance.py",
+      "app/modules/student_progress/domain/teaching_diagnosis.py",
+      "app/modules/student_progress/domain/teaching_native_progress.py",
+      "app/modules/student_progress/domain/teaching_progression.py",
+      "app/modules/student_progress/domain/teaching_runtime.py",
+      "app/modules/student_progress/domain/teaching_session.py",
+      "app/modules/student_progress/domain/teaching_slides.py",
+      "app/modules/student_progress/domain/teaching_visual.py",
+      "app/modules/student_progress/infrastructure/__init__.py",
+      "app/modules/student_progress/infrastructure/teaching_engine_stage_adapter.py",
+      "app/modules/student_progress/infrastructure/teaching_runtime_repository.py",
+      "app/modules/teaching_engine/__init__.py",
+      "app/modules/teaching_engine/domain/__init__.py",
+      "app/modules/teaching_engine/domain/approved_outline.py",
+      "app/modules/teaching_engine/domain/contracts.py",
+      "app/modules/teaching_engine/domain/teaching_model_flow.py",
+      "app/modules/teaching_engine/infrastructure/teaching_engine_client.py",
+      "app/modules/teaching_engine/presentation/teaching_engine_integration_auth.py",
+      "app/modules/teaching_engine/presentation/teaching_engine_integration_router.py",
+      "app/shared/__init__.py",
+      "app/shared/infrastructure/__init__.py",
+      "app/shared/infrastructure/context.py",
+      "app/shared/infrastructure/http_client.py",
+      "app/shared/infrastructure/outbound_logger.py",
+      "app/shared/presentation/__init__.py",
+      "app/shared/presentation/api_log_sanitizer.py",
+      "app/shared/presentation/log_body_policy.py",
+      "app/workers/common/queues.py"
+    ],
+    "stubbedModules": [
+      "app.modules.curriculums_management.application.learning_publication_gate",
+      "app.modules.curriculums_management.application.resolve_learning_item",
+      "app.modules.entitlements.application.entitlement_mode",
+      "app.modules.entitlements.application.meter_service",
+      "app.modules.entitlements.application.seams",
+      "app.modules.student_progress.application.learning_item_teaching_entry",
+      "app.modules.student_progress.presentation.dependencies",
+      "app.shared.infrastructure.db_session"
+    ],
+    "faked": "storage (in memory), entitlement answer, staff-preview registry, identity and version lookups, readiness, clock"
+  },
+  "responses": {
+    "access-only": {
+      "request": "read-access-only",
+      "status": 200,
+      "body": "{\"allowed\":true,\"reason\":null}"
+    },
+    "sentence-before-start": {
+      "request": "read-sentence",
+      "status": 200,
+      "body": "{\"allowed\":true,\"reason\":null,\"checkpoint\":{\"kind\":\"native-step-v2\",\"versionId\":\"tpv-contract\",\"stageId\":\"stage-contract\",\"currentSceneId\":\"scene-board\",\"previousSceneIds\":[\"scene-intro\"],\"nativeEpisode\":{\"episodeId\":\"episode-contract\",\"stageRevision\":8,\"programDigest\":\"f042c4de799b66cec354f0a209d6e09ab30df6f243736bd42972f6eb2b659bbe\",\"lastVisibleStepId\":null,\"lastVisibleSentenceId\":null,\"activeHoldActionId\":null,\"cursorVersion\":7}}}"
+    },
+    "advance": {
+      "request": "advance",
+      "status": 200,
+      "body": "{\"checkpoint\":{\"kind\":\"native-step-v2\",\"versionId\":\"tpv-contract\",\"stageId\":\"stage-contract\",\"currentSceneId\":\"scene-board\",\"previousSceneIds\":[\"scene-intro\"],\"nativeEpisode\":{\"episodeId\":\"episode-contract\",\"stageRevision\":8,\"programDigest\":\"f042c4de799b66cec354f0a209d6e09ab30df6f243736bd42972f6eb2b659bbe\",\"lastVisibleStepId\":\"step-1\",\"lastVisibleSentenceId\":\"sentence-2\",\"activeHoldActionId\":\"pause-learner\",\"cursorVersion\":8,\"activePauseResume\":\"learner\",\"autoPauseRemainingMs\":null}}}"
+    },
+    "advance-retry": {
+      "request": "advance",
+      "status": 200,
+      "body": "{\"checkpoint\":{\"kind\":\"native-step-v2\",\"versionId\":\"tpv-contract\",\"stageId\":\"stage-contract\",\"currentSceneId\":\"scene-board\",\"previousSceneIds\":[\"scene-intro\"],\"nativeEpisode\":{\"episodeId\":\"episode-contract\",\"stageRevision\":8,\"programDigest\":\"f042c4de799b66cec354f0a209d6e09ab30df6f243736bd42972f6eb2b659bbe\",\"lastVisibleStepId\":\"step-1\",\"lastVisibleSentenceId\":\"sentence-2\",\"activeHoldActionId\":\"pause-learner\",\"cursorVersion\":8,\"activePauseResume\":\"learner\",\"autoPauseRemainingMs\":null}}}"
+    },
+    "sentence-after-advance": {
+      "request": "read-sentence",
+      "status": 200,
+      "body": "{\"allowed\":true,\"reason\":null,\"checkpoint\":{\"kind\":\"native-step-v2\",\"versionId\":\"tpv-contract\",\"stageId\":\"stage-contract\",\"currentSceneId\":\"scene-board\",\"previousSceneIds\":[\"scene-intro\"],\"nativeEpisode\":{\"episodeId\":\"episode-contract\",\"stageRevision\":8,\"programDigest\":\"f042c4de799b66cec354f0a209d6e09ab30df6f243736bd42972f6eb2b659bbe\",\"lastVisibleStepId\":\"step-1\",\"lastVisibleSentenceId\":\"sentence-2\",\"activeHoldActionId\":\"pause-learner\",\"cursorVersion\":8,\"activePauseResume\":\"learner\",\"autoPauseRemainingMs\":null}}}"
+    },
+    "step-after-advance": {
+      "request": "read-step",
+      "status": 200,
+      "body": "{\"allowed\":true,\"reason\":null,\"checkpoint\":{\"kind\":\"native-step-v1\",\"versionId\":\"tpv-contract\",\"stageId\":\"stage-contract\",\"currentSceneId\":\"scene-board\",\"previousSceneIds\":[\"scene-intro\"],\"nativeEpisode\":{\"episodeId\":\"episode-contract\",\"stageRevision\":8,\"programDigest\":\"f042c4de799b66cec354f0a209d6e09ab30df6f243736bd42972f6eb2b659bbe\",\"lastVisibleStepId\":\"step-1\"}}}"
+    },
+    "scene-after-advance": {
+      "request": "read-scene",
+      "status": 200,
+      "body": "{\"allowed\":true,\"reason\":null,\"checkpoint\":{\"kind\":\"scene-v1\",\"versionId\":\"tpv-contract\",\"stageId\":\"stage-contract\",\"currentSceneId\":\"scene-board\",\"previousSceneIds\":[\"scene-intro\"]}}"
+    },
+    "advance-stale": {
+      "request": "advance-stale",
+      "status": 409,
+      "body": "{\"error\":{\"code\":\"teaching_session_stale_version\"}}"
+    },
+    "advance-without-hold": {
+      "request": "advance-without-hold",
+      "status": 409,
+      "body": "{\"error\":{\"code\":\"teaching_transition_not_allowed\"}}"
+    },
+    "advance-other-session": {
+      "request": "advance-other-session",
+      "status": 409,
+      "body": "{\"error\":{\"code\":\"teaching_transition_not_allowed\"}}"
+    },
+    "other-session": {
+      "request": "read-other-session",
+      "status": 200,
+      "body": "{\"allowed\":false,\"reason\":\"academic_unavailable\"}"
+    },
+    "advance-past-hold": {
+      "request": "advance-past-hold",
+      "status": 200,
+      "body": "{\"checkpoint\":{\"kind\":\"native-step-v2\",\"versionId\":\"tpv-contract\",\"stageId\":\"stage-contract\",\"currentSceneId\":\"scene-board\",\"previousSceneIds\":[\"scene-intro\"],\"nativeEpisode\":{\"episodeId\":\"episode-contract\",\"stageRevision\":8,\"programDigest\":\"f042c4de799b66cec354f0a209d6e09ab30df6f243736bd42972f6eb2b659bbe\",\"lastVisibleStepId\":\"step-2\",\"lastVisibleSentenceId\":\"sentence-3\",\"activeHoldActionId\":\"pause-timed\",\"cursorVersion\":9,\"activePauseResume\":\"auto\",\"autoPauseRemainingMs\":null}}}"
+    },
+    "pause-arrive": {
+      "request": "pause-arrive",
+      "status": 200,
+      "body": "{\"checkpoint\":{\"kind\":\"native-step-v2\",\"versionId\":\"tpv-contract\",\"stageId\":\"stage-contract\",\"currentSceneId\":\"scene-board\",\"previousSceneIds\":[\"scene-intro\"],\"nativeEpisode\":{\"episodeId\":\"episode-contract\",\"stageRevision\":8,\"programDigest\":\"f042c4de799b66cec354f0a209d6e09ab30df6f243736bd42972f6eb2b659bbe\",\"lastVisibleStepId\":\"step-2\",\"lastVisibleSentenceId\":\"sentence-3\",\"activeHoldActionId\":\"pause-timed\",\"cursorVersion\":9,\"activePauseResume\":\"auto\",\"autoPauseRemainingMs\":1000}}}"
+    },
+    "pause-resume-early": {
+      "request": "pause-resume",
+      "status": 200,
+      "body": "{\"checkpoint\":{\"kind\":\"native-step-v2\",\"versionId\":\"tpv-contract\",\"stageId\":\"stage-contract\",\"currentSceneId\":\"scene-board\",\"previousSceneIds\":[\"scene-intro\"],\"nativeEpisode\":{\"episodeId\":\"episode-contract\",\"stageRevision\":8,\"programDigest\":\"f042c4de799b66cec354f0a209d6e09ab30df6f243736bd42972f6eb2b659bbe\",\"lastVisibleStepId\":\"step-2\",\"lastVisibleSentenceId\":\"sentence-3\",\"activeHoldActionId\":\"pause-timed\",\"cursorVersion\":9,\"activePauseResume\":\"auto\",\"autoPauseRemainingMs\":400}}}"
+    },
+    "pause-resume-due": {
+      "request": "pause-resume-due",
+      "status": 200,
+      "body": "{\"checkpoint\":{\"kind\":\"native-step-v2\",\"versionId\":\"tpv-contract\",\"stageId\":\"stage-contract\",\"currentSceneId\":\"scene-board\",\"previousSceneIds\":[\"scene-intro\"],\"nativeEpisode\":{\"episodeId\":\"episode-contract\",\"stageRevision\":8,\"programDigest\":\"f042c4de799b66cec354f0a209d6e09ab30df6f243736bd42972f6eb2b659bbe\",\"lastVisibleStepId\":\"step-3\",\"lastVisibleSentenceId\":\"sentence-4\",\"activeHoldActionId\":null,\"cursorVersion\":10}}}"
+    },
+    "no-proof-sentence": {
+      "request": "read-sentence",
+      "status": 200,
+      "body": "{\"allowed\":false,\"reason\":\"academic_unavailable\"}"
+    },
+    "no-proof-step": {
+      "request": "read-step",
+      "status": 200,
+      "body": "{\"allowed\":false,\"reason\":\"academic_unavailable\"}"
+    },
+    "no-proof-scene": {
+      "request": "read-scene",
+      "status": 200,
+      "body": "{\"allowed\":true,\"reason\":null,\"checkpoint\":{\"kind\":\"scene-v1\",\"versionId\":\"tpv-contract\",\"stageId\":\"stage-contract\",\"currentSceneId\":\"scene-board\",\"previousSceneIds\":[\"scene-intro\"]}}"
+    },
+    "no-proof-advance": {
+      "request": "advance",
+      "status": 409,
+      "body": "{\"error\":{\"code\":\"teaching_transition_not_allowed\"}}"
+    }
+  }
+}

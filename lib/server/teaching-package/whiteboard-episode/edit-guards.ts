@@ -14,7 +14,8 @@ import {
   whiteboardAdjacentOrderDelta,
 } from '@/components/edit/surfaces/whiteboard/timeline/durable-order';
 import type { AppDocumentOutline, AppStage } from '@/lib/document-store/persistence-types';
-import { whiteboardVisualDelta } from '@/lib/edit/whiteboard-episode-properties';
+import { isMeasuredBoard, whiteboardVisualDelta } from '@/lib/edit/whiteboard-episode-properties';
+import { onlyLooks } from '@/lib/whiteboard/whiteboard-board-edit';
 import type { AppScene } from '@/lib/types/stage';
 import { isDevelopmentTeachingModel } from '../book-coverage';
 import type { VerifiedEditorGrant } from '../editor-grant';
@@ -55,6 +56,14 @@ export type WhiteboardEditState = {
     sceneId?: string;
   };
 };
+
+/** A correction of a measured board that this server has worked out from the saved lesson. */
+export interface ServerBoardEdit {
+  sceneId: string;
+  content: WhiteboardEpisodeContent;
+  changes: readonly { before: WhiteboardOp; after: WhiteboardOp }[];
+  moved: ReadonlySet<string>;
+}
 
 class EditRefused extends Error {
   constructor(readonly refusal: NonNullable<WhiteboardEditState['refusal']>) {
@@ -174,8 +183,13 @@ function assertVisualChanges(
   sceneId: string,
   editedDrawings: Set<string>,
   protectedDrawings: ReadonlySet<string>,
+  made?: ServerBoardEdit,
 ): void {
-  const delta = whiteboardVisualDelta(before, after);
+  if (made && !same(after, made.content))
+    invalid('This is not the board that the server has worked out.', sceneId);
+  const delta = made
+    ? ({ kind: 'visual', changes: made.changes } as const)
+    : whiteboardVisualDelta(before, after);
   if (delta.kind === 'episode') {
     invalid('This edit changes the whiteboard episode or its step sequence.', sceneId);
   }
@@ -185,6 +199,19 @@ function assertVisualChanges(
   if (delta.kind !== 'visual') {
     invalid('This edit changes a protected drawing, cue or board reference.', sceneId);
   }
+
+  // Other widths, sources and views follow from a change of a measured board. Only the server
+  // can work them out, so an ordinary write may change no more than how its ink looks.
+  if (
+    !made &&
+    isMeasuredBoard(before) &&
+    delta.changes.some(({ before: oldOp, after: newOp }) => !onlyLooks(oldOp, newOp))
+  ) {
+    invalid('This board has several widths. Save the change through its board edit.', sceneId);
+  }
+  // Work that moved down as a whole to make room keeps its form. It is still asked whether it
+  // covers a protected source.
+  for (const id of made?.moved ?? []) editedDrawings.add(id);
 
   for (const { before: oldOp, after: newOp } of delta.changes) {
     if (isProtectedQuote(oldOp, pins)) {
@@ -215,6 +242,7 @@ export function whiteboardDraftEditFence(
   grant: AuthoringGrant,
   hasRevisionPrecondition: boolean,
   state: WhiteboardEditState,
+  made?: ServerBoardEdit,
 ) {
   const preimages = new WeakMap<Queryable, { header?: StageSnapshot; scenes: AppScene[] }>();
   return async (
@@ -286,7 +314,8 @@ export function whiteboardDraftEditFence(
           );
         }
         if (retainsContent) continue;
-        const singleScene = operation.sceneId === previous.id;
+        const own = made?.sceneId === previous.id ? made : undefined;
+        const singleScene = operation.sceneId === previous.id && !own;
         const retime = singleScene
           ? whiteboardCueRetimeDelta(previous.content, next.content)
           : null;
@@ -367,6 +396,7 @@ export function whiteboardDraftEditFence(
             previous.id,
             editedDrawings,
             protectedDrawings,
+            own,
           );
         }
         edited.push(next);

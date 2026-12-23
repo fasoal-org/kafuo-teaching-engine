@@ -465,6 +465,18 @@ describe('GenerateSlideForPartDialog — outcomes', () => {
     expect(byTestId('insertion-failure')!.textContent).toContain(expected);
   });
 
+  it('failed because the board has no safe place: the reason and its place', async () => {
+    const message = 'تعذّر ترتيب السبورة عند الخطوة 2، العملية 1';
+    await submitWith({
+      kind: 'failed',
+      status: 502,
+      code: 'SCENE_CONTENT_GENERATION_FAILED',
+      message: 'raw',
+      details: { boardReview: { code: 'WB_PLAN_OVERLAP_S2_O1', message, step: 2, opIndex: 0 } },
+    });
+    expect(byTestId('insertion-failure')!.textContent).toBe(message);
+  });
+
   it('failed with an unknown code: the generic message with the code', async () => {
     await submitWith({ kind: 'failed', status: 500, code: 'SOMETHING_NEW', message: 'raw' });
     expect(byTestId('insertion-failure')!.textContent).toBe(

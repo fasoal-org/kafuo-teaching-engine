@@ -157,6 +157,17 @@ function countStepsBeforeHold(
   }
 }
 
+/**
+ * A stop that may stand after a spoken attempt: an activity, a stop that waits for the learner,
+ * or a thinking pause saved as optional. The words alone never make a stop optional.
+ */
+function followsAttempt(action?: Action): boolean {
+  return (
+    action?.type === 'activity' ||
+    (action?.type === 'pause' && (action.resume === 'learner' || optionalThinkingMs(action) > 0))
+  );
+}
+
 function firstUnverifiedStep(
   scene: Extract<AppScene, { type: 'whiteboard-episode' }>,
 ): string | null {
@@ -194,9 +205,7 @@ function firstUnverifiedStep(
 
   const hold = hasHold ? countStepsBeforeHold(content, actions, speech) : steps.length;
   const firstHold = actions.find((a) => a.type === 'pause' || a.type === 'activity');
-  const paired =
-    firstHold?.type === 'activity' ||
-    (firstHold?.type === 'pause' && firstHold.resume === 'learner');
+  const paired = followsAttempt(firstHold);
   for (let i = 0; i < hold; i++) {
     const cue = boardSpeechCue(steps[i]!.say);
     if (cue && !(cue === 'attempt' && paired && i + 1 === hold)) return steps[i]!.id;
@@ -243,13 +252,11 @@ function sentenceProgress(
 
     const sentenceHolds: NativeSentenceHold[] = [];
     let hardStop = ordered.length;
-    // Only a measured native learner hold directly after this step can satisfy
+    // Only a measured native stop directly after this step can satisfy
     // a spoken attempt. Unpaired attempts still withhold the unverified suffix.
     const paired = new Set<number>();
     for (const hold of timeline.participation ?? []) {
-      const action = byId.get(hold.actionId);
-      if (action?.type === 'activity' || (action?.type === 'pause' && action.resume === 'learner'))
-        paired.add(byBoundary[hold.runBoundary]!);
+      if (followsAttempt(byId.get(hold.actionId))) paired.add(byBoundary[hold.runBoundary]!);
     }
     let offset = 0;
     for (const step of content.program.steps) {

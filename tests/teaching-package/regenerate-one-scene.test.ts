@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { isStrongAttemptCue } from '@/lib/server/teaching-package/attempt-boundary';
 import { asksForTry } from '@/lib/server/teaching-package/try-prompt';
 
-import { checkLectureBoardPhase } from '@openmaic/generation';
+import { checkLectureBoardPhase, type PdfImage } from '@openmaic/generation';
 
 import type { AppDocumentOutline, AppStage } from '@/lib/document-store/persistence-types';
 import { resolveSpeechRegisterPolicy } from '@/lib/server/speech/register-policy';
@@ -16,12 +16,26 @@ import {
 import { guideAnswerContextOf } from '@/lib/server/teaching-package/guide-answer-context';
 import { guideWrittenQuestionId } from '@/lib/server/teaching-package/guide-written-attempts';
 import { slidesNeedingRegeneration } from '@/lib/server/teaching-package/lifecycle';
-import type { CheckQuizReference } from '@/lib/server/teaching-package/check-quiz-keys';
+import type {
+  CheckQuizReference,
+  QuestionIdentity,
+} from '@/lib/server/teaching-package/check-quiz-keys';
+import type { QuizBinding } from '@/lib/server/teaching-package/math-planner-assessment';
+import { wasAudited } from '@/lib/server/teaching-package/math-planner-counts';
+import { deliveredIdentityOf } from '@/lib/server/teaching-package/math-planner-delivery';
+import {
+  boundQuizReferences,
+  boundQuizSourceUnits,
+  sealed,
+} from '@/lib/server/teaching-package/math-planner-evidence';
+import { askedReference } from '@/lib/server/teaching-package/math-planner-identity';
 import type { LectureBoardScreenReport } from '@/lib/server/teaching-package/lecture-board-validation-screen';
 import { regenerateOneScene } from '@/lib/server/teaching-package/regenerate-one-scene';
 import { liftSlideImages } from '@/lib/server/teaching-package/scene-regeneration-images';
 import type { AppScene } from '@/lib/types/stage';
 
+import { mathLesson } from '../fixtures/math-planner-lesson';
+import { lessonQuizReply, quizRequestKind } from '../fixtures/math-planner-replies';
 import { assertJsonValue } from '../../packages/@openmaic/storage/src/runtime/json-value';
 
 vi.mock('@/lib/logger', () => ({
@@ -170,12 +184,13 @@ function content(elements: unknown[]) {
 }
 
 function model(contentReply: string, speech = SAUDI) {
-  const prompts: Array<{ stage: string; system: string; user: string }> = [];
-  const aiCallFor = (stageLabel: string) => async (system: string, user: string) => {
-    prompts.push({ stage: stageLabel, system, user });
-    if (ACTIONS_PROMPT.test(system)) return JSON.stringify([{ type: 'text', content: speech }]);
-    return contentReply;
-  };
+  const prompts: Array<{ stage: string; system: string; user: string; images?: unknown }> = [];
+  const aiCallFor =
+    (stageLabel: string) => async (system: string, user: string, images?: unknown) => {
+      prompts.push({ stage: stageLabel, system, user, ...(images ? { images } : {}) });
+      if (ACTIONS_PROMPT.test(system)) return JSON.stringify([{ type: 'text', content: speech }]);
+      return contentReply;
+    };
   return { prompts, aiCallFor };
 }
 
@@ -191,6 +206,9 @@ async function run(
     sacredExerciseUnitIds?: string[];
     others?: AppScene[];
     checkQuizReferences?: CheckQuizReference[];
+    checkQuizIdentityOf?: QuestionIdentity;
+    checkQuizDeliveredOf?: (questions: readonly unknown[]) => { refs: string[]; unmatched: number };
+    checkQuizFigures?: PdfImage[];
     oneSlideCheckUnitIds?: string[];
   } = {},
 ) {
@@ -203,6 +221,9 @@ async function run(
     outlineSnapshot: options.outline ?? snapshot(),
     instruction: INSTRUCTION,
     ...(options.checkQuizReferences ? { checkQuizReferences: options.checkQuizReferences } : {}),
+    ...(options.checkQuizIdentityOf ? { checkQuizIdentityOf: options.checkQuizIdentityOf } : {}),
+    ...(options.checkQuizDeliveredOf ? { checkQuizDeliveredOf: options.checkQuizDeliveredOf } : {}),
+    ...(options.checkQuizFigures ? { checkQuizFigures: options.checkQuizFigures } : {}),
     ...(options.oneSlideCheckUnitIds ? { oneSlideCheckUnitIds: options.oneSlideCheckUnitIds } : {}),
     ...(options.teachingModel ? { teachingModel: options.teachingModel } : {}),
     ...(options.sacredExerciseUnitIds
@@ -656,6 +677,337 @@ describe('regenerateOneScene — quiz', () => {
       details: { failure: 'CHECK_QUIZ_KEY_UNVERIFIED' },
     });
     expect(wrong.prompts.filter((prompt) => prompt.stage === 'scene-content:quiz')).toHaveLength(2);
+  });
+
+  it('Planner V3: a right key on another book item, or on one nothing proves, writes nothing', async () => {
+    const asks = (verdict: ReturnType<QuestionIdentity>) =>
+      run(tagged('B'), {
+        pre: quizPre(),
+        outline: quizOutline(),
+        checkQuizReferences: [REFERENCE],
+        checkQuizIdentityOf: (stem, reference, question) => {
+          expect(stem).toBe(JSON.parse(QUESTIONS)[0].question);
+          expect(reference).toBe(REFERENCE);
+          // The whole question: an option can bring in another item.
+          expect(question?.options).toHaveLength(4);
+          return verdict;
+        },
+      });
+    expect((await asks('bound')).result.ok).toBe(true);
+    for (const verdict of ['other', 'unproven'] as const) {
+      const refused = await asks(verdict);
+      expect(refused.result).toMatchObject({
+        ok: false,
+        details: { failure: 'CHECK_QUIZ_KEY_UNVERIFIED' },
+      });
+      expect(
+        refused.prompts.filter((prompt) => prompt.stage === 'scene-content:quiz'),
+      ).toHaveLength(2);
+    }
+  });
+
+  it('Planner V3: the writer sees the bound picture and which unit it belongs to, and no other', async () => {
+    const quiz = (figures?: PdfImage[]) =>
+      run(tagged('B'), {
+        pre: quizPre(),
+        outline: quizOutline(),
+        checkQuizReferences: [REFERENCE],
+        ...(figures ? { checkQuizFigures: figures } : {}),
+      });
+    const unit = String(REFERENCE.item.contentUnitId);
+    const figure = { id: 'src-1', src: 'data:image/png;base64,AA==', pageNumber: 3 };
+    const { result, prompts } = await quiz([
+      { ...figure, sourceContentUnitIds: [unit, 'elsewhere'] },
+    ]);
+    expect(result.ok).toBe(true);
+    const [written, ...rest] = prompts;
+    expect(written!.images).toEqual([{ id: 'src-1', src: figure.src }]);
+    expect(written!.user).toContain(JSON.stringify([{ id: 'src-1', units: [unit] }]));
+    expect(rest.some((prompt) => 'images' in prompt)).toBe(false);
+    // Without one the request is what it was.
+    const [plain] = (await quiz()).prompts;
+    expect(plain).not.toHaveProperty('images');
+    expect(written!.user.startsWith(plain!.user)).toBe(true);
+  });
+
+  describe('Planner V3: the quiz bound to its one conceptual question, in a lesson with a guide', () => {
+    const lesson = mathLesson();
+    const pool = lesson.projection.pools.objectives.at(-1)!;
+    const concept = pool.records.find(({ identity }) => identity.kind === 'concept')!;
+    const binding: QuizBinding = sealed({
+      outlineId: 'o1',
+      objectiveRef: pool.objectiveRef,
+      assessmentPosition: pool.assessmentPosition,
+      items: [concept],
+      points: ['الفكرة'],
+    });
+    const guideAnswers = guideAnswerContextOf({
+      teachingModel: { key: 'g5', version: 'g5.v16' },
+      snapshot: {
+        teacherGuide: lesson.guide!,
+        bookStructure: lesson.input.book,
+        subjectCode: 'MATH',
+      },
+      units: lesson.units.map(({ id, text }, orderIndex) => ({
+        unitId: id,
+        orderIndex,
+        normalizedText: text,
+      })),
+      language: 'ar',
+    })!;
+    const passages = boundQuizSourceUnits(
+      binding,
+      lesson.units.map(({ id, text }) => ({ id, text, title: null })),
+      lesson.evidence,
+    );
+    const asked = (question: string, right: string) => ({
+      id: 'q',
+      type: 'single',
+      question,
+      options: [right, 'أ', 'ب', 'ج'].map((label, i) => ({ label, value: 'ABCD'[i] })),
+      answer: ['A'],
+      analysis: 'من الدرس.',
+    });
+    const SOUND = asked('كيف يكون ميل المستقيمات المتوازية؟', 'الميل نفسه');
+    /** As a package stores it: the citations are in its plan entry alone. */
+    const inPlace = (questions: object[], generationIssues?: object[]) => {
+      const { sourceContentUnitIds: _cited, ...pre } = quizPre();
+      return {
+        ...pre,
+        teachingStage: { key: 'outcome_check_understanding', flowIndex: 6 },
+        content: { type: 'quiz', questions },
+        generationIssues,
+      } as unknown as AppScene;
+    };
+    const MARK = [{ code: 'QUIZ_DERIVED_KEY_REVIEW', message: 'review' }];
+    async function rewrite(pre: AppScene, options: { solver?: unknown; conceptual?: false } = {}) {
+      const prompts: string[] = [];
+      const plan = quizOutline();
+      plan.outlines[0]!.sourceContentUnitIds = concept.unitIds;
+      const result = await regenerateOneScene({
+        scene: pre,
+        scenes: [pre],
+        stage: { ...stage, teachingMode: 'whiteboard', subjectCode: 'MATH' },
+        outlineSnapshot: plan,
+        instruction: INSTRUCTION,
+        checkQuizReferences: [],
+        ...(options.conceptual === false ? {} : { checkQuizConceptual: true }),
+        checkQuizDeliveredOf: (questions) =>
+          deliveredIdentityOf(binding, questions, lesson.evidence),
+        guideAnswers,
+        sourceUnits: passages,
+        teachingModel: { key: 'g5', version: 'g5.v16' },
+        registerPolicy: policy,
+        refuseFallbackActions: true,
+        aiCallFor: (label) => async (system, user) => {
+          prompts.push(`${system}\n${user}`);
+          if (label === 'scene-actions') return JSON.stringify([{ type: 'text', content: SAUDI }]);
+          return JSON.stringify(
+            options.solver !== undefined && quizRequestKind(system, user) === 'solver'
+              ? options.solver
+              : lessonQuizReply(system, user, {
+                  conceptual: () => [
+                    { ...SOUND, options: SOUND.options.map(({ label: text }) => text) },
+                  ],
+                }),
+          );
+        },
+        now: () => 42,
+      });
+      return { result, prompts };
+    }
+
+    it.each<[string, AppScene]>([
+      ['as the run left it', inPlace([SOUND], MARK)],
+      ['spoiled by an edit', inPlace([asked('ما عاصمة فرنسا؟', 'باريس')], MARK)],
+      ['spoiled, with its mark gone', inPlace([asked('ما عاصمة فرنسا؟', 'باريس')])],
+      ['left with no readable question', inPlace([{ ...SOUND, options: [] }], MARK)],
+    ])('is written again, solved independently and marked: %s', async (_name, pre) => {
+      const { result, prompts } = await rewrite(pre);
+      if (!result.ok || result.scene.content.type !== 'quiz')
+        throw new Error(JSON.stringify(result));
+      expect(result.scene.content.questions.map(({ question }) => question)).toEqual([
+        SOUND.question,
+      ]);
+      expect(result.scene.generationIssues?.map(({ code }) => code)).toContain(
+        'QUIZ_DERIVED_KEY_REVIEW',
+      );
+      // The mark of the solution just made, never the one the old question had.
+      expect(result.scene.generationIssues?.map(({ message }) => message)).not.toContain('review');
+      // What the check read is what was stored, and the same question with other words is not.
+      const [stored] = result.scene.content.questions;
+      expect(wasAudited(stored, result.scene.auditedQuestions)).toBe(true);
+      expect(wasAudited({ ...stored, analysis: 'شرح آخر.' }, result.scene.auditedQuestions)).toBe(
+        false,
+      );
+      expect(prompts.filter((sent) => sent.includes('Blind mathematics solver'))).toHaveLength(1);
+      // No approved answer of any other item is in what the models read.
+      expect(prompts.join('\n')).not.toMatch(/ANSWER-|\(31, 33\)/);
+    });
+
+    it('is not written when the independent solution does not agree', async () => {
+      const { result } = await rewrite(inPlace([SOUND], MARK), { solver: {} });
+      expect(result).toMatchObject({
+        ok: false,
+        details: { failure: 'CHECK_QUIZ_KEY_UNVERIFIED' },
+      });
+    });
+
+    it('is refused as before where the plan did not bind it', async () => {
+      const { result, prompts } = await rewrite(inPlace([SOUND], MARK), { conceptual: false });
+      expect(result).toMatchObject({
+        ok: false,
+        details: { failure: 'CHECK_QUIZ_KEY_UNVERIFIED' },
+      });
+      expect(prompts).toEqual([]);
+    });
+  });
+
+  describe('Planner V3: a quiz bound to two book items', () => {
+    const lesson = mathLesson();
+    const records = lesson.projection.pools.objectives[0]!.records;
+    const itemOf = (label: string) =>
+      records.find(({ identity }) => identity.kind === 'item' && identity.label === label)!;
+    const binding: QuizBinding = sealed({
+      outlineId: 'o1',
+      objectiveRef: 'lo-1',
+      assessmentPosition: 2,
+      items: [itemOf('7'), itemOf('8')],
+      points: ['السابع', 'الثامن'],
+    });
+    const POINTS = { 6: '(21, 23)، (22, 26)', 7: '(31, 33)، (32, 36)', 8: '(41, 43)، (42, 46)' };
+    /** Every one of these items has the same approved answer, 3. */
+    const slopeOf = (item: keyof typeof POINTS, reference?: string) => ({
+      id: `q-${item}`,
+      type: 'single',
+      question: `ما ميل المستقيم المار بالنقطتين ${POINTS[item]}؟`,
+      options: ['3', '4', '5', '6'].map((label, index) => ({ value: 'ABCD'[index], label })),
+      answer: ['A'],
+      analysis: 'نقسم فرق الصادات على فرق السينات.',
+      ...(reference ? { reference } : {}),
+    });
+    const regenerate = (
+      inPlace: ReadonlyArray<keyof typeof POINTS>,
+      answer: ReturnType<typeof slopeOf>[],
+      deliveredOf = (questions: readonly unknown[]) =>
+        deliveredIdentityOf(binding, questions, lesson.evidence),
+    ) =>
+      run(JSON.stringify(answer), {
+        pre: {
+          ...quizPre(),
+          auditedQuestions: ['previous-independent-check'],
+          content: { type: 'quiz', questions: inPlace.map((item) => slopeOf(item)) },
+        } as unknown as AppScene,
+        outline: quizOutline(),
+        teachingModel: { key: 'g5', version: 'g5.v16' },
+        checkQuizReferences: boundQuizReferences(binding, lesson.evidence),
+        checkQuizIdentityOf: (stem, reference, question) =>
+          askedReference(stem, reference, lesson.evidence, question),
+        checkQuizDeliveredOf: deliveredOf,
+      });
+    const calls = (prompts: Array<{ stage: string }>, stageLabel: string) =>
+      prompts.filter((prompt) => prompt.stage === stageLabel).length;
+
+    it('keeps both, in the order of the binding and without their tags', async () => {
+      const { result, prompts } = await regenerate(
+        [7, 8],
+        [slopeOf(8, 'ITEM_2'), slopeOf(7, 'ITEM_1')],
+      );
+      if (!result.ok || result.scene.content.type !== 'quiz') throw new Error('not written');
+      expect(result.scene.auditedQuestions).toBeUndefined();
+      const { questions } = result.scene.content;
+      // The book's own words. The digits follow the lesson after the check, so the final text
+      // is read once more.
+      expect(questions.map(({ question }) => question)).toEqual([
+        'أوجد ميل المستقيم المار بالنقطتين في كل مما يأتي:\n(٣١, ٣٣)، (٣٢, ٣٦)',
+        'أوجد ميل المستقيم المار بالنقطتين في كل مما يأتي:\n(٤١, ٤٣)، (٤٢, ٤٦)',
+      ]);
+      expect(prompts[0]!.user).toContain('copy the complete Book question into "question"');
+      expect(JSON.stringify(questions)).not.toContain('ITEM_');
+      expect(deliveredIdentityOf(binding, questions, lesson.evidence)).toEqual({
+        refs: binding.items.map(({ ref }) => ref),
+        unmatched: 0,
+      });
+      expect(calls(prompts, 'scene-content:quiz')).toBe(1);
+    });
+
+    it('puts the book’s words in place of a wording nobody has read before', async () => {
+      const fresh = {
+        ...slopeOf(7, 'ITEM_1'),
+        question: 'خط يعبر (31, 33) ثم (32, 36). كم تبلغ درجة انحداره يا ترى؟',
+      };
+      const { result, prompts } = await regenerate([7, 8], [fresh, slopeOf(8, 'ITEM_2')]);
+      if (!result.ok || result.scene.content.type !== 'quiz') throw new Error('not written');
+      expect(result.scene.content.questions[0]!.question).toContain('أوجد ميل المستقيم');
+      expect(JSON.stringify(result.scene.content.questions)).not.toContain('انحداره');
+      expect(calls(prompts, 'scene-content:quiz')).toBe(1);
+    });
+
+    it.each([
+      ['one question for two', [slopeOf(7, 'ITEM_1')], 1],
+      // Item 6 has the answer of item 8, so its key is right: only its words tell.
+      ['a sibling in place of the second', [slopeOf(7, 'ITEM_1'), slopeOf(6, 'ITEM_2')], 2],
+      ['the first item twice', [slopeOf(7, 'ITEM_1'), slopeOf(7, 'ITEM_2')], 2],
+    ])('writes nothing when it gets %s', async (_name, answer, contentCalls) => {
+      const { result, prompts } = await regenerate([7, 8], answer);
+      expect(result).toMatchObject({
+        ok: false,
+        code: 'SCENE_CONTENT_GENERATION_FAILED',
+        details: { failure: 'CHECK_QUIZ_KEY_UNVERIFIED' },
+      });
+      // Today's one correction and no other call: the narration is never paid for.
+      expect(calls(prompts, 'scene-content:quiz')).toBe(contentCalls);
+      expect(calls(prompts, 'scene-actions')).toBe(0);
+    });
+
+    // Review 3, defect 1: the key, the options and the wording are right, and the explanation
+    // solves something else. No independent audit reads a regenerated book quiz.
+    it('R3-core keeps the old quiz when an explanation contradicts its own question', async () => {
+      const wrong = { ...slopeOf(7, 'ITEM_1'), analysis: 'الإجابة هي 5 لأن 2 + 3 = 5.' };
+      // Also a quiz that did not ask that item: the fault is not dropped in silence.
+      for (const inPlace of [[7, 8], [8]] as const) {
+        const { result, prompts } = await regenerate(inPlace, [wrong, slopeOf(8, 'ITEM_2')]);
+        expect(result).toMatchObject({
+          ok: false,
+          code: 'SCENE_CONTENT_GENERATION_FAILED',
+          details: { failure: 'CHECK_QUIZ_KEY_UNVERIFIED' },
+        });
+        // The one existing correction, and nothing after it.
+        expect(calls(prompts, 'scene-content:quiz')).toBe(2);
+        expect(calls(prompts, 'scene-actions')).toBe(0);
+      }
+      const sound = await regenerate([7, 8], [slopeOf(7, 'ITEM_1'), slopeOf(8, 'ITEM_2')]);
+      expect(sound.result.ok).toBe(true);
+      expect(calls(sound.prompts, 'scene-content:quiz')).toBe(1);
+    });
+
+    it('asks for every bound item of a quiz already short, and takes no less than it had', async () => {
+      const same = await regenerate([7], [slopeOf(7, 'ITEM_1')]);
+      expect(same.result.ok).toBe(true);
+      expect(same.prompts[0]!.user).toContain('ITEM_2');
+      expect((await regenerate([7], [slopeOf(8, 'ITEM_2')])).result.ok).toBe(false);
+      const whole = await regenerate([7], [slopeOf(7, 'ITEM_1'), slopeOf(8, 'ITEM_2')]);
+      expect(whole.result.ok).toBe(true);
+    });
+
+    it('reads the questions once more as they will be stored', async () => {
+      const whole = { refs: binding.items.map(({ ref }) => ref), unmatched: 0 };
+      const read = vi
+        .fn<(questions: readonly unknown[]) => typeof whole>()
+        .mockReturnValueOnce(whole) // The quiz in place.
+        .mockReturnValueOnce(whole) // The model's answer.
+        .mockReturnValue({ refs: whole.refs.slice(0, 1), unmatched: 1 });
+      const { result } = await regenerate(
+        [7, 8],
+        [slopeOf(7, 'ITEM_1'), slopeOf(8, 'ITEM_2')],
+        read,
+      );
+      expect(result).toMatchObject({
+        ok: false,
+        details: { failure: 'CHECK_QUIZ_KEY_UNVERIFIED' },
+      });
+      expect(read).toHaveBeenCalledTimes(3);
+    });
   });
 
   // GTP DG5 T2 (D-2): a typed check question's key is checked against the approved answer

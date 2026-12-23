@@ -1,0 +1,768 @@
+{
+  "episodeId": "part-c",
+  "title": "الفقرة c",
+  "lang": "ar-SA",
+  "penGestures": true,
+  "guidedBoard": true,
+  "steps": [
+    {
+      "id": "work_c_sub",
+      "title": "التعويض بمجموع",
+      "sentences": [
+        {
+          "id": "work_c_doubt",
+          "text": "يمكن تقول: المُدخَل فيه حدّين؛ أحطّهم اثنينهم مكان كلّ إكس؟ إي، المجموع كلّه هو المُدخَل. إذا كتبت خمسة سِي زائد أربعة داخل قوس، فأنت ماسك الفكرة. شف وين يروح القوس في الدالّة الأصليّة."
+        },
+        { "id": "work_c_original", "text": "إكس تربيع، زائد ثمانية إكس، ناقص أربعة وعشرين." },
+        {
+          "id": "work_c_write_sub",
+          "text": "إف عند خمسة سِي زائد أربعة يساوي خمسة سِي زائد أربعة، القوس كلّه تربيع، زائد ثمانية في قوس خمسة سِي زائد أربعة، ناقص أربعة وعشرين."
+        }
+      ],
+      "ops": [
+        {
+          "op": "equation",
+          "id": "original_c",
+          "latex": "f(x)=x^2",
+          "cue": { "sentenceId": "work_c_original", "text": "إكس", "occurrence": 1 },
+          "groupId": "wbg_6145620004",
+          "size": 40,
+          "anchor": "start",
+          "x": 570,
+          "y": 1919
+        },
+        {
+          "op": "transform",
+          "kind": "representation",
+          "target": "original_c",
+          "latex": "f(x)=x^2+8x",
+          "cue": { "sentenceId": "work_c_original", "text": "زائد", "occurrence": 1 }
+        },
+        {
+          "op": "transform",
+          "kind": "representation",
+          "target": "original_c",
+          "latex": "f(x)=x^2+8x-24",
+          "cue": { "sentenceId": "work_c_original", "text": "ناقص", "occurrence": 1 }
+        },
+        {
+          "op": "equation",
+          "id": "sub_c",
+          "latex": "f(5c+4)",
+          "cue": { "sentenceId": "work_c_write_sub", "text": "إف", "occurrence": 1 },
+          "groupId": "wbg_6145620004",
+          "size": 40,
+          "anchor": "start",
+          "x": 570,
+          "y": 2015
+        },
+        {
+          "op": "transform",
+          "kind": "representation",
+          "target": "sub_c",
+          "latex": "f(5c+4)=(5c+4)^2",
+          "cue": { "sentenceId": "work_c_write_sub", "text": "يساوي", "occurrence": 1 }
+        },
+        {
+          "op": "transform",
+          "kind": "representation",
+          "target": "sub_c",
+          "latex": "f(5c+4)=(5c+4)^2+8(5c+4)",
+          "cue": { "sentenceId": "work_c_write_sub", "text": "زائد", "occurrence": 3 }
+        },
+        {
+          "op": "transform",
+          "kind": "representation",
+          "target": "sub_c",
+          "latex": "f(5c+4)=(5c+4)^2+8(5c+4)-24",
+          "cue": { "sentenceId": "work_c_write_sub", "text": "ناقص", "occurrence": 1 }
+        }
+      ],
+      "say": "يمكن تقول: المُدخَل فيه حدّين؛ أحطّهم اثنينهم مكان كلّ إكس؟ إي، المجموع كلّه هو المُدخَل. إذا كتبت خمسة سِي زائد أربعة داخل قوس، فأنت ماسك الفكرة. شف وين يروح القوس في الدالّة الأصليّة. إكس تربيع، زائد ثمانية إكس، ناقص أربعة وعشرين. إف عند خمسة سِي زائد أربعة يساوي خمسة سِي زائد أربعة، القوس كلّه تربيع، زائد ثمانية في قوس خمسة سِي زائد أربعة، ناقص أربعة وعشرين."
+    },
+    {
+      "id": "work_c_square",
+      "title": "فكّ مربع المجموع",
+      "sentences": [
+        {
+          "id": "work_c_square_doubt",
+          "text": "هنا يجي السؤال: أُربّع خمسة سِي وأُربّع الأربعة وخلاص؟ في بي كان داخل القوس حاصل ضرب، أمّا هنا فداخل القوس مجموع. التربيع يعني القوس مضروب في نفسه. كلّ حدّ من القوس الأوّل يضرب في كلّ حدّ من الثاني."
+        },
+        {
+          "id": "work_c_square_products",
+          "text": "خمسة سِي في خمسة سِي تعطينا خمسة وعشرين سِي تربيع. وخمسة سِي في أربعة تعطينا عشرين سِي. وبعدين أربعة في خمسة سِي تعطينا عشرين سِي ثانية. نفس القيمة، بس من ضربتين مختلفتين. وأربعة في أربعة تعطينا ستّة عشر."
+        }
+      ],
+      "ops": [
+        {
+          "op": "laser",
+          "target": "sub_c",
+          "part": { "id": "sub_c", "math": "(5c+4)^2" },
+          "cue": { "sentenceId": "work_c_square_doubt", "text": "هنا", "occurrence": 1 }
+        },
+        {
+          "op": "equation",
+          "id": "square_c",
+          "latex": "(5c+4)^2=(5c+4)",
+          "cue": { "sentenceId": "work_c_square_doubt", "text": "التربيع", "occurrence": 1 },
+          "groupId": "wbg_6145620005",
+          "size": 40,
+          "anchor": "start",
+          "x": 61,
+          "y": 2139
+        },
+        {
+          "op": "transform",
+          "kind": "representation",
+          "target": "square_c",
+          "latex": "(5c+4)^2=(5c+4)(5c+4)",
+          "cue": { "sentenceId": "work_c_square_doubt", "text": "مضروب", "occurrence": 1 }
+        },
+        {
+          "op": "equation",
+          "id": "c_prod_1",
+          "latex": "(5c)(5c)",
+          "cue": { "sentenceId": "work_c_square_products", "text": "خمسة", "occurrence": 1 },
+          "groupId": "wbg_6145620005",
+          "size": 40,
+          "anchor": "start",
+          "x": 61,
+          "y": 2235
+        },
+        {
+          "op": "transform",
+          "kind": "representation",
+          "target": "c_prod_1",
+          "latex": "(5c)(5c)=25c^2",
+          "cue": { "sentenceId": "work_c_square_products", "text": "تعطينا", "occurrence": 1 }
+        },
+        {
+          "op": "equation",
+          "id": "c_prod_2",
+          "latex": "(5c)(4)",
+          "cue": { "sentenceId": "work_c_square_products", "text": "وخمسة", "occurrence": 1 },
+          "groupId": "wbg_6145620005",
+          "size": 40,
+          "anchor": "start",
+          "x": 61,
+          "y": 2331
+        },
+        {
+          "op": "transform",
+          "kind": "representation",
+          "target": "c_prod_2",
+          "latex": "(5c)(4)=20c",
+          "cue": { "sentenceId": "work_c_square_products", "text": "تعطينا", "occurrence": 2 }
+        },
+        {
+          "op": "equation",
+          "id": "c_prod_3",
+          "latex": "(4)(5c)",
+          "cue": { "sentenceId": "work_c_square_products", "text": "وبعدين", "occurrence": 1 },
+          "groupId": "wbg_6145620005",
+          "size": 40,
+          "anchor": "start",
+          "x": 61,
+          "y": 2427
+        },
+        {
+          "op": "transform",
+          "kind": "representation",
+          "target": "c_prod_3",
+          "latex": "(4)(5c)=20c",
+          "cue": { "sentenceId": "work_c_square_products", "text": "تعطينا", "occurrence": 3 }
+        },
+        {
+          "op": "mark",
+          "persistence": "temporary",
+          "id": "c_two_products",
+          "style": "brace",
+          "targets": [
+            { "id": "c_prod_2", "math": "20c" },
+            { "id": "c_prod_3", "math": "20c" }
+          ],
+          "cue": { "sentenceId": "work_c_square_products", "text": "تعطينا", "occurrence": 3 }
+        },
+        {
+          "op": "equation",
+          "id": "c_prod_4",
+          "latex": "(4)(4)",
+          "cue": { "sentenceId": "work_c_square_products", "text": "وأربعة", "occurrence": 1 },
+          "groupId": "wbg_6145620005",
+          "size": 40,
+          "anchor": "start",
+          "x": 61,
+          "y": 2523
+        },
+        {
+          "op": "transform",
+          "kind": "representation",
+          "target": "c_prod_4",
+          "latex": "(4)(4)=16",
+          "cue": { "sentenceId": "work_c_square_products", "text": "تعطينا", "occurrence": 4 }
+        }
+      ],
+      "say": "هنا يجي السؤال: أُربّع خمسة سِي وأُربّع الأربعة وخلاص؟ في بي كان داخل القوس حاصل ضرب، أمّا هنا فداخل القوس مجموع. التربيع يعني القوس مضروب في نفسه. كلّ حدّ من القوس الأوّل يضرب في كلّ حدّ من الثاني. خمسة سِي في خمسة سِي تعطينا خمسة وعشرين سِي تربيع. وخمسة سِي في أربعة تعطينا عشرين سِي. وبعدين أربعة في خمسة سِي تعطينا عشرين سِي ثانية. نفس القيمة، بس من ضربتين مختلفتين. وأربعة في أربعة تعطينا ستّة عشر."
+    },
+    {
+      "id": "work_c_distribute",
+      "title": "توزيع الثمانية",
+      "sentences": [
+        {
+          "id": "work_c_distribute_products",
+          "text": "طيب، فيه تربيع في القوس الثاني بعد؟ لا، هنا بس نوزّع الثمانية على الحدّين. ثمانية في خمسة سِي تعطينا أربعين سِي، وثمانية في أربعة تعطينا اثنين وثلاثين."
+        }
+      ],
+      "ops": [
+        {
+          "op": "refer",
+          "ids": ["sub_c"],
+          "cue": { "sentenceId": "work_c_distribute_products", "text": "طيب", "occurrence": 1 }
+        },
+        {
+          "op": "mark",
+          "persistence": "temporary",
+          "id": "c_eight_over_sum",
+          "style": "distribution",
+          "target": { "id": "sub_c", "math": "8" },
+          "destinations": [
+            { "id": "sub_c", "math": "5c", "occurrence": 3 },
+            { "id": "sub_c", "math": "4", "occurrence": 3 }
+          ],
+          "cue": { "sentenceId": "work_c_distribute_products", "text": "طيب", "occurrence": 1 }
+        },
+        {
+          "op": "equation",
+          "id": "c_prod_5",
+          "latex": "8(5c)",
+          "cue": { "sentenceId": "work_c_distribute_products", "text": "ثمانية", "occurrence": 2 },
+          "groupId": "wbg_6145620006",
+          "size": 40,
+          "anchor": "start",
+          "x": 650,
+          "y": 2139
+        },
+        {
+          "op": "transform",
+          "kind": "representation",
+          "target": "c_prod_5",
+          "latex": "8(5c)=40c",
+          "cue": { "sentenceId": "work_c_distribute_products", "text": "تعطينا", "occurrence": 1 }
+        },
+        {
+          "op": "equation",
+          "id": "c_prod_6",
+          "latex": "8(4)",
+          "cue": { "sentenceId": "work_c_distribute_products", "text": "وثمانية", "occurrence": 1 },
+          "groupId": "wbg_6145620006",
+          "size": 40,
+          "anchor": "start",
+          "x": 650,
+          "y": 2235
+        },
+        {
+          "op": "transform",
+          "kind": "representation",
+          "target": "c_prod_6",
+          "latex": "8(4)=32",
+          "cue": { "sentenceId": "work_c_distribute_products", "text": "تعطينا", "occurrence": 2 }
+        }
+      ],
+      "say": "طيب، فيه تربيع في القوس الثاني بعد؟ لا، هنا بس نوزّع الثمانية على الحدّين. ثمانية في خمسة سِي تعطينا أربعين سِي، وثمانية في أربعة تعطينا اثنين وثلاثين."
+    },
+    {
+      "id": "work_c_finish",
+      "title": "جمع الحدود المتشابهة",
+      "sentences": [
+        {
+          "id": "work_c_expand",
+          "text": "نكتب نواتج القوسين بالترتيب. من التربيع يطلع خمسة وعشرين سِي تربيع، وزائد أربعين سِي من العشرينين، وزائد ستّة عشر. ومن توزيع الثمانية يطلع زائد أربعين سِي، وزائد اثنين وثلاثين، وننزل ناقص أربعة وعشرين."
+        },
+        {
+          "id": "work_c_final",
+          "text": "أيّ حدود نقدر نجمع؟ خمسة وعشرين سِي تربيع ما له حدّ يشبهه، فيبقى مثل ما هو. وهذي أربعين سِي من التربيع، وهذي أربعين سِي ثانية من التوزيع؛ مجموعهنّ زائد ثمانين سِي. والثوابت: ستّة عشر زائد اثنين وثلاثين يساوي ثمانية وأربعين، ناقص أربعة وعشرين يبقى زائد أربعة وعشرين."
+        },
+        {
+          "id": "work_c_takeaway",
+          "text": "في الفقرات الثلاث القاعدة وحدة: المُدخَل كلّه ياخذ مكان كلّ إكس. اللي تغيّر من فقرة لفقرة هو شغل التبسيط بعد التعويض."
+        }
+      ],
+      "ops": [
+        {
+          "op": "refer",
+          "ids": ["c_prod_1", "c_prod_2", "c_prod_3", "c_prod_4"],
+          "cue": { "sentenceId": "work_c_expand", "text": "نكتب", "occurrence": 1 }
+        },
+        {
+          "op": "equation",
+          "id": "expanded_c",
+          "latex": "=25c^2",
+          "cue": { "sentenceId": "work_c_expand", "text": "نكتب", "occurrence": 1 },
+          "groupId": "wbg_6145620007",
+          "size": 34,
+          "anchor": "start",
+          "x": 59,
+          "y": 2647
+        },
+        {
+          "op": "transform",
+          "kind": "representation",
+          "target": "expanded_c",
+          "latex": "=25c^2+40c",
+          "cue": { "sentenceId": "work_c_expand", "text": "وزائد", "occurrence": 1 }
+        },
+        {
+          "op": "mark",
+          "persistence": "temporary",
+          "id": "c_join_square",
+          "style": "arrow",
+          "target": { "id": "c_prod_3", "math": "20c" },
+          "to": { "id": "expanded_c", "math": "40c", "occurrence": 1 },
+          "cue": { "sentenceId": "work_c_expand", "text": "وزائد", "occurrence": 1 }
+        },
+        {
+          "op": "transform",
+          "kind": "representation",
+          "target": "expanded_c",
+          "latex": "=25c^2+40c+16",
+          "cue": { "sentenceId": "work_c_expand", "text": "وزائد", "occurrence": 2 }
+        },
+        {
+          "op": "refer",
+          "ids": ["expanded_c", "c_prod_5", "c_prod_6"],
+          "cue": { "sentenceId": "work_c_expand", "text": "ومن", "occurrence": 1 }
+        },
+        {
+          "op": "transform",
+          "kind": "representation",
+          "target": "expanded_c",
+          "latex": "=25c^2+40c+16+40c",
+          "cue": { "sentenceId": "work_c_expand", "text": "ومن", "occurrence": 1 }
+        },
+        {
+          "op": "mark",
+          "persistence": "temporary",
+          "id": "c_join_distribution",
+          "style": "arrow",
+          "target": { "id": "c_prod_5", "math": "40c" },
+          "to": { "id": "expanded_c", "math": "40c", "occurrence": 2 },
+          "cue": { "sentenceId": "work_c_expand", "text": "ومن", "occurrence": 1 }
+        },
+        {
+          "op": "transform",
+          "kind": "representation",
+          "target": "expanded_c",
+          "latex": "=25c^2+40c+16+40c+32",
+          "cue": { "sentenceId": "work_c_expand", "text": "وزائد", "occurrence": 3 }
+        },
+        {
+          "op": "transform",
+          "kind": "representation",
+          "target": "expanded_c",
+          "latex": "=25c^2+40c+16+40c+32-24",
+          "cue": { "sentenceId": "work_c_expand", "text": "وننزل", "occurrence": 1 }
+        },
+        {
+          "op": "equation",
+          "id": "result_c",
+          "latex": "=25c^2",
+          "color": "green",
+          "cue": { "sentenceId": "work_c_final", "text": "أيّ", "occurrence": 1 },
+          "groupId": "wbg_6145620007",
+          "size": 44,
+          "anchor": "start",
+          "x": 56,
+          "y": 2741
+        },
+        {
+          "op": "mark",
+          "id": "c_mark_first",
+          "target": { "id": "expanded_c", "math": "40c", "occurrence": 1 },
+          "persistence": "temporary",
+          "style": "underline",
+          "cue": { "sentenceId": "work_c_final", "text": "وهذي", "occurrence": 1 }
+        },
+        {
+          "op": "mark",
+          "id": "c_mark_second",
+          "target": { "id": "expanded_c", "math": "40c", "occurrence": 2 },
+          "persistence": "temporary",
+          "style": "underline",
+          "cue": { "sentenceId": "work_c_final", "text": "وهذي", "occurrence": 2 }
+        },
+        {
+          "op": "transform",
+          "kind": "representation",
+          "target": "result_c",
+          "latex": "=25c^2+80c",
+          "cue": { "sentenceId": "work_c_final", "text": "مجموعهنّ", "occurrence": 1 }
+        },
+        {
+          "op": "transform",
+          "kind": "representation",
+          "target": "result_c",
+          "latex": "=25c^2+80c+24",
+          "cue": { "sentenceId": "work_c_final", "text": "زائد", "occurrence": 3 }
+        },
+        {
+          "op": "mark",
+          "persistence": "persistent",
+          "id": "c_answer",
+          "style": "box",
+          "target": { "id": "result_c" },
+          "cue": { "sentenceId": "work_c_takeaway", "text": "في", "occurrence": 1 }
+        }
+      ],
+      "say": "نكتب نواتج القوسين بالترتيب. من التربيع يطلع خمسة وعشرين سِي تربيع، وزائد أربعين سِي من العشرينين، وزائد ستّة عشر. ومن توزيع الثمانية يطلع زائد أربعين سِي، وزائد اثنين وثلاثين، وننزل ناقص أربعة وعشرين. أيّ حدود نقدر نجمع؟ خمسة وعشرين سِي تربيع ما له حدّ يشبهه، فيبقى مثل ما هو. وهذي أربعين سِي من التربيع، وهذي أربعين سِي ثانية من التوزيع؛ مجموعهنّ زائد ثمانين سِي. والثوابت: ستّة عشر زائد اثنين وثلاثين يساوي ثمانية وأربعين، ناقص أربعة وعشرين يبقى زائد أربعة وعشرين. في الفقرات الثلاث القاعدة وحدة: المُدخَل كلّه ياخذ مكان كلّ إكس. اللي تغيّر من فقرة لفقرة هو شغل التبسيط بعد التعويض."
+    }
+  ],
+  "boardLinks": {
+    "v": 1,
+    "links": [
+      {
+        "id": "sub_c",
+        "version": 4,
+        "span": { "start": 24, "end": 27 },
+        "sources": [
+          { "target": { "id": "original_c", "math": "-24", "occurrence": 1 }, "versions": [3] }
+        ]
+      },
+      {
+        "id": "square_c",
+        "version": 1,
+        "sources": [
+          { "target": { "id": "sub_c", "math": "(5c+4)^2", "occurrence": 1 }, "versions": [4] }
+        ]
+      },
+      {
+        "id": "square_c",
+        "version": 2,
+        "span": { "start": 15, "end": 21 },
+        "sources": [
+          { "target": { "id": "sub_c", "math": "(5c+4)^2", "occurrence": 1 }, "versions": [4] }
+        ]
+      },
+      {
+        "id": "c_prod_1",
+        "version": 1,
+        "sources": [
+          {
+            "target": { "id": "square_c", "math": "(5c+4)(5c+4)", "occurrence": 1 },
+            "versions": [2]
+          }
+        ]
+      },
+      {
+        "id": "c_prod_1",
+        "version": 2,
+        "span": { "start": 8, "end": 14 },
+        "sources": [
+          { "target": { "id": "c_prod_1", "math": "(5c)(5c)", "occurrence": 1 }, "versions": [1] }
+        ]
+      },
+      {
+        "id": "c_prod_2",
+        "version": 1,
+        "sources": [
+          {
+            "target": { "id": "square_c", "math": "(5c+4)(5c+4)", "occurrence": 1 },
+            "versions": [2]
+          }
+        ]
+      },
+      {
+        "id": "c_prod_2",
+        "version": 2,
+        "span": { "start": 7, "end": 11 },
+        "sources": [
+          { "target": { "id": "c_prod_2", "math": "(5c)(4)", "occurrence": 1 }, "versions": [1] }
+        ]
+      },
+      {
+        "id": "c_prod_3",
+        "version": 1,
+        "sources": [
+          {
+            "target": { "id": "square_c", "math": "(5c+4)(5c+4)", "occurrence": 1 },
+            "versions": [2]
+          }
+        ]
+      },
+      {
+        "id": "c_prod_3",
+        "version": 2,
+        "span": { "start": 7, "end": 11 },
+        "sources": [
+          { "target": { "id": "c_prod_3", "math": "(4)(5c)", "occurrence": 1 }, "versions": [1] }
+        ]
+      },
+      {
+        "id": "c_prod_4",
+        "version": 1,
+        "sources": [
+          {
+            "target": { "id": "square_c", "math": "(5c+4)(5c+4)", "occurrence": 1 },
+            "versions": [2]
+          }
+        ]
+      },
+      {
+        "id": "c_prod_4",
+        "version": 2,
+        "span": { "start": 6, "end": 9 },
+        "sources": [
+          { "target": { "id": "c_prod_4", "math": "(4)(4)", "occurrence": 1 }, "versions": [1] }
+        ]
+      },
+      {
+        "id": "c_prod_5",
+        "version": 1,
+        "sources": [
+          { "target": { "id": "sub_c", "math": "8(5c+4)", "occurrence": 1 }, "versions": [4] }
+        ]
+      },
+      {
+        "id": "c_prod_5",
+        "version": 2,
+        "span": { "start": 5, "end": 9 },
+        "sources": [
+          { "target": { "id": "c_prod_5", "math": "8(5c)", "occurrence": 1 }, "versions": [1] }
+        ]
+      },
+      {
+        "id": "c_prod_6",
+        "version": 1,
+        "sources": [
+          { "target": { "id": "sub_c", "math": "8(5c+4)", "occurrence": 1 }, "versions": [4] }
+        ]
+      },
+      {
+        "id": "c_prod_6",
+        "version": 2,
+        "span": { "start": 4, "end": 7 },
+        "sources": [
+          { "target": { "id": "c_prod_6", "math": "8(4)", "occurrence": 1 }, "versions": [1] }
+        ]
+      },
+      {
+        "id": "expanded_c",
+        "version": 1,
+        "sources": [
+          { "target": { "id": "c_prod_1", "math": "25c^2", "occurrence": 1 }, "versions": [2] }
+        ]
+      },
+      {
+        "id": "expanded_c",
+        "version": 2,
+        "span": { "start": 6, "end": 10 },
+        "sources": [
+          { "target": { "id": "c_prod_2", "math": "20c", "occurrence": 1 }, "versions": [2] },
+          { "target": { "id": "c_prod_3", "math": "20c", "occurrence": 1 }, "versions": [2] }
+        ]
+      },
+      {
+        "id": "expanded_c",
+        "version": 3,
+        "span": { "start": 10, "end": 13 },
+        "sources": [
+          { "target": { "id": "c_prod_4", "math": "16", "occurrence": 1 }, "versions": [2] }
+        ]
+      },
+      {
+        "id": "expanded_c",
+        "version": 4,
+        "span": { "start": 13, "end": 17 },
+        "sources": [
+          { "target": { "id": "c_prod_5", "math": "8(5c)", "occurrence": 1 }, "versions": [2] }
+        ]
+      },
+      {
+        "id": "expanded_c",
+        "version": 5,
+        "span": { "start": 17, "end": 20 },
+        "sources": [
+          { "target": { "id": "c_prod_6", "math": "32", "occurrence": 1 }, "versions": [2] }
+        ]
+      },
+      {
+        "id": "expanded_c",
+        "version": 6,
+        "span": { "start": 20, "end": 23 },
+        "sources": [
+          { "target": { "id": "sub_c", "math": "-24", "occurrence": 1 }, "versions": [4] }
+        ]
+      },
+      {
+        "id": "result_c",
+        "version": 1,
+        "sources": [
+          { "target": { "id": "expanded_c", "math": "25c^2", "occurrence": 1 }, "versions": [6] }
+        ]
+      },
+      {
+        "id": "result_c",
+        "version": 2,
+        "span": { "start": 6, "end": 10 },
+        "sources": [
+          { "target": { "id": "expanded_c", "math": "40c", "occurrence": 1 }, "versions": [6] },
+          { "target": { "id": "expanded_c", "math": "40c", "occurrence": 2 }, "versions": [6] }
+        ]
+      },
+      {
+        "id": "result_c",
+        "version": 3,
+        "span": { "start": 10, "end": 13 },
+        "sources": [
+          { "target": { "id": "expanded_c", "math": "16", "occurrence": 1 }, "versions": [6] },
+          { "target": { "id": "expanded_c", "math": "32", "occurrence": 1 }, "versions": [6] },
+          { "target": { "id": "expanded_c", "math": "-24", "occurrence": 1 }, "versions": [6] }
+        ]
+      }
+    ]
+  },
+  "boardView": {
+    "v": 1,
+    "width": 1600,
+    "height": 900,
+    "tones": [{ "id": "result_c", "version": 1, "tone": "result" }],
+    "tops": [12, 550, 1160, 1666, 1971, 2191],
+    "opens": [
+      { "step": "work_c_sub" },
+      { "step": "work_c_sub" },
+      { "step": "work_c_sub" },
+      { "step": "work_c_sub", "sentence": "work_c_write_sub" },
+      { "step": "work_c_distribute", "sentence": "work_c_distribute_products" },
+      { "step": "work_c_square", "sentence": "work_c_square_products" }
+    ],
+    "bottom": 2799
+  },
+  "boardLayouts": [
+    {
+      "width": 1100,
+      "height": 1180,
+      "tops": [12, 135, 951, 1679],
+      "opens": [
+        { "step": "work_c_sub" },
+        { "step": "work_c_sub" },
+        { "step": "work_c_sub" },
+        { "step": "work_c_square", "sentence": "work_c_square_doubt" }
+      ],
+      "bottom": 2804,
+      "steps": {
+        "work_c_sub": [
+          { "size": 40, "x": 320, "y": 1932 },
+          null,
+          null,
+          { "size": 40, "x": 320, "y": 2028 },
+          null,
+          null,
+          null
+        ],
+        "work_c_square": [
+          null,
+          { "size": 40, "x": 60, "y": 2152 },
+          null,
+          { "size": 40, "x": 60, "y": 2248 },
+          null,
+          { "size": 40, "x": 60, "y": 2344 },
+          null,
+          { "size": 40, "x": 60, "y": 2440 },
+          null,
+          null,
+          { "size": 40, "x": 60, "y": 2536 },
+          null
+        ],
+        "work_c_distribute": [
+          null,
+          null,
+          { "size": 40, "x": 647, "y": 2152 },
+          null,
+          { "size": 40, "x": 647, "y": 2248 },
+          null
+        ],
+        "work_c_finish": [
+          null,
+          { "size": 28, "x": 60, "y": 2660 },
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          { "size": 44, "x": 56, "y": 2746 },
+          null,
+          null,
+          null,
+          null,
+          null
+        ]
+      }
+    },
+    {
+      "width": 760,
+      "height": 920,
+      "tops": [12, 944, 1672, 1977, 2197],
+      "opens": [
+        { "step": "work_c_sub" },
+        { "step": "work_c_sub" },
+        { "step": "work_c_sub" },
+        { "step": "work_c_distribute", "sentence": "work_c_distribute_products" },
+        { "step": "work_c_finish", "sentence": "work_c_expand" }
+      ],
+      "bottom": 3026,
+      "steps": {
+        "work_c_sub": [
+          { "size": 40, "x": 162, "y": 1925 },
+          null,
+          null,
+          { "size": 40, "x": 68, "y": 2021 },
+          null,
+          null,
+          null
+        ],
+        "work_c_square": [
+          null,
+          { "size": 40, "x": 137, "y": 2145 },
+          null,
+          { "size": 40, "x": 137, "y": 2241 },
+          null,
+          { "size": 40, "x": 137, "y": 2337 },
+          null,
+          { "size": 40, "x": 137, "y": 2433 },
+          null,
+          null,
+          { "size": 40, "x": 137, "y": 2522 },
+          null
+        ],
+        "work_c_distribute": [
+          null,
+          null,
+          { "size": 40, "x": 162, "y": 2646 },
+          null,
+          { "size": 40, "x": 162, "y": 2742 },
+          null
+        ],
+        "work_c_finish": [
+          null,
+          { "size": 40, "x": 75, "y": 2866 },
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          { "size": 44, "x": 73, "y": 2968 },
+          null,
+          null,
+          null,
+          null,
+          null
+        ]
+      }
+    }
+  ]
+}

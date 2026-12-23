@@ -20,9 +20,11 @@ import {
   gradeQuizQuestions,
   normalizeAnswerText,
   parseLearnerAnswers,
-  sanitizeLearnerDelivery,
 } from '@/lib/server/teaching-package/learner-quiz';
-import { WHITEBOARD_EPISODE_LEARNER_REFUSAL } from '@/lib/server/teaching-package/learner-quiz-delivery';
+import {
+  sanitizeLearnerDelivery,
+  WHITEBOARD_EPISODE_LEARNER_REFUSAL,
+} from '@/lib/server/teaching-package/learner-quiz-delivery';
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
 import { teachingPackageStageGuardFence } from '@/lib/server/teaching-package/stage-guard';
 import type { AppStage } from '@/lib/document-store/persistence-types';
@@ -177,6 +179,15 @@ function quizScene(stageId: string, questions: QuizQuestion[] = QUESTIONS): AppS
   return { ...base, type: 'quiz', content: { type: 'quiz', questions } } as AppScene;
 }
 
+it('keeps an answer-bearing quiz title private until that quiz has a grade', () => {
+  const quiz = (title: string) => ({ ...quizScene(STAGE), title });
+  expect(sanitizeLearnerDelivery(quiz('9'))).toEqual(sanitizeLearnerDelivery(quiz('12')));
+  const doc = { scenes: [quiz('9'), { ...quiz('12'), id: 'other' }] };
+  expect(sanitizeLearnerDelivery(doc, undefined, undefined, new Set(['scene-quiz']))).toMatchObject(
+    { scenes: [{ title: '9' }, { title: '' }] },
+  );
+});
+
 const FORBIDDEN_KEYS = new Set(['answer', 'analysis', 'commentPrompt', 'hasAnswer']);
 
 /** Every forbidden key or secret literal anywhere in [value]. */
@@ -254,6 +265,15 @@ describe('sanitizeLearnerDelivery', () => {
     expect(delivered).not.toContain('1B');
   });
 
+  it('withholds the audit digests, which cover the answer key, and nothing else of the scene', () => {
+    const scene = quizScene(STAGE);
+    const audited = { ...scene, auditedQuestions: ['0123456789abcdef'] };
+    expect(sanitizeLearnerDelivery(audited)).toEqual(sanitizeLearnerDelivery(scene));
+    expect(sanitizeLearnerDelivery({ scenes: [audited] })).toEqual(
+      sanitizeLearnerDelivery({ scenes: [scene] }),
+    );
+  });
+
   it('refuses a whiteboard episode (WB-C04): its identity and place only, the input untouched', () => {
     const scene = whiteboardEpisodeScene('scene-episode', STAGE, 3);
     const before = JSON.stringify(scene);
@@ -261,7 +281,7 @@ describe('sanitizeLearnerDelivery', () => {
       id: 'scene-episode',
       stageId: STAGE,
       type: 'whiteboard-episode',
-      title: 'Episode 1',
+      title: '',
       order: 3,
       content: { ...WHITEBOARD_EPISODE_LEARNER_REFUSAL },
     };
@@ -588,15 +608,35 @@ describe('learner quiz over HTTP', () => {
     expect(leaks(document)).toEqual([]);
     const scenes = (document as { scenes: AppScene[] }).scenes;
     const quiz = scenes.find((scene) => scene.id === 'scene-quiz')!;
+    expect(quiz.title).toBe('');
     expect((quiz.content as { questions: unknown[] }).questions).toHaveLength(4);
 
-    expect(leaks(await read(`/documents/${STAGE}/scenes/scene-quiz`, cookie))).toEqual([]);
+    const single = await read(`/documents/${STAGE}/scenes/scene-quiz`, cookie);
+    expect(leaks(single)).toEqual([]);
+    expect(single).toMatchObject({ title: '' });
+    const { readLearnerScene } = await import('@/lib/server/teaching-package/learner-scene');
+    const pin = { stageId: STAGE, versionId: 'tpv-quiz-v1' };
+    const help = (title: string) =>
+      readLearnerScene(
+        { pool: pool as never, hold: async (_, scene) => ({ ...scene, title }) },
+        { ...pin, tenantId: TENANT },
+        { ...pin, sceneId: 'scene-quiz' },
+      );
+    const nine = await help('9');
+    const twelve = await help('12');
+    expect(nine.sceneTitle).toBe('');
+    expect(nine.scene.title).toBe('');
+    expect(nine.sceneText).toBe(twelve.sceneText);
+    expect(nine.sceneText.length).toBeGreaterThan(0);
   });
 
   it('keeps the keys for preview and edit grants', async () => {
     for (const cookie of [grantCookie('preview', 'read'), grantCookie('edit', 'write')]) {
       const document = await read(`/documents/${STAGE}`, cookie);
       expect(leaks(document).length).toBeGreaterThan(0);
+      expect(
+        (document as { scenes: AppScene[] }).scenes.find((s) => s.id === 'scene-quiz')?.title,
+      ).toBe('Quiz');
     }
   });
 
@@ -648,7 +688,7 @@ describe('learner quiz over HTTP', () => {
       id: 'scene-episode',
       stageId: EPISODE_STAGE,
       type: 'whiteboard-episode',
-      title: 'Episode 1',
+      title: '',
       order: 1,
       content: { ...WHITEBOARD_EPISODE_LEARNER_REFUSAL },
     };
@@ -682,6 +722,7 @@ describe('learner quiz over HTTP', () => {
         };
         const episode = document.scenes.find((scene) => scene.id === 'scene-episode')!;
         expect(episode.type).toBe('whiteboard-episode');
+        expect(episode.title).toBe(stored.title);
         expect(episode.content).toEqual(stored.content);
         expect(episode.actions).toEqual(stored.actions);
       }

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -29,6 +30,7 @@ const PROMPT_IDS = [
   'procedural-skill-content',
   'slide-actions',
   'whiteboard-episode',
+  'whiteboard-math-lesson-planner-v3',
   'slide-assistance',
   'quiz-actions',
   'interactive-actions',
@@ -88,13 +90,19 @@ function listFiles(directory: string): string[] {
 
 describe('packaged prompt assets', () => {
   const expectedTemplateFiles = [
+    'templates/whiteboard-episode/board-links-b-plus-mark.json',
+    'templates/whiteboard-episode/flow-worked-example-math-board-29.md',
     'templates/whiteboard-episode/mathematics-v6-math-board-1.md',
     'templates/whiteboard-episode/mathematics-v6-math-board-2.md',
     'templates/whiteboard-episode/mathematics-v6-math-board-3.md',
     'templates/whiteboard-episode/mathematics-v6-math-board-4.md',
     'templates/whiteboard-episode/mathematics-v6.md',
+    'templates/whiteboard-episode/native-contract-math-board-28.md',
     'templates/whiteboard-episode/recovery-v1.md',
     'templates/whiteboard-episode/recovery-v2.md',
+    'templates/whiteboard-episode/remaining-current-math-board-31.md',
+    'templates/whiteboard-episode/remaining-proposal-math-board-31.md',
+    'templates/whiteboard-episode/teaching-narration-math-board-15.md',
     ...PROMPT_IDS.flatMap((promptId) => [
       `templates/${promptId}/system.md`,
       `templates/${promptId}/user.md`,
@@ -127,6 +135,18 @@ describe('packaged prompt assets', () => {
       .sort();
 
     expect(actualFiles).toEqual(expectedFiles);
+  });
+
+  // The mathematics Planner V3 pair is packaged byte for byte. A changed digest means the
+  // wording was edited here instead of being revised by its owner.
+  test.each([
+    ['system.md', 'd8a3946c6227dfd323844970c06c501091a948ca0daddedda859ef4c835bb24b'],
+    ['user.md', '78af536e703d1b65000367d73d9d0ec482a4e1fc7f62ef2712c4cc50a35c17ec'],
+  ])('ships the approved whiteboard-math-lesson-planner-v3/%s bytes', (filename, digest) => {
+    const bytes = readFileSync(
+      join(PACKAGE_ROOT, 'templates', 'whiteboard-math-lesson-planner-v3', filename),
+    );
+    expect(createHash('sha256').update(bytes).digest('hex')).toBe(digest);
   });
 
   test('instructs Pyodide widgets to load micropip before importing it', () => {

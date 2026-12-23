@@ -1,0 +1,80 @@
+{
+  "read-access-only": {
+    "path": "/learner-access/check",
+    "timestamp": "1800000000",
+    "signature": "v1=a313910ae9a5bbc77df0557267e86def747a47321f2e58219db238415ff87222",
+    "body": "{\"tenantId\":\"1\",\"studentRef\":\"student-contract\",\"learningItemId\":\"18\",\"learningItemType\":\"lesson\",\"versionId\":\"tpv-contract\"}"
+  },
+  "read-scene": {
+    "path": "/learner-access/check",
+    "timestamp": "1800000000",
+    "signature": "v1=c89a5c5eddeb39646c3b7d9062e30fd18b0e5036a47667a091d8f766470c9510",
+    "body": "{\"tenantId\":\"1\",\"studentRef\":\"student-contract\",\"learningItemId\":\"18\",\"learningItemType\":\"lesson\",\"versionId\":\"tpv-contract\",\"checkpoint\":{\"kind\":\"scene-v1\",\"stageId\":\"stage-contract\",\"learnerRef\":\"kaAnsrPneKnqcJ-ALfERbuGjozA_c_vD\"}}"
+  },
+  "read-step": {
+    "path": "/learner-access/check",
+    "timestamp": "1800000000",
+    "signature": "v1=5b92962dceb6e26d0aa065b929892ef1ee8940b164b8c3da82fe944ba0d76f00",
+    "body": "{\"tenantId\":\"1\",\"studentRef\":\"student-contract\",\"learningItemId\":\"18\",\"learningItemType\":\"lesson\",\"versionId\":\"tpv-contract\",\"checkpoint\":{\"kind\":\"native-step-v1\",\"stageId\":\"stage-contract\",\"learnerRef\":\"kaAnsrPneKnqcJ-ALfERbuGjozA_c_vD\"}}"
+  },
+  "read-sentence": {
+    "path": "/learner-access/check",
+    "timestamp": "1800000000",
+    "signature": "v1=2113ebf274f04d45e1b5362df2f8051430ab1cac528be1e54368d85f4960f76b",
+    "body": "{\"tenantId\":\"1\",\"studentRef\":\"student-contract\",\"learningItemId\":\"18\",\"learningItemType\":\"lesson\",\"versionId\":\"tpv-contract\",\"checkpoint\":{\"kind\":\"native-step-v2\",\"stageId\":\"stage-contract\",\"learnerRef\":\"kaAnsrPneKnqcJ-ALfERbuGjozA_c_vD\"}}"
+  },
+  "read-other-session": {
+    "path": "/learner-access/check",
+    "timestamp": "1800000000",
+    "signature": "v1=b7db8fdd1c67520de71c1a0cdecf03068826b8c49e189f36ddbbe95d78937503",
+    "body": "{\"tenantId\":\"1\",\"studentRef\":\"student-contract\",\"learningItemId\":\"18\",\"learningItemType\":\"lesson\",\"versionId\":\"tpv-contract\",\"checkpoint\":{\"kind\":\"native-step-v2\",\"stageId\":\"stage-contract\",\"learnerRef\":\"zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\"}}"
+  },
+  "advance": {
+    "path": "/learner-native-advance",
+    "timestamp": "1800000000",
+    "signature": "v1=aed9383ef55719bd173645ece1985cd54375fab007b88bb5d3ab25b0c883c19a",
+    "body": "{\"tenantId\":\"1\",\"learningItemId\":\"18\",\"versionId\":\"tpv-contract\",\"studentRef\":\"student-contract\",\"sceneId\":\"scene-board\",\"stageId\":\"stage-contract\",\"learnerRef\":\"kaAnsrPneKnqcJ-ALfERbuGjozA_c_vD\",\"expectedVersion\":7,\"idempotencyKey\":\"key-1\",\"activeHoldActionId\":null}"
+  },
+  "advance-stale": {
+    "path": "/learner-native-advance",
+    "timestamp": "1800000000",
+    "signature": "v1=b01de8fe6c0b78fd8b42e9bed50c476cccb47a014bde5b54cabbb05546279f23",
+    "body": "{\"tenantId\":\"1\",\"learningItemId\":\"18\",\"versionId\":\"tpv-contract\",\"studentRef\":\"student-contract\",\"sceneId\":\"scene-board\",\"stageId\":\"stage-contract\",\"learnerRef\":\"kaAnsrPneKnqcJ-ALfERbuGjozA_c_vD\",\"expectedVersion\":7,\"idempotencyKey\":\"key-stale\",\"activeHoldActionId\":null}"
+  },
+  "advance-without-hold": {
+    "path": "/learner-native-advance",
+    "timestamp": "1800000000",
+    "signature": "v1=5a13539c5fdfdf3031cc9e4f994d016f69dc4ac367cfb711fd5e7fed08bed808",
+    "body": "{\"tenantId\":\"1\",\"learningItemId\":\"18\",\"versionId\":\"tpv-contract\",\"studentRef\":\"student-contract\",\"sceneId\":\"scene-board\",\"stageId\":\"stage-contract\",\"learnerRef\":\"kaAnsrPneKnqcJ-ALfERbuGjozA_c_vD\",\"expectedVersion\":8,\"idempotencyKey\":\"key-no-hold\",\"activeHoldActionId\":null}"
+  },
+  "advance-other-session": {
+    "path": "/learner-native-advance",
+    "timestamp": "1800000000",
+    "signature": "v1=b4f407084e32e950686a4ffe3c98116f0a3ed5441c86ae0e3ed700c17d0ea699",
+    "body": "{\"tenantId\":\"1\",\"learningItemId\":\"18\",\"versionId\":\"tpv-contract\",\"studentRef\":\"student-contract\",\"sceneId\":\"scene-board\",\"stageId\":\"stage-contract\",\"learnerRef\":\"zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\",\"expectedVersion\":8,\"idempotencyKey\":\"key-other\",\"activeHoldActionId\":\"pause-learner\"}"
+  },
+  "advance-past-hold": {
+    "path": "/learner-native-advance",
+    "timestamp": "1800000000",
+    "signature": "v1=ee3ce2c055afab657d004f82c67bca0c5630743ebdd1ee8bbe7bf29f883e8844",
+    "body": "{\"tenantId\":\"1\",\"learningItemId\":\"18\",\"versionId\":\"tpv-contract\",\"studentRef\":\"student-contract\",\"sceneId\":\"scene-board\",\"stageId\":\"stage-contract\",\"learnerRef\":\"kaAnsrPneKnqcJ-ALfERbuGjozA_c_vD\",\"expectedVersion\":8,\"idempotencyKey\":\"key-2\",\"activeHoldActionId\":\"pause-learner\"}"
+  },
+  "pause-arrive": {
+    "path": "/learner-native-advance",
+    "timestamp": "1800000000",
+    "signature": "v1=7cacdd1ba6b0702c583fefef51f07834dad4eefbabb5ba99394a807e1b4f57f3",
+    "body": "{\"tenantId\":\"1\",\"learningItemId\":\"18\",\"versionId\":\"tpv-contract\",\"studentRef\":\"student-contract\",\"sceneId\":\"scene-board\",\"stageId\":\"stage-contract\",\"learnerRef\":\"kaAnsrPneKnqcJ-ALfERbuGjozA_c_vD\",\"expectedVersion\":9,\"idempotencyKey\":\"key-3\",\"activeHoldActionId\":\"pause-timed\",\"autoPause\":\"arrive\"}"
+  },
+  "pause-resume": {
+    "path": "/learner-native-advance",
+    "timestamp": "1800000000",
+    "signature": "v1=3d63ca3416bc0902463239bc59299573480c4103b1bb6727c3c1baaf94c78df4",
+    "body": "{\"tenantId\":\"1\",\"learningItemId\":\"18\",\"versionId\":\"tpv-contract\",\"studentRef\":\"student-contract\",\"sceneId\":\"scene-board\",\"stageId\":\"stage-contract\",\"learnerRef\":\"kaAnsrPneKnqcJ-ALfERbuGjozA_c_vD\",\"expectedVersion\":9,\"idempotencyKey\":\"key-4\",\"activeHoldActionId\":\"pause-timed\",\"autoPause\":\"resume\"}"
+  },
+  "pause-resume-due": {
+    "path": "/learner-native-advance",
+    "timestamp": "1800000000",
+    "signature": "v1=71c6ea21310f68bc4b111d656c5a7454f32fa0bb5ea745e2e3ad28b37ccaf0e0",
+    "body": "{\"tenantId\":\"1\",\"learningItemId\":\"18\",\"versionId\":\"tpv-contract\",\"studentRef\":\"student-contract\",\"sceneId\":\"scene-board\",\"stageId\":\"stage-contract\",\"learnerRef\":\"kaAnsrPneKnqcJ-ALfERbuGjozA_c_vD\",\"expectedVersion\":9,\"idempotencyKey\":\"key-5\",\"activeHoldActionId\":\"pause-timed\",\"autoPause\":\"resume\"}"
+  }
+}

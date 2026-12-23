@@ -37,7 +37,7 @@ export const WHITEBOARD_INSTRUCTION_PROFILE_ENV = 'WHITEBOARD_INSTRUCTION_PROFIL
  * Set the switch to `baseline`, or to an earlier profile, to admit new attempts on
  * that one instead. An attempt already admitted keeps its own label either way.
  */
-const ADMISSION_DEFAULT: string | null = 'math-board-12';
+const ADMISSION_DEFAULT: string | null = 'math-board-32';
 
 /**
  * The profile a NEW attempt is admitted on. The switch can select the baseline

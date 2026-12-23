@@ -70,6 +70,41 @@ describe('G2-11 protected native pauses', () => {
     stop();
   });
 
+  it('never lets the countdown or Continue pass a stop that is not saved as optional', async () => {
+    vi.useFakeTimers();
+    const next = vi.fn();
+    const onThinking = vi.fn();
+    const send = vi.fn().mockImplementation(async () => response(3, 5000));
+    vi.stubGlobal('fetch', send);
+    const present = (action: Partial<SignedWhiteboardPause['action']>) =>
+      startSignedWhiteboardAutoPause(
+        { ...pause, action: { ...pause.action, durationMs: 5000, ...action } },
+        'tp:learner',
+        true,
+        vi.fn(),
+        next,
+        onThinking,
+      );
+    // A stop that waits for the learner has no clock here at all.
+    const waiting = present({ resume: 'learner', allowContinue: true });
+    await vi.advanceTimersByTimeAsync(60_000);
+    waiting();
+    expect(send).not.toHaveBeenCalled();
+    // A timed stop with no mark asks the server, which counts the time itself.
+    const timed = present({});
+    await vi.advanceTimersByTimeAsync(60_000);
+    timed();
+    const commands = send.mock.calls.map(([, init]) => JSON.parse(init.body));
+    expect(commands.length).toBeGreaterThan(0);
+    for (const command of commands)
+      expect(command).toMatchObject({
+        activeHoldActionId: 'pause',
+        autoPause: expect.stringMatching(/^(arrive|resume)$/),
+      });
+    expect(next).not.toHaveBeenCalled();
+    expect(onThinking).not.toHaveBeenCalled();
+  });
+
   it('needs the exact audio and paint receipts and waits for a newer server cursor', async () => {
     vi.useFakeTimers();
     const send = vi

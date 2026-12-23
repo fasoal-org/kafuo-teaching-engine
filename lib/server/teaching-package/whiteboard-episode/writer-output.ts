@@ -1,8 +1,9 @@
 import { BOARD_GROUP_ID } from '@openmaic/dsl';
-import { SCIENTIFIC_ISSUE_CATEGORIES, type AICallFn } from '@openmaic/generation';
+import { boardLinksPrompt, SCIENTIFIC_ISSUE_CATEGORIES, type AICallFn } from '@openmaic/generation';
 import { jsonSchema, Output, type JSONSchema7 } from 'ai';
 import { z } from 'zod';
 import { createLogger } from '@/lib/logger';
+import { BOARD_SOURCE_OPERATIONS } from './board-links';
 import { thinkingTimeMs } from './thinking-time';
 import { geometrySpec } from './geometry-engine';
 import { graphSpec } from './graph-engine';
@@ -300,16 +301,73 @@ const marks = [
 ] as const;
 
 const extend = object({ op: z.literal('extend'), target: text, latex: text });
+
+const sourceList = () => z.array(markTarget).min(1).nullable();
+const wireOptions = { io: 'input', reused: 'ref' } as const;
+
+/**
+ * The linked board. Every operation that writes new content names its exact earlier
+ * sources, or null when it has none. The key is required: a missing key is an error and
+ * never means null. Descriptions come from the approved asset only, and it is read on
+ * first use: a missing asset stops the linked board and no other request.
+ */
+function linkedOperations() {
+  const approved = boardLinksPrompt().schemaDescriptions;
+  const from = sourceList();
+  // On the wire the field only refers to the one definition that `linkedSchema` adds.
+  from._zod.toJSONSchema = () => ({ $ref: '#/$defs/boardSources' });
+  const drawing = figureDrawing.map((variant) => {
+    const { shape } = variant as z.ZodObject;
+    const kinds = shape.op instanceof z.ZodLiteral ? Array.from(shape.op.values) : [];
+    const writes =
+      kinds.some((name) => BOARD_SOURCE_OPERATIONS.has(String(name))) && !('dx' in shape);
+    return writes ? object({ ...shape, from }) : variant;
+  }) as unknown as typeof figureDrawing;
+  const effects = [
+    object({
+      ...markBase,
+      style: z
+        .enum(['circle', 'underline', 'double_underline', 'box', 'trace'])
+        .describe(approved.simpleStyles),
+    }),
+    object({ ...markBase, style: z.literal('arrow').describe(approved.arrow), to: markTarget }),
+    object({
+      ...markBase,
+      style: z.literal('cancel').describe(approved.cancel),
+      sourceStep: text,
+    }),
+    // Registered in place. `describe` returns a copy, and the parts that the copy shares with
+    // its original would then count as used twice and become definitions of their own.
+    object({ op: z.literal('laser'), target: text, part: optional(markTarget) }).register(
+      z.globalRegistry,
+      { description: approved.laser },
+    ),
+    object({ ...extend.shape, from }),
+    object({
+      op: markBase.op,
+      id: text,
+      persistence: markBase.persistence,
+      style: z.literal('brace').describe(approved.brace),
+      targets: z.array(markTarget).min(2),
+    }),
+    object({
+      ...markBase,
+      style: z.literal('distribution').describe(approved.distribution),
+      destinations: z.array(markTarget).min(2),
+    }),
+  ] as unknown as typeof marks;
+  return { drawing, effects };
+}
+
 function programWithBlocks(
   ink: typeof blockDrawing | typeof figureDrawing,
   semanticMarks = false,
   guidedBoard = false,
+  linkedEffects?: typeof marks,
 ) {
-  const effects = guidedBoard
-    ? ([...marks, extend] as const)
-    : semanticMarks
-      ? marks
-      : ([effect] as const);
+  const effects =
+    linkedEffects ??
+    (guidedBoard ? ([...marks, extend] as const) : semanticMarks ? marks : ([effect] as const));
   const blockPart = object({ text, ops: z.array(z.union([...ink, ...effects])) });
   const blockSentence = object({ id: text, parts: z.array(blockPart).min(1) });
   return object({
@@ -380,6 +438,15 @@ const blockEnvelope = { ...envelope, program: blockProgram };
 const figureEnvelope = { ...envelope, program: programWithBlocks(figureDrawing) };
 const markEnvelope = { ...envelope, program: programWithBlocks(figureDrawing, true) };
 const guidedEnvelope = { ...envelope, program: programWithBlocks(figureDrawing, true, true) };
+let linkedProgram: ReturnType<typeof programWithBlocks> | undefined;
+/** One linked format, built on first use like its approved wording. */
+function linkedFormat(sideChannels: { [key: string]: z.ZodType } = {}) {
+  if (!linkedProgram) {
+    const { drawing, effects } = linkedOperations();
+    linkedProgram = programWithBlocks(drawing, true, true, effects);
+  }
+  return object({ ...envelope, program: linkedProgram, ...sideChannels });
+}
 const schemas = {
   episode: object(envelope),
   episode_checks: object({ ...envelope, checks }),
@@ -445,6 +512,18 @@ const schemas = {
     checks: timedChecks,
     scientificIssueReports: reports,
   }),
+  get episode_placed_blocks_figures_marks_guided_linked() {
+    return linkedFormat();
+  },
+  get episode_placed_blocks_figures_marks_guided_linked_checks() {
+    return linkedFormat({ checks: timedChecks });
+  },
+  get episode_placed_blocks_figures_marks_guided_linked_reports() {
+    return linkedFormat({ scientificIssueReports: reports });
+  },
+  get episode_placed_blocks_figures_marks_guided_linked_checks_reports() {
+    return linkedFormat({ checks: timedChecks, scientificIssueReports: reports });
+  },
   checks: object({ checks }),
   coordinate: object({ value: number }),
   cue: object({ cue: object({ sentenceId: text, text, occurrence: z.int().min(1) }) }),
@@ -467,7 +546,17 @@ export function episodeFormat(
   semanticMarks = false,
   guidedBoard = false,
   timedThinkingStops = false,
+  boardLinks = false,
 ): BoardFormat {
+  if (boardLinks) {
+    if (checks)
+      return reports
+        ? 'episode_placed_blocks_figures_marks_guided_linked_checks_reports'
+        : 'episode_placed_blocks_figures_marks_guided_linked_checks';
+    return reports
+      ? 'episode_placed_blocks_figures_marks_guided_linked_reports'
+      : 'episode_placed_blocks_figures_marks_guided_linked';
+  }
   if (guidedBoard) {
     if (checks)
       return reports
@@ -506,6 +595,22 @@ export function episodeFormat(
     return reports ? 'episode_timed_checks_reports' : 'episode_timed_checks';
   if (checks) return reports ? 'episode_checks_reports' : 'episode_checks';
   return reports ? 'episode_reports' : 'episode';
+}
+
+/**
+ * Whether an answer format may use the linked board: the approved example must be a valid
+ * answer of that format, exactly as it is written.
+ *
+ * TEMPORARY (owner decision 3C, 22 Dec 2026). The one approved example shows `checks` and
+ * `scientificIssueReports`, so a format without either of them stays on the existing board
+ * until Codex supplies an approved example for it. The example is never edited to fit. This
+ * is the only place that decides it.
+ */
+export function linkedExampleFits(checks: boolean, reports: boolean): boolean {
+  const { episodeExample } = boardLinksPrompt().systemSections;
+  const example: unknown = JSON.parse(episodeExample.slice('Example episode: '.length));
+  const format = episodeFormat(checks, reports, true, true, true, true, true, true, true);
+  return boardSchema(format).safeParse(example).success;
 }
 
 /** The strict schema of one Writer format, as the contract sends it. */
@@ -558,6 +663,7 @@ export const blockOperationFields: ReadonlyMap<string, ReadonlySet<string>> = bl
 export const isMarkFormat = (format: BoardFormat) =>
   format.startsWith('episode_placed_blocks_figures_marks');
 export const isBlockFormat = (format: BoardFormat) => format.startsWith('episode_placed_blocks');
+export const isLinkedFormat = (format: BoardFormat) => format.includes('_guided_linked');
 
 export type EpisodeRowKind =
   | 'envelope'
@@ -582,8 +688,18 @@ export function normalizeEpisodePlaceholders(
   visit?: (row: Row, kind: EpisodeRowKind, path: string) => void,
   reports = true,
   semanticMarks = false,
+  boardLinks = false,
 ): unknown {
   let removedNulls = 0;
+  // Unused selector subfields are null on the wire. The selector list itself, and a null
+  // `from`, stay as written: null means "no earlier source" and a missing key is an error.
+  const selectors = (value: unknown): unknown =>
+    Array.isArray(value) ? value.map((item) => (isRow(item) ? selector(item) : item)) : value;
+  function selector(input: Row): Row {
+    const row = { ...input };
+    for (const key of ['text', 'math', 'occurrence', 'row', 'column', 'region']) omitNull(row, key);
+    return row;
+  }
   function omitNull(row: Row, key: string) {
     // JSON.parse can yield Infinity for 1e400. JSON.stringify would turn
     // that into an optional null on the next pass. Keep it invalid instead.
@@ -639,6 +755,11 @@ export function normalizeEpisodePlaceholders(
             row[field] = selector;
           }
         }
+        if (boardLinks) {
+          for (const key of ['targets', 'destinations'])
+            if (row.op === 'mark' && key in row) row[key] = selectors(row[key]);
+          if (BOARD_SOURCE_OPERATIONS.has(row.op) && 'from' in row) row.from = selectors(row.from);
+        }
         if (row.op === 'widget' && isRow(row.params)) {
           const params = { ...row.params };
           // Only a genuine null is a reset. An overflowing number must still fail validation.
@@ -675,14 +796,28 @@ export function normalizeEpisodePlaceholders(
   return result;
 }
 
+/**
+ * The approved schema keeps every definition of the older format under its own name and adds
+ * `boardSources` after them. The source list is therefore converted after the reply.
+ */
+function linkedSchema(spec: z.ZodType) {
+  const { prefixItems, $defs } = z.toJSONSchema(z.tuple([spec, sourceList()]), wireOptions);
+  const [reply, sources] = prefixItems as z.core.JSONSchema.JSONSchema[];
+  const { from } = boardLinksPrompt().schemaDescriptions;
+  return { ...reply, $defs: { ...$defs, boardSources: { description: from, ...sources } } };
+}
+
 function createContract(format: BoardFormat) {
   const spec: z.ZodType = schemas[format];
-  const schema = z.toJSONSchema(spec, { io: 'input', reused: 'ref' });
+  const schema: z.core.JSONSchema.JSONSchema = isLinkedFormat(format)
+    ? linkedSchema(spec)
+    : z.toJSONSchema(spec, wireOptions);
   delete schema.$schema;
   const output = Output.object({
     name: format.startsWith('episode_placed_blocks_figures_marks_guided')
       ? 'kafuo_whiteboard_guided' +
-        format.slice('episode_placed_blocks_figures_marks_guided'.length)
+        // The approved request of the linked board carries this same public name.
+        format.slice('episode_placed_blocks_figures_marks_guided'.length).replace('_linked', '')
       : 'kafuo_whiteboard_' + format.replace(/^episode_timed_checks/, 'episode_checks'),
     description: format.startsWith('episode')
       ? 'Use [] for text-only part ops, zero for an unchanged translation axis, and null for unused optional fields, including absent scientific reports when enabled.'
@@ -707,6 +842,7 @@ function createContract(format: BoardFormat) {
           undefined,
           format.endsWith('_reports'),
           isMarkFormat(format),
+          isLinkedFormat(format),
         );
       const result = spec.safeParse(value);
       return result.success ? result.data : value;

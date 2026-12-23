@@ -1,5 +1,10 @@
 import { createHash } from 'node:crypto';
-import { pendingBoardNote, type PendingReason } from '@/lib/i18n/whiteboard-partial-ar';
+import {
+  boardPlanReason,
+  pendingBoardNote,
+  type BoardPlanIssue,
+  type PendingReason,
+} from '@/lib/i18n/whiteboard-partial-ar';
 
 import type { TeachingModelUnavailableError } from '@/lib/server/teaching-model/execute';
 
@@ -71,6 +76,23 @@ export function pausedBoardFailure(error: unknown, outlines: readonly { id: stri
   return failure && outlines.filter((o) => o.id === failure.outlineId).length === 1
     ? failure
     : undefined;
+}
+
+/** A refused plan as one closed code, for the same templates as every other reason. */
+export const boardPlanCode = ({ reason, part, step, operation }: BoardPlanIssue) =>
+  'WB_PLAN_' +
+  reason.toUpperCase() +
+  (part ? '_P' + part : '') +
+  (step ? '_S' + step : '') +
+  (operation ? '_O' + operation : '');
+
+function planOfCode(code: string): BoardPlanIssue | undefined {
+  const [, name, ...place] =
+    /^WB_PLAN_([A-Z]+)(?:_P(\d+))?(?:_S(\d+))?(?:_O(\d+))?$/.exec(code) ?? [];
+  const reason = name && boardPlanReason(name);
+  if (!reason) return undefined;
+  const [part, step, operation] = place.map((n) => (n ? Number(n) : undefined));
+  return { reason, part, step, operation };
 }
 
 // Only match verified codes. Never interpolate exception text or provider payloads.
@@ -166,10 +188,10 @@ export function pendingBoardMessage(message: string, previous?: string, repeated
   }
   const match = pendingParts(message);
   if (!match) return pendingBoardNote('unknown');
-  const cause = match[2]!
-    .split('، ')
-    .map(pendingBoardReason)
-    .find((c) => c !== 'unknown');
+  const codes = match[2]!.split('، ');
+  const cause =
+    codes.map(planOfCode).find((plan) => plan) ??
+    codes.map(pendingBoardReason).find((c) => c !== 'unknown');
   return pendingBoardNote(
     cause ?? (message.startsWith('المشهد المحفوظ') ? 'technical' : 'unknown'),
     match[1]?.split('، ').map(Number),

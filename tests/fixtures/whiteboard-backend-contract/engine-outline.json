@@ -1,0 +1,123 @@
+{
+  "withProof": {
+    "versionId": "tpv-contract",
+    "stageId": "stage-contract",
+    "teachingModel": {
+      "key": "g5",
+      "version": "g5.v16"
+    },
+    "objectiveRefs": ["5"],
+    "flowStages": [],
+    "scenes": [
+      {
+        "sceneId": "scene-intro",
+        "order": 1,
+        "type": "slide",
+        "title": "Intro",
+        "stageKey": null,
+        "flowIndex": null,
+        "contentRole": null,
+        "hasNarration": false
+      },
+      {
+        "sceneId": "scene-board",
+        "order": 2,
+        "type": "whiteboard-episode",
+        "title": "Board",
+        "stageKey": null,
+        "flowIndex": null,
+        "contentRole": null,
+        "hasNarration": true,
+        "nativeEpisode": {
+          "episodeId": "episode-contract",
+          "stageRevision": 8,
+          "programDigest": "f042c4de799b66cec354f0a209d6e09ab30df6f243736bd42972f6eb2b659bbe",
+          "stepIds": ["step-1", "step-2", "step-3"],
+          "firstUnverifiedStepId": "step-2",
+          "sentenceSpans": [
+            {
+              "stepId": "step-1",
+              "sentenceIds": ["sentence-1", "sentence-2"]
+            },
+            {
+              "stepId": "step-2",
+              "sentenceIds": ["sentence-3"]
+            },
+            {
+              "stepId": "step-3",
+              "sentenceIds": ["sentence-4"]
+            }
+          ],
+          "sentenceHolds": [
+            {
+              "actionId": "pause-learner",
+              "afterSentenceId": "sentence-2",
+              "kind": "pause",
+              "resume": "learner"
+            },
+            {
+              "actionId": "pause-timed",
+              "afterSentenceId": "sentence-3",
+              "kind": "pause",
+              "resume": "auto",
+              "durationMs": 1000
+            }
+          ],
+          "firstUnverifiedSentenceId": null
+        }
+      },
+      {
+        "sceneId": "scene-after",
+        "order": 3,
+        "type": "slide",
+        "title": "After",
+        "stageKey": null,
+        "flowIndex": null,
+        "contentRole": null,
+        "hasNarration": false
+      }
+    ]
+  },
+  "withoutProof": {
+    "versionId": "tpv-contract",
+    "stageId": "stage-contract",
+    "teachingModel": {
+      "key": "g5",
+      "version": "g5.v16"
+    },
+    "objectiveRefs": ["5"],
+    "flowStages": [],
+    "scenes": [
+      {
+        "sceneId": "scene-intro",
+        "order": 1,
+        "type": "slide",
+        "title": "Intro",
+        "stageKey": null,
+        "flowIndex": null,
+        "contentRole": null,
+        "hasNarration": false
+      },
+      {
+        "sceneId": "scene-board",
+        "order": 2,
+        "type": "whiteboard-episode",
+        "title": "Board",
+        "stageKey": null,
+        "flowIndex": null,
+        "contentRole": null,
+        "hasNarration": true
+      },
+      {
+        "sceneId": "scene-after",
+        "order": 3,
+        "type": "slide",
+        "title": "After",
+        "stageKey": null,
+        "flowIndex": null,
+        "contentRole": null,
+        "hasNarration": false
+      }
+    ]
+  }
+}

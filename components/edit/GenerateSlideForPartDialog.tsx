@@ -47,6 +47,7 @@ import {
   type SceneInsertionRequest,
   type TeachingStageRef,
 } from '@/lib/edit/scene-insertion-client';
+import { refusedBoardDetail } from '@/lib/whiteboard/review-details';
 
 type TextField = 'instruction' | 'reason';
 type Translate = (key: string, options?: Record<string, unknown>) => string;
@@ -495,12 +496,13 @@ export function GenerateSlideForPartDialog({
           keyRef.current = newInsertionKey();
           setFrozen(null);
           setFailure(
-            [
-              insertionFailureMessage(outcome.code, t),
-              offendingSlidesText(outcome.details, scenes, t, locale),
-            ]
-              .filter(Boolean)
-              .join(' '),
+            refusedBoardDetail(outcome.details)?.message ??
+              [
+                insertionFailureMessage(outcome.code, t),
+                offendingSlidesText(outcome.details, scenes, t, locale),
+              ]
+                .filter(Boolean)
+                .join(' '),
           );
           break;
         case 'unknown':

@@ -2972,3 +2972,39 @@ describe('every other label and subject reads a reply as before this work (F4-05
     }
   });
 });
+
+describe('math-board-32 worked example learner turns', () => {
+  const rows = [
+    { afterStepId: 'setup', think: 'prediction' },
+    { afterStepId: 'predict', think: 'simpleCalculation' },
+  ];
+  it('preserves multiple authored pauses in order, each before the next speech', () => {
+    const board = program();
+    const result = checkedQuestions(board, rows, explanation, false, 'math-board-32', true);
+    expect(result.questionWarning).toBeUndefined();
+    const actions = episodeActions('scene', {
+      content: { type: 'whiteboard-episode', formatVersion: 1, program: board },
+      scientificIssueReports: [],
+      ...result,
+    });
+    expect(actions).toMatchObject([
+      { type: 'speech' },
+      { type: 'pause', resume: 'auto', durationMs: 5000, allowContinue: true },
+      { type: 'speech' },
+      { type: 'pause', resume: 'auto', durationMs: 10000, allowContinue: true },
+      { type: 'speech', text: 'ثمانية أكبر من خمسة، نفس الاتجاه.' },
+    ]);
+  });
+  it('does not time legacy, unverified, required, terminal or malformed stops', () => {
+    for (const result of [
+      checkedQuestions(program(), rows, explanation, false, 'math-board-31', true),
+      checkedQuestions(program(), rows, explanation, false, 'math-board-32'),
+      checkedQuestions(program(), rows, { ...explanation, required: true }, false, 'math-board-32', true),
+      checkedQuestions(program(), [{ afterStepId: 'result', think: 'prediction' }], explanation, false, 'math-board-32', true),
+      checkedQuestions(program(), [...rows, rows[1]], explanation, false, 'math-board-32', true),
+    ]) {
+      expect(result.checks.size).toBeGreaterThan(0);
+      expect([...result.checks.values()].every((h) => h.type === 'pause' && h.resume === 'learner')).toBe(true);
+    }
+  });
+});

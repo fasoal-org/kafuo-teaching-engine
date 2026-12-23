@@ -219,6 +219,49 @@ export function stepNarrationPlaybackFor(
   };
 }
 
+/**
+ * Every released part of the narration, one clip per step and recorded run, up to the last
+ * sentence this learner was given. A clip holds only its own sentences and ink windows, on
+ * its own clock. Nothing after `end` is measured, named or counted.
+ */
+export function releasedStepClipsFor(
+  scene: AppScene,
+  delivered: ReadonlyMap<string, readonly number[]>,
+  end?: Pick<VerifiedNativeSentenceCursor, 'lastVisibleSentenceId'>,
+) {
+  if (scene.type !== 'whiteboard-episode' || !isWhiteboardEpisodeContent(scene.content)) return [];
+  const clips: Omit<NonNullable<ReturnType<typeof stepNarrationPlaybackFor>>, 'hold'>[] = [];
+  for (const step of scene.content.program.steps) {
+    const ops = delivered.get(step.id);
+    if (!ops) break;
+    let last = step.sentences.length - 1;
+    const stop = step.sentences.findIndex(({ id }) => id === end?.lastVisibleSentenceId);
+    if (stop >= 0) last = stop;
+    // From the last sentence back: each plan names the run it belongs to.
+    const own: typeof clips = [];
+    while (last >= 0) {
+      const playback = stepNarrationPlaybackFor(scene, step.id, ops, {
+        lastVisibleSentenceId: step.sentences[last]!.id,
+        activeHoldActionId: null,
+      });
+      if (!playback) break;
+      const { plan, timeline } = playback;
+      const spoken = new Set(plan.sentences.map(({ sentenceId }) => sentenceId));
+      own.unshift({
+        plan,
+        timeline: {
+          ...timeline,
+          entries: timeline.entries.filter(({ sentenceId }) => spoken.has(sentenceId)),
+        },
+      });
+      last -= plan.sentences.length;
+    }
+    clips.push(...own);
+    if (stop >= 0) break;
+  }
+  return clips;
+}
+
 interface NativeStepAudioPin {
   sceneId: string;
   stepId: string;
@@ -227,20 +270,35 @@ interface NativeStepAudioPin {
   sentenceCursor?: VerifiedNativeSentenceCursor;
 }
 
+/**
+ * A released clip to hear again. Its cursor is the clip's own last sentence. It opens nothing
+ * by itself: every read is checked against the learner's live position.
+ */
+interface NativeReplayAudioPin extends NativeStepAudioPin {
+  sentenceCursor: VerifiedNativeSentenceCursor;
+  /** Which live position this delivery was made from. */
+  position: 'sentence' | 'step';
+}
+
 interface NativeStepAudioToken extends NativeStepAudioPin {
-  kind: 'whiteboard-step-audio-v1';
+  kind: 'whiteboard-step-audio-v1' | 'whiteboard-replay-audio-v1';
+  position?: 'sentence' | 'step';
   binding: string;
   fileName: string;
   exp: number;
 }
 
 const KIND = 'whiteboard-step-audio-v1';
+const REPLAY_KIND = 'whiteboard-replay-audio-v1';
 
 function audioPath(stageId: string, fileName: string): string {
   return `/api/classroom-media/${stageId}/audio/${fileName}`;
 }
 
-function grantBinding(grant: VerifiedEditorGrant): string | null {
+function grantBinding(
+  grant: VerifiedEditorGrant,
+  kind: NativeStepAudioToken['kind'] = KIND,
+): string | null {
   if (
     process.env.TEACHING_ENGINE_WHITEBOARD_STAFF_PREVIEW_QUALIFIED !== 'true' ||
     !grantSecret() ||
@@ -256,7 +314,7 @@ function grantBinding(grant: VerifiedEditorGrant): string | null {
     return null;
   return sign(
     JSON.stringify([
-      KIND,
+      kind,
       grant.tenantId,
       grant.versionId,
       grant.stageId,
@@ -284,14 +342,56 @@ export function signNativeStepAudio(
   return `${audioPath(grant.stageId, fileName)}?wbAudio=${token}`;
 }
 
+/** A separate link kind: a replay link never opens the live clip, nor the live link a replay. */
+export function signNativeReplayAudio(
+  grant: VerifiedEditorGrant,
+  pin: NativeReplayAudioPin,
+  fileName: string,
+): string | null {
+  const binding = grantBinding(grant, REPLAY_KIND);
+  if (!binding || !/^tts-[A-Za-z0-9_-]+\.(mp3|wav)$/.test(fileName)) return null;
+  const token = encodeSigned<NativeStepAudioToken>({
+    ...pin,
+    kind: REPLAY_KIND,
+    binding,
+    fileName,
+    exp: grant.exp,
+  });
+  return `${audioPath(grant.stageId, fileName)}?wbReplay=${token}`;
+}
+
+export function readNativeReplayAudioLink(
+  grant: VerifiedEditorGrant,
+  fileName: string,
+  params: URLSearchParams,
+): NativeReplayAudioPin | null {
+  const link = readAudioLink(grant, fileName, params, 'wbReplay', REPLAY_KIND);
+  return link?.sentenceCursor && link.position
+    ? { ...link, sentenceCursor: link.sentenceCursor, position: link.position }
+    : null;
+}
+
 /** Verify link integrity and cookie scope. The caller still needs fresh step authorization. */
 export function readNativeStepAudioLink(
   grant: VerifiedEditorGrant,
   fileName: string,
   params: URLSearchParams,
 ): NativeStepAudioPin | null {
-  const binding = grantBinding(grant);
-  const token = params.get('wbAudio');
+  const link = readAudioLink(grant, fileName, params, 'wbAudio', KIND);
+  if (!link) return null;
+  const { position: _none, ...pin } = link;
+  return pin;
+}
+
+function readAudioLink(
+  grant: VerifiedEditorGrant,
+  fileName: string,
+  params: URLSearchParams,
+  name: string,
+  kind: NativeStepAudioToken['kind'],
+): (NativeStepAudioPin & Pick<NativeStepAudioToken, 'position'>) | null {
+  const binding = grantBinding(grant, kind);
+  const token = params.get(name);
   if (
     !binding ||
     !token ||
@@ -303,7 +403,7 @@ export function readNativeStepAudioLink(
   const decoded = decodeSigned<NativeStepAudioToken>(token);
   if (
     !decoded ||
-    decoded.kind !== KIND ||
+    decoded.kind !== kind ||
     decoded.binding !== binding ||
     decoded.fileName !== fileName ||
     !Number.isSafeInteger(decoded.exp) ||
@@ -319,7 +419,8 @@ export function readNativeStepAudioLink(
     !/^[0-9a-f]{64}$/.test(decoded.programDigest)
   )
     return null;
-  const { sceneId, stepId, stageRevision, programDigest, sentenceCursor } = decoded;
+  const { sceneId, stepId, stageRevision, programDigest, sentenceCursor, position } = decoded;
+  if (position !== undefined && position !== 'sentence' && position !== 'step') return null;
   if (
     sentenceCursor !== undefined &&
     (!sentenceCursor ||
@@ -336,5 +437,6 @@ export function readNativeStepAudioLink(
     stageRevision,
     programDigest,
     ...(sentenceCursor && { sentenceCursor }),
+    ...(position && { position }),
   };
 }

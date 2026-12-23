@@ -1116,7 +1116,7 @@ describe('Help grounding of a quiz slide (O-3)', () => {
       });
       for (const read of [stageHelp, helpCard]) {
         expect(read.sceneText).toBe('');
-        expect(read.sceneTitle).toBe('Episode 1');
+        expect(read.sceneTitle).toBe('');
         expect(read.scene.content).toEqual(WHITEBOARD_EPISODE_LEARNER_REFUSAL);
         expect(read.scene).not.toHaveProperty('actions');
         const json = JSON.stringify({ scene: read.scene, text: read.sceneText });

@@ -38,13 +38,17 @@ import {
 } from '@openmaic/storage/server/reference';
 
 import { withPlainJsonDocumentWrites } from '@/lib/document-store/plain-json-store';
-import type { AppStage } from '@/lib/document-store/persistence-types';
+import type { AppDocument, AppStage } from '@/lib/document-store/persistence-types';
 import { validateAppScene, validateAppStage } from '@/lib/document-store/validators';
 import {
   createOwnerBoundDocumentStore,
   type TransactionSource,
 } from '@/lib/persistence/owner-bound-document-store';
-import { appendReviewEvent } from '@/lib/persistence/teaching-package';
+import {
+  appendReviewEvent,
+  readRetainedVersionContext,
+  readVersionById,
+} from '@/lib/persistence/teaching-package';
 import {
   isPgUniqueViolation,
   TeachingPackageError,
@@ -52,6 +56,8 @@ import {
   type TeachingPackageErrorCode,
 } from '@/lib/server/teaching-package/errors';
 import { WHITEBOARD_PREDECESSOR_CHANGED } from '@/lib/server/teaching-package/definition-verbatim-guard';
+import { readPlannerChange, withScene } from '@/lib/server/teaching-package/math-planner-change';
+import { mathPlannerPin } from '@/lib/server/teaching-package/math-planner-pin';
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
 import {
   reclaimExpiredSceneInsertions,
@@ -1100,6 +1106,35 @@ export async function readSceneRegenerationStatus(
 // ---------------------------------------------------------------------------
 
 /**
+ * Mathematics Planner V3 only: refuse to put a Scene back that would leave the lesson short of
+ * what it owes, or that nobody here can judge. A lesson without a label is not looked at.
+ */
+async function requireRestorablePlan(
+  pool: ConnectableQueryable,
+  regeneration: SceneRegeneration,
+  load: () => Promise<AppDocument | null>,
+): Promise<void> {
+  const { versionId, tenantId, previousScene } = regeneration;
+  const snapshot = (await readRetainedVersionContext(pool, versionId, { tenantId }))?.inputSnapshot;
+  if (!snapshot || mathPlannerPin(snapshot) === 'none') return;
+  const version = await readVersionById(pool, versionId);
+  const document = await load();
+  // The write itself refuses a Stage or a version that is gone.
+  if (!version || !document) return;
+  const planner = await readPlannerChange(pool, version, document, { snapshot, restored: true });
+  const owed = planner?.(document, {
+    outline: document.outline,
+    scenes: withScene(document.scenes, previousScene),
+  });
+  if (owed)
+    throw new TeachingPackageError(
+      'REGENERATION_NOT_RESTORABLE',
+      `${owed.message}; the slide in place stays`,
+      owed.details,
+    );
+}
+
+/**
  * Restore the pre-image of a succeeded regeneration, through the same
  * owner-bound path, only while the Scene is still exactly the regenerated one
  * (its revision equals `result_scene_rev`).
@@ -1224,6 +1259,11 @@ export async function restoreSceneRegeneration(
         await guard(queryable, operation, phase);
       },
     }),
+  );
+  await requireRestorablePlan(
+    pool,
+    initial,
+    async () => (await store.loadDocument(initial.stageId)) as AppDocument | null,
   );
   try {
     await store.putScene(initial.stageId, initial.previousScene);

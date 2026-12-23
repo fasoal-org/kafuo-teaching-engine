@@ -15,6 +15,7 @@
  *   scene is then written under the revision it was read at (`writeSceneAtRev`), so a
  *   write in between is `409 SCENE_REVISION_CONFLICT` and nothing lands;
  * - runs the editor's sacred-text guard on the scene it is about to write;
+ * - in a lesson of the mathematics Planner V3, takes nothing from what the plan owes;
  * - records an agent op row ON THE WRITE'S OWN TRANSACTION (actor, result rev, result
  *   fingerprint without narration audio, "aligned before") — A8's proof — plus the
  *   `scene_changed: edited` webhook;
@@ -78,6 +79,11 @@ import {
   normalizeSceneDigits,
   packageDigitStyle,
 } from '@/lib/server/teaching-package/learner-first-source';
+import {
+  PLANNER_CHANGE_RULE,
+  readPlannerChange,
+  withScene,
+} from '@/lib/server/teaching-package/math-planner-change';
 import { TEACHING_PACKAGE_STAGE_OWNER } from '@/lib/server/teaching-package/owner';
 import { sacredSceneEditRefusal } from '@/lib/server/teaching-package/sacred-text-edit-guard';
 import { findSacredSpans, htmlToText } from '@/lib/server/teaching-package/sacred-text';
@@ -226,6 +232,31 @@ async function assertSacredUnchanged(context: AgentEditContext, scene: AppScene)
   }
 }
 
+/**
+ * Mathematics Planner V3 only: an edit is refused when the lesson would not deliver any more what
+ * its plan owes, such as an exercise of the learner's attempt or a question a quiz is bound to.
+ */
+async function assertPlanStillDelivered(
+  context: AgentEditContext,
+  document: AppDocument,
+  scene: AppScene,
+): Promise<void> {
+  const planner = await readPlannerChange(context.pool, context.version, document, {
+    unchecked: true,
+  });
+  const owed = planner?.(document, {
+    outline: document.outline,
+    scenes: withScene(document.scenes, scene),
+  });
+  if (owed) {
+    throw new TeachingPackageError('INVALID_REQUEST', `${owed.message}; nothing was written`, {
+      field: 'sceneId',
+      rule: PLANNER_CHANGE_RULE,
+      ...owed.details,
+    });
+  }
+}
+
 /** A prior row of this key: "done" from it, or `IDEMPOTENCY_KEY_REUSED`. */
 async function replayed(
   context: AgentEditContext,
@@ -345,6 +376,7 @@ async function runSceneEdit(
   const built = await plan.build(structuredClone(live.scene), document);
   const next = { ...built.next, updatedAt: (context.now ?? Date.now)() } as AppScene;
   await assertSacredUnchanged(context, next);
+  await assertPlanStillDelivered(context, document, next);
   const events = await loadSceneWriteEvents(context.pool as never, context.version.id, stageId, [
     plan.sceneId,
   ]);

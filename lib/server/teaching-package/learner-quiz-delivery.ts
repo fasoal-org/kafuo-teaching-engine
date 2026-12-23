@@ -45,7 +45,9 @@ function learnerQuestion(raw: unknown): Record<string, unknown> | null {
   return question;
 }
 
-export function isQuizContent(value: unknown): value is Record<string, unknown> {
+export function isQuizContent(
+  value: unknown,
+): value is Record<string, unknown> & { type: 'quiz'; questions: unknown[] } {
   return isRecord(value) && value.type === 'quiz' && Array.isArray(value.questions);
 }
 
@@ -74,9 +76,29 @@ function isWhiteboardEpisode(value: Record<string, unknown>): boolean {
   );
 }
 
+/**
+ * The title of a board as a learner may read it. A title can say the answer, so it is sent only
+ * when the whole board is out. That its words were already read is no reason: "9" is in the
+ * question "Is it 9 or 12?" too. Until then the board carries the label of its first released
+ * step. A stop still open after the last sentence (`holdOpen`) keeps the board unfinished.
+ */
+export function releasedBoardTitle(
+  title: string,
+  stored: { readonly steps: readonly { readonly sentences: readonly unknown[] }[] },
+  delivered: readonly { readonly title: string; readonly sentences: readonly unknown[] }[],
+  holdOpen = false,
+): string {
+  const whole =
+    !holdOpen &&
+    delivered.length === stored.steps.length &&
+    delivered.at(-1)?.sentences.length === stored.steps.at(-1)?.sentences.length;
+  return whole ? title : (delivered[0]?.title ?? '');
+}
+
 function learnerWhiteboardScene(
   value: Record<string, unknown>,
   program?: WhiteboardBridgeProgram,
+  holdOpen = false,
 ): Record<string, unknown> {
   // Content alone (no scene around it): the refusal is the whole answer.
   if (!('content' in value)) return { ...WHITEBOARD_EPISODE_LEARNER_REFUSAL };
@@ -84,6 +106,18 @@ function learnerWhiteboardScene(
   for (const field of REFUSED_EPISODE_SCENE_FIELDS) {
     if (field in value) scene[field] = value[field];
   }
+  // A board that is not out yet has no name. The client shows a neutral one.
+  const stored = isRecord(value.content) && value.content.program;
+  if ('title' in scene)
+    scene.title =
+      program && isRecord(stored) && typeof scene.title === 'string'
+        ? releasedBoardTitle(
+            scene.title,
+            stored as unknown as Parameters<typeof releasedBoardTitle>[1],
+            program.steps,
+            holdOpen,
+          )
+        : '';
   scene.content = program
     ? { type: 'whiteboard-episode', formatVersion: 1, program }
     : { ...WHITEBOARD_EPISODE_LEARNER_REFUSAL };
@@ -94,19 +128,29 @@ function learnerWhiteboardScene(
  * Deep-copies [payload], replacing every quiz content object (`{ type: 'quiz',
  * questions }`) with its learner projection and every whiteboard episode with its
  * refusal. Works on any documents GET shape — a whole document, a single scene, or
- * anything nesting them.
+ * anything nesting them. [openHoldSceneId] is the board whose current stop is still open.
  */
 export function sanitizeLearnerDelivery(
   payload: unknown,
   completedWhiteboardPrograms?: ReadonlyMap<string, WhiteboardBridgeProgram>,
+  openHoldSceneId?: string,
+  gradedQuizIds?: ReadonlySet<string>,
 ): unknown {
-  return sanitizeLearnerNode(payload, completedWhiteboardPrograms, true);
+  return sanitizeLearnerNode(
+    payload,
+    completedWhiteboardPrograms,
+    true,
+    openHoldSceneId,
+    gradedQuizIds,
+  );
 }
 
 function sanitizeLearnerNode(
   payload: unknown,
   completedWhiteboardPrograms?: ReadonlyMap<string, WhiteboardBridgeProgram>,
   documentRoot = false,
+  openHoldSceneId?: string,
+  gradedQuizIds?: ReadonlySet<string>,
 ): unknown {
   if (Array.isArray(payload)) return payload.map((entry) => sanitizeLearnerNode(entry));
   if (!isRecord(payload)) return payload;
@@ -114,7 +158,11 @@ function sanitizeLearnerNode(
   // The stored episode's fields are never copied.
   if (isWhiteboardEpisode(payload)) {
     const program = typeof payload.id === 'string' && completedWhiteboardPrograms?.get(payload.id);
-    return learnerWhiteboardScene(payload, program || undefined);
+    return learnerWhiteboardScene(
+      payload,
+      program || undefined,
+      openHoldSceneId !== undefined && payload.id === openHoldSceneId,
+    );
   }
   // GTP DG5-WP4: an in-slide activity's key and full explanation never reach a learner,
   // whatever the client declares (allowlist, like quiz content).
@@ -128,11 +176,32 @@ function sanitizeLearnerNode(
     };
   }
   const copy: Record<string, unknown> = {};
+  const quizScene = payload.type === 'quiz' || isQuizContent(payload.content);
   for (const [key, value] of Object.entries(payload)) {
+    // A question is public, but its enclosing scene title can be the answer.
+    if (
+      quizScene &&
+      key === 'title' &&
+      !(typeof payload.id === 'string' && gradedQuizIds?.has(payload.id))
+    ) {
+      copy.title = '';
+      continue;
+    }
+    // Planner V3: these digests cover the answer key, and the options are known, so a learner
+    // could work the key out from them.
+    if (key === 'auditedQuestions') continue;
     // Document and per-scene GET are the only payload shapes for a projected program.
     copy[key] =
-      documentRoot && key === 'scenes' && Array.isArray(value) && completedWhiteboardPrograms
-        ? value.map((scene) => sanitizeLearnerNode(scene, completedWhiteboardPrograms))
+      documentRoot && key === 'scenes' && Array.isArray(value)
+        ? value.map((scene) =>
+            sanitizeLearnerNode(
+              scene,
+              completedWhiteboardPrograms,
+              false,
+              openHoldSceneId,
+              gradedQuizIds,
+            ),
+          )
         : sanitizeLearnerNode(value);
   }
   return withoutActivityFallbackExplanation(copy);

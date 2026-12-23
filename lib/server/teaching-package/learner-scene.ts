@@ -120,11 +120,12 @@ export async function readLearnerScene(
   // WB-AS03: the learner's authorized step does not prove what was painted. Until Help
   // can verify a completed frame, return the learner refusal with no board text.
   if (isNativeWhiteboardScene(scene)) {
+    const released = sanitizeLearnerDelivery(scene) as AppScene;
     return {
       version,
       document,
-      scene: sanitizeLearnerDelivery(scene) as AppScene,
-      sceneTitle: typeof scene.title === 'string' ? scene.title : '',
+      scene: released,
+      sceneTitle: typeof released.title === 'string' ? released.title : '',
       sceneText: '',
     };
   }
@@ -137,12 +138,13 @@ export async function readLearnerScene(
         version.teachingModel?.version ?? null,
       )
     : scene;
+  const safe = shown.type === 'quiz' ? { ...shown, title: '' } : shown;
   return {
     version,
     document,
-    scene,
-    sceneTitle: typeof scene.title === 'string' ? scene.title : '',
-    sceneText: renderSceneText(shown, { quizAnalysis: false }),
+    scene: shown.type === 'quiz' ? safe : scene,
+    sceneTitle: typeof safe.title === 'string' ? safe.title : '',
+    sceneText: renderSceneText(safe, { quizAnalysis: false }),
   };
 }
 

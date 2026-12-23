@@ -199,7 +199,7 @@ export function SceneSidebar({
                           : 'text-gray-600 dark:text-gray-300 group-hover:text-gray-900 dark:group-hover:text-gray-100',
                       )}
                     >
-                      {scene.title}
+                      {scene.title || t('edit.slideInsertion.untitledPart', { order: index + 1 })}
                     </span>
                   </div>
                 </div>

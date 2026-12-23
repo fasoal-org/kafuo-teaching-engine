@@ -379,6 +379,29 @@ describe('signed native advance route', () => {
     expect(mocks.advanceLearnerNativeEpisode).not.toHaveBeenCalled();
   });
 
+  it('repeats one release under its own key, and only for the learner of the grant', async () => {
+    const release = { ...body, activeHoldActionId: 'think' };
+    const [one, two] = [await advance(release), await advance(release)];
+    expect(await one.json()).toEqual(await two.json());
+    const sent = mocks.advanceLearnerNativeEpisode.mock.calls.map(([command]) => command);
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toEqual(sent[0]);
+    expect(sent[0]).toMatchObject({ idempotencyKey: body.idempotencyKey, learnerRef });
+
+    // The client cannot say that a stop is optional.
+    for (const claim of [{ optional: true }, { allowContinue: true }, { purpose: 'thinking' }])
+      expect((await advance({ ...release, ...claim })).status).toBe(400);
+    expect(mocks.advanceLearnerNativeEpisode).toHaveBeenCalledTimes(2);
+
+    // The same request under another learner's grant moves that learner only.
+    const other = 'm'.repeat(32);
+    mocks.grants = [{ ...GRANT, learnerRef: other }];
+    await advance(release);
+    expect(mocks.advanceLearnerNativeEpisode).toHaveBeenLastCalledWith(
+      expect.objectContaining({ learnerRef: other, activeHoldActionId: 'think' }),
+    );
+  });
+
   it('G2-11 forwards arrive and resume only for an exact active automatic pause', async () => {
     for (const autoPause of ['arrive', 'resume'] as const) {
       expect((await advance({ ...body, autoPause, activeHoldActionId: 'pause-1' })).status).toBe(

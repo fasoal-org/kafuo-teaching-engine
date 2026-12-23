@@ -5,6 +5,7 @@
 /** Prompt template identifier for generation-owned prompts. */
 export type PromptId =
   | 'requirements-to-outlines'
+  | 'whiteboard-math-lesson-planner-v3'
   | 'slide-content'
   | 'quiz-content'
   | 'simulation-content'

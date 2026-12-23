@@ -15,7 +15,11 @@ import { join } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
-import type { SceneOutline } from '@openmaic/generation';
+import { WhiteboardWriterError, type SceneOutline } from '@openmaic/generation';
+import {
+  BOARD_PLAN_REASONS,
+  PLACEMENT_REASONS,
+} from '@/lib/server/teaching-package/whiteboard-episode/layout-engine';
 import {
   generateClassroom,
   currencyConflict,
@@ -32,7 +36,15 @@ import {
 } from '@/lib/server/teaching-package/evaluation-spend';
 import { factsDroppedByWriter } from '@/lib/server/teaching-package/book-fact-coverage';
 import { LESSON_BUDGET_V16_TEACHING_MODEL } from '@/lib/server/teaching-package/book-coverage';
+import { createMathPlannerAssessments } from '@/lib/server/teaching-package/math-planner-assessment';
+import {
+  boundQuizReferences,
+  boundQuizSourceUnits,
+  isConceptualFallback,
+} from '@/lib/server/teaching-package/math-planner-evidence';
+import { askedReference, asksConcept } from '@/lib/server/teaching-package/math-planner-identity';
 import { resolveSubjectModelPolicy } from '@/lib/server/teaching-model/resolve-policy';
+import { mathLesson } from '../fixtures/math-planner-lesson';
 import {
   readWhiteboardLedger,
   requireWhiteboardLedger,
@@ -452,6 +464,43 @@ describe('governed Whiteboard-Only episode pipeline', () => {
     expect(JSON.stringify(produced.outlines)).not.toContain('987654321');
   });
 
+  it('keeps the hidden working with its own solution through a repaired Writer reply', async () => {
+    const working = 'Divide both sides by -2 and flip the sign';
+    const regularReply = callLLM.getMockImplementation()!;
+    let broken = false;
+    callLLM.mockImplementation(
+      async (params: { messages: { content: string }[] }, stage: string) => {
+        const result = await regularReply(params, stage);
+        if (broken || !params.messages[1]!.content.includes('Episode ID: positive-side'))
+          return result;
+        broken = true;
+        return { ...result, text: '{"type":"whiteboard-episode","formatVersion":1}' };
+      },
+    );
+    const produced = await run(
+      {},
+      {
+        finalizeOutlines: (planned) =>
+          planned.map(
+            (outline): SceneOutline =>
+              outline.id === 'positive-side'
+                ? { ...outline, teachingRole: 'worked_example', keyPoints: [working] }
+                : outline,
+          ),
+      },
+    );
+    const written = callLLM.mock.calls.filter(
+      ([params, stage]) => stage !== 'scene-outlines-stream' && params.messages.length > 0,
+    );
+    const shown = written.filter(([params]) => JSON.stringify(params.messages).includes(working));
+    // The first reply and its repair, both for the episode that solves the task.
+    expect(shown).toHaveLength(2);
+    for (const [params] of shown)
+      expect(params.messages[1].content).toContain('Episode ID: positive-side');
+    // What is played before it, the learner's own attempt included, never holds it.
+    expect(JSON.stringify(produced.scenes.slice(0, 2))).not.toContain(working);
+  });
+
   it('finalizes sparse lesson 214 outlines and writes the dependent episode and quiz', async () => {
     const outlines = plan();
     Reflect.deleteProperty(outlines[0]!, 'description');
@@ -811,6 +860,324 @@ describe('governed Whiteboard-Only episode pipeline', () => {
       expect(!!result.outlines[1]?.checkQuizDropped).toBe(choice !== 1);
     },
   );
+
+  describe('Planner V3: the quiz of an objective, tied to exact book items', () => {
+    const lesson = mathLesson();
+    const { pools } = lesson.projection;
+    const evidence = lesson.evidence;
+    /** The hooks the runner hands over, on the binding the plan made for `ref`. */
+    const hooks = (chosenRefs: string | readonly string[] | null) => {
+      const assessments = createMathPlannerAssessments(pools);
+      const records = pools.objectives.flatMap(({ records }) => records);
+      const refs = [chosenRefs ?? []].flat();
+      const chosen = records.filter((record) => refs.includes(record.ref));
+      const quiz = plan()[1]!;
+      // The plan cites the item it names. This lesson of three outlines has its own positions.
+      const { teachingStage, ...unplaced } = quiz;
+      const [planned] = assessments.bind([
+        {
+          ...unplaced,
+          keyPoints: refs.length > 0 ? refs.map((ref) => `[${ref}] question`) : ['question'],
+          sourceContentUnitIds:
+            chosen.length > 0
+              ? [...new Set(chosen.flatMap(({ unitIds }) => unitIds))]
+              : ['example-1'],
+          quizConfig: { ...unplaced.quizConfig!, questionCount: Math.max(refs.length, 1) },
+        },
+      ]);
+      const bound = { ...planned!, teachingStage };
+      const of = (outline: SceneOutline) => assessments.bindingOf(outline.id);
+      const checkQuizKeys: GenerateClassroomInput['checkQuizKeys'] = {
+        referencesOf: (outline) =>
+          outline.type === 'quiz' ? boundQuizReferences(of(outline), evidence) : null,
+        mayDerive: (outline) => isConceptualFallback(of(outline)),
+        sourceUnitsOf: (outline) => {
+          const binding = of(outline);
+          return binding ? boundQuizSourceUnits(binding, lesson.input.units, evidence) : null;
+        },
+        identityOf: () => (stem, reference, question) =>
+          askedReference(stem, reference, evidence, question),
+        asksConcept: (outline, question) =>
+          asksConcept(
+            question,
+            boundQuizSourceUnits(of(outline)!, lesson.input.units, evidence).map(
+              ({ text }) => text,
+            ),
+          ) === 'bound',
+      };
+      return { bound, checkQuizKeys };
+    };
+    const slope = (points: string) => ({
+      id: 'q',
+      type: 'single',
+      question: `Find the slope of the line through ${points}.`,
+      options: ['3', '5', '7', '9'],
+      answer: ['A'],
+      analysis: 'The slope is the change in y over the change in x.',
+      reference: 'ITEM_1',
+    });
+    const ITEM_8 = slope('(41, 43) and (42, 46)');
+    /** The same answer, 3, on another exercise of the same list. */
+    const ITEM_7 = slope('(31, 33) and (32, 36)');
+    /** What the learner reads instead of the writer's words: the book's instruction and values. */
+    const inTheBook = (points: string) =>
+      `أوجد ميل المستقيم المار بالنقطتين في كل مما يأتي:\n${points}`;
+    const BOOK_7 = inTheBook('(31, 33)، (32, 36)');
+    const BOOK_8 = inTheBook('(41, 43)، (42, 46)');
+
+    /** Writes only the quiz of a lesson whose boards are already saved. */
+    async function write(
+      ref: string | readonly string[] | null,
+      answers: (object | object[])[],
+      more: Partial<GenerateClassroomInput> = {},
+      /** What the independent mathematics check finds wrong with the first question. */
+      found: string[] = [],
+    ) {
+      const judges = { audits: 0, solutions: 0 };
+      const first = await run();
+      const { bound, checkQuizKeys } = hooks(ref);
+      const original = callLLM.getMockImplementation()!;
+      const writer: string[] = [];
+      const pictures: string[] = [];
+      const audited: string[] = [];
+      callLLM.mockImplementation(async (params, stage) => {
+        if (stage !== 'scene-content:quiz') return original(params, stage);
+        const { content: system } = params.messages[0];
+        const { content: user } = params.messages[1];
+        const usage = { inputTokens: 10, outputTokens: 10 };
+        let reply: unknown;
+        const answer = [answers[Math.min(Math.max(writer.length, 1), answers.length) - 1]!].flat();
+        if (system.includes('Blind mathematics solver')) {
+          judges.solutions += 1;
+          reply = { choice: 1, reason: 'the rule', unique: true, grounded: true };
+        } else if (system.includes('Independent mathematics verifier')) {
+          judges.audits += 1;
+          audited.push(typeof user === 'string' ? user : JSON.stringify(user));
+          reply = answer.map((_, index) => ({
+            question: index + 1,
+            issues: index === 0 ? found : [],
+          }));
+        } else {
+          writer.push(typeof user === 'string' ? user : JSON.stringify(user));
+          pictures.push(JSON.stringify(user));
+          reply = [answers[Math.min(writer.length, answers.length) - 1]!].flat();
+        }
+        return { text: JSON.stringify(reply), finishReason: 'stop', usage, totalUsage: usage };
+      });
+      const result = await run(
+        {
+          sourceUnits: lesson.input.units.map(({ id, text }) => ({ id, text })),
+          bookGroundedQuestions: { checkUnitIds: [] },
+          checkQuizKeys: { ...checkQuizKeys!, ...more.checkQuizKeys },
+          ...(more.pdfContent ? { pdfContent: more.pdfContent } : {}),
+        },
+        {
+          resumeOutlines: {
+            outlines: first.outlines.map((outline) =>
+              outline.type === 'quiz' ? { ...bound, order: outline.order } : outline,
+            ),
+            courseTitle: first.stage.name,
+            languageDirective: 'Use English.',
+          },
+          resumeScenes: {
+            stageId: first.stage.id,
+            stage: first.stage,
+            scenes: first.scenes.filter((scene) => scene.type !== 'quiz'),
+            regenerateOutlineIds: [bound.id],
+            sourceServingMapping: {},
+            sourceManifest: [],
+          },
+        },
+      );
+      const quiz = result.scenes.find((scene) => scene.type === 'quiz');
+      return {
+        writer,
+        judges,
+        pictures,
+        audited,
+        questions: quiz?.content.type === 'quiz' ? quiz.content.questions : null,
+        marks: (quiz?.generationIssues ?? []).map(({ code }) => code),
+        dropped: result.outlines.find(({ id }) => id === bound.id)?.checkQuizDropped,
+      };
+    }
+
+    const refOf = (find: (record: (typeof pools)['objectives'][0]['records'][0]) => boolean) =>
+      pools.objectives.flatMap(({ records }) => records).find(find)!.ref;
+    const item8 = refOf(({ identity }) => 'label' in identity && identity.label === '8');
+    const concept = refOf(({ priority }) => priority === 5);
+
+    it('shows the writer its own item only, and delivers the question of that item', async () => {
+      const { writer, questions } = await write(item8, [ITEM_8]);
+      expect(writer).toHaveLength(1);
+      expect(writer[0]).toContain('(41, 43)');
+      expect(writer[0]).not.toMatch(/\(31, 33\)|\(21, 23\)|\(2, 4\)/);
+      expect(questions).toEqual([expect.objectContaining({ question: BOOK_8 })]);
+    });
+
+    // Owner decision, 23 December 2026: the book prints the question, so the server puts it there
+    // and the model writes the options and the explanation.
+    it('asks a book item in the book’s words, whatever words the writer found', async () => {
+      const usual = structuredClone(await write(item8, [ITEM_8]));
+      const FRESH = 'A road climbs from (41, 43) up to (42, 46). How steep is this road?';
+      const fresh = structuredClone(await write(item8, [{ ...ITEM_8, question: FRESH }]));
+      expect(fresh.questions).toEqual(usual.questions);
+      expect(fresh.questions![0]).toMatchObject({ question: BOOK_8, analysis: ITEM_8.analysis });
+      // The mathematics check reads what the learner reads, and nothing is asked twice for it.
+      expect(fresh.audited).toHaveLength(1);
+      expect(fresh.audited[0]).toContain(JSON.stringify(BOOK_8));
+      expect(fresh.audited[0]).not.toContain(FRESH);
+      expect(fresh.judges).toEqual(usual.judges);
+      expect(fresh.writer).toHaveLength(1);
+      expect(fresh.writer[0]).toContain('copy the complete Book question into "question"');
+      // Its key is still checked: the right words never save a wrong answer.
+      const wrong = await write(item8, [{ ...ITEM_8, question: FRESH, answer: ['B'] }]);
+      expect(wrong.questions).toBeNull();
+    });
+
+    it('gives the quiz the figure of its own item, never one of a neighbouring task', async () => {
+      const unit = pools.objectives
+        .flatMap(({ records }) => records)
+        .find((record) => record.ref === item8)!.unitIds[0]!;
+      const picture = (id: string, bytes: string) => ({
+        id,
+        src: `data:image/png;base64,${bytes}`,
+        pageNumber: 1,
+        sourceContentUnitIds: [unit],
+      });
+      const pdfContent = {
+        text: 'lesson',
+        images: [],
+        pdfImages: [picture('own', 'T1dO'), picture('other', 'T1RIRVI=')],
+      };
+      const shown = async (keys: object) =>
+        (
+          await write(item8, [ITEM_8], { pdfContent, checkQuizKeys: keys as never })
+        ).pictures.join();
+      const own = await shown({ figuresOf: () => ['own'] });
+      expect(own).toContain('T1dO');
+      expect(own).not.toContain('T1RIRVI=');
+      expect(await shown({ figuresOf: () => [] })).not.toContain('T1dO');
+      // Today's quizzes, which hand over no list, still get every figure of their units.
+      expect(await shown({})).toContain('T1RIRVI=');
+    });
+
+    it('never delivers another item that has the same answer', async () => {
+      const corrected = await write(item8, [ITEM_7, ITEM_8]);
+      expect(corrected.writer).toHaveLength(2);
+      expect(corrected.questions).toEqual([expect.objectContaining({ question: BOOK_8 })]);
+    });
+
+    it('drops the quiz when the second answer asks another item too', async () => {
+      const wrong = await write(item8, [ITEM_7]);
+      expect(wrong.writer).toHaveLength(2);
+      expect(wrong.questions).toBeNull();
+      expect(wrong.dropped).toMatchObject({ reason: 'unverified_answer_key' });
+    });
+
+    it('delivers the questions in the order of the plan, and audits none of them again for it', async () => {
+      const item7 = refOf(({ identity }) => 'label' in identity && identity.label === '7');
+      const [seventh, eighth] = [ITEM_7, { ...ITEM_8, id: 'q2', reference: 'ITEM_2' }];
+      const asked = async (answer: object[]) => {
+        const { questions, judges, writer } = await write([item7, item8], [answer]);
+        return { stems: questions?.map(({ question }) => question), judges, calls: writer.length };
+      };
+      const planned = await asked([seventh, eighth]);
+      expect(planned.stems).toEqual([BOOK_7, BOOK_8]);
+      expect(await asked([eighth, seventh])).toEqual(planned);
+    });
+
+    const about = (question: string, options: string[]) => {
+      const { reference: _none, ...derived } = slope('');
+      return { ...derived, question, options };
+    };
+
+    it('writes the one conceptual question of an objective with no other evidence', async () => {
+      const conceptual = await write(concept, [
+        about('ما العلاقة بين ميلي مستقيمين متوازيين؟', [
+          'الميل نفسه',
+          'الميلان مختلفان',
+          'مجموع الميلين صفر',
+          'حاصل ضرب الميلين سالب واحد',
+        ]),
+      ]);
+      expect(conceptual.writer).toHaveLength(1);
+      expect(conceptual.questions).toHaveLength(1);
+      expect(conceptual.judges.solutions).toBe(1);
+    });
+
+    it('drops a conceptual question about something the lesson never taught, unsolved', async () => {
+      const foreign = await write(concept, [about('ما عاصمة فرنسا؟', ['باريس', 'لندن'])]);
+      expect(foreign.questions).toBeNull();
+      expect(foreign.dropped).toMatchObject({ reason: 'unverified_answer_key' });
+      expect(foreign.judges.solutions).toBe(0);
+    });
+
+    // Third independent check: a rule that demands the book's own words lost nine sound
+    // questions in ten. One that is not certainly wrong goes on, with a mark, and only when the
+    // check every mathematics quiz gets anyway finds nothing against it.
+    describe('a question on a printed fact that nobody proved to ask it', () => {
+      const FACT = {
+        tag: 'FACT_1',
+        item: {
+          contentUnitId: 'rule-3',
+          display: 'printed fact',
+          number: null,
+          answer: { type: 'text' as const, value: '180 درجة' },
+        },
+        question: null,
+        fact: { unitId: 'rule-3', kind: 'number' as const, text: '180 درجة' },
+      };
+      const QUESTION = {
+        ...about('كم تبلغ زوايا أي مثلث معًا؟', ['180 درجة', '90 درجة', '270 درجة', '360 درجة']),
+        reference: 'FACT_1',
+      };
+      const asked = (verdict: 'bound' | 'unproven' | 'other', found: string[] = []) =>
+        write(
+          item8,
+          [QUESTION],
+          {
+            checkQuizKeys: {
+              referencesOf: (outline: SceneOutline) => (outline.type === 'quiz' ? [FACT] : null),
+              mayDerive: () => false,
+              identityOf: () => () => verdict,
+            } as never,
+          },
+          found,
+        );
+
+      it('is delivered for a person to read, without one call more than a proved one', async () => {
+        // Counted at once: the stand-ins of one lesson also answer the next one's first run.
+        const [proved, open] = [
+          structuredClone(await asked('bound')),
+          structuredClone(await asked('unproven')),
+        ];
+        expect(open.questions).toEqual([expect.objectContaining({ question: QUESTION.question })]);
+        expect(open.marks).toContain('QUIZ_DERIVED_KEY_REVIEW');
+        expect(proved.marks).not.toContain('QUIZ_DERIVED_KEY_REVIEW');
+        expect(open.judges).toEqual(proved.judges);
+        expect(open.writer).toHaveLength(proved.writer.length);
+      });
+
+      it('is dropped when the independent check finds anything wrong with it', async () => {
+        const { questions, dropped } = await asked('unproven', ['wrong_answer']);
+        expect(questions).toBeNull();
+        expect(dropped).toMatchObject({ reason: 'unverified_answer_key' });
+      });
+
+      it('is dropped when it certainly asks something else', async () => {
+        const { questions, dropped } = await asked('other');
+        expect(questions).toBeNull();
+        expect(dropped).toMatchObject({ reason: 'unverified_answer_key' });
+      });
+    });
+
+    it('writes nothing for a quiz tied to nothing', async () => {
+      const unbound = await write(null, [ITEM_8]);
+      expect(unbound.writer).toEqual([]);
+      expect(unbound.questions).toBeNull();
+      expect(unbound.dropped).toMatchObject({ reason: 'unverified_answer_key' });
+    });
+  });
 
   it.each(['broken reference', 'bad equation'])(
     'rejects a retained final episode with a %s before saving',
@@ -1473,6 +1840,39 @@ describe('governed Whiteboard-Only episode pipeline', () => {
     expect(requested).toContain(0);
     expect(requested).toContain(1);
     expect(requested).not.toContain(2);
+
+    // A part that cannot be placed is not written again, and staff read which part it is.
+    stale = false;
+    saved.clear();
+    requested.length = 0;
+    const repair = await import('@/lib/server/teaching-package/whiteboard-episode/writer-repair');
+    const bind = repair.bindEpisodeAnchors;
+    const refused = vi.spyOn(repair, 'bindEpisodeAnchors').mockImplementation((raw, context) => {
+      if (!raw.includes('The answer is one')) return bind(raw, context);
+      throw new WhiteboardWriterError(
+        'WHITEBOARD_WRITER_INVALID_PROGRAM',
+        '/program/steps/1/ops/0',
+        BOARD_PLAN_REASONS.route,
+      );
+    });
+    onTestFinished(() => refused.mockRestore());
+    const unplaced = await run(
+      { sacredText: { mode: 'short', quotes: [] } },
+      {
+        resumeOutlines: { outlines, courseTitle: 'Numbers', languageDirective: 'English' },
+        finalizeOutlines: (planned) => planned.filter((p) => p.id === task.id),
+      },
+      recovery,
+      true,
+    );
+    expect([...requested].sort()).toEqual([0, 1]);
+    expect(unplaced.pendingWhiteboard).toEqual([
+      expect.objectContaining({
+        outlineId: task.id,
+        completedSections: [1],
+        reason: 'الأجزاء المطلوب استكمالها 2، 3 (WB_PLAN_ROUTE_P2_S2_O1)',
+      }),
+    ]);
   });
 
   it.each(['scene-content:quiz', 'scene-actions'])(
@@ -1715,6 +2115,60 @@ describe('governed Whiteboard-Only episode pipeline', () => {
       expect([...saved.keys()].some((key) => key.startsWith('scene:'))).toBe(false);
     },
   );
+
+  // The board is placed inside the Writer step. These lessons have no relational board, so
+  // the refusal is raised where the same step reads the reply.
+  it.each([
+    ['the planner', BOARD_PLAN_REASONS.overlap, 1],
+    ['the Writer check', PLACEMENT_REASONS.overlap, 2],
+  ] as const)('handles a lesson whose only board fails %s', async (source, message, count) => {
+    const repair = await import('@/lib/server/teaching-package/whiteboard-episode/writer-repair');
+    const refused = vi.spyOn(repair, 'bindEpisodeAnchors').mockImplementation(() => {
+      throw new WhiteboardWriterError(
+        'WHITEBOARD_WRITER_INVALID_PROGRAM',
+        '/program/steps/0/ops/0',
+        message,
+      );
+    });
+    onTestFinished(() => refused.mockRestore());
+    const saved = new Map<string, string>();
+    const job = run(
+      {},
+      {
+        resumeOutlines: {
+          outlines: plan(),
+          courseTitle: 'Coordinate axes',
+          languageDirective: 'Use English.',
+        },
+        finalizeOutlines: (planned) => planned.filter(({ id }) => id === 'axis'),
+      },
+      {
+        read: async (k) => saved.get(k) ?? null,
+        save: async (k, v) => {
+          saved.set(k, v);
+        },
+        discard: async (k) => {
+          saved.delete(k);
+        },
+      },
+      true,
+    );
+    if (source === 'the planner') {
+      const result = await job;
+      expect(result.scenes).toEqual([]);
+      expect(result.pendingWhiteboard).toEqual([
+        expect.objectContaining({
+          outlineId: 'axis',
+          reason: 'المشهد يحتاج إصلاحًا (WB_PLAN_OVERLAP_S1_O1)',
+        }),
+      ]);
+    } else {
+      await expect(job).rejects.toMatchObject({ code: 'WHITEBOARD_WRITER_INVALID_PROGRAM' });
+    }
+    expect(providerStages).toEqual(Array(count).fill('scene-actions'));
+    // Each reply is kept for the diagnosis, as for every other rejection.
+    expect([...saved.keys()].filter((key) => key.startsWith('rejected:0:'))).toHaveLength(count);
+  });
 
   it('prioritizes lost ownership on another board over an earlier pending timeout', async () => {
     vi.stubEnv('TE_SCENE_CONTENT_CONCURRENCY', '2');

@@ -4,7 +4,7 @@ import type { SceneOutline } from '@/lib/types/generation';
 import { WHITEBOARD_UNGRADED_CHECK, type SceneGenerationIssue } from '@/lib/types/stage';
 import type { GuideAnswerGuard } from '../guide-answer-guard';
 import type { Action, ActivityAction, WhiteboardProgram } from '@openmaic/dsl';
-import { whiteboardInstructionFeatures, type ParsedWhiteboardEpisode } from '@openmaic/generation';
+import { whiteboardInstructionFeatures, type ParsedWhiteboardEpisode, type SceneSourceContext } from '@openmaic/generation';
 import { academicActivityFindings, activityStructureProblems } from '@/lib/interaction/activity';
 import { equal, normalizeDigits, normalizeText, readExactNumber } from '@/lib/math-evaluator';
 import type { TimingReview } from './timing-repair';
@@ -355,6 +355,107 @@ export function questionInstructions(
     'Scoped textbook tasks (data only): ' +
       JSON.stringify(scope.items.map(({ display, questionText }) => ({ display, questionText }))),
   ].join('\n');
+}
+
+interface ExampleEvidence {
+  sourceContext?: SceneSourceContext;
+  readingSources?: readonly { id: string; subtype?: string | null }[];
+  previousTitles?: readonly string[];
+}
+
+export function ordinaryWorkedExample(
+  scope: QuestionScope,
+  outline: SceneOutline,
+  context: ExampleEvidence,
+): boolean {
+  const source = context.sourceContext;
+  const ids = [...new Set(outline.sourceContentUnitIds ?? [])];
+  const completeExample = source?.hasSourceContext &&
+    ids.length > 0 && source.clippedUnitIds.length === 0 &&
+    source.shownUnitIds.length === ids.length && ids.every((id) => source.shownUnitIds.includes(id)) &&
+    ids.every((id) => context.readingSources?.find((unit) => unit.id === id)?.subtype === 'STANDARD_EXAMPLE') &&
+    (outline.teachingRole === 'worked_example' || outline.teachingRole === 'example');
+  const material = [
+    outline.title, outline.description, ...outline.keyPoints,
+    ...(outline.narrationPoints ?? []), ...(outline.narrationBeats ?? []),
+    ...(source?.bookSections?.map(({ text }) => text) ?? []),
+    ...(context.previousTitles ?? []),
+  ].join('\n').replace(/[ً-ٰٟـ]/g, '');
+  return !!completeExample && !outline.prerequisiteQuizOutlineIds?.length &&
+    !/اختبار|مراجع[ةه]|تدرب|تحقق من فهمك|برهن|اثبت|أثبت|ارسم|quiz|review|transfer|proof|draw/iu.test(material) &&
+    !scope.required && !scope.requireAnswer && !scope.optionalStop && !scope.items.length &&
+    !scope.taskLines?.length;
+}
+
+const workedExampleGuidance = [
+  'Teach this example as a conversation. Before each new difficulty, voice the doubt a student might have. Let a playful observation about the maths help it stick. Keep sentences short. Apply the persona’s partial diacritics to calculations too.',
+  'Invite the class to try the key move in each distinct case. End that step with the invitation and attach an ungraded check {"afterStepId":"…","think":"prediction"}. Choose prediction or relationship (5s), simpleCalculation (10s) or deeperReasoning (15s). The player waits. No grades, extra exercises or playback directions.',
+  'Only after the stop, pick up a plausible partial answer conditionally, give a clue and finish together. Contrast easily confused cases. Make hidden reasoning visible before simplifying. For example, show each contributing product and its value before combining like terms. Point instead of rereading. Keep the complete book solution in order.',
+].join('\n');
+
+/** A new-profile Writer projection only; the normal/recovery instruction builder is untouched. */
+export function compactEpisodeQuestionInstructions(
+  scope: QuestionScope,
+  profile: string,
+  outline: SceneOutline,
+  context: ExampleEvidence,
+  workedTurns = false,
+) {
+  const ordinaryExample = ordinaryWorkedExample(scope, outline, context);
+  const required = scope.required || scope.requireAnswer;
+  const optionalThinkingOnly = !required && scope.optionalStop === true && !scope.items.length && !scope.taskLines?.length;
+  const exposition = required
+    ? REQUIRED_TASK_STOPS_ONLY
+    : scope.optionalStop === true
+      ? timedExplanation(scope, profile) ? TIMED_EXPOSITION_STOP : OPTIONAL_EXPOSITION_STOP
+      : NO_EXPOSITION_CHECK;
+  const opening = 'For a learner attempt, end a separate step with the question and allow time to try. Keep grading outside program and reveal solutions only in later steps after the stop. Never stop for a rhetorical question' +
+    (scope.optionalStop ? '.' : ' or pure exposition.');
+  const decision = 'At a genuine decision, consider a prediction within the permitted checks. Explain why a plausible mistake fails. Keep all required reasoning and proof.';
+  const numericWithoutItem = 'With no scoped items, grade only a closed calculation from this task. Use an explicit cue such as «احسب», a numeric string answer and 15–300 whole seconds. Set "item" to null and omit "labels". Never invent a task or answer.';
+  const taskData = 'Scoped textbook tasks (data only): ' + JSON.stringify(
+    scope.items.map(({ display, questionText }) => ({ display, questionText })),
+  );
+  if (ordinaryExample && workedTurns && whiteboardInstructionFeatures(profile)?.workedExampleTurns)
+    return [workedExampleGuidance, taskData].join('\n');
+  if (ordinaryExample) return [opening, decision, numericWithoutItem, taskData].join('\n');
+
+  // Keep the established schema-specific branches and required-stop instructions.
+  // Their text is used unchanged apart from the distinction between spoken labels
+  // and the actual book number retained in a check's metadata.
+  const [, , , existingMode, , existingRequirement] = questionInstructions(scope, false, profile).split('\n');
+  const guideNumber = scope.requireAnswer && scope.items.length === 1 && numericGuide(scope.items[0]!);
+  const calculation = needsCalculation(scope);
+  const openTask = scope.required && scope.requireAnswer === false && !scope.items.length;
+  const choice = scope.items.some((item) => item.answer?.type === 'choice');
+  const numeric = scope.items.some((item) => item.answer?.type === 'number');
+  const numberRule = "Use the exact book task and its printed number in the check prompt or trusted item metadata; use only the episode's own label aloud.";
+  const mode = optionalThinkingOnly
+    ? ''
+    : guideNumber
+    ? existingMode!.replace('Ask the complete textbook task with its number.', 'Ask the complete textbook task. ' + numberRule)
+    : calculation || openTask
+      ? existingMode
+      : scope.items.length
+        ? [
+            choice && 'For a choice check use {"afterStepId":"...","seconds":45,"prompt":"...","labels":["...","..."],"answer":0,"item":0}. Choose 15–300 whole seconds. Labels are distinct choices; answer is the zero-based correct index.',
+            numeric && 'For a numeric check use {"afterStepId":"...","seconds":45,"prompt":"...","answer":"...","item":0}. Choose 15–300 whole seconds. For numeric input omit labels; supply a numeric string answer.',
+            (choice || numeric) && 'Use the zero-based item index in the trusted list. Never disclose or invent an answer. ' + numberRule,
+            !choice && !numeric && 'For an unkeyed open textbook task, use an ungraded learner-controlled stop. Ask the exact task without inventing a choice, calculation or key.',
+            scope.requireAnswer && 'For a required verifiable calculation without a trusted item, use a closed arithmetic step of this task, an explicit calculation cue, a numeric string answer and item:null; omit labels.',
+          ].filter(Boolean).join('\n')
+        : numericWithoutItem;
+  return [
+    opening,
+    'For a review of a previous quiz, match each task and its givens exactly. Label any additional example separately.',
+    decision,
+    'A repeated worked task is recall. For transfer use a different approved task with new givens, only if supplied.',
+    mode,
+    (optionalThinkingOnly ? '' : 'For an open proof or drawing without a verifiable key use {"afterStepId":"...","think":true} for a learner-controlled stop. ') +
+      'No manual pause instructions. ' + exposition + ' One stop per step.',
+    (required && existingRequirement !== 'Use [] if no learner attempt.') ? existingRequirement : '',
+    taskData,
+  ].filter(Boolean).join('\n');
 }
 
 // Extract the private sidecar before the strict board parser. Never ship keys in program.
@@ -987,6 +1088,7 @@ export function checkedQuestions(
   section = false,
   /** The attempt's whiteboard instruction profile, already checked for its lesson. */
   profile?: string,
+  workedTurns = false,
 ) {
   const holds = new Map<string, Hold>();
   const notes = new Set<string>();
@@ -1133,6 +1235,24 @@ export function checkedQuestions(
         tasks: located.length,
         unsettled,
       });
+  }
+  // Only convert explicit, validated thinking turns with a subsequent solution.
+  // A malformed, graded or required stop must keep its existing review path.
+  if (
+    workedTurns &&
+    whiteboardInstructionFeatures(profile)?.workedExampleTurns &&
+    scope.subject?.toUpperCase() === 'MATH' &&
+    !section && !initialPause && !notes.size && !before.size &&
+    !scope.required && !scope.requireAnswer && !scope.optionalStop &&
+    !scope.items.length && !scope.taskLines?.length &&
+    [...holds.values()].every((hold) => hold.type === 'pause')
+  ) {
+    for (const step of steps.slice(0, -1)) {
+      const durationMs = requestedTimes.get(step.id);
+      const hold = plainThinks.get(step.id);
+      if (durationMs && hold?.type === 'pause' && holds.get(step.id) === hold)
+        holds.set(step.id, { ...hold, resume: 'auto', durationMs, allowContinue: true });
+    }
   }
   // Preserve every uncertain turn. Only explicit prediction rows can be extras.
   if (!section && !initialPause && !notes.size && scope.optionalStop === true && thinkingStops) {

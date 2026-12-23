@@ -144,7 +144,9 @@ export {
   OUTLINE_ANSWER_MALFORMED,
   OUTLINE_ANSWER_UNPARSABLE,
   MIN_REQUIRED_UNITS_FOR_SHORTFALL,
+  attachedPlannerFigures,
   stampableSkillRefs,
+  unstampedSkillPositions,
   findBookUnitShortfall,
   findMalformedOutlineEntries,
 } from './outline-generator.js';
@@ -158,6 +160,42 @@ export type {
   OutlineGenerationResult,
   OutlinePromptContext,
 } from './outline-generator.js';
+export {
+  MATH_PLANNER_CORE_FLAGS,
+  MATH_PLANNER_FIELD_DROPPED,
+  MATH_PLANNER_GUIDANCE_FLAGS,
+  MATH_PLANNER_INPUT_INVALID,
+  MATH_PLANNER_REF,
+  MATH_PLANNER_TOPIC_FLAGS,
+  MATH_PLANNER_V3,
+  MathPlannerInputError,
+  buildMathPlannerPrompt,
+  holdsMathPlannerReference,
+  readMathPlannerAnswer,
+  redactMathPlannerReferences,
+  requireMathPlannerInput,
+  visiblePassageIds,
+} from './math-planner-prompt.js';
+export type {
+  MathPlannerAnswer,
+  MathPlannerAssessmentPool,
+  MathPlannerAssessmentPriority,
+  MathPlannerAssessmentRecord,
+  MathPlannerEmbeddedCheck,
+  MathPlannerExerciseGroup,
+  MathPlannerExerciseItem,
+  MathPlannerGuidance,
+  MathPlannerGuidanceFlag,
+  MathPlannerGuideRecord,
+  MathPlannerLessonIdentity,
+  MathPlannerObjective,
+  MathPlannerParticipation,
+  MathPlannerPromptServices,
+  MathPlannerRange,
+  MathPlannerTail,
+  MathPlannerUnit,
+  MathPlannerV3Input,
+} from './math-planner-prompt.js';
 export {
   LEGACY_STAGE_SCENE_POLICIES,
   SOURCE_VISUAL_NORMALIZED,
@@ -386,6 +424,20 @@ export {
   type WhiteboardWriterOptions,
 } from './whiteboard-writer.js';
 export { whiteboardLanguagePolicy } from './whiteboard-language.js';
+export { compactNativeKafuoContract } from './whiteboard-native-contract.js';
+export { compactRemainingEpisodeSections } from './whiteboard-remaining-contract.js';
+export {
+  applyBoardLinksPrompt,
+  boardLinksPrompt,
+  BOARD_LINKS_PROMPT_SHA256,
+  type BoardLinksPrompt,
+  type BoardLinksSystemOptions,
+} from './whiteboard-board-links.js';
+export {
+  isWhiteboardBoardCapability,
+  whiteboardBoardCapabilities,
+  whiteboardBoardFeatures,
+} from './whiteboard-board-capability.js';
 export {
   whiteboardInstructionFeatures,
   whiteboardInstructionProfiles,

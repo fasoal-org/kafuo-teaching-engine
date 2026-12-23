@@ -3,7 +3,10 @@ import { describe, expect, it } from 'vitest';
 
 import { sha256Hex } from '@/lib/server/speech/delivery-instructions';
 import { canonicalJson } from '@/lib/server/teaching-package/package-review-input';
-import { deriveNativeEpisodeProgressMetadata } from '@/lib/server/teaching-package/whiteboard-episode/progress-metadata';
+import {
+  deriveNativeEpisodeProgressMetadata,
+  verifyNativeSentenceCursor,
+} from '@/lib/server/teaching-package/whiteboard-episode/progress-metadata';
 import type { AppScene } from '@/lib/types/stage';
 
 const pin = { stageId: 'native-progress', stageRevision: 8, submittedStageRevision: 8 };
@@ -187,6 +190,94 @@ describe('immutable native episode progression metadata', () => {
       )?.firstUnverifiedStepId,
     ).toBeNull();
   });
+  describe('a spoken attempt with a thinking stop after it', () => {
+    const ask = { ...first, text: 'خذ خمس ثوانٍ وفكّر، ثم جرّبها بنفسك.' };
+    const optional = {
+      type: 'pause',
+      id: 'think',
+      purpose: 'thinking',
+      resume: 'auto',
+      durationMs: 5000,
+      allowContinue: true,
+    } as const;
+    const derive = (...between: Action[]) =>
+      deriveNativeEpisodeProgressMetadata(
+        scene([speech('lead', ask), ...between, speech('tail', second)], [[ask], [second]]),
+        pin,
+      )!;
+    const at = (
+      metadata: ReturnType<typeof derive>,
+      sentence: { id: string },
+      activeHoldActionId: string | null = null,
+    ) =>
+      verifyNativeSentenceCursor(metadata, {
+        episodeId: metadata.episodeId,
+        stageRevision: metadata.stageRevision,
+        programDigest: metadata.programDigest,
+        lastVisibleStepId: sentence.id === ask.id ? 'step-1' : 'step-2',
+        lastVisibleSentenceId: sentence.id,
+        activeHoldActionId,
+        cursorVersion: 2,
+      });
+
+    it('opens the rest of the board after a stop saved as optional', () => {
+      const metadata = derive(optional);
+      // The learner releases it, by the countdown or by Continue. No wait is imposed.
+      expect(metadata.sentenceHolds).toEqual([
+        { actionId: 'think', kind: 'pause', resume: 'learner', afterSentenceId: ask.id },
+      ]);
+      expect(metadata.firstUnverifiedStepId).toBe('step-2');
+      expect(metadata.firstUnverifiedSentenceId).toBeNull();
+      expect(at(metadata, ask, 'think')).toMatchObject({ activeHoldActionId: 'think' });
+      expect(at(metadata, second)).toMatchObject({ lastVisibleSentenceId: second.id });
+      // The stop belongs to its own sentence only.
+      expect(at(metadata, second, 'think')).toBeNull();
+    });
+
+    it.each([
+      ['no mark at all', { allowContinue: undefined }],
+      ['a mark set to false', { allowContinue: false }],
+      ['another purpose', { purpose: 'observation' as const }],
+      ['no time', { durationMs: undefined }],
+      ['more time than a stop may have', { durationMs: 30_001 }],
+    ])('stays closed when the words sound optional but the saved stop has %s', (_, change) => {
+      const metadata = derive({ ...optional, ...change } as Action);
+      expect(metadata.firstUnverifiedStepId).toBe('step-1');
+      expect(metadata.firstUnverifiedSentenceId ?? ask.id).toBe(ask.id);
+      expect(at(metadata, ask)).toBeNull();
+      expect(at(metadata, second)).toBeNull();
+    });
+
+    it('keeps a mandatory stop mandatory, also beside an optional one', () => {
+      const wait = { type: 'pause', id: 'wait', purpose: 'thinking', resume: 'learner' } as const;
+      expect(derive(wait)).toMatchObject({
+        sentenceHolds: [{ actionId: 'wait', resume: 'learner' }],
+        firstUnverifiedSentenceId: null,
+      });
+      const both = derive(optional, wait);
+      expect(both.sentenceHolds?.map(({ actionId }) => actionId)).toEqual(['think', 'wait']);
+      const answer = {
+        type: 'activity',
+        id: 'answer',
+        pattern: 'independent_application',
+        prompt: '3 + 4',
+        inputType: 'numeric',
+        evaluation: 'deterministic',
+        key: { kind: 'numeric', value: '7' },
+        authority: { source: 'calculation' },
+      } as Action;
+      expect(derive(optional, answer).sentenceHolds).toMatchObject([
+        { actionId: 'think', resume: 'learner' },
+        { actionId: 'answer', kind: 'activity', release: 'verified_attempt' },
+      ]);
+      // An activity the server cannot verify still closes the board at its own place.
+      const unverified = derive(optional, { ...answer, practice: true } as unknown as Action);
+      expect(unverified.sentenceHolds?.map(({ actionId }) => actionId)).toEqual(['think']);
+      expect(unverified.firstUnverifiedSentenceId).toBe(second.id);
+      expect(at(unverified, second)).toBeNull();
+    });
+  });
+
   it('places the first fully unprovable step after the measured pre-hold run', () => {
     const input = scene([speech('lead', first), observation, speech('tail', second)]);
     expect(deriveNativeEpisodeProgressMetadata(input, pin)?.firstUnverifiedStepId).toBe('step-2');

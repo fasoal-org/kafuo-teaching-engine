@@ -65,11 +65,14 @@ import {
   ignoredIssueKeys,
   isIgnorableIssueOnPlan,
   isResolvedByResume,
+  retainedAssessmentsOf,
   withoutIgnoredIssues,
   type CorrectionCandidate,
   type CorrectionOperation,
   type CorrectionView,
 } from '@/lib/server/teaching-package/outline-correction';
+import { plannerGuideOf } from '@/lib/server/teaching-package/math-planner-pin';
+import { issuedReferencesOf } from '@/lib/server/teaching-package/math-planner-privacy';
 import { enqueueWebhookEvent } from '@/lib/server/teaching-package/webhook-events';
 import {
   checkpointPlanReviewStatus,
@@ -373,17 +376,20 @@ export async function editGenerationCorrection(
       return startPlanReview(tx, attempt, checkpoint, command, actorRef, reviewStatus);
     }
     const flow = flowOf(attempt);
+    // Planner V3: what the plan's quizzes are bound to, for the edit and its diagnosis.
+    const retainedAssessments = retainedAssessmentsOf(attempt.inputSnapshot);
     const diagnosisContext = diagnosisContextFromCheckpoint(
       checkpoint,
       flow,
       isGoverned(attempt),
       attempt.inputSnapshot.bookStructure,
       attempt.teachingModel,
-      attempt.inputSnapshot.teacherGuide,
+      plannerGuideOf(attempt.inputSnapshot),
       // g5.v12: the lesson's parts, for the book-order gate.
       attempt.inputSnapshot.learningObjectives,
       // Experiment (1 Dec 2026): the same coverage book as the run (MATH one-slide checks).
       attempt.inputSnapshot.subjectCode,
+      retainedAssessments,
     );
     // P3: «تراجع» puts one recorded fix's before-state back, before any other op.
     const reverted = revertedFixIds(checkpoint.editLog);
@@ -418,6 +424,7 @@ export async function editGenerationCorrection(
       // The same book map the diagnosis checks, so an inserted slide answers
       // exactly the gap the diagnosis reports.
       ...(diagnosisContext.bookStructure ? { bookStructure: diagnosisContext.bookStructure } : {}),
+      ...(retainedAssessments ? { assessments: retainedAssessments } : {}),
     });
     // An ignore names an issue that is open now; it is never a blank waiver.
     // A structure/order issue cannot be ignored: the run would only fail later.
@@ -623,17 +630,19 @@ export async function runCheckpointPlanReview(
     }
     started = checkpoint;
     const flow = flowOf(attempt);
+    const assessments = retainedAssessmentsOf(attempt.inputSnapshot);
     const diagnosisContext = diagnosisContextFromCheckpoint(
       checkpoint,
       flow,
       isGoverned(attempt),
       attempt.inputSnapshot.bookStructure,
       attempt.teachingModel,
-      attempt.inputSnapshot.teacherGuide,
+      plannerGuideOf(attempt.inputSnapshot),
       // g5.v12: the lesson's parts, for the book-order gate.
       attempt.inputSnapshot.learningObjectives,
       // Experiment (1 Dec 2026): the same coverage book as the run (MATH one-slide checks).
       attempt.inputSnapshot.subjectCode,
+      assessments,
     );
     const ignored = ignoredIssueKeys(checkpoint.editLog);
     // The machine repairs of each diagnosis, by the outlines it returned: the stored
@@ -682,7 +691,8 @@ export async function runCheckpointPlanReview(
         );
       }
     }
-    if (blocking.length > 0) {
+    // A plan of a Planner this build does not know cannot be resumed, so no model is asked.
+    if (blocking.length > 0 && assessments?.unknownPlanner === undefined) {
       // The route is resolved by the first call: a route failure ends the AI review
       // (`endedOnError`) and the rule fixes above are still kept.
       const aiCall = deps.aiCall ?? createPlanReviewAiCall({ attempt, generationRun });
@@ -724,6 +734,8 @@ export async function runCheckpointPlanReview(
           // A checkpoint keeps no unit text and no run quotes, so a new working step
           // could be neither grounded nor checked for verses: no `set keyPoints` here.
           allowKeyPoints: false,
+          // Planner V3: a quiz a person chose again names its items until the resume.
+          ...(assessments ? { privateReferences: issuedReferencesOf(assessments) } : {}),
           diagnose,
           editContext: {
             phase: 'outline',
@@ -958,11 +970,12 @@ export async function resumeGenerationAttempt(
         isGoverned(attempt),
         attempt.inputSnapshot.bookStructure,
         attempt.teachingModel,
-        attempt.inputSnapshot.teacherGuide,
+        plannerGuideOf(attempt.inputSnapshot),
         // g5.v12: the lesson's parts, for the book-order gate.
         attempt.inputSnapshot.learningObjectives,
         // Experiment (1 Dec 2026): the same coverage book as the run (MATH one-slide checks).
         attempt.inputSnapshot.subjectCode,
+        retainedAssessmentsOf(attempt.inputSnapshot),
       ),
     );
     // A missing image / diagram teaching note is the TE's to write, not the

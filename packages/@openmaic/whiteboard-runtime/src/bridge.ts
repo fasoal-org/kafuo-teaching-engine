@@ -71,6 +71,12 @@ export interface WhiteboardRuntimeAdapter {
     message: Extract<WhiteboardHostMessage, { kind: 'restore-widget-input' }>,
   ): Promise<void>;
   // widget-input:end
+  // linked-board:begin
+  /** Pick, show or clear the origin of a visible part. The student's overlay only. */
+  trace?(
+    request: Extract<WhiteboardHostMessage, { kind: 'trace' }>,
+  ): Pick<Extract<WhiteboardRuntimeMessage, { kind: 'traced' }>, 'items' | 'selection'>;
+  // linked-board:end
   // native-rasters:begin
   setRasterResolver?(
     resolve: (
@@ -461,6 +467,26 @@ export function createWhiteboardBridge(
         break;
       }
       // widget-input:end
+      // linked-board:begin
+      case 'trace': {
+        if (generation !== playbackGeneration || !loadedEpisodeIds.includes(msg.episodeId)) return;
+        let found: ReturnType<NonNullable<WhiteboardRuntimeAdapter['trace']>> = { items: [] };
+        try {
+          found = runtime.trace?.(msg) ?? found;
+        } catch {
+          // A part that cannot be measured has no reliable origin to show.
+        }
+        emit(
+          whiteboardRuntimeMessage('traced', {
+            requestId: msg.requestId,
+            episodeId: msg.episodeId,
+            items: found.items.slice(0, WHITEBOARD_BRIDGE_MAX_BOXES),
+            ...(found.selection ? { selection: found.selection } : {}),
+          }),
+        );
+        break;
+      }
+      // linked-board:end
       case 'request-evidence': {
         if (generation !== playbackGeneration) return;
         if (!loadedEpisodeIds.includes(msg.episodeId)) {
@@ -516,6 +542,10 @@ export function createWhiteboardBridge(
         msg.kind === 'resume' ||
         msg.kind === 'rate' ||
         msg.kind === 'camera-follow' ||
+        // linked-board:begin
+        // A paused sentence still holds the queue. Inspecting it changes no ink.
+        msg.kind === 'trace' ||
+        // linked-board:end
         (msg.kind === 'view' && msg.requestId !== undefined)
       ) {
         return handleParsed(msg, playbackGeneration, deliveryGeneration);

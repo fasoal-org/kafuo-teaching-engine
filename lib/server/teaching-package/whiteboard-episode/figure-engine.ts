@@ -5,7 +5,7 @@ import {
   WHITEBOARD_BRIDGE_MAX_OPS,
 } from '@/packages/@openmaic/whiteboard-runtime/src/host-protocol';
 import { BoardMeasurementError } from './measured-layout';
-import { penTargets } from './pen-targets';
+import { rowTargets } from './pen-targets';
 import { geometryParts, geometrySpec } from './geometry-engine';
 import { graphParts, graphSpec } from './graph-engine';
 import { scientificParts } from './scientific-diagrams';
@@ -169,16 +169,14 @@ export async function prepareFigures(rows: Entry[], prior: readonly { id: string
           row.ids = [...ids];
           continue;
         }
-        if (op === 'mark' || (op === 'laser' && row.part)) {
-          for (const t of penTargets(row)) {
-            const parts = lookup(t.id);
-            if (parts) {
-              if (t.row !== undefined || t.column !== undefined) invalid(path, 'target');
-              t.members = visible(parts);
-            }
+        for (const t of rowTargets(row)) {
+          const parts = lookup(t.id);
+          if (parts) {
+            if (t.row !== undefined || t.column !== undefined) invalid(path, 'target');
+            t.members = visible(parts);
           }
-          continue;
         }
+        if (op === 'mark' || (op === 'laser' && row.part)) continue;
         const selection = lookup(target);
         if (!selection) {
           if (op === 'reveal' || op === 'recolor') invalid(path, 'target');

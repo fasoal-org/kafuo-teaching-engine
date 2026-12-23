@@ -97,23 +97,30 @@
    HOST_CLOCK?.clock.setTimelines(HOST_EPISODES);
    HOST_CLOCK?.clock.reset();
    HOST_SCRIPTS.clear();
-@@ -989,13 +994,13 @@
+@@ -989,13 +994,15 @@
    INSTANT=true;
    let committed=false;
    try{
 -    for(let i=0;i<boundary.stepIndex;i++)for(const [index,op] of (S.steps[i].ops||[]).entries()){if(isSemanticOp(op))semanticReplay(op,i+1,index,preciseAt);else await doOp(op,i+1,tok);}
-+    for(let i=0;i<boundary.stepIndex;i++)for(const [index,op] of (S.steps[i].ops||[]).entries()){if(isSemanticOp(op))semanticReplay(op,i+1,index,preciseAt);else await guidedReplay(op,i+1,index,preciseAt,tok);}
++    for(let i=0;i<boundary.stepIndex;i++)for(const [index,op] of (S.steps[i].ops||[]).entries()){if(isSemanticOp(op))semanticReplay(op,i+1,index,null);else await doOp(op,i+1,tok);}
      cursor=boundary.stepIndex;
      if(boundary.prefixOpIndices.length){
        DRAWN_STEP=boundary.stepIndex;
        const ops=S.steps[boundary.stepIndex].ops;
        for(const index of boundary.prefixOpIndices){
 -        if(isSemanticOp(ops[index]))semanticReplay(ops[index],boundary.stepIndex+1,index,preciseAt);else await doOp(ops[index],boundary.stepIndex+1,tok);
-+        if(isSemanticOp(ops[index]))semanticReplay(ops[index],boundary.stepIndex+1,index,preciseAt);else await guidedReplay(ops[index],boundary.stepIndex+1,index,preciseAt,tok);
++        // Earlier sentences have finished, even when the new audio run starts at zero.
++        const at=preciseAt&&HOST_STATE.whiteboardOpSentenceId(S.steps[boundary.stepIndex],index,boundary.episode.timeline)===preciseAt.sentenceId?preciseAt:null;
++        if(isSemanticOp(ops[index]))semanticReplay(ops[index],boundary.stepIndex+1,index,at);else await guidedReplay(ops[index],boundary.stepIndex+1,index,at,tok);
          DRAWN_OPS.add(index);
        }
      }
-@@ -1031,7 +1036,7 @@
+@@ -1027,11 +1034,11 @@
+-  const preciseAt=semanticEnabled(episodeId)&&Number.isFinite(episodeTimeMs)?{episodeId,time:episodeTimeMs}:null;
++  const preciseAt=semanticEnabled(episodeId)&&Number.isFinite(episodeTimeMs)?{episodeId,sentenceId,time:episodeTimeMs}:null;
+   if(preciseAt&&sentenceId!==null){
+     const step=S.steps[boundary.stepIndex];
+     const indices=new Set(boundary.prefixOpIndices);
      for(const [index,op] of step.ops.entries()){
        if(HOST_STATE.whiteboardOpSentenceId(step,index,boundary.episode.timeline)!==sentenceId)continue;
        const window=HOST_CLOCK?.clock.getOpWindow(episodeId,step.id,index);
@@ -122,7 +129,7 @@
      }
      boundary.prefixOpIndices=[...indices].sort((a,b)=>a-b);
    }
-@@ -1067,7 +1072,8 @@
+@@ -1067,7 +1074,8 @@
    const wanted=new Set(names);
    const boxes=[];
    const include=(o)=>{
@@ -132,7 +139,7 @@
      return boxes.length<=limit;
    };
    if(sharedGroup){
-@@ -1296,6 +1302,7 @@
+@@ -1296,6 +1304,7 @@
  <script src="kafuo-katex.js"></script>
  <script src="kafuo-extensions.js"></script>
  <script src="kafuo-semantic-marks.js"></script>

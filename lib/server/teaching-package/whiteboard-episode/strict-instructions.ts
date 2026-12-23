@@ -1,3 +1,8 @@
+import {
+  applyBoardLinksPrompt,
+  compactNativeKafuoContract,
+  compactRemainingEpisodeSections,
+} from '@openmaic/generation';
 import type { BoardFormat } from './writer-output';
 
 // Reconstruct the compact system used by earlier strict writer checkpoints.
@@ -123,9 +128,20 @@ export function legacyCompactEpisodeSystem(system: string, format: BoardFormat) 
 // The classroom and edit dispatchers require boardContract(format) on every
 // episode call. The standalone generation package has no such guarantee.
 // Keep the old compact projection byte-stable for checkpoint matching.
-export function strictEpisodeSystem(system: string, format: BoardFormat) {
+export function strictEpisodeSystem(
+  system: string,
+  format: BoardFormat,
+  useCompactNativeContract = false,
+  useCompactRemainingSections = false,
+  /** The linked board takes the approved wording, or no request is written at all. */
+  boardLinks?: { substitutionExample: boolean },
+) {
+  const unplaced = () => {
+    if (boardLinks) throw new Error('The strict board sections of a linked board are missing');
+    return system;
+  };
   const compact = legacyCompactEpisodeSystem(system, format);
-  if (compact === system) return system;
+  if (compact === system) return unplaced();
 
   const start = compact.indexOf('\n## Board operations\n');
   const end = compact.indexOf('\n### Transforms\n', start);
@@ -133,7 +149,7 @@ export function strictEpisodeSystem(system: string, format: BoardFormat) {
   const sample = compact
     .slice(start, end)
     .match(/^Example program: (.+)\n(The example shows .+)\n\n/m);
-  if (!sample || tail < end) return system;
+  if (!sample || tail < end) return unplaced();
   // The enabled side channels vary by format. Keep the shared prefix cacheable.
   const example = JSON.stringify({
     type: 'whiteboard-episode',
@@ -164,7 +180,7 @@ export function strictEpisodeSystem(system: string, format: BoardFormat) {
     ? compact.lastIndexOf('\n## Scientific issue reports\n')
     : -1;
   const suffix = reports > end ? compact.slice(reports, tail) : '';
-  return (
+  const strictSystem = (
     compact.slice(0, start) +
     board +
     compact.slice(end, tail - suffix.length) +
@@ -192,4 +208,20 @@ export function strictEpisodeSystem(system: string, format: BoardFormat) {
     '\n' +
     compact.slice(tail)
   );
+  // The profile applies only to the final strict prompt with the approved minimal persona.
+  const minimalPersona = system.startsWith(
+    '# Kafuo Whiteboard Episode Writer\n\n' +
+      'Write one planned whiteboard episode. Show reasoning as it unfolds, aligning each board action with the words it illustrates.\n\n' +
+      '## Teacher Persona\n\n' +
+      'The persona below governs the spoken text in sentence parts only. Return the full whiteboard JSON with its separate board operations.\n\n',
+  );
+  const native =
+    useCompactNativeContract && (minimalPersona || boardLinks)
+      ? compactNativeKafuoContract(strictSystem)
+      : strictSystem;
+  const final =
+    useCompactRemainingSections && minimalPersona
+      ? compactRemainingEpisodeSections(native, format.includes('checks'))
+      : native;
+  return boardLinks ? applyBoardLinksPrompt(final, boardLinks) : final;
 }

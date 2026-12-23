@@ -166,7 +166,37 @@ function mathSignature(element:Element):string {
 }
 function mathBody(root:Element) {const body=root.querySelector('math > semantics')?.firstElementChild;if(!body)return unavailable('MathML is missing');return body;}
 interface MathMatch { nodes:Element[]; partial?:{node:Text;start:number;end:number} }
+// linked-board:begin
+// The server's rule (`selectorRanges`): spaces and brace sizes do not count, and a longer
+// expression starts and ends with whole tokens and never inside a power.
+function linkedMathStarts(source:string,selector:string):number[] {
+  const fold=(value:string)=>{
+    const at:number[]=[];let kept='';
+    for(let i=0;i<value.length;){
+      const skipped=/^(?:\s+|\\(?:left|right)(?![a-zA-Z]))/u.exec(value.slice(i,i+64))?.[0].length;
+      if(skipped){i+=skipped;continue;}
+      kept+=value[i]!;at.push(i);i++;
+    }
+    return {kept,at};
+  };
+  const wanted=fold(selector.normalize('NFC')).kept,text=source.normalize('NFC'),{kept,at}=fold(text);
+  if(!wanted)return [];
+  const tokens=[...text.matchAll(/\\(?:[a-zA-Z]+|.)|\p{N}+(?:\.\p{N}+)?|\S/gu)];
+  const opens=new Set(tokens.map(token=>token.index)),closes=new Set(tokens.map(token=>token.index+token[0].length));
+  const found:number[]=[];
+  for(let i=kept.indexOf(wanted);i>=0;){
+    const start=at[i]!,end=at[i+wanted.length-1]!+1;
+    const stands=opens.has(start)&&closes.has(end)&&!/[\^_]\s*$/u.test(text.slice(0,start))&&!/^\s*[\^_']/u.test(text.slice(end));
+    if(stands)found.push(start);
+    i=kept.indexOf(wanted,i+(stands?wanted.length:1));
+  }
+  return found;
+}
+// linked-board:end
 function authoredMathOccurrences(source:string,selector:string) {
+  // linked-board:begin
+  if([...selector.trim()].length>1&&!/^\p{N}+(?:\.\p{N}+)?$/u.test(selector.trim()))return linkedMathStarts(source,selector);
+  // linked-board:end
   const raw=exactOccurrences(source,selector);
   if(!/^[\p{L}\p{N}+\-=/()<>]+$/u.test(selector)||[...selector].length>1&&!/^\p{N}+$/u.test(selector))return raw;
   const tokens=new Set<number>();
@@ -231,6 +261,10 @@ function guidedMathRow(element:Element):Element[]{
 function guidedMathSignature(element:Element):string{
   const children=[...element.children].filter(child=>child.localName!=='annotation'&&guidedVisibleNode(child));
   if(element.localName==='mrow'&&children.length===1)return guidedMathSignature(children[0]!);
+  // linked-board:begin
+  // The bundled italic face needs an upright token. The authored symbol is unchanged.
+  if(element.hasAttribute('data-wb-italic'))return JSON.stringify([element.localName,'',guidedLeafText(element)]);
+  // linked-board:end
   return JSON.stringify([element.localName,element.getAttribute('mathvariant')??'',children.length?children.map(guidedMathSignature):guidedLeafText(element)]);
 }
 function guidedMathNodeBox(element:Element,board:SVGSVGElement):Box{
@@ -357,3 +391,127 @@ export function whiteboardMarkPaths(op:WhiteboardBridgeMark,target:ResolvedMark,
     return op.style==='double_underline'?[underline(y+h+5),underline(y+h+12)]:[underline(y+h+5)];
   });
 }
+// linked-board:begin
+/** How often an exact part stands in one authored text, counted as a mark counts it on the page. */
+export function whiteboardPartCount(
+  source: string,
+  { text, math }: Pick<WhiteboardBridgeMarkTarget, 'text' | 'math'>,
+): number {
+  if (math !== undefined)
+    return [...source.matchAll(/\\\(([\s\S]+?)\\\)/gu)].reduce(
+      (sum, [, latex]) => sum + authoredMathOccurrences(latex!, math).length,
+      0,
+    );
+  const fold = !TASHKIL.test(text ?? '');
+  const wanted = logicalText(text ?? '', fold).value;
+  return wanted ? exactOccurrences(logicalText(source, fold).value, wanted).length : 0;
+}
+const LINKED_RAISED = new Map([...'0123456789+−-=()n'].map((c, i) => [c, [...'⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁻⁼⁽⁾ⁿ'][i]!]));
+const LINKED_LOWERED = new Map([...'0123456789+−-=()'].map((c, i) => [c, [...'₀₁₂₃₄₅₆₇₈₉₊₋₋₌₍₎'][i]!]));
+/**
+ * Rendered mathematics as one line a person can read: `25c²`, not `25c2`. Only the symbols
+ * `shown` accepts are read, so a part of an equation names that part alone.
+ */
+export function whiteboardMathText(
+  root: Element,
+  shown: (leaf: Element) => boolean = () => true,
+): string {
+  const script = (text: string, map: ReadonlyMap<string, string>, sign: string) =>
+    [...text].every((c) => map.has(c))
+      ? [...text].map((c) => map.get(c)).join('')
+      : sign + (text.length > 1 ? '(' + text + ')' : text);
+  const group = (text: string) => (/^[\p{L}\p{N}.,]*$/u.test(text) ? text : '(' + text + ')');
+  const read = (node: Element): string => {
+    if (node.localName === 'annotation') return '';
+    const kids = [...node.children];
+    if (!kids.length)
+      return shown(node) ? (node.textContent ?? '').replace(/[\u200b\u2061-\u2064]/gu, '') : '';
+    const [base = '', first = '', second = ''] = kids.map(read);
+    const raised = (text: string) => (text ? script(text, LINKED_RAISED, '^') : '');
+    const lowered = (text: string) => (text ? script(text, LINKED_LOWERED, '_') : '');
+    if (node.localName === 'msup') return base + raised(first);
+    if (node.localName === 'msub') return base + lowered(first);
+    if (node.localName === 'msubsup') return base + lowered(first) + raised(second);
+    if (node.localName === 'mfrac' && base && first) return group(base) + '/' + group(first);
+    if (node.localName === 'mroot' && base) return raised(first) + '√' + group(base);
+    if (node.localName === 'msqrt') {
+      const inside = kids.map(read).join('');
+      return inside && '√' + group(inside);
+    }
+    return kids.map(read).join('');
+  };
+  return read(root);
+}
+/** The same for an authored part whose ink may no longer be on the board. */
+export function whiteboardLatexText(latex: string, document: Document): string {
+  const sample = document.createElement('div');
+  sample.innerHTML = katex.renderToString(latex, {
+    output: 'mathml',
+    throwOnError: true,
+    trust: false,
+    maxExpand: 1000,
+    maxSize: 50,
+  });
+  return whiteboardMathText(mathBody(sample));
+}
+/** The rendered nodes of one selected part, for its colour. A box alone cannot be coloured. */
+export function whiteboardLinkedNodes(
+  target: WhiteboardBridgeMarkTarget,
+  object: MarkObject,
+): HTMLElement[] {
+  if (target.math === undefined) return [];
+  const roots: { root: Element; source: string }[] = [
+    ...object.g.querySelectorAll<HTMLElement>('[data-wb-inline-kind="math"]'),
+  ].map((span) => ({ root: span, source: span.dataset.wbInlineLatex ?? '' }));
+  if (!roots.length && object.g.querySelector('[data-wb-guided-math]'))
+    roots.push({ root: object.g, source: object.spec.latex ?? '' });
+  const sample = object.g.ownerDocument.createElement('div');
+  sample.innerHTML = katex.renderToString(target.math, {
+    output: 'mathml',
+    throwOnError: true,
+    trust: false,
+    maxExpand: 1000,
+    maxSize: 50,
+  });
+  const pattern = mathRow(mathBody(sample)).map(mathSignature);
+  const found: Element[][] = [];
+  for (const { root, source } of roots) {
+    const authored = authoredMathOccurrences(source, target.math);
+    if (!authored.length) continue;
+    const body = mathBody(root);
+    const matches: Element[][] = [];
+    for (const candidate of [body, ...body.querySelectorAll('*')]) {
+      if (candidate.localName === 'annotation' || !guidedVisibleNode(candidate)) continue;
+      if (pattern.length === 1) {
+        if (guidedMathSignature(candidate) === pattern[0]) matches.push(guidedMathRow(candidate));
+        continue;
+      }
+      const children = guidedMathRow(candidate);
+      if (children.length === 1 && children[0] === candidate) continue;
+      for (let i = 0; i <= children.length - pattern.length; i++)
+        if (pattern.every((signature, j) => guidedMathSignature(children[i + j]!) === signature))
+          matches.push(children.slice(i, i + pattern.length));
+    }
+    const unique = matches.filter(
+      (nodes, index) =>
+        !matches
+          .slice(0, index)
+          .some(
+            (other) => other.length === nodes.length && other.every((node, i) => node === nodes[i]),
+          ),
+    );
+    unique.sort((a, b) =>
+      a[0] === b[0]
+        ? 0
+        : a[0]!.compareDocumentPosition(b[0]!) & Node.DOCUMENT_POSITION_FOLLOWING
+          ? -1
+          : 1,
+    );
+    // The same rule as an exact target: an unclear match is no match.
+    if (unique.length !== authored.length) return [];
+    found.push(...unique);
+  }
+  if (!found.length || (target.occurrence === undefined && found.length > 1)) return [];
+  return (found[(target.occurrence ?? 1) - 1] ?? []) as HTMLElement[];
+}
+// linked-board:end

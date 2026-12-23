@@ -31,6 +31,7 @@ import {
 import { comparisonMediaAccess } from '@/lib/server/teaching-package/comparison-candidate';
 import { holdsLessonEditorGrant } from '@/lib/server/teaching-package/editor-grant-tenant-access';
 import { isDevelopmentTeachingModel } from '@/lib/server/teaching-package/book-coverage';
+import { prepareStepNarration } from '@/lib/server/speech/step-audio-file';
 import { isBoardLearnerGrant } from '@/lib/server/teaching-package/learner-audience';
 import { readStageScenesOn } from '@/lib/server/teaching-package/package-review-freshness';
 import { isMaterializedSourceRasterPath } from '@/lib/server/teaching-package/source-images';
@@ -40,6 +41,7 @@ import {
   verifyNativeSentenceCursor,
 } from '@/lib/server/teaching-package/whiteboard-episode/progress-metadata';
 import {
+  readNativeReplayAudioLink,
   readNativeStepAudioLink,
   stepNarrationPlanFor,
 } from '@/lib/server/teaching-package/whiteboard-episode/step-narration';
@@ -258,10 +260,36 @@ function streamMedia(
   });
 }
 
+/** Is the whole clip at or before the learner's live position, and before any hold? */
+function releasedReplayClip(
+  scene: Awaited<ReturnType<typeof readStageScenesOn>>[number],
+  metadata: NonNullable<ReturnType<typeof deriveNativeEpisodeProgressMetadata>>,
+  liveStepId: string | null,
+  cursor: ReturnType<typeof verifyNativeSentenceCursor>,
+  link: NonNullable<ReturnType<typeof readNativeReplayAudioLink>>,
+): boolean {
+  if (scene.type !== 'whiteboard-episode' || !liveStepId) return false;
+  const { steps } = scene.content.program;
+  const step = steps.find(({ id }) => id === link.stepId);
+  const last = link.sentenceCursor.lastVisibleSentenceId;
+  if (!step?.sentences.some(({ id }) => id === last)) return false;
+  if (link.position === 'sentence') {
+    if (!cursor) return false;
+    const order = steps.flatMap(({ sentences }) => sentences.map(({ id }) => id));
+    return order.indexOf(last) <= order.indexOf(cursor.lastVisibleSentenceId);
+  }
+  const { stepIds, firstUnverifiedStepId } = metadata;
+  const at = stepIds.indexOf(link.stepId);
+  const held =
+    firstUnverifiedStepId === null ? stepIds.length : stepIds.indexOf(firstUnverifiedStepId);
+  return at >= 0 && at <= stepIds.indexOf(liveStepId) && at < held;
+}
+
 async function nativeStepAudio(
   req: NextRequest,
   classroomId: string,
   segments: string[],
+  replaying = false,
 ): Promise<NextResponse> {
   const [directory, fileName] = segments;
   const missing = () => refuse(404, 'Not found');
@@ -283,8 +311,11 @@ async function nativeStepAudio(
   const search = req.nextUrl.searchParams;
   const matched = readEditorGrant(req.headers, classroomId);
   if (matched?.capability !== 'read' || !isBoardLearnerGrant(matched)) return missing();
-  const link = readNativeStepAudioLink(matched, fileName, search);
+  const replay = replaying ? readNativeReplayAudioLink(matched, fileName, search) : null;
+  const link = replaying ? replay : readNativeStepAudioLink(matched, fileName, search);
   if (!link) return missing();
+  // The clip's own sentence never proves a position. The live checkpoint does.
+  const bySentence = replay ? replay.position === 'sentence' : link.sentenceCursor !== undefined;
 
   try {
     const { pool } = await getServerPersistenceProvider(process.env.DATABASE_URL ?? '');
@@ -308,10 +339,10 @@ async function nativeStepAudio(
     });
     if (access.kind !== 'allowed' || access.scope?.learningItemId !== version.learningItem.id)
       return missing();
-    const sentences = link.sentenceCursor
+    const sentences = bySentence
       ? await readLearnerNativeSentenceCheckpoint(matched, access.scope)
       : null;
-    const proof = link.sentenceCursor
+    const proof = bySentence
       ? sentences
       : await readLearnerNativeStepCheckpoint(matched, access.scope);
     if (
@@ -321,7 +352,7 @@ async function nativeStepAudio(
       proof.currentSceneId !== link.sceneId ||
       proof.nativeEpisode.stageRevision !== link.stageRevision ||
       proof.nativeEpisode.programDigest !== link.programDigest ||
-      proof.nativeEpisode.lastVisibleStepId !== link.stepId
+      (!replay && proof.nativeEpisode.lastVisibleStepId !== link.stepId)
     ) {
       return missing();
     }
@@ -336,7 +367,7 @@ async function nativeStepAudio(
       stageId: classroomId,
       stageRevision: freshness.rev,
       submittedStageRevision: version.submittedStageRev,
-      sentenceContinuation: link.sentenceCursor !== undefined,
+      sentenceContinuation: bySentence,
     });
     if (
       !metadata ||
@@ -351,21 +382,39 @@ async function nativeStepAudio(
         ? metadata.stepIds.length
         : metadata.stepIds.indexOf(metadata.firstUnverifiedStepId);
     const cursor = sentences && verifyNativeSentenceCursor(metadata, sentences.nativeEpisode);
-    if (link.sentenceCursor) {
+    if (replay) {
+      if (
+        !releasedReplayClip(
+          current,
+          metadata,
+          proof.nativeEpisode.lastVisibleStepId,
+          cursor,
+          replay,
+        )
+      )
+        return missing();
+    } else if (link.sentenceCursor) {
       if (
         cursor?.lastVisibleSentenceId !== link.sentenceCursor.lastVisibleSentenceId ||
         cursor.activeHoldActionId !== link.sentenceCursor.activeHoldActionId
       )
         return missing();
     } else if (stepIndex < 0 || stepIndex >= holdIndex) return missing();
-    if (stepNarrationPlanFor(current, link.stepId, cursor ?? undefined)?.fileName !== fileName)
-      return missing();
+    const plan = stepNarrationPlanFor(
+      current,
+      link.stepId,
+      replay ? replay.sentenceCursor : (cursor ?? undefined),
+    );
+    if (plan?.fileName !== fileName) return missing();
+    // A released clip is cut only when this learner asks to hear it again.
+    if (replay && !(await prepareStepNarration(classroomId, plan))) return missing();
 
     // Trust the configured root's canonical path, but reject aliases in the Stage path.
     const storageRoot = await fs.realpath(CLASSROOMS_DIR);
     const expected = path.join(storageRoot, classroomId, 'audio', fileName);
     if ((await fs.realpath(expected)) !== expected) return missing();
-    if (!readNativeStepAudioLink(matched, fileName, search)) return missing();
+    if (!(replay ? readNativeReplayAudioLink : readNativeStepAudioLink)(matched, fileName, search))
+      return missing();
     const file = await fs.open(
       expected,
       constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
@@ -404,6 +453,9 @@ export async function GET(
   const { classroomId, path: pathSegments } = await params;
   if (req.nextUrl.searchParams.has('wbAudio')) {
     return nativeStepAudio(req, classroomId, pathSegments);
+  }
+  if (req.nextUrl.searchParams.has('wbReplay')) {
+    return nativeStepAudio(req, classroomId, pathSegments, true);
   }
 
   // Validate classroomId

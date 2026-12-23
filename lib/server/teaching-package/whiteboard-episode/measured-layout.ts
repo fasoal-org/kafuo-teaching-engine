@@ -1,14 +1,21 @@
 import { boardLayoutIssue } from '@/lib/whiteboard/review-details';
 import { fitWhiteboardFrames } from '../../../../packages/@openmaic/whiteboard-runtime/src/ext/frames';
-import { createGuidedInlineRows } from '../../../../packages/@openmaic/whiteboard-runtime/src/ext/guided';
+import {
+  createGuidedInlineRows,
+  setLinkedMathFaces,
+} from '../../../../packages/@openmaic/whiteboard-runtime/src/ext/guided';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import katex from 'katex';
 import { createLogger } from '@/lib/logger';
 import {
+  cutWhiteboardLayout,
+  whiteboardBoardWidths,
   whiteboardInlineMathRuns,
+  whiteboardLayoutWhole,
   type WhiteboardEpisodeContent,
   type WhiteboardOp,
+  type WhiteboardBoardLayout,
 } from '@openmaic/dsl';
 import type { AppScene } from '@/lib/types/stage';
 import { TeachingPackageError } from '../errors';
@@ -16,6 +23,7 @@ import {
   boardMeasurement,
   checkWhiteboardEpisode,
   fitMeasuredFigure,
+  flowPlannedEpisode,
   flowWhiteboardEpisode,
   layoutBox,
   placeIndependentEpisode,
@@ -25,6 +33,15 @@ import {
   registerBoardReplacementMeasurement,
   type WhiteboardCheckerResult,
 } from './checker';
+import { WHITEBOARD_CHECKER_CODES } from './checker-codes';
+import { boardRoutes } from './board-routes';
+import {
+  BOARD_SIZES,
+  boardContentAt,
+  boardLayoutPrefix,
+  boardWidthShared,
+  type BoardPlanReport,
+} from './board-view';
 
 type Drawing = Exclude<Extract<WhiteboardOp, { id: string }>, { op: 'mark' }>;
 type TextOp = Extract<Drawing, { op: 'write' | 'equation' | 'table' }>;
@@ -94,7 +111,7 @@ function renderEquation(latex: string, index: number, kind: 'equation' | 'write'
   }
 }
 
-function browserFault(error: unknown, phase: string): Fault {
+export function browserFault(error: unknown, phase: string): Fault {
   const message = error instanceof Error ? error.message : '';
   if (phase === 'font' || message.includes('Board font unavailable')) return 'WB_FONT_UNAVAILABLE';
   if (
@@ -157,9 +174,12 @@ async function measureInk(
   /** The relational layout engine's own wrap widths, for its Arabic writes only. */
   wraps?: ReadonlyMap<TextOp, number>,
   guided?: ReadonlySet<TextOp>,
+  /** Ink the linked board draws, in its own mathematics faces and line height. */
+  linked?: ReadonlySet<TextOp>,
 ) {
   if (!ops.length) return;
   const rows = ops.map((op, index) => ({
+    linked: linked?.has(op) ?? false,
     size: op.size ?? (op.op === 'table' ? 32 : 40),
     table: op.op === 'table',
     wrap:
@@ -239,6 +259,7 @@ async function measureInk(
 async function measureInBrowser(
   rows: {
     size: number;
+    linked: boolean;
     table: boolean;
     wrap: { maxWidth: number; maxHeight: number | null } | null;
     cells: string[][];
@@ -255,6 +276,11 @@ async function measureInBrowser(
       'packages/@openmaic/whiteboard-runtime/assets/fonts/PlaypenSansArabic[wght].ttf',
     ),
   );
+  const linkedCss = rows.some((row) => row.linked)
+    ? (
+        await import('@/packages/@openmaic/whiteboard-runtime/scripts/build-document.mjs')
+      ).linkedMathCss()
+    : '';
   setPhase('launch');
   const browser = await chromium.launch({
     headless: true,
@@ -276,11 +302,13 @@ async function measureInBrowser(
             font.toString('base64') +
             ')}'
           : '') +
-        '</style><svg width="1600" height="900"></svg>',
+        '</style>' +
+        (linkedCss && `<style id="linked">${linkedCss}</style>`) +
+        '<svg width="1600" height="900"></svg>',
     );
     setPhase('evaluate');
     const measurement = page.evaluate(
-      async ({ rows, inlineConstructor }) => {
+      async ({ rows, inlineConstructor, linkedFaces }) => {
         const loaded = await document.fonts.load('40px Board', 'العربية').catch(() => []);
         if (!loaded.length || loaded.some((face) => face.status !== 'loaded'))
           throw new Error('Board font unavailable');
@@ -296,6 +324,16 @@ async function measureInBrowser(
           if (!fonts.length || fonts.some((face) => face.status !== 'loaded'))
             throw new Error('Board font unavailable');
         }
+        const faces = linkedFaces
+          ? (new Function(
+              'const __name = (value) => value; return (' + linkedFaces + ')',
+            )() as typeof setLinkedMathFaces)
+          : undefined;
+        if (faces)
+          for (const face of ['Kafuo Math', 'Kafuo Math Italic'])
+            if (!(await document.fonts.load(`40px "${face}"`, 'x')).length)
+              throw new Error('Board font unavailable');
+        const linkedStyle = document.querySelector<HTMLStyleElement>('#linked');
         const svg = document.querySelector('svg')!;
         const t = document.createElementNS('http://www.w3.org/2000/svg', 'text');
         t.style.whiteSpace = 'pre';
@@ -306,9 +344,13 @@ async function measureInBrowser(
         document.body.append(math);
         return rows.map((row) => {
           const size = row.size;
+          if (linkedStyle) linkedStyle.sheet!.disabled = !row.linked;
           if (row.math) {
             math.style.fontSize = size + 'px';
+            math.style.fontFamily = row.linked ? '"Segoe UI","Microsoft YaHei",sans-serif' : '';
+            math.style.lineHeight = row.linked ? '1.55' : '';
             math.innerHTML = row.math;
+            if (row.linked) faces!(math);
             const { width, height } = math.getBoundingClientRect();
             return { width, height };
           }
@@ -320,6 +362,7 @@ async function measureInBrowser(
                 if (!markup) throw new Error('Missing inline equation measurement');
                 return markup;
               });
+              if (row.linked) faces!(content);
               document.body.append(content);
               try {
                 const rect = content.getBoundingClientRect();
@@ -418,8 +461,9 @@ async function measureInBrowser(
             const rtl = ar.test(value.match(/\p{Letter}/u)?.[0] ?? '');
             t.setAttribute('direction', rtl ? 'rtl' : 'ltr');
             t.setAttribute('unicode-bidi', ar.test(value) ? 'embed' : 'normal');
+            // A linked board draws every text in the bundled faces (linkedTextLayout).
             t.style.fontFamily =
-              (ar.test(value) ? 'Board,' : '') +
+              (row.linked ? 'Board,"Kafuo Math",' : ar.test(value) ? 'Board,' : '') +
               '"Ink Free","Segoe Print",KaiTi,STKaiti,"Microsoft YaHei",cursive';
             t.textContent = value;
           }
@@ -487,6 +531,7 @@ async function measureInBrowser(
         inlineConstructor: rows.some((row) => row.inline)
           ? createGuidedInlineRows.toString()
           : undefined,
+        linkedFaces: linkedCss ? setLinkedMathFaces.toString() : undefined,
       },
     );
     return await Promise.race([
@@ -508,6 +553,7 @@ async function measureInBrowser(
  */
 export async function measureBoardInk(
   entries: readonly { op: TextOp; maxWidth?: number; guidedBoard?: boolean }[],
+  linkedBoard = false,
 ) {
   const guided = new Set(entries.filter((entry) => entry.guidedBoard).map(({ op }) => op));
   const wraps = new Map<TextOp, number>();
@@ -517,6 +563,7 @@ export async function measureBoardInk(
     undefined,
     wraps,
     guided,
+    linkedBoard ? new Set(entries.map(({ op }) => op)) : undefined,
   );
 }
 
@@ -538,17 +585,19 @@ export async function measureSavedBoards(
     op: TextOp;
     outlineId?: string;
     guidedBoard?: boolean;
+    linkedBoard?: boolean;
     replacement?: Extract<WhiteboardOp, { op: 'transform' }>;
   }[] = [];
   const live = new Map<string, Drawing>();
   for (const { content, outlineId } of boards) {
     const guidedBoard = content.program.guidedBoard === true;
+    const linkedBoard = Boolean(content.program.boardLinks || content.program.boardView);
     if (arabicProgram(content) || guidedBoard) {
       missing.push(
         ...ink(content)
           .filter(textOp)
           .filter((op) => !boardMeasurement(op) && (op.op !== 'write' || op.text.trim()))
-          .map((op) => ({ op, outlineId, guidedBoard })),
+          .map((op) => ({ op, outlineId, guidedBoard, linkedBoard })),
       );
     }
     for (const step of content.program.steps)
@@ -580,7 +629,7 @@ export async function measureSavedBoards(
               : undefined;
         if (!replacement) continue;
         if (guidedBoard && !boardReplacementMeasurement(op, replacement))
-          missing.push({ op: replacement, outlineId, guidedBoard, replacement: op });
+          missing.push({ op: replacement, outlineId, guidedBoard, linkedBoard, replacement: op });
         live.set(op.target, replacement);
       }
   }
@@ -590,6 +639,7 @@ export async function measureSavedBoards(
       undefined,
       undefined,
       new Set(missing.filter((entry) => entry.guidedBoard).map(({ op }) => op)),
+      new Set(missing.filter((entry) => entry.linkedBoard).map(({ op }) => op)),
     );
     for (const entry of missing)
       if (entry.replacement) registerBoardReplacementMeasurement(entry.replacement, entry.op);
@@ -611,8 +661,129 @@ export async function checkMeasuredEpisode(
   content: WhiteboardEpisodeContent,
   prior: readonly WhiteboardEpisodeContent[],
 ) {
+  const { program } = content;
+  const result = await checkBoard(content, prior);
+  const routes = program.boardView && boardRoutes();
+  // The same words are already reported once. Only another geometry adds a finding.
+  const add = (findings: WhiteboardCheckerResult['findings']) => {
+    for (const finding of findings)
+      if (!result.findings.some((f) => f.code === finding.code && f.path === finding.path))
+        result.findings.push(finding);
+  };
+  const checkRoutes = async (boards: readonly WhiteboardEpisodeContent[]) => {
+    const blocked = await routes?.first(boards.map((board) => board.program));
+    if (!blocked) return;
+    const [step, op] = blocked.at;
+    add([
+      {
+        code: WHITEBOARD_CHECKER_CODES.LAYOUT_OVERLAP,
+        severity: 'error',
+        episodeId: program.episodeId,
+        path: `/program/steps/${step}/ops/${op}`,
+        message: `the teacher mark ${blocked.id} has no free way around the other work`,
+        objectIds: [blocked.id],
+      },
+    ]);
+    result.verdict = 'fail';
+  };
+  // An upright phone has no other board to go to, so its width is part of the lesson.
+  const phone = BOARD_SIZES.at(-1)!.width;
+  const upright = program.boardLayouts?.find(({ width }) => width === phone);
+  if (upright && boardWidthShared(prior, phone) && !whiteboardLayoutWhole(upright, program.steps)) {
+    const step = program.steps.findIndex((item) => !whiteboardLayoutWhole(upright, [item]));
+    const op = upright.steps[program.steps[step]!.id]!.indexOf(null);
+    add([
+      {
+        code: WHITEBOARD_CHECKER_CODES.LAYOUT_OVERLAP,
+        severity: 'error',
+        episodeId: program.episodeId,
+        path: `/program/steps/${step}/ops/${Math.max(0, op)}`,
+        message: 'the board of an upright phone has no readable place for this',
+      },
+    ]);
+    result.verdict = 'fail';
+  }
+  try {
+    await checkRoutes([...prior, content]);
+    for (const { width: at } of program.boardLayouts ?? []) {
+      // The host shows earlier ink without a place at this width on the main board instead.
+      if (!boardWidthShared(prior, at)) continue;
+      if (!whiteboardBoardWidths(program).includes(at)) continue;
+      const boards = [...prior, content].map((episode) => boardContentAt(episode, at));
+      const other = await checkBoard(boards.at(-1)!, boards.slice(0, -1));
+      add(other.findings);
+      if (other.verdict === 'fail') result.verdict = 'fail';
+      await checkRoutes(boards);
+    }
+  } finally {
+    await routes?.close();
+  }
+  return result;
+}
+
+async function checkBoard(
+  content: WhiteboardEpisodeContent,
+  prior: readonly WhiteboardEpisodeContent[],
+) {
   await ensureBoardMeasurements([...prior, content]);
   return checkWhiteboardEpisode(content, { predecessors: prior });
+}
+
+/**
+ * Keep each stored width as far as its own rendered board passes. From the first operation that
+ * does not, it has no places, and the report says why. Earlier work never depends on that.
+ */
+async function settleBoardLayouts(
+  content: WhiteboardEpisodeContent,
+  prior: readonly WhiteboardEpisodeContent[],
+  onBoardPlan?: (report: BoardPlanReport) => void,
+) {
+  const { program } = content;
+  if (!program.boardView || !program.boardLayouts) return content;
+  /**
+   * An error that names no operation. It is looked for in ever longer beginnings, so work that
+   * is still to come never takes this width away from the work before it.
+   */
+  const firstFailure = async (layout: WhiteboardBoardLayout): Promise<[number, number]> => {
+    const spots = program.steps.flatMap(({ ops }, step) =>
+      ops.map((_, op) => [step, op] as [number, number]),
+    );
+    for (const [i, spot] of spots.entries()) {
+      const next = spots[i + 1];
+      const beginning = next ? cutWhiteboardLayout(program, layout, ...next) : layout;
+      if (!Object.values(beginning.steps).some((places) => places.some(Boolean))) continue;
+      const checked = await checkBoard(
+        boardContentAt(boardLayoutPrefix(content, beginning), layout.width),
+        prior.map((episode) => boardContentAt(episode, layout.width)),
+      );
+      if (checked.verdict !== 'pass') return spot;
+    }
+    return spots.at(-1) ?? [0, 0];
+  };
+  const layouts = await Promise.all(
+    program.boardLayouts.map(async (layout): Promise<WhiteboardBoardLayout> => {
+      const checked = await checkBoard(
+        boardContentAt(boardLayoutPrefix(content, layout), layout.width),
+        prior.map((episode) => boardContentAt(episode, layout.width)),
+      );
+      if (checked.verdict === 'pass') return layout;
+      const errors = checked.findings.filter(({ severity }) => severity === 'error');
+      const places = errors
+        .flatMap(({ path }) => {
+          const at = /^\/program\/steps\/(\d+)\/ops\/(\d+)/.exec(path);
+          return at ? [[Number(at[1]), Number(at[2])] as const] : [];
+        })
+        .sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+      const reasons = errors.map(({ code, path }) => code + ' ' + path);
+      onBoardPlan?.({
+        width: layout.width,
+        clusters: [],
+        fallback: reasons.slice(0, 4).join('; '),
+      });
+      return cutWhiteboardLayout(program, layout, ...(places[0] ?? (await firstFailure(layout))));
+    }),
+  );
+  return { ...content, program: { ...program, boardLayouts: layouts } };
 }
 
 // A saved scene can carry unrelated review decisions, including symbol pronunciation.
@@ -968,6 +1139,7 @@ export function settleSavedEpisode(
   content: WhiteboardEpisodeContent,
   prior: readonly WhiteboardEpisodeContent[],
 ) {
+  if (content.program.boardView) return flowPlannedEpisode(content, prior);
   return placeIndependentEpisode(reserveBoardHeading(content), prior);
 }
 
@@ -1020,8 +1192,12 @@ export async function layoutEpisode(
   prior: readonly WhiteboardEpisodeContent[],
   compact = false,
   source: 'initial' | 'saved' = 'saved',
+  onBoardPlan?: (report: BoardPlanReport) => void,
 ) {
   await ensureBoardMeasurements(prior);
+  // A planned board is already aligned. It only takes its place under the earlier ink.
+  if (content.program.boardView)
+    return settleBoardLayouts(flowWhiteboardEpisode(content, prior, compact), prior, onBoardPlan);
   if (!arabicProgram(content)) return flowWhiteboardEpisode(content, prior, compact);
   const ops = content.program.steps.flatMap((s) => s.ops);
   if (ops.some((o) => ['transform', 'erase', 'widget', 'connector'].includes(o.op)))

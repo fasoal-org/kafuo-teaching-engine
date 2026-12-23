@@ -63,6 +63,7 @@ export function cleanWriterFields(
   blockLayout = false,
   semanticMarks = false,
   guidedBoard = false,
+  boardLinks = false,
 ) {
   const summary: IgnoredWriterFields = { count: 0, fields: [] };
   const seen = new Set<string>();
@@ -87,7 +88,9 @@ export function cleanWriterFields(
           (protectedFields.has(key) ||
             (blockLayout && ['place', 'role', 'row', 'column'].includes(key)) ||
             (semanticMarks && key === 'penGestures') ||
-            (guidedBoard && (key === 'guidedBoard' || key === 'guidedViewTops'))) &&
+            (guidedBoard && (key === 'guidedBoard' || key === 'guidedViewTops')) ||
+            (boardLinks &&
+              ['boardLinks', 'fromSpan', 'boardView', 'boardLayouts'].includes(key))) &&
           !emptyOps
         )
           continue;
@@ -108,6 +111,7 @@ export function cleanWriterFields(
     },
     reports,
     semanticMarks,
+    boardLinks,
   );
   if (summary.count) report(summary);
   return cleaned;

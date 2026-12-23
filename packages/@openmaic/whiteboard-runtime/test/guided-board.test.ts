@@ -30,6 +30,77 @@ describe('guided-board exact renderer',()=>{
     expect(getRuntimeDocument('guided-board').sha256).not.toBe(getRuntimeDocument('semantic-marks').sha256);
   });
 
+  it.runIf(process.env.WHITEBOARD_GUIDED_BROWSER==='1')('commits a prefix when its suffix timer beats the next animation frame', async () => {
+    const browser = await chromium.launch({ headless: true, executablePath: process.env.WHITEBOARD_CHROMIUM_PATH || undefined });
+    try {
+      const page = await browser.newPage();
+      await page.setContent(getRuntimeDocument('guided-board',true,false,true).html);
+      const source = episode.program.steps[0]!;
+      const fixture: WhiteboardBridgeEpisode = {
+        ...episode,
+        program: {...episode.program, steps:[{
+          ...source, sentences:source.sentences.slice(0,2), ops:[ops[0]!,ops[2]!],
+        }]},
+        timeline: { entries:[
+          {kind:'op',stepId:'step',opIndex:0,sentenceId:'base',startMs:0,endMs:700},
+          {kind:'op',stepId:'step',opIndex:1,sentenceId:'suffix',startMs:700,endMs:1400},
+        ]},
+      };
+      const visible = await page.evaluate(async fixture => {
+        const runtime = (window as never as { __wb: any }).__wb;
+        await runtime.loadEpisodes([fixture]);
+        runtime.setPaused(true);
+        await runtime.seekTo('guided','base',665);
+        // Let the real media timer fire while the browser defers painting.
+        const frame = window.requestAnimationFrame;
+        window.requestAnimationFrame = () => 0;
+        try {
+          runtime.setPaused(false);
+          await runtime.playSentence('guided','suffix',false);
+          runtime.syncClock('guided',1400);
+        } finally {
+          window.requestAnimationFrame = frame;
+        }
+        return [...document.querySelectorAll<MathMLElement>('[data-id="sub"] [data-wb-guided-visible]')]
+          .filter(atom=>Number(atom.dataset.wbGuidedVisible)>0).map(atom=>atom.textContent).join('');
+      }, fixture);
+      expect(visible).toBe('f(−4x)=(−4x)2');
+    } finally {
+      await browser.close();
+    }
+  },30000);
+  it.runIf(process.env.WHITEBOARD_GUIDED_BROWSER==='1')('finishes previous equation prefixes on a new audio clock, including a hold within a step', async () => {
+    const browser = await chromium.launch({headless:true, executablePath:process.env.WHITEBOARD_CHROMIUM_PATH||undefined});
+    try {
+      const page = await browser.newPage({viewport:{width:1600,height:900}});
+      await page.setContent(getRuntimeDocument('guided-board',true,false,true).html);
+      for (const split of [false, true]) {
+        const source = episode.program.steps[0]!;
+        const previous = {...source, sentences:source.sentences.slice(0,2), ops:ops.slice(0,4)};
+        const next = {...source, id:'resume', sentences:source.sentences.slice(3), ops:ops.slice(5,6)};
+        const steps = split ? [previous,next] : [{...previous, sentences:[...previous.sentences,...next.sentences], ops:[...previous.ops,...next.ops]}];
+        const fixture: WhiteboardBridgeEpisode = {
+          ...episode, program:{...episode.program,steps},
+          timeline:{entries:[
+            ...episode.timeline!.entries.slice(0,4),
+            {kind:'op',stepId:split?'resume':'step',opIndex:split?0:4,sentenceId:'mixed',startMs:600,endMs:1300},
+          ]},
+        };
+        const visible = await page.evaluate(async fixture=>{
+          const runtime=(window as never as {__wb:any}).__wb;
+          await runtime.loadEpisodes([fixture]);
+          runtime.setPaused(true);
+          await runtime.seekTo('guided','mixed',0);
+          return [...document.querySelectorAll<MathMLElement>('[data-id="sub"] [data-wb-guided-visible]')]
+            .filter(atom=>Number(atom.dataset.wbGuidedVisible)>0).map(atom=>atom.textContent).join('');
+        }, fixture);
+        expect(visible).toBe('f(−4x)=(−4x)2+8(−4x)−24');
+        expect(await page.locator('[data-id="mixed"]').count()).toBe(0);
+      }
+    } finally {
+      await browser.close();
+    }
+  },30000);
   it.runIf(process.env.WHITEBOARD_GUIDED_BROWSER==='1')('rebuilds only the current ink at partial seek, reserves prefix positions and uses exact visible MathML and bidi ranges',async()=>{
     const browser=await chromium.launch({headless:true,executablePath:process.env.WHITEBOARD_CHROMIUM_PATH||undefined});
     try{

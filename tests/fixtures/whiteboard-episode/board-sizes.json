@@ -1,0 +1,157 @@
+{
+  "about": "One rule for the Web and Flutter players. Keep the copy in Zakrly-mobile-app equal.",
+  "fit": [
+    {
+      "name": "rounding never shrinks 31-unit labels",
+      "widths": [1600, 1100, 760],
+      "window": [320, 350],
+      "expected": { "width": 760, "viewHeight": 834, "scale": 0.4197 }
+    },
+    {
+      "name": "rounding never shrinks 28-unit labels",
+      "widths": [1600, 1100, 760],
+      "window": [511, 231],
+      "expected": { "width": 1100, "viewHeight": 497, "scale": 0.4645 }
+    },
+    {
+      "name": "desktop keeps the whole planned view",
+      "widths": [1600, 1100, 760],
+      "window": [1425, 738],
+      "expected": { "width": 1600, "viewHeight": 900, "scale": 0.82 }
+    },
+    {
+      "name": "portrait phone stacks and shows a taller view",
+      "widths": [1600, 1100, 760],
+      "window": [375, 598],
+      "expected": { "width": 760, "viewHeight": 1212, "scale": 0.4934 }
+    },
+    {
+      "name": "landscape phone keeps the branches side by side at a readable size",
+      "widths": [1600, 1100, 760],
+      "window": [829, 288],
+      "expected": { "width": 1600, "viewHeight": 620, "scale": 0.4645 }
+    },
+    {
+      "name": "portrait tablet",
+      "widths": [1600, 1100, 760],
+      "window": [768, 900],
+      "expected": { "width": 1100, "viewHeight": 1289, "scale": 0.6982 }
+    },
+    {
+      "name": "a small square window takes the widest readable board",
+      "widths": [1600, 1100, 760],
+      "window": [320, 304],
+      "expected": { "width": 760, "viewHeight": 724, "scale": 0.4199 }
+    },
+    {
+      "name": "the smallest landscape on which small writing is still readable",
+      "widths": [1600, 1100, 760],
+      "window": [760, 340],
+      "expected": { "width": 1600, "viewHeight": 732, "scale": 0.4645 }
+    },
+    {
+      "name": "a smaller landscape takes a narrower board",
+      "widths": [1600, 1100, 760],
+      "window": [600, 280],
+      "expected": { "width": 1100, "viewHeight": 603, "scale": 0.4643 }
+    },
+    {
+      "name": "too small for every board",
+      "widths": [1600, 1100, 760],
+      "window": [200, 300],
+      "expected": null
+    },
+    {
+      "name": "a board with one width only",
+      "widths": [1600],
+      "window": [375, 598],
+      "expected": null
+    },
+    {
+      "name": "a portrait phone with every board",
+      "widths": [1600, 1100, 760],
+      "window": [380, 600],
+      "expected": { "width": 760, "viewHeight": 1200, "scale": 0.5 }
+    },
+    {
+      "name": "a portrait phone without the phone board",
+      "widths": [1600, 1100],
+      "window": [380, 600],
+      "expected": null
+    },
+    {
+      "name": "a portrait phone with only the widest board",
+      "widths": [1600],
+      "window": [380, 600],
+      "expected": null
+    },
+    {
+      "name": "the narrowest phone still reads the phone board",
+      "widths": [1600, 1100, 760],
+      "window": [320, 600],
+      "expected": { "width": 760, "viewHeight": 1425, "scale": 0.4211 }
+    },
+    {
+      "name": "two pixels less is below the smallest writing of the phone board",
+      "widths": [760],
+      "window": [318, 600],
+      "expected": null
+    },
+    {
+      "name": "an upright tablet without the phone board reads the next wider one",
+      "widths": [1600, 1100],
+      "window": [800, 1200],
+      "expected": { "width": 1100, "viewHeight": 1650, "scale": 0.7273 }
+    },
+    {
+      "name": "an upright tablet with only the widest board",
+      "widths": [1600],
+      "window": [800, 1200],
+      "expected": { "width": 1600, "viewHeight": 2400, "scale": 0.5 }
+    },
+    { "name": "no space yet", "widths": [1600], "window": [0, 598], "expected": null }
+  ],
+  "heights": { "1600": 900, "1100": 1180, "760": 920 },
+  "views": [
+    {
+      "name": "work in sight never moves the view",
+      "start": 12,
+      "work": [500, 552],
+      "height": 900,
+      "tops": [12, 930, 1255],
+      "expected": 12
+    },
+    {
+      "name": "the next safe start that shows the whole work",
+      "start": 12,
+      "work": [900, 990],
+      "height": 900,
+      "tops": [12, 700, 930],
+      "expected": 700
+    },
+    {
+      "name": "back to the nearest start when earlier work is written on",
+      "start": 1255,
+      "work": [960, 1010],
+      "height": 900,
+      "tops": [12, 930, 1255],
+      "expected": 930
+    },
+    {
+      "name": "a boxed answer keeps its lower line in a lower window",
+      "start": 2191,
+      "work": [2741, 2786],
+      "height": 601,
+      "tops": [12, 1971, 2191],
+      "expected": null
+    },
+    {
+      "name": "no safe start holds it",
+      "start": 12,
+      "work": [3000, 3050],
+      "height": 900,
+      "tops": [12, 930, 1255],
+      "expected": null
+    }
+  ]
+}

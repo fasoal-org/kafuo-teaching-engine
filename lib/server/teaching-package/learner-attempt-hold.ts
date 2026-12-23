@@ -453,6 +453,13 @@ export function isNewContentStage(scenes: readonly unknown[]): boolean {
   });
 }
 
+/** Whether a learner read of this Stage holds its attempts. An older pinned package never does. */
+export const holdsAttempts = (
+  scenes: readonly unknown[],
+  teachingModelVersion: string | null,
+): boolean =>
+  isNewContentStage(scenes) || allowsDevelopmentVisualActions({ version: teachingModelVersion });
+
 /** Review M1: THE held set of a Stage (union detection, approved events only). */
 export function stageHeldSet(
   scenes: readonly SceneLike[],

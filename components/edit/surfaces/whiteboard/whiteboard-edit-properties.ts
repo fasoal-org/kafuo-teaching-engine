@@ -1,8 +1,10 @@
 import { isEqual } from 'lodash';
-import {
+import type {
   WHITEBOARD_COLORS,
   WHITEBOARD_TEXT_ANCHORS,
-  type WhiteboardEpisodeContent,
+  WhiteboardEpisodeContent,
+  WhiteboardOp,
+  WhiteboardProgram,
 } from '@openmaic/dsl';
 import { validateAppScene } from '@/lib/document-store/validators';
 import { checkWhiteboardEpisode } from '@/lib/server/teaching-package/whiteboard-episode/checker';
@@ -11,19 +13,28 @@ import {
   strictTexError,
 } from '@/lib/server/teaching-package/visual-validation/tex-check';
 import {
+  acceptsWhiteboardValue,
+  changedOperation,
   isEditableWhiteboardOperation,
+  measuredBoardChanges,
   whiteboardObjectProperties,
+  whiteboardPropertyKind,
   type EditableWhiteboardOperation,
   type WhiteboardEditProperty,
 } from '@/lib/edit/whiteboard-episode-properties';
 import type { Scene } from '@/lib/types/stage';
+import {
+  carryBoardEdit,
+  laterReferenceLost,
+  operationAt,
+} from '@/lib/whiteboard/whiteboard-board-edit';
 
 import {
   parseWhiteboardHostMessage,
   whiteboardHostMessage,
 } from '@/packages/@openmaic/whiteboard-runtime/src/host-protocol';
 
-export { isEditableWhiteboardOperation, whiteboardObjectProperties };
+export { isEditableWhiteboardOperation, whiteboardObjectProperties, whiteboardPropertyKind };
 export type { EditableWhiteboardOperation, WhiteboardEditProperty };
 
 export type WhiteboardEditScene = Extract<Scene, { type: 'whiteboard-episode' }>;
@@ -67,60 +78,6 @@ export type WhiteboardPropertiesEdit = Partial<
     underline: boolean | undefined;
   }
 >;
-
-type FieldKind = 'text' | 'rows' | 'number' | 'color' | 'anchor' | 'toggle' | 'arrow';
-
-export function whiteboardPropertyKind(property: WhiteboardEditProperty): FieldKind {
-  switch (property) {
-    case 'text':
-    case 'latex':
-    case 'd':
-    case 'from':
-    case 'to':
-    case 'label':
-      return 'text';
-    case 'rows':
-      return 'rows';
-    case 'color':
-    case 'fill':
-      return 'color';
-    case 'anchor':
-      return 'anchor';
-    case 'dash':
-    case 'underline':
-      return 'toggle';
-    case 'arrow':
-      return 'arrow';
-    default:
-      return 'number';
-  }
-}
-
-function acceptedValue(property: WhiteboardEditProperty, value: FieldValue): boolean {
-  const kind = whiteboardPropertyKind(property);
-  if (kind === 'text') {
-    return typeof value === 'string' || (property === 'label' && value === undefined);
-  }
-  if (kind === 'rows') {
-    return (
-      Array.isArray(value) &&
-      value.every((row) => Array.isArray(row) && row.every((cell) => typeof cell === 'string'))
-    );
-  }
-  if (value === undefined) return true;
-  switch (kind) {
-    case 'number':
-      return typeof value === 'number' && Number.isFinite(value);
-    case 'color':
-      return WHITEBOARD_COLORS.some((color) => color === value);
-    case 'anchor':
-      return WHITEBOARD_TEXT_ANCHORS.some((anchor) => anchor === value);
-    case 'toggle':
-      return typeof value === 'boolean';
-    case 'arrow':
-      return typeof value === 'boolean' || value === 'both';
-  }
-}
 
 export function whiteboardPropertyValue(
   operation: EditableWhiteboardOperation,
@@ -173,6 +130,8 @@ export function applyWhiteboardProperties(
   selection: WhiteboardObjectSelection,
   changes: WhiteboardPropertiesEdit,
   predecessors: readonly WhiteboardEpisodeContent[] = [],
+  /** The episodes after this one. They can name its lines, and an edit never changes them. */
+  successors: readonly WhiteboardEpisodeContent[] = [],
 ): EditResult {
   const operation = findWhiteboardEditObject(content, selection);
   if (!operation) return { ok: false, reason: 'selection' };
@@ -182,7 +141,10 @@ export function applyWhiteboardProperties(
   const allowed = whiteboardObjectProperties(operation) as readonly string[];
   let changed = false;
   for (const [property, value] of Object.entries(changes)) {
-    if (!allowed.includes(property) || !acceptedValue(property as WhiteboardEditProperty, value))
+    if (
+      !allowed.includes(property) ||
+      !acceptsWhiteboardValue(property as WhiteboardEditProperty, value)
+    )
       return { ok: false, reason: 'invalid' };
     if (isEqual(fields[property], value)) continue;
     changed = true;
@@ -191,17 +153,45 @@ export function applyWhiteboardProperties(
   }
   if (!changed) return { ok: true, content };
 
-  const program = {
-    ...content.program,
-    steps: content.program.steps.map((step) =>
-      step.id === selection.stepId
-        ? {
-            ...step,
-            ops: step.ops.map((op, index) => (index === selection.opIndex ? candidate : op)),
-          }
-        : step,
-    ),
-  };
+  const put = (
+    before: WhiteboardProgram,
+    stepId: string,
+    opIndex: number,
+    next: WhiteboardOp,
+  ): WhiteboardProgram | null =>
+    carryBoardEdit(
+      before,
+      {
+        ...before,
+        steps: before.steps.map((step) =>
+          step.id === stepId
+            ? { ...step, ops: step.ops.map((op, i) => (i === opIndex ? next : op)) }
+            : step,
+        ),
+      },
+      stepId,
+      opIndex,
+    );
+  // A measured board is always worked out again from the saved one. So several corrections, and
+  // one taken back, come to the same board as their result.
+  const changesSoFar = measuredBoardChanges(scene.content, content);
+  let program: WhiteboardProgram | null = changesSoFar ? scene.content.program : content.program;
+  for (const { stepId, opIndex, fields: set } of changesSoFar ?? []) {
+    if (stepId === selection.stepId && opIndex === selection.opIndex) continue;
+    const next = changedOperation(operationAt(scene.content.program, stepId, opIndex), set);
+    program = next && program && put(program, stepId, opIndex, next);
+  }
+  program &&= put(program, selection.stepId, selection.opIndex, candidate as WhiteboardOp);
+  if (
+    !program ||
+    (changesSoFar &&
+      laterReferenceLost(
+        scene.content.program,
+        program,
+        successors.map((later) => later.program),
+      ))
+  )
+    return { ok: false, reason: 'invalid' };
   const next = { ...content, program };
   if (
     !isValidWhiteboardDraft(scene, next, predecessors) ||

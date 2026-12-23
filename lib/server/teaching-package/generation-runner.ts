@@ -25,6 +25,52 @@ import {
   triedInstruction,
 } from './whiteboard-episode/pending-reason';
 import { failedBoardWindow, withBoardJob } from './whiteboard-episode/job-budget';
+import { createMathPlannerAssessments } from './math-planner-assessment';
+import {
+  deliveredCounts,
+  isEngineAttempt,
+  planCounts,
+  trackInsertions,
+  type InsertionSource,
+  type MathPlannerPlanCounts,
+  type PlanOrigins,
+} from './math-planner-counts';
+import { deliveredIdentityOf, plannerDefects, type PlannerDefect } from './math-planner-delivery';
+import {
+  boundQuizFigureIds,
+  boundQuizReferences,
+  boundQuizSourceUnits,
+  isConceptualFallback,
+  sealedDuties,
+  type AssessmentEvidence,
+} from './math-planner-evidence';
+import { withTaskFigures } from './math-planner-figures';
+import {
+  compareEmbeddedHolds,
+  embeddedCheckUnitsOf,
+  embeddedHoldDiagnostics,
+  embeddedHoldRecords,
+} from './math-planner-holds';
+import { askedReference, asksConcept, isRefused } from './math-planner-identity';
+import { continueMathGuidance, mathGuidanceSourcesOf } from './math-planner-guidance';
+import { plannerGuideOf } from './math-planner-pin';
+import { plannerPlanIssues } from './math-planner-plan';
+import { askableFacts } from './math-planner-pools';
+import { issuedReferencesOf, withoutReferencesIn } from './math-planner-privacy';
+import { embeddedHoldsOf, projectMathPlannerInput } from './math-planner-projection';
+import {
+  plannerQuestionText,
+  plannerUnitFactsOf,
+  textsWithValuesGuarded,
+  withAttemptsRestored,
+  withWrittenRestored,
+} from './math-planner-values';
+import {
+  MATH_PLANNER_INELIGIBLE,
+  requireMathPlannerDefinitions,
+  retainedMathPlannerVersion,
+} from './math-planner-version';
+import { retainedWhiteboardBoardCapability } from './whiteboard-board-capability';
 import { retainedWhiteboardProfile } from './whiteboard-instruction-profile';
 import { placementOnlyUnitIds, whiteboardProfileCoverage } from './whiteboard-profile-coverage';
 import { WriterLimit } from '../teaching-model/whiteboard-dispatch';
@@ -39,6 +85,7 @@ import { describeErrorSafely } from '@/lib/server/teaching-package/safe-error';
 import {
   generateClassroom,
   sceneContentConcurrency,
+  whiteboardPlannerImages,
   type ClassroomGenerationProgress,
 } from '@/lib/server/classroom-generation';
 import {
@@ -278,7 +325,7 @@ import type { NormalizedSourceImage } from '@/lib/server/teaching-package/source
 import type { ScreenedSourceImages } from '@/lib/server/teaching-package/source-visual-compliance';
 import type { ComplianceVerdict } from '@/lib/server/visual-compliance/types';
 import type { GenerationCorrectionOptions } from '@/lib/server/classroom-generation';
-import { MAX_PDF_CONTENT_CHARS } from '@openmaic/generation';
+import { attachedPlannerFigures, MAX_PDF_CONTENT_CHARS } from '@openmaic/generation';
 import type { AICallFn, OutlineDiagnostic } from '@openmaic/generation';
 import type {
   GenerationCheckpoint,
@@ -881,6 +928,51 @@ async function runKafuoAttempt(
     attemptRow?.inputSnapshot.whiteboardInstructionProfile,
     profileScope,
   );
+  const boardCapability = retainedWhiteboardBoardCapability(
+    attemptRow?.inputSnapshot.whiteboardBoardCapability,
+    profileScope,
+  );
+  // Which Planner prompt the attempt was admitted on. A labelled attempt that cannot honour
+  // its label stops here, before any model call: it never plans on the other prompt.
+  const mathPlanner = retainedMathPlannerVersion(
+    attemptRow?.inputSnapshot.mathPlannerPromptVersion,
+    attemptRow?.inputSnapshot.whiteboardInstructionProfile,
+    {
+      ...profileScope,
+      learningItemType: kafuo.aggregate.learningItem.type,
+      teachingSkillsContract: kafuo.teachingSkillsContract,
+      boardCapability: attemptRow?.inputSnapshot.whiteboardBoardCapability,
+    },
+  );
+  const refuseMathPlanner = (reason: string) =>
+    failGenerationAttempt(
+      pool,
+      attemptId,
+      `The attempt cannot be planned with the mathematics Planner it was admitted on (${reason})`,
+      { runClaimId, code: MATH_PLANNER_INELIGIBLE, retryable: false },
+    );
+  if (mathPlanner.refusal) {
+    await refuseMathPlanner(mathPlanner.refusal);
+    return;
+  }
+  if (mathPlanner.version) {
+    // A fresh plan, a resumed plan and resumed Scenes alike, before any model call: a saved
+    // plan does not prove that the Skill its Scenes would be written with is still the same.
+    try {
+      requireMathPlannerDefinitions({
+        profile: attemptRow?.inputSnapshot.whiteboardInstructionProfile,
+        teachingModel: kafuo.teachingModel,
+        subjectCode: kafuo.subjectCode,
+        definitions: [...resolveFlowSkillPolicies(kafuo.teachingFlow).values()],
+      });
+    } catch (error) {
+      log.warn(
+        `Teaching package attempt ${attemptId}: the mathematics Planner's Skill is not usable: ${describeErrorSafely(error)}`,
+      );
+      await refuseMathPlanner('skill_definitions');
+      return;
+    }
+  }
   // Carry eligibility, not a second registry observation. Each consumer checks
   // its governed definitions before emitting any profile text.
   // Recovered admin-corrected plans must keep the exact selection facts
@@ -1080,7 +1172,8 @@ async function runKafuoAttempt(
     teacherParity && kafuo.bookStructure && pinnedRefs?.bookUnitFacts
       ? pinnedRefs.bookUnitFacts
       : teacherParity && kafuo.bookStructure && normalizedSource
-        ? bookUnitFactsOf(
+        ? // Planner V3: a value in brackets («2) f(4)») is no question of the page.
+          (mathPlanner.version ? plannerUnitFactsOf : bookUnitFactsOf)(
             kafuo.bookStructure,
             retainableContentUnits({ contentUnits: normalizedSource.manifest.contentUnits }).map(
               (unit) => ({ id: unit.unitId, text: unit.normalizedText }),
@@ -1166,6 +1259,12 @@ async function runKafuoAttempt(
       `Teaching package attempt ${attemptId}: ${listedUnitsWithoutText.length} listed unit(s) of the lesson's parts have no text a slide could teach, so none is required: ${listedUnitsWithoutText.join(', ')}`,
     );
   }
+  // The guide this lesson is written, keyed and graded with: in a Planner V3 lesson, the
+  // approved answers only. The projection still reads every record as it was sent.
+  const lessonGuide = plannerGuideOf({
+    mathPlannerPromptVersion: mathPlanner.version,
+    teacherGuide: kafuo.teacherGuide,
+  });
   const parityBook = teacherParityBook(
     taughtUnitIds
       ? requireTaughtUnits(
@@ -1176,7 +1275,7 @@ async function runKafuoAttempt(
     kafuo.teachingModel,
     bookFacts,
     // g5.v11 (teacher-guide plan §8.1): the guide marks steer the exercise selection.
-    kafuo.teacherGuide,
+    lessonGuide,
     // g5.v13 MATH only (C1/C2): one-slide checks.
     kafuo.subjectCode,
   );
@@ -1188,8 +1287,8 @@ async function runKafuoAttempt(
   // g5.v11 only (an explicit Teaching Model check): the approved guide answers, resolved
   // against OUR book items. Null for every other model, and without a book map or guide.
   const guideModel =
-    isGuideAnswerModel(kafuo.teachingModel) && kafuo.teacherGuide && kafuo.bookStructure
-      ? { guide: kafuo.teacherGuide, book: kafuo.bookStructure }
+    isGuideAnswerModel(kafuo.teachingModel) && lessonGuide && kafuo.bookStructure
+      ? { guide: lessonGuide, book: kafuo.bookStructure }
       : null;
   // Owner, 17 Nov 2026: the guide's answer drawings of this lesson's check and exercise
   // units, fetched through the FRESH presigned URLs of the request this run was started
@@ -1455,7 +1554,8 @@ async function runKafuoAttempt(
     // A pending board still present in the saved Stage was rejected on resume.
     // Do not replay its old writer response on the next explicit correction.
     // Leave audio, other scenes and the actual checkpoint untouched.
-    if (recovery && resume.sourceRefs.partialWhiteboard) {
+    // Planner V3 sends back a whole board too, for what it leaves out or gives away.
+    if (recovery && (resume.sourceRefs.partialWhiteboard || mathPlanner.version)) {
       const pending = new Set(resumeScenes.regenerateOutlineIds);
       const rejected = new Set(
         resumeScenes.scenes
@@ -1528,7 +1628,7 @@ async function runKafuoAttempt(
     languageDirective: speechRegister?.directive ?? '',
     visuals: approvedVisionImages,
     diagnose: (candidate) => {
-      const diagnosed = diagnoseCandidateOutlines(candidate, diagnosisContext);
+      const diagnosed = diagnoseCandidateOutlines(keepBoundQuizzes(candidate), diagnosisContext);
       recordCoverageGaps(diagnosed.outlines);
       return { outlines: diagnosed.outlines, blocking: diagnosed.blocking };
     },
@@ -1546,6 +1646,9 @@ async function runKafuoAttempt(
           ),
         )
       : null;
+  // Planner V3: the same texts for the readers of question labels, their values protected.
+  const guideLabelTexts =
+    guideUnitTexts && mathPlanner.version ? textsWithValuesGuarded(guideUnitTexts) : guideUnitTexts;
   const pinnedGuideSettlements = resume
     ? (attemptRow?.inputSnapshot.guideAnswerSettlements ?? [])
     : [];
@@ -1553,6 +1656,7 @@ async function runKafuoAttempt(
     if (!guideUnitTexts) return null;
     const guard = createGuideAnswerGuard({
       unitTexts: guideUnitTexts,
+      ...(mathPlanner.version ? { strictAttempts: true, questionTextOf: plannerQuestionText } : {}),
       onSettled: (settlement) => {
         guideSettlements.push(settlement);
         log.warn(
@@ -1619,7 +1723,7 @@ async function runKafuoAttempt(
       ? reservedAttemptQuizCount(
           coverageBook,
           bookFacts ?? undefined,
-          guideUnitTexts ?? undefined,
+          guideLabelTexts ?? undefined,
           {
             oneSlideChecks: isMathLessonBudget,
           },
@@ -1690,6 +1794,238 @@ async function runKafuoAttempt(
     );
     return checkQuizTexts;
   };
+  // Mathematics Planner V3 only (`mathPlannerPromptVersion`): the lesson data its prompt is
+  // filled with, and the binding of each quiz to exact book items. Null on every other run.
+  const plansAfresh = !resume && !incremental?.plan;
+  /** Planner V3: who wrote each outline of the plan in hand. A resume continues its record. */
+  let planOrigins: PlanOrigins = attemptRow?.inputSnapshot.mathPlannerCounts?.origins ?? {
+    planned: [],
+    inserted: {},
+  };
+  const plannerV3 = await (async () => {
+    if (!mathPlanner.version || !normalizedSource || !bookPartMap || !coverageBook) return null;
+    const texts = checkQuizUnitTexts();
+    const askable = askableFacts(lessonFactUnits(), texts);
+    const guidanceOf = new Map(
+      normalizedSource.manifest.contentUnits.map((unit) => [String(unit.id), unit.mathGuidance]),
+    );
+    const guidanceSources = mathGuidanceSourcesOf(normalizedSource.manifest);
+    const retainedUnits = retainableContentUnits({
+      contentUnits: normalizedSource.manifest.contentUnits,
+    });
+    const attachedFigures = attachedPlannerFigures(
+      whiteboardPlannerImages(
+        approvedVisionImages,
+        retainedUnits.map(({ unitId }) => ({ id: String(unitId) })),
+        true,
+      ),
+      Object.fromEntries(approvedVisionImages.map((image) => [image.id, image.src])),
+    );
+    const attachedFigureIds = new Set(attachedFigures.map(({ id }) => id));
+    // Each figure with its own source record: its bytes and the blocks that carry it.
+    const sourceOf = new Map(screenedVisuals.approved.map((image) => [image.id, image]));
+    const figures = attachedFigures.map((image) => {
+      const own = sourceOf.get(image.id);
+      return {
+        ...image,
+        ...(own?.sha256 ? { sha256: own.sha256 } : {}),
+        ...(own?.sourceBlockIds ? { sourceBlockIds: own.sourceBlockIds } : {}),
+      };
+    });
+    // The value the unit rows are stored with, which every later reader takes it from.
+    const sourceRevision =
+      normalizedSource.manifest.contentRevisionId ??
+      kafuo.normalizedContentResource?.contentRevisionId ??
+      null;
+    const blocksOf = new Map(
+      normalizedSource.manifest.contentUnits.map((unit) => [
+        String(unit.id),
+        (unit.blocks ?? []).map(({ id, orderIndex, text }) => ({
+          id,
+          order: orderIndex,
+          ...(text !== undefined ? { text } : {}),
+        })),
+      ]),
+    );
+    const projection = projectMathPlannerInput({
+      lesson: kafuo.lesson ?? { title: '' },
+      subjectCode: kafuo.subjectCode ?? '',
+      language: kafuo.language,
+      learnerLevel: kafuo.learnerLevel,
+      objectives: kafuo.learningObjectives,
+      flow: kafuo.teachingFlow,
+      book: coverageBook,
+      bookParts: bookPartMap,
+      units: retainedUnits.map((unit) => ({
+        id: String(unit.unitId),
+        order: unit.orderIndex,
+        title: unit.title ?? null,
+        subtype: unit.subtype ?? null,
+        text: texts.get(String(unit.unitId)) ?? '',
+        blocks: blocksOf.get(String(unit.unitId)) ?? [],
+        mathGuidance: guidanceOf.get(String(unit.unitId)),
+        guidanceSource: guidanceSources.get(String(unit.unitId)),
+      })),
+      sourceRevision,
+      requiredUnitIds: taughtUnitIds ?? [],
+      // The obligation as the book map and the package state it, before a unit without a
+      // passage was taken out of the required set above.
+      listedUnitIds: [
+        ...new Set([
+          ...listedUnitIds.filter((id) => !profileCoverage.notRequiredIds.has(id)),
+          ...(essentialUnitIds ?? []),
+        ]),
+      ],
+      coverage: profileCoverage,
+      placementOnlyIds,
+      // What the planning call really attaches: an approved figure that does not fit in it
+      // is evidence nobody has seen, so it counts as withheld.
+      figures,
+      withheldFigures: [
+        ...screenedVisuals.withheld.map(({ image }) => image),
+        ...approvedVisionImages
+          .filter(({ id }) => !attachedFigureIds.has(id))
+          .map((image) => ({ ...image, approved: true as const })),
+      ],
+      teacherGuide: kafuo.teacherGuide,
+      resolvedGuide: guideAnswers,
+      factUnits: askable,
+      sourceText: annotateBookMarkers(
+        stripProviderImageDescriptions(source.text, kafuo.language),
+        kafuo.bookStructure,
+      ),
+    });
+    // A resumed plan keeps the bindings it was made with. When the plan is a failed
+    // predecessor's, admission copied them to this row with its label.
+    const assessments = createMathPlannerAssessments(
+      projection.pools,
+      plansAfresh ? null : attemptRow?.inputSnapshot.mathPlannerAssessment,
+      // What a step of this run recorded, never what an id looks like.
+      { isAttempt: (id) => isEngineAttempt(id, planOrigins) },
+    );
+    const evidence = (): AssessmentEvidence => ({
+      guide: guideAnswers,
+      guideItems: kafuo.teacherGuide?.items ?? [],
+      unitTexts: checkQuizUnitTexts(),
+      factUnits: askable,
+      figures,
+      sourceRevision,
+    });
+    // The checks printed inside another unit whose exact words and figure are proved.
+    const embeddedHolds = embeddedHoldsOf(projection);
+    // A run that takes over an earlier one never turns off a guidance block that one had.
+    const guided = continueMathGuidance(attemptRow?.inputSnapshot.mathPlannerGuidance, {
+      guidance: projection.input.guidance,
+      record: projection.guidance,
+    });
+    return {
+      projection,
+      // What the coverage rules must know of this book: a title and its task are one check, and
+      // applications typed as examples are not separate ideas. A correction and Submit read it
+      // from the attempt.
+      bookUnits: {
+        ...(projection.applicationGroups.length > 0
+          ? { applicationGroups: projection.applicationGroups }
+          : {}),
+        ...(Object.keys(projection.headingTasks).length > 0
+          ? { headingTasks: projection.headingTasks }
+          : {}),
+      },
+      input: { ...projection.input, guidance: guided.guidance },
+      guidance: guided.record,
+      assessments,
+      evidence,
+      embeddedHolds,
+      objectives: projection.input.objectiveMap,
+    };
+  })();
+  /**
+   * Planner V3: whether every bound quiz of the plan in hand stood as it was accepted when the
+   * engine's own steps began. Only then may one of those steps be answered by the quiz as it
+   * was accepted; a person's edit is judged as they left it.
+   */
+  let quizzesAccepted = false;
+  const keepBoundQuizzes = (outlines: SceneOutline[]): SceneOutline[] =>
+    plannerV3 && quizzesAccepted ? plannerV3.assessments.reapply(outlines) : outlines;
+  const noteOrigins = (
+    before: readonly SceneOutline[],
+    after: readonly SceneOutline[],
+    source: InsertionSource,
+  ) => {
+    if (plannerV3) planOrigins = trackInsertions(before, after, source, planOrigins);
+  };
+  /** A plan taken up again: its quizzes tied to the book once more, before anything reads it. */
+  const takenUp = (outlines: SceneOutline[]): SceneOutline[] => {
+    if (!plannerV3) return outlines;
+    const inserted = resume?.editLog.some((entry) =>
+      entry.operations?.some((op) => (op as { op?: unknown } | null)?.op === 'insert_book_slide'),
+    );
+    // Only an outline the saved record does not name is new; the others keep their origin.
+    const known = new Set([
+      ...planOrigins.planned,
+      ...Object.keys(planOrigins.inserted),
+      ...Object.keys(planOrigins.renamed ?? {}),
+    ]);
+    noteOrigins(
+      outlines.filter(({ id }) => known.has(id)),
+      outlines,
+      inserted ? 'person' : 'unknown',
+    );
+    return plannerV3.assessments.resume(outlines);
+  };
+  if (mathPlanner.version && !plannerV3) {
+    await refuseMathPlanner('lesson_data');
+    return;
+  }
+  if (plannerV3 && plannerV3.projection.unboundHoldUnitIds.length > 0) {
+    // Its exact words or its figure could not be proved, so nothing would hold the learner's
+    // attempt on it. One that is proved is held natively (`math-planner-holds.ts`). A plan
+    // taken up again is held to the same: a saved plan proves nothing the lesson lost.
+    await refuseMathPlanner(
+      `embedded_check_without_hold: ${plannerV3.projection.unboundHoldUnitIds.join(', ')}`,
+    );
+    return;
+  }
+  if (plannerV3 && !plansAfresh) {
+    // The request's own check of its evidence runs only when a plan is asked for, so a plan
+    // taken up again is checked here, before any call and before its record is written again.
+    const { lost, changed } = compareEmbeddedHolds(
+      attemptRow?.inputSnapshot.mathPlannerAssessment?.embeddedHolds,
+      plannerV3.embeddedHolds,
+    );
+    const holds = [...lost, ...changed].map(({ taskId }) => taskId);
+    const figures = (plannerV3.input.unprovenFigureTasks ?? []).map(
+      ({ unitId, taskId }) => taskId ?? unitId,
+    );
+    const { requiredPassageIds, passageTexts } = plannerV3.input;
+    const passages = requiredPassageIds.filter((id) => !passageTexts?.[id]?.trim());
+    if (holds.length + figures.length + passages.length > 0) {
+      const named = (ids: readonly string[]) => ids.join(', ') || 'none';
+      await refuseMathPlanner(
+        `resume_evidence: checks ${named(holds)}; figures ${named(figures)}; passages ${named(passages)}`,
+      );
+      return;
+    }
+  }
+  if (plannerV3) {
+    const { assessments, guidance, bookUnits } = plannerV3;
+    // On the object itself: the gates and the repairs already hold it.
+    Object.assign(coverageBook!, bookUnits);
+    bookPartMap!.isBoundQuiz = (outlineId) => assessments.bindingOf(outlineId) !== undefined;
+    // A new plan, a corrected one and one taken over from a failed attempt are judged alike.
+    diagnosisContext.quizBindingIssues = (outlines) => [
+      ...assessments.diagnostics(outlines),
+      ...embeddedHoldDiagnostics(outlines, plannerV3.embeddedHolds),
+      ...plannerPlanIssues(outlines, {
+        groupedUnitIds: plannerV3.projection.pools.groupedUnitIds,
+        flow: kafuo.teachingFlow,
+      }),
+    ];
+    await patchSnapshot(pool, attemptId, (snapshot) => ({
+      ...snapshot,
+      mathPlannerGuidance: guidance,
+    }));
+  }
   // Experiment C5.9 (owner, 2 Dec 2026): where the server assigns `teachingStage` (the
   // same condition that passes `assignPlanFields` below, C5.5), the requirement no longer
   // demands it. Every other run keeps the requirement exactly as built.
@@ -1758,6 +2094,27 @@ async function runKafuoAttempt(
     ...(coverageProfile && governedByTeachingSkills
       ? { whiteboardInstructionProfile: coverageProfile }
       : {}),
+    ...(boardCapability && governedByTeachingSkills
+      ? { whiteboardBoardCapability: boardCapability }
+      : {}),
+    ...(plannerV3
+      ? {
+          mathPlannerV3: plannerV3.input,
+          planProblems: (outlines: readonly SceneOutline[]) =>
+            plannerV3.assessments
+              .problemsOf(outlines)
+              .map(
+                ({ outlineIndex, problems }) =>
+                  `entry #${outlineIndex + 1}: ${problems.join(', ')}`,
+              ),
+          ...(plannerV3.embeddedHolds.length > 0
+            ? {
+                embeddedCheckUnitsOf: (outline: SceneOutline, outlines: readonly SceneOutline[]) =>
+                  embeddedCheckUnitsOf(outline, outlines, plannerV3.embeddedHolds),
+              }
+            : {}),
+        }
+      : {}),
     // The prompt contract itself, not just prose on the requirement: this is
     // what makes the outline templates render `sourceContentUnitIds` into the
     // scene schema, the field table, and the closing reminders.
@@ -1803,23 +2160,68 @@ async function runKafuoAttempt(
     // bank. Absent for every other version.
     ...(isBookPartPlacementModel(kafuo.teachingModel)
       ? {
-          checkQuizKeys: {
-            referencesOf: (outline: SceneOutline) =>
-              isBankedCheckQuiz(outline)
-                ? checkQuizReferences(
-                    outline,
-                    guideAnswers,
-                    checkQuizUnitTexts(),
-                    // g5.v12 (fact coverage F-W4): the printed facts of its lesson part,
-                    // within the room its planned question count has.
-                    checkQuizFactUnitsOf(outline),
-                    outline.quizConfig?.questionCount,
-                    // Experiment (1 Dec 2026): the part's keyed checks and exercises
-                    // when the cited units carry no keyed item.
-                    coverageBook ?? kafuo.bookStructure ?? undefined,
-                  )
-                : null,
-          },
+          checkQuizKeys: plannerV3
+            ? {
+                // Planner V3: the exact items the plan chose, never what the units it cites
+                // hold. A quiz with no binding has no reference and is dropped, as today.
+                referencesOf: (outline: SceneOutline) =>
+                  isBankedCheckQuiz(outline)
+                    ? boundQuizReferences(
+                        plannerV3.assessments.bindingOf(outline.id),
+                        plannerV3.evidence(),
+                      )
+                    : null,
+                mayDerive: (outline: SceneOutline) =>
+                  isConceptualFallback(plannerV3.assessments.bindingOf(outline.id)),
+                sourceUnitsOf: (outline: SceneOutline) => {
+                  const binding = plannerV3.assessments.bindingOf(outline.id);
+                  return binding
+                    ? boundQuizSourceUnits(
+                        binding,
+                        execution.sourceUnits ?? [],
+                        plannerV3.evidence(),
+                      )
+                    : null;
+                },
+                figuresOf: (outline: SceneOutline) =>
+                  boundQuizFigureIds(plannerV3.assessments.bindingOf(outline.id)),
+                identityOf: () => (stem, reference, question) =>
+                  askedReference(stem, reference, plannerV3.evidence(), question),
+                asksConcept: (outline: SceneOutline, question) => {
+                  const binding = plannerV3.assessments.bindingOf(outline.id);
+                  return (
+                    !!binding &&
+                    !isRefused(
+                      asksConcept(
+                        question,
+                        boundQuizSourceUnits(
+                          binding,
+                          execution.sourceUnits ?? [],
+                          plannerV3.evidence(),
+                        ).map(({ text }) => text),
+                      ),
+                      null,
+                    )
+                  );
+                },
+              }
+            : {
+                referencesOf: (outline: SceneOutline) =>
+                  isBankedCheckQuiz(outline)
+                    ? checkQuizReferences(
+                        outline,
+                        guideAnswers,
+                        checkQuizUnitTexts(),
+                        // g5.v12 (fact coverage F-W4): the printed facts of its lesson part,
+                        // within the room its planned question count has.
+                        checkQuizFactUnitsOf(outline),
+                        outline.quizConfig?.questionCount,
+                        // Experiment (1 Dec 2026): the part's keyed checks and exercises
+                        // when the cited units carry no keyed item.
+                        coverageBook ?? kafuo.bookStructure ?? undefined,
+                      )
+                    : null,
+              },
         }
       : {}),
     // g5.v12 (fact coverage F-W2, the written slide; A4): right after a teaching slide's
@@ -1847,13 +2249,31 @@ async function runKafuoAttempt(
     ...(isLessonBudget && bookPartMap
       ? {
           assignPlanFields: (outlines: readonly SceneOutline[]) => {
-            const assigned = assignTeachingStages(outlines, bookPartMap, kafuo.teachingFlow);
+            // Planner V3: each quiz is tied to its book items first, so its position is its
+            // objective's and not the one its citations would suggest.
+            const bound = plannerV3?.assessments.bind(outlines);
+            if (plannerV3) {
+              planOrigins = { planned: plannerV3.assessments.record().planned, inserted: {} };
+            }
+            const assigned =
+              plannerV3 && bound
+                ? assignTeachingStages(
+                    bound,
+                    bookPartMap,
+                    kafuo.teachingFlow,
+                    plannerV3.assessments.positionOf,
+                  )
+                : assignTeachingStages(outlines, bookPartMap, kafuo.teachingFlow);
             if (assigned.followedPrevious > 0) {
               log.warn(
                 `Teaching package attempt ${attemptId}: ${assigned.followedPrevious} of ${outlines.length} planned outline(s) took the stage of the outline before them (no unit of a lesson part, no check, no block tail)`,
               );
             }
-            return assigned.outlines;
+            // Planner V3: a task's proved figure is the server's to assign, like a mandatory
+            // fact: a board can only show what its outline selects.
+            return plannerV3
+              ? withTaskFigures(assigned.outlines, plannerV3.projection.taskFigures)
+              : assigned.outlines;
           },
         }
       : {}),
@@ -1985,11 +2405,28 @@ async function runKafuoAttempt(
         };
       });
     };
+    // Planner V3: this run's plan, counted by who wrote each outline, with its bindings.
+    const plannerPlan: { counts?: MathPlannerPlanCounts } = {};
+    quizzesAccepted = false;
+    const plannerRecord = () => ({
+      ...plannerV3!.assessments.record(),
+      bookUnits: plannerV3!.bookUnits,
+      ...sealedDuties({
+        embeddedHolds: plannerV3!.embeddedHolds,
+        taskFigures: plannerV3!.projection.taskFigures,
+      }),
+    });
+    const recordPlannerV3 = (outlines: readonly SceneOutline[]) =>
+      patchSnapshot(pool, attemptId, (snapshot) => ({
+        ...snapshot,
+        mathPlannerAssessment: plannerRecord(),
+        mathPlannerCounts: planCounts(outlines, planOrigins, plannerV3!.objectives),
+      }));
     // The re-diagnosis the free rule fixes are accepted by: the same diagnosis as
     // the book repair, without the issues a person ignored on the resumed checkpoint.
     const ignoredOnResume = resume ? ignoredIssueKeys(resume.editLog) : null;
     const diagnoseOpen = (candidate: SceneOutline[]) => {
-      const diagnosed = diagnoseCandidateOutlines(candidate, diagnosisContext);
+      const diagnosed = diagnoseCandidateOutlines(keepBoundQuizzes(candidate), diagnosisContext);
       return {
         outlines: diagnosed.outlines,
         blocking: ignoredOnResume
@@ -2222,6 +2659,9 @@ async function runKafuoAttempt(
       const bookUnits = coverageBook?.units ?? [];
       return {
         phase: 'outline',
+        ...(plannerV3
+          ? { privateReferences: issuedReferencesOf(plannerV3.assessments.record()) }
+          : {}),
         flow: kafuo.teachingFlow,
         units: normalizedSource
           ? retainableContentUnits({
@@ -2434,7 +2874,11 @@ async function runKafuoAttempt(
             ? {
                 finalizeOutlines: (outlines: SceneOutline[]) => {
                   const final = stripContentUnitIdLabels(
-                    outlines,
+                    // Again on the final plan: a repair, a refinement or a person may have
+                    // added an episode or let go of a figure since the plan was read.
+                    plannerV3
+                      ? withTaskFigures(outlines, plannerV3.projection.taskFigures)
+                      : outlines,
                     normalizedSource.manifest.contentUnits.map((unit) => unit.id),
                   );
                   // g5.v10 (learner-first plan W1, D-11): the learner's attempt
@@ -2447,15 +2891,18 @@ async function runKafuoAttempt(
                   // g5.v11 (re-review finding 2): a resumed outline's guide blocks are
                   // taken out first, so an attempt never copies a key its slide carried
                   // under an earlier role; they are rebuilt below for the current roles.
-                  const planned = guideAnswers && guideGuard ? withoutGuideAnswers(final) : final;
-                  const withAttempts = insertAttemptQuizzes(planned, kafuo.bookStructure, {
+                  const kept = keepBoundQuizzes(final);
+                  const planned = guideAnswers && guideGuard ? withoutGuideAnswers(kept) : kept;
+                  const bookTexts = new Map(
+                    retainableContentUnits({
+                      contentUnits: normalizedSource.manifest.contentUnits,
+                    }).map((unit) => [String(unit.unitId), promptUnitText(unit)] as const),
+                  );
+                  const inserted = insertAttemptQuizzes(planned, kafuo.bookStructure, {
                     facts: bookFacts,
                     // An exercise attempt asks the book's own question lines (no answers).
-                    unitTexts: new Map(
-                      retainableContentUnits({
-                        contentUnits: normalizedSource.manifest.contentUnits,
-                      }).map((unit) => [String(unit.unitId), promptUnitText(unit)] as const),
-                    ),
+                    // Planner V3 asks «f(4)» whole: what comes back is restored below.
+                    unitTexts: mathPlanner.version ? textsWithValuesGuarded(bookTexts) : bookTexts,
                     ...(coverageBook?.teacherParity
                       ? { exerciseSlideQuestions: slideQuestions }
                       : {}),
@@ -2475,6 +2922,19 @@ async function runKafuoAttempt(
                     ...(isLessonBudget ? { lessonBudget: true } : {}),
                     ...(isMathLessonBudget ? { oneSlideChecks: true } : {}),
                   });
+                  const withAttempts = mathPlanner.version
+                    ? withAttemptsRestored(planned, inserted)
+                    : inserted;
+                  if (plannerV3) {
+                    noteOrigins(planned, withAttempts, 'attempt');
+                    const counts = planCounts(withAttempts, planOrigins, plannerV3.objectives);
+                    plannerPlan.counts = counts;
+                    if (counts.advisory !== 'within') {
+                      log.warn(
+                        `Teaching package attempt ${attemptId}: ${counts.authored} authored outline(s), ${counts.advisory} the ${counts.target.min}-${counts.target.max} target (recorded, never a gate)`,
+                      );
+                    }
+                  }
                   // g5.v11 (plan §8): the approved answers go to the solution slides and
                   // the attempts' hidden keys, never to a try-it slide. Rebuilt on every
                   // outline from the current plans (re-review finding 2); a resumed run's
@@ -2483,17 +2943,18 @@ async function runKafuoAttempt(
                   const plans = guideOutlinePlans(withAttempts, kafuo.bookStructure, guideAnswers, {
                     ...(slideQuestions ? { slideQuestions } : {}),
                     facts: bookFacts,
-                    ...(guideUnitTexts ? { unitTexts: guideUnitTexts } : {}),
+                    ...(guideLabelTexts ? { unitTexts: guideLabelTexts } : {}),
                     ...(isMathLessonBudget ? { oneSlideChecks: true } : {}),
                   });
                   guideGuard.usePlans(plans);
                   // Owner (17 Nov 2026): a proof or «إجابة ممكنة» item a solution slide
                   // solves gets a written attempt question before it (engine-written).
+                  const written = guideWrittenAttempts(withAttempts, plans, {
+                    guideId: guideAnswers.guideId,
+                    unitTexts: guideLabelTexts ?? new Map(),
+                  });
                   guideGuard.useWrittenAttempts(
-                    guideWrittenAttempts(withAttempts, plans, {
-                      guideId: guideAnswers.guideId,
-                      unitTexts: guideUnitTexts ?? new Map(),
-                    }),
+                    mathPlanner.version ? withWrittenRestored(written) : written,
                   );
                   return injectGuideAnswers(
                     withAttempts,
@@ -2506,7 +2967,14 @@ async function runKafuoAttempt(
           collectOutlineIssues: (outlines: SceneOutline[]) => {
             recordCoverageGaps(outlines);
             // g5.v7's book-coverage check rides `diagnosisContext.bookStructure`.
-            return appOutlineDiagnostics(outlines, diagnosisContext);
+            const issues = appOutlineDiagnostics(outlines, diagnosisContext);
+            // Planner V3: pinned before anything can pause the run, so a resume or a
+            // regeneration writes each quiz from the same book items.
+            if (!plannerV3) return issues;
+            quizzesAccepted = !plannerV3.assessments
+              .problemsOf(outlines)
+              .some(({ problems }) => problems.includes('changed_after_binding'));
+            return recordPlannerV3(outlines).then(() => issues);
           },
           // §3b step 1 (P1, owner 22 Nov 2026): the free rule fixes, with no model
           // call, before the book repair: a slide moved to the place the flow
@@ -2538,7 +3006,13 @@ async function runKafuoAttempt(
           // on the attempt.
           ...((coverageBook?.examplesKept || bookPartMap) && normalizedSource
             ? {
-                refineOutlines: async (outlines: SceneOutline[], aiCall: AICallFn) => {
+                refineOutlines: async (outlines: SceneOutline[], modelCall: AICallFn) => {
+                  const aiCall = plannerV3
+                    ? withoutReferencesIn(
+                        modelCall,
+                        issuedReferencesOf(plannerV3.assessments.record()),
+                      )
+                    : modelCall;
                   const refineExamples = async (): Promise<SceneOutline[] | null> => {
                     if (!coverageBook?.examplesKept) return null;
                     const missing = missingExampleGaps(outlines, coverageBook);
@@ -2744,7 +3218,11 @@ async function runKafuoAttempt(
                   // to present and explain the unit's formal definition there, if it states
                   // one. Its own role and kind stay (a slide may also teach a rule).
                   const finalPlan = afterFacts ?? placed ?? examples;
+                  // Never on a Planner V3 plan: the note is written for a slide, and a board
+                  // episode never carries the slide field the warning looks for. The warning
+                  // itself stays for the reviewer.
                   const noted =
+                    !plannerV3 &&
                     coverageBook?.lessonBudget === true &&
                     planWarnings.some((warning) => warning.code === DEFINITION_NOT_FIRST)
                       ? withDefinitionFirstNotes(finalPlan ?? settled, planWarnings)
@@ -2753,10 +3231,17 @@ async function runKafuoAttempt(
                   // concept's first teaching slide carries its official heading
                   // («مفهوم أساسي: <title>») and a writer/narration note; later slides of
                   // the same key concept a continuation note. No title, no change.
-                  if (coverageBook?.lessonBudget === true && keyConceptTitleMap.size > 0) {
-                    return withKeyConceptTitles(noted ?? settled, keyConceptTitleMap);
-                  }
-                  return noted;
+                  const refined =
+                    coverageBook?.lessonBudget === true && keyConceptTitleMap.size > 0
+                      ? withKeyConceptTitles(noted ?? settled, keyConceptTitleMap)
+                      : noted;
+                  if (!plannerV3) return refined;
+                  // The plan the Scenes are written from, saved with its bindings: a run that
+                  // stops later is taken over with both.
+                  const kept = keepBoundQuizzes(refined ?? outlines);
+                  noteOrigins(outlines, kept, 'refinement');
+                  await recordPlannerV3(kept);
+                  return kept;
                 },
               }
             : {}),
@@ -2770,7 +3255,13 @@ async function runKafuoAttempt(
                   const repaired = await repairBookCoverageGaps(
                     outlines,
                     blocking,
-                    aiCall,
+                    // Planner V3: a plan refused for a stray reference still holds it here.
+                    plannerV3
+                      ? withoutReferencesIn(
+                          aiCall,
+                          issuedReferencesOf(plannerV3.assessments.record()),
+                        )
+                      : aiCall,
                     coverageRepairContext(),
                   );
                   // g5.v12 (EN-2): the repair adds, splits and removes slides, so the
@@ -2781,7 +3272,14 @@ async function runKafuoAttempt(
                   // §3b (P1): each slide it added or removed, and each field it
                   // changed, is recorded like the rule fixes, so it can be undone.
                   await recordPlanFixes(bookRepairFixes(outlines, repaired.outlines));
-                  return placed ?? { outlines: repaired.outlines, blocking: repaired.blocking };
+                  noteOrigins(outlines, repaired.outlines, 'coverage_repair');
+                  const result = placed ?? {
+                    outlines: repaired.outlines,
+                    blocking: repaired.blocking,
+                  };
+                  // Saved now: a finding left open pauses the run before the plan is final.
+                  if (plannerV3) await recordPlannerV3(result.outlines);
+                  return result;
                 },
               }
             : {}),
@@ -2801,19 +3299,28 @@ async function runKafuoAttempt(
             // any other plan's, so the run's coverage gaps stay true (review MEDIUM-3).
             recordCoverageGaps(reviewed.outlines);
             await recordPlanFixes(reviewed.fixes, PLAN_REVIEW_PROMPT_VERSION);
+            noteOrigins(outlines, reviewed.outlines, 'refinement');
             const placed = await placeInRepair(reviewed.outlines);
-            return placed ?? { outlines: reviewed.outlines, blocking: reviewed.blocking };
+            const result = placed ?? { outlines: reviewed.outlines, blocking: reviewed.blocking };
+            if (plannerV3) await recordPlannerV3(result.outlines);
+            return result;
           },
           ...(resume
             ? {
                 resumeOutlines: {
-                  outlines: resume.outlines,
+                  outlines: takenUp(resume.outlines),
                   courseTitle: resume.courseTitle,
                   languageDirective: resume.languageDirective,
                 },
               }
             : {}),
-          ...(!resume && incremental?.plan ? { resumeOutlines: incremental.plan } : {}),
+          ...(!resume && incremental?.plan
+            ? {
+                resumeOutlines: plannerV3
+                  ? { ...incremental.plan, outlines: takenUp(incremental.plan.outlines) }
+                  : incremental.plan,
+              }
+            : {}),
           ...(resumeScenes ? { resumeScenes } : {}),
         },
         sourceVisuals: {
@@ -2894,6 +3401,89 @@ async function runKafuoAttempt(
             guideSettlements,
             run,
           ),
+        }));
+      }
+
+      // Planner V3: what was planned, added and really delivered, counted apart. Before any
+      // gate below can pause the run; a record, never a gate.
+      let plannerWarnings: PlanWarning[] = [];
+      let plannerIssues: PlannerDefect[] = [];
+      if (plannerV3 && plannerPlan.counts) {
+        const { assessments, embeddedHolds, evidence } = plannerV3;
+        const delivered = deliveredCounts({
+          outlines: result.outlines,
+          scenes: result.scenes,
+          origins: planOrigins,
+          objectives: plannerV3.objectives,
+          bindingOf: assessments.bindingOf,
+          identityOf: (outlineId, questions) =>
+            deliveredIdentityOf(assessments.bindingOf(outlineId), questions, evidence()),
+        });
+        const counts = { ...plannerPlan.counts, delivered };
+        // What the board really holds for a check printed inside another unit. A board still
+        // pending is read by the resume that writes it.
+        const unwritten = new Set((result.pendingWhiteboard ?? []).map((gap) => gap.outlineId));
+        const embeddedHoldStatuses = embeddedHoldRecords(
+          result.outlines,
+          result.scenes,
+          embeddedHolds,
+          (unitId) => checkQuizUnitTexts().get(unitId),
+          unwritten,
+          evidence().guideItems,
+        );
+        // Everything the lesson owes and does not deliver, by the judgement that a review and
+        // Submit repeat. A lesson that is not whole yet is judged when it is.
+        plannerIssues =
+          unwritten.size > 0
+            ? []
+            : plannerDefects({
+                plan: {
+                  mathPlannerAssessment: plannerRecord(),
+                  mathPlannerCounts: counts,
+                  learningObjectives: kafuo.learningObjectives,
+                  bookStructure: kafuo.bookStructure,
+                  guideAnswerSettlements: mergeGuideSettlements(
+                    pinnedGuideSettlements,
+                    guideSettlements,
+                    run,
+                  ),
+                },
+                outlines: result.outlines,
+                scenes: result.scenes,
+                evidence: evidence(),
+                // This run's own drops: marked by the pipeline, with no Scene (A-32).
+                droppedQuizIds: new Set(
+                  result.outlines
+                    .filter(
+                      ({ id, checkQuizDropped }) =>
+                        checkQuizDropped && !result.scenes.some((scene) => scene.outlineId === id),
+                    )
+                    .map(({ id }) => id),
+                ),
+              });
+        plannerWarnings = plannerIssues.map(({ code, outlineId, message }) => ({
+          code,
+          ...(outlineId ? { outlineId } : {}),
+          message,
+        }));
+        for (const warning of plannerWarnings) {
+          log.warn(`Teaching package attempt ${attemptId}: ${warning.code}: ${warning.message}`);
+        }
+        const short = delivered.assessments.filter((entry) => entry.status !== 'delivered');
+        if (short.length > 0) {
+          log.warn(
+            `Teaching package attempt ${attemptId}: ${short.length} objective quiz(zes) not delivered whole (recorded): ${short.map((entry) => `${entry.objectiveRef} ${entry.status} ${entry.delivered}/${entry.planned}`).join('; ')}`,
+          );
+        }
+        await patchSnapshot(pool, attemptId, (snapshot) => ({
+          ...snapshot,
+          mathPlannerCounts: counts,
+          mathPlannerAssessment: {
+            ...plannerRecord(),
+            ...(embeddedHoldStatuses.length > 0
+              ? { embeddedHoldStatus: embeddedHoldStatuses }
+              : {}),
+          },
         }));
       }
 
@@ -3072,6 +3662,65 @@ async function runKafuoAttempt(
         );
         await compensateRun(result.id);
         continue;
+      }
+
+      // Planner V3 (owner, 22 Dec 2026): a lesson that owes the learner a pause, a quiz it
+      // gates on or the right questions is not delivered, and a warning never makes up for it.
+      // The Stage is kept and only the Scenes that settle it are written again on a person's
+      // resume, like the gates around it. No further model call is made here.
+      const undelivered = plannerIssues.filter((issue) => issue.blocking);
+      if (undelivered.length > 0) {
+        const known = new Set(result.outlines.map((outline) => outline.id));
+        const pending = [
+          ...new Set(
+            undelivered.flatMap(({ rewriteOutlineId }) =>
+              rewriteOutlineId && known.has(rewriteOutlineId) ? [rewriteOutlineId] : [],
+            ),
+          ),
+        ];
+        const codes = [...new Set(undelivered.map((issue) => issue.code))].join(', ');
+        if (pending.length > 0) {
+          const { paused } = await pauseAttemptForCorrection(
+            pool,
+            attemptId,
+            {
+              phase: 'scenes',
+              outlines: result.outlines,
+              courseTitle: result.stage.name ?? null,
+              languageDirective: result.stage.languageDirective ?? '',
+              // Each Scene under its own first finding, never under another's.
+              diagnostics: pending.flatMap((id) => {
+                const own = undelivered.filter((issue) => issue.rewriteOutlineId === id);
+                return sceneRegenerationDiagnostics(
+                  result.outlines,
+                  [id],
+                  own[0]!.code,
+                  () =>
+                    `${own
+                      .map((issue) => `${issue.code}: ${issue.message}`)
+                      .join('; ')}; this outline's Scene is regenerated on resume`,
+                );
+              }),
+              repairs: [],
+              reservedStageId: result.id,
+              pendingOutlineIds: pending,
+            },
+            sourceRefsFor(run),
+            planFixes.slice(-MAX_PLAN_FIXES),
+            { runClaimId },
+          );
+          if (paused) {
+            log.warn(
+              `Teaching package attempt ${attemptId} run ${run} paused before delivery (${codes}); ${pending.length} Scene(s) to regenerate`,
+            );
+            return;
+          }
+        }
+        // No Scene written again can settle it. The draft keeps what was paid for, says so in
+        // its warnings, and Submit refuses it by the same judgement.
+        log.warn(
+          `Teaching package attempt ${attemptId} run ${run} is not delivered whole (${codes}); its draft cannot be submitted`,
+        );
       }
 
       // Module 3/4 W3 — the canonical Action gate (plan §7.3/§9.1, point A):
@@ -3358,8 +4007,10 @@ async function runKafuoAttempt(
               : { asked: reaskUsed, violations: reaskViolations },
           planWarnings:
             resumeScenes && snapshot.planWarnings
-              ? snapshot.planWarnings
-              : planWarnings.map(({ code, outlineId, message }) => ({
+              ? plannerWarnings.length > 0
+                ? [...(snapshot.planWarnings as PlanWarning[]), ...plannerWarnings]
+                : snapshot.planWarnings
+              : [...planWarnings, ...plannerWarnings].map(({ code, outlineId, message }) => ({
                   code,
                   ...(outlineId ? { outlineId } : {}),
                   message,

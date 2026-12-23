@@ -228,6 +228,181 @@ describe('reviewPlan: rounds and the accept rule', () => {
     });
   });
 
+  it('leaves a Planner V3 quiz binding to a person: no call for it, and nothing of it in a request', async () => {
+    const reference = 'q1-0123456789';
+    const outlines = [
+      slide('o-1', 0),
+      slide('o-2', 1, { title: `Slide [${reference}]` }),
+      slide('o-3', 3),
+    ];
+    const binding = issue('ASSESSMENT_BINDING_INVALID', {
+      outlineId: 'o-2',
+      field: 'keyPoints',
+      allowedValues: [`[${reference}] exercise 5`],
+    });
+    const alone = model();
+    const same = fakeDiagnose(() => [binding]);
+    await reviewPlan(outlines, [binding], alone, contextFor({ diagnose: same }));
+    expect(alone).not.toHaveBeenCalled();
+
+    // Beside a finding the review can settle, the binding stays open and stays private.
+    const role = issue('CONTENT_ROLE_NOT_ALLOWED', { outlineId: 'o-2' });
+    const diagnose = fakeDiagnose((candidate) =>
+      candidate[1]!.contentRole === 'summary' ? [binding] : [binding, role],
+    );
+    const both = model(
+      answer({ op: 'set', outlineId: 'o-2', field: 'contentRole', value: 'summary', reason: 'r' }),
+    );
+    const result = await reviewPlan(
+      outlines,
+      [binding, role],
+      both,
+      contextFor({ diagnose, privateReferences: [reference] }),
+    );
+    expect(both).toHaveBeenCalledTimes(1);
+    const sent = both.mock.calls.flat().join('\n');
+    expect(sent).toContain('CONTENT_ROLE_NOT_ALLOWED');
+    expect(sent).not.toMatch(/q\d+-[0-9a-f]{10}|ASSESSMENT_BINDING_INVALID|exercise 5/);
+    expect(codesOf(result.blocking)).toEqual(['ASSESSMENT_BINDING_INVALID']);
+  });
+
+  it.each(['LESSON_OPENER_INVALID', 'LESSON_SUMMARY_COUNT', 'EXERCISE_GROUP_ROLE'])(
+    'asks no model for %s, which is a person’s to correct, and never names it to one',
+    async (code) => {
+      const outlines = [slide('o-1', 0), slide('o-2', 1), slide('o-3', 3)];
+      const owed = issue(code, { outlineId: 'o-2', field: 'contentRole' });
+      const alone = model();
+      const same = fakeDiagnose(() => [owed]);
+      await reviewPlan(outlines, [owed], alone, contextFor({ diagnose: same }));
+      expect(alone).not.toHaveBeenCalled();
+
+      const role = issue('CONTENT_ROLE_NOT_ALLOWED', { outlineId: 'o-2' });
+      const both = model(
+        answer({
+          op: 'set',
+          outlineId: 'o-2',
+          field: 'contentRole',
+          value: 'summary',
+          reason: 'r',
+        }),
+      );
+      const diagnose = fakeDiagnose((candidate) =>
+        candidate[1]!.contentRole === 'summary' ? [owed] : [owed, role],
+      );
+      const result = await reviewPlan(outlines, [owed, role], both, contextFor({ diagnose }));
+      expect(both.mock.calls.flat().join('\n')).not.toContain(code);
+      expect(codesOf(result.blocking)).toEqual([code]);
+    },
+  );
+
+  // The request used to be cleaned only while a binding finding was open, so its safety hung on
+  // another check having seen the reference first.
+  it('sends no private reference in any round, whatever finding is open', async () => {
+    const minted = 'q1-0123456789';
+    const other = 'lo1_ref-77';
+    const split = [...minted].join('\u200b');
+    const outlines = [
+      slide('o-1', 0, { title: `س${minted}ص` }),
+      slide('o-2', 1, { title: `Slide X${minted}`, keyPoints: [split, `نقطة${other}`] }),
+      slide('o-3', 3),
+    ];
+    const role = issue('CONTENT_ROLE_NOT_ALLOWED', {
+      outlineId: 'o-2',
+      message: `outline [${minted}] has a role its position refuses`,
+    });
+    const diagnose = fakeDiagnose((candidate) =>
+      candidate[1]!.contentRole === 'summary' ? [] : [role],
+    );
+    const aiCall = model(
+      answer({ op: 'remove', outlineId: 'o-2', reason: 'r' }),
+      answer({ op: 'set', outlineId: 'o-2', field: 'contentRole', value: 'summary', reason: 'r' }),
+    );
+    const result = await reviewPlan(
+      outlines,
+      [role],
+      aiCall,
+      contextFor({ diagnose, privateReferences: [other] }),
+    );
+    expect(aiCall).toHaveBeenCalledTimes(2);
+    for (const [, user] of aiCall.mock.calls) {
+      expect(user).toContain('Slide Xref');
+      for (const reference of [minted, other, split]) expect(user).not.toContain(reference);
+    }
+    // The plan itself is a person's to correct: only the request is cleaned.
+    expect(result.outlines[1]).toMatchObject({ title: `Slide X${minted}`, contentRole: 'summary' });
+    expect(JSON.stringify(result.fixes)).not.toContain(minted);
+  });
+
+  it('takes the points as they were shown for the points it keeps', async () => {
+    const minted = 'q1-0123456789';
+    const outlines = [
+      slide('o-1', 0),
+      slide('o-2', 1, { keyPoints: [`نقطة [${minted}]`] }),
+      slide('o-3', 3),
+    ];
+    const step = issue('WORKING_STEP_MISSING', { outlineId: 'o-2' });
+    const diagnose = fakeDiagnose((candidate) =>
+      candidate[1]!.keyPoints.length > 1 ? [] : [step],
+    );
+    const aiCall = model(
+      answer({
+        op: 'set',
+        outlineId: 'o-2',
+        field: 'keyPoints',
+        value: ['نقطة [ref]', 'خطوة العمل'],
+        reason: 'r',
+      }),
+    );
+    const result = await reviewPlan(
+      outlines,
+      [step],
+      aiCall,
+      contextFor({ diagnose, privateReferences: [] }),
+    );
+    expect(result.outlines[1]!.keyPoints).toEqual([`نقطة [${minted}]`, 'خطوة العمل']);
+  });
+
+  it('changes nothing of a lesson of today’s Planner, whatever its words look like', async () => {
+    const lookalike = 'q1-0123456789';
+    const outlines = [slide('o-1', 0, { title: `X${lookalike}` }), slide('o-3', 3)];
+    const role = issue('CONTENT_ROLE_NOT_ALLOWED', { outlineId: 'o-1' });
+    const aiCall = model(answer());
+    await reviewPlan(
+      outlines,
+      [role],
+      aiCall,
+      contextFor({ diagnose: fakeDiagnose(() => [role]) }),
+    );
+    expect(aiCall.mock.calls[0]![1]).toContain(`X${lookalike}`);
+  });
+
+  it('sends the request of a plan without references exactly as it is built', async () => {
+    const outlines = [
+      slide('o-1', 0, { title: 'q1 - 5 = 3 و [2, 5]' }),
+      slide('o-2', 1, { title: 'س\u200cص', keyPoints: ['q2-1', '\\neq ٣ − ٢'] }),
+      slide('o-3', 3),
+    ];
+    const role = issue('CONTENT_ROLE_NOT_ALLOWED', { outlineId: 'o-2' });
+    const aiCall = model(answer());
+    const context = contextFor({ diagnose: fakeDiagnose(() => [role]) });
+    await reviewPlan(outlines, [role], aiCall, context);
+    expect(aiCall.mock.calls[0]![1]).toBe(
+      buildPlanReviewUserPrompt({
+        outlines,
+        blocking: [role],
+        flow,
+        units: [],
+        bookSummary: null,
+        language: context.language,
+        languageDirective: '',
+        round: 1,
+        rounds: PLAN_REVIEW_ROUNDS,
+        targets: { removable: [], keyPointSlides: [], insertable: [] },
+        feedback: [],
+      }),
+    );
+  });
+
   it('makes no second call once only issues no op can fix are left', async () => {
     const outlines = [slide('o-1', 1), slide('o-2', 1), slide('o-3', 3)];
     const tooFew = issue('POSITION_CARDINALITY', { flowIndex: 0, field: 'teachingStage' });

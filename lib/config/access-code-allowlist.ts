@@ -87,15 +87,17 @@ export function isOpenApiRequest(
   if (method !== 'GET' && method !== 'HEAD') return false;
   if (CLASSROOM_MEDIA_PATH.test(pathname)) {
     const search = request.nextUrl.searchParams;
-    if (search.has('wbAudio')) {
-      // This only reaches the media handler. The handler checks both signatures and
-      // revalidates the current step before returning bytes or Range metadata.
-      return (
-        NATIVE_STEP_AUDIO_PATH.test(pathname) &&
-        search.size === 1 &&
-        Boolean(search.get('wbAudio')?.trim() && request.cookies.get(GRANT_COOKIE_NAME)?.value)
-      );
-    }
+    // This only reaches the media handler. The handler checks both signatures and revalidates
+    // the current step (`wbAudio`), or that the clip was already released to this learner
+    // (`wbReplay`), before returning bytes or Range metadata.
+    for (const link of ['wbAudio', 'wbReplay'])
+      if (search.has(link)) {
+        return (
+          NATIVE_STEP_AUDIO_PATH.test(pathname) &&
+          search.size === 1 &&
+          Boolean(search.get(link)?.trim() && request.cookies.get(GRANT_COOKIE_NAME)?.value)
+        );
+      }
     return Boolean(search.get('exp') && search.get('sig'));
   }
   return (
@@ -136,6 +138,7 @@ export const EDITOR_GRANT_EXEMPT_ROUTES: ReadonlyArray<readonly [method: string,
   ['POST', '/api/stages/:id/scenes/:id/regenerate'],
   ['GET', '/api/stages/:id/scenes/:id/regenerate'],
   ['POST', '/api/stages/:id/scenes/:id/narration-audio'],
+  ['POST', '/api/stages/:id/scenes/:id/board-edit'],
   ['PUT', '/api/persistence/documents/:id'],
   ['PUT', '/api/persistence/documents/:id/stage'],
   ['GET', '/api/persistence/documents/:id/scenes/:id'],
