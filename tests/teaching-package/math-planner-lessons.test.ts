@@ -1291,6 +1291,14 @@ describe('the saved textbook lessons', () => {
       if (!refused && !blindPlan)
         expect([run.status, run.checkpoint]).toEqual(['succeeded', undefined]);
       expect(run.unanswered).toEqual([]);
+      if (number === '225' && standIns && !refused && !blindPlan) {
+        const ramp = questionsOf(run, 'group-2-attempt')?.find((q) =>
+          q.question.includes('منحدرات'),
+        );
+        expect(ramp?.question).toContain('XZ');
+        expect(ramp?.question).toContain('YZ');
+        expect(ramp?.question).not.toContain('A diagram of');
+      }
       if (blindPlan) {
         // Every picture its work needs is on a board all the same.
         const shown = JSON.stringify(run.result!.scenes);

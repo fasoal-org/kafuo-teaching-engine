@@ -3208,9 +3208,10 @@ async function runKafuoAttempt(
                   const inserted = insertAttemptQuizzes(planned, kafuo.bookStructure, {
                     facts: bookFacts,
                     // An exercise attempt asks the book's own question lines (no answers).
+                    // Match readAttempt even for older sources without a layout manifest.
                     // Planner V3 asks «f(4)» whole: what comes back is restored below.
                     unitTexts: mathPlanner.version
-                      ? textsWithValuesGuarded(mathLayout ? attemptBookTexts(bookTexts) : bookTexts)
+                      ? textsWithValuesGuarded(attemptBookTexts(bookTexts))
                       : bookTexts,
                     separateAppliedProblems: !!mathPlanner.version,
                     wholeUnitAttempt: mathPlanner.version ? determinantAttempt : undefined,
