@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { NormalizedLessonManifest } from './normalized-content-resource';
 import type { NormalizedSourceImage } from './source-images';
-import { checkHeadingsOf, taskSpanOf, continuesTask } from './math-planner-items';
+import { checkHeadingsOf, taskSpanOf, westernDigits, continuesTask } from './math-planner-items';
 import { ATTEMPT_OUTLINE_SUFFIX } from './attempt-quizzes';
 import { hasTaskMarker } from './whiteboard-profile-coverage';
 
@@ -13,22 +13,24 @@ const layoutSchema = z.object({
   sourceSha256: digest,
   contentRevisionId: id,
   parseRunId: id,
-  tasks: z
-    .array(
-      z.object({
-        unitId: id,
-        blockId: id,
-        page: z.number().int().positive(),
-        kind: z.enum(['question', 'example', 'check']),
-        key: z.string().regex(/^\d{0,4}$/),
-        status: z.enum(['linked', 'review']),
-        visualIds: z.array(id).max(32),
-        badges: z.array(id).max(16).optional(),
-        supersedes: z.array(id).max(16).optional(),
-        crop: z.object({ sha256: digest }).optional(),
-      }),
-    )
-    .max(2000),
+  tasks: z.array(z.unknown()).max(2000),
+});
+const taskSchema = z.object({
+  unitId: id,
+  blockId: id,
+  page: z.number().int().positive(),
+  kind: z.enum(['question', 'example', 'check']),
+  key: z.string().regex(/^\d{0,4}$/),
+  status: z.enum(['linked', 'review']),
+  visualIds: z.array(id).max(32),
+  badges: z.array(id).max(16).optional(),
+  marginArt: z.array(id).max(1).optional(),
+  pairedBlocks: z.tuple([id, id]).optional(),
+  partBlocks: z.tuple([id, id, id, id]).optional(),
+  triangles: z.tuple([z.string().regex(/^[A-Z]{3}$/), z.string().regex(/^[A-Z]{3}$/)]).optional(),
+  supersedes: z.array(id).max(16).optional(),
+  crop: z.object({ sha256: digest }).optional(),
+  reviewedChoice: z.boolean().optional(),
 });
 export type LayoutTask = {
   unitId: string;
@@ -37,6 +39,7 @@ export type LayoutTask = {
   key: string;
   status: 'linked' | 'review';
   figureIds: string[];
+  triangles?: readonly [string, string];
 };
 
 /** Bind private evidence to the already integrity-checked archive. Never trust a
@@ -56,77 +59,161 @@ export function readMathResolution(
     return;
   const visuals = new Map(manifest.visuals.map((v, i) => [v.id, { v, image: images[i] }]));
   const units = new Map(manifest.contentUnits.map((u) => [u.id, u]));
-  const seen = new Set<string>();
+  const seen = new Map<string, LayoutTask>();
   const excluded = new Set<string>();
+  const invalidUnitIds = new Set<string>();
   const tasks: LayoutTask[] = [];
-  for (const row of evidence.tasks) {
+  function quarantine(task: LayoutTask) {
+    task.status = 'review';
+    invalidUnitIds.add(task.unitId);
+    for (const ref of task.figureIds) excluded.add(ref);
+  }
+  for (const raw of evidence.tasks) {
+    const parsedRow = taskSchema.safeParse(raw);
+    if (!parsedRow.success) {
+      const row = raw as Partial<z.infer<typeof taskSchema>> | null;
+      if (typeof row?.unitId === 'string' && units.has(row.unitId)) invalidUnitIds.add(row.unitId);
+      // A malformed row never releases other rows or the images it names.
+      for (const refs of [row?.visualIds, row?.supersedes, row?.badges, row?.marginArt]) {
+        if (Array.isArray(refs))
+          for (const ref of refs) {
+            const pair = visuals.get(ref);
+            if (pair?.image) excluded.add(pair.image.id);
+          }
+      }
+      if (!row?.unitId || !units.has(row.unitId)) {
+        for (const im of images) excluded.add(im.id);
+      }
+      continue;
+    }
+    const row = parsedRow.data;
     const { unitId, blockId, page, kind, key, status, visualIds, supersedes = [] } = row;
     const block = units.get(unitId)?.blocks?.find((b) => b.id === blockId);
-    const identity = [unitId, kind, key].join('/');
+    const identity = JSON.stringify([unitId, kind, key]);
+    const previous = seen.get(identity);
+    const task: LayoutTask = { unitId, blockId, kind, key, status, figureIds: [] };
+    const paired = row.pairedBlocks ?? row.partBlocks;
+    // Require two distinct original blocks for the comparison, never two
+    // arbitrary assets, reviewed crops, or a figure borrowed from another unit.
+    const pairProven =
+      paired &&
+      !row.reviewedChoice &&
+      (kind === 'check'
+        ? checkHeadingsOf(block?.text ?? '').length === 1
+        : units
+            .get(unitId)
+            ?.blocks?.some(
+              (b) =>
+                b.page === page &&
+                b.disposition === 'included' &&
+                /مثال\s*\d/u.test(westernDigits(b.text ?? '')),
+            )) &&
+      ((kind === 'example' && !row.partBlocks && paired.length === 2) ||
+        (kind === 'check' && !row.pairedBlocks && paired.length === 4)) &&
+      visualIds.length === paired.length &&
+      new Set(paired).size === paired.length &&
+      !row.crop &&
+      !supersedes.length &&
+      visualIds.every((ref, i) => {
+        const found = visuals.get(ref);
+        return (
+          found &&
+          !found.image?.recoveredMathCrop &&
+          found.image?.sourceBlockIds?.includes(paired[i]!) &&
+          found.v.sourceBlockId === paired[i] &&
+          found.v.contentUnitIds?.length === 1 &&
+          found.v.contentUnitIds[0] === unitId &&
+          units
+            .get(unitId)
+            ?.blocks.some(
+              (b) => b.id === paired[i] && b.disposition === 'included' && b.page === page,
+            )
+        );
+      }) &&
+      new Set(visualIds.map((ref) => visuals.get(ref)?.v.checksumSha256)).size === paired.length;
     if (
+      kind === 'question' &&
+      row.triangles &&
+      new Set(row.triangles.join('')).size === 6 &&
+      visualIds.length === 1 &&
+      status === 'linked' &&
+      (!row.crop || visuals.get(visualIds[0]!)?.image?.recoveredMathCrop)
+    )
+      task.triangles = row.triangles;
+    let invalid =
+      !!previous ||
       !block ||
       block.page !== page ||
       block.disposition !== 'included' ||
-      seen.has(identity) ||
       (kind === 'example' ? key !== '' : Number(key) < 1) ||
-      (status === 'linked' && visualIds.length !== 1)
-    )
-      return;
-    seen.add(identity);
-    for (const badge of row.badges ?? []) {
-      const item = visuals.get(badge);
-      if (
-        !item?.image ||
-        item.v.pageNumber !== page ||
-        item.image.sha256 !== item.v.checksumSha256 ||
-        !item.v.contentUnitIds?.includes(unitId)
-      )
-        return;
-      excluded.add(item.image.id);
-    }
-    const figureIds: string[] = [];
-    for (const ref of [...visualIds, ...supersedes]) {
+      (status === 'linked' &&
+        (!visualIds.length ||
+          (visualIds.length !== 1 && !row.reviewedChoice && !pairProven) ||
+          new Set(visualIds).size !== visualIds.length));
+    if (previous) quarantine(previous);
+    seen.set(identity, task);
+    for (const ref of [...(row.badges ?? []), ...(row.marginArt ?? [])]) {
       const pair = visuals.get(ref);
+      if (pair?.image) excluded.add(pair.image.id);
       if (
         !pair?.image ||
         pair.v.pageNumber !== page ||
         pair.image.sha256 !== pair.v.checksumSha256 ||
-        pair.image.providerImageId !== (pair.v.providerVisualId ?? ref)
+        !pair.v.contentUnitIds?.includes(unitId)
       )
-        return;
+        invalid = true;
+    }
+    for (const ref of [...visualIds, ...supersedes]) {
+      const pair = visuals.get(ref);
+      if (!pair?.image) {
+        invalid = true;
+        continue;
+      }
       const { image, v } = pair;
+      if (
+        v.pageNumber !== page ||
+        image.sha256 !== v.checksumSha256 ||
+        image.providerImageId !== (v.providerVisualId ?? ref)
+      )
+        invalid = true;
       if (
         image.recoveredMathCrop &&
         (status !== 'linked' ||
           v.checksumSha256 !== row.crop?.sha256 ||
-          ref !== 'math-crop-' + v.checksumSha256 ||
-          v.sourceBlockId !== blockId ||
+          ![
+            'math-crop-' + v.checksumSha256,
+            'math-crop-' + v.checksumSha256 + '-p' + page,
+          ].includes(ref) ||
+          !(v.sourceBlockId === blockId || v.blockIds?.includes(blockId)) ||
           !v.contentUnitIds?.includes(unitId))
       )
-        return;
+        invalid = true;
       if (supersedes.includes(ref)) {
         if (
-          !row.crop ||
           status !== 'linked' ||
-          !visuals.get(visualIds[0]!)?.image?.recoveredMathCrop
+          (!row.reviewedChoice &&
+            (!row.crop || !visuals.get(visualIds[0]!)?.image?.recoveredMathCrop))
         )
-          return;
+          invalid = true;
         excluded.add(image.id);
       } else {
         if (status === 'review') excluded.add(image.id);
-        figureIds.push(image.id);
+        task.figureIds.push(image.id);
       }
     }
-    tasks.push({ unitId, blockId, kind, key, status, figureIds });
+    if (invalid) quarantine(task);
+    if (units.has(unitId)) tasks.push(task);
   }
   const owners = new Map<string, LayoutTask[]>();
-  for (const task of tasks)
-    if (task.status === 'linked')
-      for (const ref of task.figureIds) {
-        if (excluded.has(ref)) return;
-        owners.set(ref, [...(owners.get(ref) ?? []), task]);
-      }
-  return { tasks, excluded, owners, inputDigest: evidence.inputDigest };
+  for (const task of tasks) {
+    if (task.status !== 'linked') continue;
+    if (task.figureIds.some((ref) => excluded.has(ref))) {
+      quarantine(task);
+      continue;
+    }
+    for (const ref of task.figureIds) owners.set(ref, [...(owners.get(ref) ?? []), task]);
+  }
+  return { tasks, excluded, owners, invalidUnitIds, inputDigest: evidence.inputDigest };
 }
 
 export function bindMathImage<T extends { id: string; sourceBlockIds?: readonly string[] }>(
@@ -143,6 +230,94 @@ export function bindMathImage<T extends { id: string; sourceBlockIds?: readonly 
 }
 
 type TextBlock = { id: string; text?: string; blockType?: string; page?: number };
+
+/** The book sometimes places the item markers to the right of a formula.
+ * Do not infer a boundary from a digit alone. The body must match whole
+ * consecutive source blocks after the check heading, with no missing parts.
+ * Normalisation below is for recognition only. Offsets use the original text. */
+function expressionSpan(passage: string, blocks: readonly TextBlock[]) {
+  const headings = blocks.filter((b) => b.text && checkHeadingsOf(b.text).length > 0);
+  if (headings.length !== 1) return;
+  const heading = blocks.indexOf(headings[0]!);
+  if (blocks.slice(0, heading).some((b) => b.text?.trim())) return;
+  const after = blocks.slice(heading + 1).filter((b) => b.text?.trim());
+  let end = 0;
+  const chunks: string[] = [];
+  for (const block of after) {
+    const raw = block.text!.trim();
+    const line = westernDigits(raw).replace(/[\u064b-\u065f]/gu, '');
+    const angle = /^\d{1,3}[A-H]\)\s+قياساتها (?:أقل|أكبر) من m\\angle \d+\.?$/u.test(line);
+    const coords = /^\(-?\d+,\s*-?\d+\),\s*\(-?\d+,\s*-?\d+\)\s+\(\d{1,3}[A-H]\)?$/u.test(line);
+    if (!angle && !coords && block.blockType?.toLowerCase() !== 'formula') break;
+    if (!angle && !coords && (/\p{Script=Arabic}|[?؟…]/u.test(line) || !/[=^+(),&-]/u.test(line)))
+      return;
+    const at = end + (passage.slice(end).length - passage.slice(end).trimStart().length);
+    if (!passage.startsWith(raw, at) || passage.lastIndexOf(raw) !== at) return;
+    chunks.push(line);
+    end = at + raw.length;
+  }
+  if (!chunks.length) return;
+  const rest = passage.slice(end).trimStart();
+  if (rest && !/^(?:يمكنك\s|تُ?سمى\s|تستعمل\s|إذا كانت المعادلة تمثل\s|العلاقات بين\s)/u.test(rest))
+    return;
+  if (rest && /(?:^|\n)\s*(?:\(?\d{1,3}[A-H]\b|[A-H]\)|أوجد|احسب|قارن|اكتب)/u.test(rest)) return;
+  const labels: string[] = [];
+  const body = chunks
+    .join('\n')
+    .replace(
+      /\\(?:textbf|text)\{\((\d+[A-H])\)\}|\(\\mathbf\{(\d+[A-H])\}\)|(?:^|\s)\((\d+[A-H])\)?(?=\s|$)|(?:^|\n)(\d+[A-H])\)(?=\s)/gu,
+      (_, a, b, c, d) => {
+        labels.push(a ?? b ?? c ?? d);
+        return ' ';
+      },
+    );
+  if (!labels.length) {
+    // A single numbered equation, never a factor or a function argument.
+    if (chunks.length !== 1 || !/^[a-zA-Z]\s*=\s*[^=]+[0-9a-zA-Z]\s+\([1-9]\d{0,2}$/u.test(body))
+      return;
+  } else {
+    const part = labels[0]!.slice(0, -1);
+    if (
+      !Number(part) ||
+      labels.length < 2 ||
+      labels
+        .slice()
+        .sort()
+        .some((label, i) => label !== part + String.fromCharCode(65 + i))
+    )
+      return;
+  }
+  const plain = body
+    .replace(/\s+\(\d+$/u, '')
+    .replace(/\\(?:begin|end)\{(?:vmatrix|aligned)\}|\\(?:quad|qquad|frac|angle)\b/gu, '');
+  if (
+    /[a-zA-Z]{3,}|[=+\-^&\\]\s*$/mu.test(plain) ||
+    plain.split('\n').some((line) => !/[a-zA-Z0-9]/u.test(line))
+  )
+    return;
+  const stack: string[] = [];
+  for (const c of plain) {
+    if (c === '(' || c === '{') stack.push(c);
+    if ((c === ')' && stack.pop() !== '(') || (c === '}' && stack.pop() !== '{')) return;
+  }
+  if (stack.length) return;
+  const envs = body.match(/\\begin\{/gu)?.length ?? 0;
+  const matrices = [...body.matchAll(/\\begin\{(vmatrix|aligned)\}([\s\S]*?)\\end\{\1\}/gu)];
+  if (envs !== matrices.length || envs !== (body.match(/\\end\{/gu)?.length ?? 0)) return;
+  for (const [, env, cells] of matrices) {
+    const rows = cells!.split('\\\\');
+    if (
+      rows.length < 2 ||
+      rows.some((row) =>
+        env === 'vmatrix'
+          ? row.split('&').length !== rows.length || row.split('&').some((v) => !v.trim())
+          : !/=.+\d/u.test(row),
+      )
+    )
+      return;
+  }
+  return { end, exact: true, ...(rest ? { after: passage.length - rest.length } : {}) };
+}
 /** Keep the standard item parser as the single authority for task wording.
  * A separate, uniquely located teaching heading can close an ambiguous span. */
 export function resolveQuestions(text: string, blocks: readonly TextBlock[] = []) {
@@ -151,6 +326,11 @@ export function resolveQuestions(text: string, blocks: readonly TextBlock[] = []
     const until = headings[index + 1]?.from ?? text.length;
     const passage = text.slice(to, until);
     let span = taskSpanOf(passage);
+    const proven =
+      !span?.exact && headings.length === 1 && !text.slice(0, from).trim()
+        ? expressionSpan(passage, blocks)
+        : undefined;
+    if (proven) span = proven;
     if (!span?.exact) {
       for (const b of blocks) {
         const title = b.text?.trim();
@@ -193,7 +373,16 @@ export function resolveQuestions(text: string, blocks: readonly TextBlock[] = []
         ? [{ blockId: b.id, page: b.page }]
         : [];
     });
-    return { from, to, until, passage, span, end, references };
+    return {
+      from,
+      to,
+      until,
+      passage,
+      span,
+      end,
+      references,
+      ...(proven ? { blockEnd: end } : {}),
+    };
   });
 }
 

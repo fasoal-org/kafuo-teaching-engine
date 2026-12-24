@@ -948,7 +948,13 @@ export async function resumeGenerationAttempt(
         'the re-sent generation request is not the request this attempt was started with',
       );
     }
-    const requirements = boardResumeRequirements(checkpoint);
+    const requirements = boardResumeRequirements(checkpoint, attempt);
+    if (requirements.sourceReviewRequired) {
+      throw new TeachingPackageError(
+        'CORRECTION_INCOMPLETE',
+        'راجع الأسئلة والرسومات وابدأ محاولة مرتبطة بالمصدر المصحح قبل الاستكمال',
+      );
+    }
     if (
       requirements.resumeNeedsInstruction ||
       (requirements.resumeRequiresSuperadmin && command.isSuperadmin !== true)

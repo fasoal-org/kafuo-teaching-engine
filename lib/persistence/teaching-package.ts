@@ -3022,18 +3022,18 @@ export async function requeueAttemptForResume(
 export async function markAttemptAbandoned(
   queryable: Queryable,
   id: string,
-  input: { message: string; code: string; now: number },
+  input: { message: string; code: string; now: number; retryable?: boolean },
 ): Promise<GenerationAttempt | null> {
   const result = await queryable.query<RawAttemptRow>(
     `UPDATE teaching_package_generation_attempts
         SET status = 'failed',
             error = $2,
             error_code = $3,
-            error_retryable = TRUE,
+            error_retryable = $5,
             completed_at = $4
       WHERE id = $1 AND status = 'awaiting_admin_correction'
       RETURNING ${ATTEMPT_COLUMNS}`,
-    [id, input.message.slice(0, 2000), input.code, input.now],
+    [id, input.message.slice(0, 2000), input.code, input.now, input.retryable ?? true],
   );
   const row = result.rows[0];
   return row ? rowToAttempt(row) : null;

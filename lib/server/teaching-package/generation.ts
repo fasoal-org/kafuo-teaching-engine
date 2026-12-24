@@ -29,6 +29,7 @@ import { lesson214EvaluationPin } from '@/lib/server/teaching-package/evaluation
 import { createEvaluationSpendState } from '@/lib/server/teaching-package/evaluation-spend';
 
 import {
+  markAttemptAbandoned,
   insertAttempt,
   markAttemptSucceeded,
   nextVersionNumber,
@@ -44,6 +45,12 @@ import {
   recordVersionTeachingMode,
   updateAttempt,
 } from '@/lib/persistence/teaching-package';
+import {
+  readCheckpointForUpdate,
+  markCheckpointAbandoned,
+} from '@/lib/persistence/generation-checkpoint';
+import { boardResumeRequirements } from './whiteboard-episode/pending-reason';
+import { checkpointPlanReviewStatus } from './plan-fix-records';
 import { retireUnboundStage } from './orphan-stage';
 import { removeStageMediaDir } from '@/lib/server/classroom-storage';
 import { enqueueWebhookEvent } from '@/lib/server/teaching-package/webhook-events';
@@ -113,6 +120,7 @@ export interface StartGenerationAttemptRequest {
   /** Semantic request digest; MANDATORY for Kafuo-shaped requests. */
   requestDigest?: string;
   resumeFailedAttemptId?: string;
+  sourceReplacement?: GenerationInputSnapshot['sourceReplacement'];
   /**
    * Teaching Skills governance marker (Module 2 W6): present ⇒ the attempt is
    * Module-2 governed; `null`/absent ⇒ legacy. Mode derived ONCE by the parse
@@ -206,6 +214,7 @@ export function toGenerationInputSnapshot(
       ? { normalizedContentResource: request.normalizedContentResource }
       : {}),
     ...(request.requestDigest ? { requestDigest: request.requestDigest } : {}),
+    ...(request.sourceReplacement ? { sourceReplacement: request.sourceReplacement } : {}),
     ...(request.resumeFailedAttemptId
       ? { resumeFailedAttemptId: request.resumeFailedAttemptId }
       : {}),
@@ -325,7 +334,11 @@ function reuseOrConflict(
   existing: GenerationAttempt,
   request: StartGenerationAttemptRequest,
 ): GenerationAttempt {
-  if (existing.inputSnapshot.resumeFailedAttemptId !== request.resumeFailedAttemptId) {
+  if (
+    existing.inputSnapshot.sourceReplacement?.attemptId !== request.sourceReplacement?.attemptId ||
+    existing.inputSnapshot.sourceReplacement?.revision !== request.sourceReplacement?.revision ||
+    existing.inputSnapshot.resumeFailedAttemptId !== request.resumeFailedAttemptId
+  ) {
     throw new TeachingPackageError(
       'IDEMPOTENCY_CONFLICT',
       'This command used a different recovery source',
@@ -349,6 +362,7 @@ function reuseOrConflict(
 export async function startGenerationAttempt(
   pool: ConnectableQueryable,
   request: StartGenerationAttemptRequest,
+  replacementContext?: import('./kafuo-request').KafuoGenerationContext,
 ): Promise<GenerationAdmission> {
   validateStartRequest(request);
   const evaluation = lesson214EvaluationPin(request);
@@ -397,6 +411,30 @@ export async function startGenerationAttempt(
     }
   }
 
+  // Check the authenticated archive outside the lock. A replay must never need a
+  // fresh URL or a second projection. Recheck scope and revision under the lock.
+  let sourceVerified = false;
+  if (
+    request.sourceReplacement &&
+    !(request.requestId && (await readAttemptByRequestId(pool, aggregate, request.requestId)))
+  ) {
+    const old = await readAttemptById(pool, request.sourceReplacement.attemptId);
+    if (
+      old?.tenantId === request.tenantId &&
+      old.learningItem.id === request.learningItem.id &&
+      old.learningItem.type === request.learningItem.type &&
+      old.versionId === (request.versionId ?? null) &&
+      old.status === 'awaiting_admin_correction' &&
+      replacementContext?.normalizedContentResource &&
+      replacementContext.aggregate.tenantId === request.tenantId &&
+      replacementContext.aggregate.learningItem.id === request.learningItem.id &&
+      replacementContext.normalizedContentResource.checksumSha256 ===
+        request.normalizedContentResource?.checksumSha256
+    ) {
+      const { verifyReplacementSource } = await import('./generation-runner');
+      sourceVerified = await verifyReplacementSource(replacementContext, old);
+    }
+  }
   const withTransaction = nodePostgresTransaction(pool);
   let committingId: string | undefined;
   const admitted = await withTransaction(
@@ -468,6 +506,55 @@ export async function startGenerationAttempt(
       };
       await tx.query('SAVEPOINT tpa_admission_insert');
       try {
+        // Archive and admit atomically. Never transfer an old plan to different source bytes.
+        if (request.sourceReplacement) {
+          const { attemptId, revision } = request.sourceReplacement;
+          const scope = { tenantId: request.tenantId };
+          const prior = await readAttemptForUpdate(tx, attemptId, scope);
+          const cp = await readCheckpointForUpdate(tx, attemptId, scope);
+          if (
+            !prior ||
+            prior.status !== 'awaiting_admin_correction' ||
+            prior.learningItem.id !== request.learningItem.id ||
+            prior.learningItem.type !== request.learningItem.type ||
+            prior.versionId !== (request.versionId ?? null) ||
+            !cp ||
+            cp.state !== 'awaiting' ||
+            cp.revision !== revision ||
+            checkpointPlanReviewStatus(cp) === 'reviewing' ||
+            !boardResumeRequirements(cp, prior).sourceReviewRequired ||
+            !labelled.mathPlannerPromptVersion ||
+            request.resumeFailedAttemptId
+          ) {
+            throw new TeachingPackageError(
+              'STALE_STATE',
+              'Reload the source review before replacing it',
+            );
+          }
+          if (!sourceVerified) {
+            throw new TeachingPackageError(
+              'CORRECTION_INCOMPLETE',
+              'لسه فيه أسئلة أو رسومات محتاجة مراجعة. المسودة محفوظة.',
+            );
+          }
+          const now = Date.now();
+          const reason = 'Superseded by an approved source replacement';
+          await markCheckpointAbandoned(tx, attemptId, {
+            ...scope,
+            actorRef: request.actorRef,
+            reason,
+            now,
+          });
+          if (
+            !(await markAttemptAbandoned(tx, attemptId, {
+              now,
+              message: reason,
+              code: 'SOURCE_SUPERSEDED',
+              retryable: false,
+            }))
+          )
+            throw new TeachingPackageError('STALE_STATE', 'Source review changed concurrently');
+        }
         const inserted = await insertAttempt(tx, {
           id: `tpa-${randomBytes(9).toString('base64url')}`,
           aggregate,

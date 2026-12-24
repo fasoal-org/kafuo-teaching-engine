@@ -403,6 +403,7 @@ export type GenerationExecutionInput = GenerateClassroomInput;
  */
 export interface GenerationInputSnapshot {
   resumeFailedAttemptId?: string;
+  sourceReplacement?: { attemptId: string; revision: number };
   learningItem: LearningItemRef;
   teachingModel: TeachingModelLineage;
   learningObjectives: LearningObjectiveRef[];

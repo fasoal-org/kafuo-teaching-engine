@@ -159,6 +159,25 @@ export async function POST(req: NextRequest) {
         kafuo = pinned.kafuo;
         start = { ...start, routePin: pinned.routePin };
       }
+      if (body.sourceReplacement !== undefined) {
+        const replacement = body.sourceReplacement as Record<string, unknown> | null;
+        if (
+          body.isSuperadmin !== true ||
+          body.resumeFailedAttemptId !== undefined ||
+          resolvedTeachingModeOf(kafuo.teachingMode) !== 'whiteboard' ||
+          typeof replacement?.attemptId !== 'string' ||
+          !/^tpa-[a-zA-Z0-9_-]{12}$/.test(replacement.attemptId) ||
+          typeof replacement.revision !== 'number' ||
+          !Number.isSafeInteger(replacement.revision) ||
+          replacement.revision < 0
+        ) {
+          throw new TeachingPackageError('INVALID_REQUEST', 'Invalid source review replacement');
+        }
+        start = {
+          ...start,
+          sourceReplacement: { attemptId: replacement.attemptId, revision: replacement.revision },
+        };
+      }
       if (body.resumeFailedAttemptId !== undefined) {
         if (
           typeof body.resumeFailedAttemptId !== 'string' ||
@@ -175,6 +194,7 @@ export async function POST(req: NextRequest) {
       const { attempt, execution, created, recoverQueued } = await startGenerationAttempt(
         pool,
         start,
+        ...(start.sourceReplacement ? ([kafuo] as const) : []),
       );
       if (recoverQueued && kafuo.routePin) {
         const original = await resolveOriginalRoutePin(pool as never, kafuo);

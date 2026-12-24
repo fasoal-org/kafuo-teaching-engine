@@ -71,6 +71,13 @@ function* imageElements(payload: unknown): Generator<Json> {
     return;
   }
   if (!isRecord(payload)) return;
+  if (payload.type === 'quiz' && Array.isArray(payload.questions)) {
+    for (const q of payload.questions) {
+      if (!isRecord(q) || !Array.isArray(q.attemptFigures)) continue;
+      for (const figure of q.attemptFigures)
+        if (isRecord(figure) && typeof figure.src === 'string') yield figure;
+    }
+  }
   if (payload.type === 'image' && typeof payload.src === 'string') {
     yield payload;
     return;

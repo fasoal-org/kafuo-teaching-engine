@@ -93,5 +93,5 @@ export interface VisionScreeningClient {
 /** Verdicts about BYTES, keyed by `(profileId, checksum)`. Stores no pedagogy. */
 export interface VerdictStore {
   get(profileId: string, checksum: string): Promise<ComplianceVerdict | undefined>;
-  put(verdict: ComplianceVerdict): Promise<void>;
+  put(verdict: ComplianceVerdict, preserveRejection?: boolean): Promise<void>;
 }

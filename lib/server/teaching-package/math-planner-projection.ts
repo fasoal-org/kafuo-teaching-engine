@@ -532,7 +532,9 @@ export function projectMathPlannerInput(input: MathPlannerProjectionInput): Math
       !headingOf.has(unit.id) &&
       !placementOnly.has(unit.id)
     ) {
-      const own = ownCheckOf(unit, tiedFigures(unit), input.teacherGuide);
+      const blockEnd = input.layout && questions[0]?.blockEnd;
+      const task = blockEnd ? { ...unit, text: unit.text.slice(0, blockEnd) } : unit;
+      const own = ownCheckOf(task, tiedFigures(task), input.teacherGuide);
       embeddedHolds.push(own);
       if (input.layout) {
         const checks = questions;

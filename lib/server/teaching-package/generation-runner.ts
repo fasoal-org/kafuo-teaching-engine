@@ -17,6 +17,7 @@
  *   retry; exhausted: the attempt fails. Regeneration failure leaves the
  *   previous usable Stage untouched.
  */
+import { withMathWorking } from './math-planner-working';
 import { readMathResolution, bindMathImage } from './math-source-resolution';
 import { BoardMeasurementError, requireBoardRenderer } from './whiteboard-episode/measured-layout';
 import { WHITEBOARD_CHECKER_CODES } from './whiteboard-episode/checker-codes';
@@ -61,6 +62,8 @@ import { askableFacts } from './math-planner-pools';
 import { issuedReferencesOf, withoutReferencesIn } from './math-planner-privacy';
 import { embeddedHoldsOf, projectMathPlannerInput } from './math-planner-projection';
 import {
+  attemptBookTexts,
+  determinantAttempt,
   plannerQuestionText,
   plannerUnitFactsOf,
   textsWithValuesGuarded,
@@ -830,6 +833,421 @@ function createResumeRecovery(
   return { progress, pauseInterruptedResume };
 }
 
+type LessonArchive = import('./normalized-content-resource').AcquiredNormalizedSource;
+function lessonSourceCoverage(
+  kafuo: KafuoGenerationContext,
+  normalizedSource: LessonArchive | null,
+  coverageProfile: string | null | undefined,
+  plannerVersion: string | null | undefined,
+  pinnedRefs?: GenerationCheckpointSourceRefs,
+) {
+  const teachingMode = resolvedTeachingModeOf(kafuo.teachingMode);
+  const essentialUnitIds = normalizedSource
+    ? essentialContentUnitIds(normalizedSource.manifest, kafuo.bookStructure)
+    : null;
+  // The coverage gate's book map: untyped units with an essential role are
+  // required too, so the planner re-plans them before any scene is paid for.
+  // g5.v8 (an explicit Teaching Model check): the teacher-parity gates read
+  // each check's items and each check / exercise's hidden-step types, measured
+  // here from the approved text and pinned on the checkpoint for re-checks.
+  const teacherParity = isTeacherParityModel(kafuo.teachingModel);
+  // A resume reads the facts its checkpoint pinned, so the engine's exercise
+  // selection (`selectExercises`) stays the set the run was planned with.
+  const bookFacts =
+    teacherParity && kafuo.bookStructure && pinnedRefs?.bookUnitFacts
+      ? pinnedRefs.bookUnitFacts
+      : teacherParity && kafuo.bookStructure && normalizedSource
+        ? // Planner V3: a value in brackets («2) f(4)») is no question of the page.
+          (plannerVersion ? plannerUnitFactsOf : bookUnitFactsOf)(
+            kafuo.bookStructure,
+            retainableContentUnits({ contentUnits: normalizedSource.manifest.contentUnits }).map(
+              (unit) => ({ id: unit.unitId, text: unit.normalizedText }),
+            ),
+            // Lesson 2-5 (g5.v11 only): questions sharing a book line are counted each.
+            { inlineQuestions: isGuideAnswerModel(kafuo.teachingModel) },
+          )
+        : null;
+  // g5.v12 (critical items 27 Nov 2026): the lesson's parts, built from the TYPED book
+  // (an untyped practice unit is an exercise by now), so the planner's parts list, the
+  // coverage gates and the placement all read one map.
+  const bookPartMap = bookPartMapFor(
+    kafuo.teachingModel,
+    kafuo.bookStructure,
+    kafuo.learningObjectives,
+    kafuo.teachingFlow,
+  );
+  // g5.v12 (W1.6): every listed part unit and every essential section is required at
+  // planning too (F10: 6752, F11: 6763, 6765 and 6770), so each gets a slide before any
+  // Scene is paid for, or is named in what blocks the plan. Only a listed unit with
+  // retainable text: a figure-only or textless unit has no [[CONTENT_UNIT]] the planner
+  // reads and no row a repair or "Generate slide" can plan from, so requiring it would
+  // refuse a valid package for good (wave 1 review, H1). Such a unit is named on the
+  // attempt instead (`listedUnitsWithoutText`), never dropped silently (EN-8).
+  const unitsWithText = normalizedSource
+    ? new Set(
+        retainableContentUnits({ contentUnits: normalizedSource.manifest.contentUnits }).map(
+          (unit) => String(unit.unitId),
+        ),
+      )
+    : null;
+  const listedUnitIds = bookPartMap ? listedPartUnitIds(bookPartMap) : [];
+  const listedUnitsWithoutText = unitsWithText
+    ? listedUnitIds.filter((id) => !unitsWithText.has(id))
+    : [];
+  // Mathematics whiteboard instruction profile only (D08, D09): ONE classification of
+  // label-only units and optional side notes, read by the planner's unit list, the
+  // required set below, repair and the pinned checkpoint set. Empty for every other
+  // attempt, and on a resume the pinned set is what a correction re-checks.
+  const profileCoverage = whiteboardProfileCoverage({
+    profile: coverageProfile,
+    book: kafuo.bookStructure,
+    units: normalizedSource
+      ? retainableContentUnits({ contentUnits: normalizedSource.manifest.contentUnits }).map(
+          (unit) => ({
+            id: unit.unitId,
+            role: unit.role,
+            subtype: unit.subtype,
+            text: unit.normalizedText,
+          }),
+        )
+      : [],
+    essentialUnitIds,
+  });
+  // The units that are cited but never place an episode: a printed section number on any
+  // whiteboard attempt, and under a profile the bare example references. Marked here and
+  // pinned on the checkpoint, so a correction judges the plan's order on the same map;
+  // Submit recomputes the same list from the retained units.
+  const placementOnlyIds = bookPartMap
+    ? placementOnlyUnitIds({
+        whiteboard: teachingMode === 'whiteboard',
+        units: (normalizedSource?.manifest.contentUnits ?? []).map((unit) => ({
+          id: String(unit.id),
+          subtype: unit.subtype,
+          text: unit.normalizedText,
+        })),
+        coverage: profileCoverage,
+      }).filter((id) => bookPartMap.units.has(id))
+    : [];
+  markPlacementOnlyUnits(bookPartMap, placementOnlyIds);
+  const taughtUnitIds = bookPartMap
+    ? [
+        ...new Set([
+          ...listedUnitIds.filter(
+            (id) => !listedUnitsWithoutText.includes(id) && !profileCoverage.notRequiredIds.has(id),
+          ),
+          ...(essentialUnitIds ?? []),
+        ]),
+      ]
+    : null;
+  // The guide this lesson is written, keyed and graded with: in a Planner V3 lesson, the
+  // approved answers only. The projection still reads every record as it was sent.
+  const lessonGuide = plannerGuideOf({
+    mathPlannerPromptVersion: plannerVersion ?? undefined,
+    teacherGuide: kafuo.teacherGuide,
+  });
+  const parityBook = teacherParityBook(
+    taughtUnitIds
+      ? requireTaughtUnits(
+          requireEssentialUntypedUnits(kafuo.bookStructure, essentialUnitIds),
+          taughtUnitIds,
+        )
+      : requireEssentialUntypedUnits(kafuo.bookStructure, essentialUnitIds),
+    kafuo.teachingModel,
+    bookFacts,
+    // g5.v11 (teacher-guide plan §8.1): the guide marks steer the exercise selection.
+    lessonGuide,
+    // g5.v13 MATH only (C1/C2): one-slide checks.
+    kafuo.subjectCode,
+  );
+  // Profile only: an explanation episode that also cites a check keeps its ideas' credit.
+  const coverageBook =
+    parityBook && profileCoverage.explanationKeepsIdeaCredit
+      ? { ...parityBook, explanationKeepsIdeaCredit: true as const }
+      : parityBook;
+
+  return {
+    unitsWithText,
+    essentialUnitIds,
+    teacherParity,
+    bookFacts,
+    bookPartMap,
+    listedUnitIds,
+    listedUnitsWithoutText,
+    profileCoverage,
+    placementOnlyIds,
+    taughtUnitIds,
+    lessonGuide,
+    coverageBook,
+  };
+}
+function lessonSourceMedia(
+  kafuo: KafuoGenerationContext,
+  source: Pick<LessonArchive, 'visionImages' | 'normalizedImages'>,
+  normalizedSource: LessonArchive | null,
+  screenedVisuals: ScreenedSourceImages,
+  isMath: boolean,
+) {
+  const mathLayout =
+    isMath && normalizedSource
+      ? readMathResolution(normalizedSource.manifest, source.normalizedImages)
+      : undefined;
+  const offered = (image: (typeof source.normalizedImages)[number]) =>
+    !(isMath && normalizedSource?.manifest.mathResolution != null && !mathLayout) &&
+    !mathLayout?.excluded.has(image.id) &&
+    (!image.recoveredMathCrop || !!mathLayout?.owners.has(image.id));
+  // Keep the original screening ledger complete for replay. Narrow only the offered media.
+  screenedVisuals.approved = screenedVisuals.approved.map((image) =>
+    bindMathImage(image, mathLayout),
+  );
+  const approvedVisualIds = new Set(
+    screenedVisuals.approved.filter(offered).map((image) => image.id),
+  );
+  // g5.v10 (learner-first plan, an explicit Teaching Model check): the source
+  // fixes of `learner-first-source.ts` — the parser's English figure
+  // descriptions never reach a prompt (D-6 A). Off for every earlier version.
+  const learnerFirst = isLearnerFirstModel(kafuo.teachingModel);
+  const approvedVisionImages = source.visionImages
+    .filter((image) => approvedVisualIds.has(image.id))
+    .map((image) => bindMathImage(image, mathLayout))
+    .map((image) =>
+      learnerFirst && image.description !== undefined
+        ? { ...image, description: providerSafeImageDescription(image.description, kafuo.language) }
+        : image,
+    );
+
+  return { mathLayout, offered, learnerFirst, approvedVisionImages };
+}
+
+// One projection for the actual lesson and a replacement's read-only admission check.
+function projectSourceTasks(
+  kafuo: KafuoGenerationContext,
+  normalizedSource: LessonArchive,
+  coverage: ReturnType<typeof lessonSourceCoverage>,
+  media: ReturnType<typeof lessonSourceMedia>,
+  screenedVisuals: ScreenedSourceImages,
+  texts: Map<string, string>,
+  askable: ReturnType<typeof askableFacts>,
+  guideAnswers: ReturnType<typeof resolveTeacherGuide> | null,
+) {
+  const { mathLayout, approvedVisionImages, offered } = media;
+  const {
+    essentialUnitIds,
+    bookPartMap,
+    listedUnitIds,
+    profileCoverage,
+    placementOnlyIds,
+    taughtUnitIds,
+    coverageBook,
+  } = coverage;
+  if (!bookPartMap || !coverageBook)
+    throw new TeachingPackageError('CORRECTION_INCOMPLETE', 'Missing lesson source map');
+  const guidanceOf = new Map(
+    normalizedSource.manifest.contentUnits.map((unit) => [String(unit.id), unit.mathGuidance]),
+  );
+  const guidanceSources = mathGuidanceSourcesOf(normalizedSource.manifest);
+  const retainedUnits = retainableContentUnits({
+    contentUnits: normalizedSource.manifest.contentUnits,
+  });
+  const attachedFigures = attachedPlannerFigures(
+    whiteboardPlannerImages(
+      approvedVisionImages,
+      retainedUnits.map(({ unitId }) => ({ id: String(unitId) })),
+      true,
+    ),
+    Object.fromEntries(approvedVisionImages.map((image) => [image.id, image.src])),
+  );
+  const attachedFigureIds = new Set(attachedFigures.map(({ id }) => id));
+  // Each figure with its own source record: its bytes and the blocks that carry it.
+  const sourceOf = new Map(screenedVisuals.approved.map((image) => [image.id, image]));
+  const figures = attachedFigures.map((image) => {
+    const own = sourceOf.get(image.id);
+    return {
+      ...image,
+      ...(own?.sha256 ? { sha256: own.sha256 } : {}),
+      ...(own?.sourceBlockIds ? { sourceBlockIds: own.sourceBlockIds } : {}),
+    };
+  });
+  // The value the unit rows are stored with, which every later reader takes it from.
+  const sourceRevision =
+    normalizedSource.manifest.contentRevisionId ??
+    kafuo.normalizedContentResource?.contentRevisionId ??
+    null;
+  const blocksOf = new Map(
+    normalizedSource.manifest.contentUnits.map((unit) => [
+      String(unit.id),
+      (unit.blocks ?? []).map(({ id, orderIndex, text, page, blockType }) => ({
+        id,
+        page,
+        blockType,
+        order: orderIndex,
+        ...(text !== undefined ? { text } : {}),
+      })),
+    ]),
+  );
+  const projection = projectMathPlannerInput({
+    layout: mathLayout?.tasks,
+    lesson: kafuo.lesson ?? { title: '' },
+    subjectCode: kafuo.subjectCode ?? '',
+    language: kafuo.language,
+    learnerLevel: kafuo.learnerLevel,
+    objectives: kafuo.learningObjectives,
+    flow: kafuo.teachingFlow,
+    book: coverageBook,
+    bookParts: bookPartMap,
+    units: retainedUnits.map((unit) => ({
+      id: String(unit.unitId),
+      order: unit.orderIndex,
+      title: unit.title ?? null,
+      subtype: unit.subtype ?? null,
+      text: texts.get(String(unit.unitId)) ?? '',
+      blocks: blocksOf.get(String(unit.unitId)) ?? [],
+      mathGuidance: guidanceOf.get(String(unit.unitId)),
+      guidanceSource: guidanceSources.get(String(unit.unitId)),
+    })),
+    sourceRevision,
+    requiredUnitIds: taughtUnitIds ?? [],
+    // The obligation as the book map and the package state it, before a unit without a
+    // passage was taken out of the required set above.
+    listedUnitIds: [
+      ...new Set([
+        ...listedUnitIds.filter((id) => !profileCoverage.notRequiredIds.has(id)),
+        ...(essentialUnitIds ?? []),
+      ]),
+    ],
+    coverage: profileCoverage,
+    placementOnlyIds,
+    // What the planning call really attaches: an approved figure that does not fit in it
+    // is evidence nobody has seen, so it counts as withheld.
+    figures,
+    withheldFigures: [
+      ...screenedVisuals.withheld.map(({ image }) => bindMathImage(image, mathLayout)),
+      ...screenedVisuals.approved.filter((image) => !offered(image) && !image.recoveredMathCrop),
+      ...approvedVisionImages
+        .filter(({ id }) => !attachedFigureIds.has(id))
+        .map((image) => ({ ...image, approved: true as const })),
+    ],
+    teacherGuide: kafuo.teacherGuide,
+    resolvedGuide: guideAnswers,
+    factUnits: askable,
+    sourceText: annotateBookMarkers(
+      stripProviderImageDescriptions(normalizedSource.text, kafuo.language),
+      kafuo.bookStructure,
+    ),
+  });
+  // A resumed plan keeps the bindings it was made with. When the plan is a failed
+  // predecessor's, admission copied them to this row with its label.
+  const unresolved = new Set([
+    ...(mathLayout?.invalidUnitIds ?? []),
+    ...projection.unboundHoldUnitIds,
+    ...(projection.input.unprovenFigureTasks ?? []).map((t) => t.unitId),
+    ...(mathLayout?.tasks ?? [])
+      .filter((t) => t.status === 'review' && t.kind !== 'question')
+      .map((t) => t.unitId),
+  ]);
+  // Keep a cited continuation with its unresolved task. Headings have no scene of their own.
+  if (unresolved.size) {
+    for (const unit of projection.input.unitMap) {
+      if (unit.required && unit.continues && unresolved.has(unit.continues))
+        unresolved.add(unit.id);
+    }
+  }
+
+  return { projection, unresolved, figures, sourceRevision };
+}
+
+/** No plan, model, media generation, admission or checkpoint mutation during this check. */
+export async function verifyReplacementSource(
+  kafuo: KafuoGenerationContext,
+  prior: import('@/lib/types/teaching-package').GenerationAttempt,
+) {
+  const resource = kafuo.normalizedContentResource;
+  const previous = prior.inputSnapshot.mathSourceReview;
+  if (!resource || !kafuo.bookStructure || !previous?.pendingUnitIds.length) return false;
+  const source = await acquireNormalizedContentResource(resource, kafuo.aggregate.learningItem, {
+    keepPages: isBookPartPlacementModel(kafuo.teachingModel),
+  });
+  if (source.measuredSha256 !== resource.checksumSha256) return false;
+  const book = withTypedPracticeUnits(
+    kafuo.bookStructure,
+    source.manifest.contentUnits.map((u) => ({
+      id: String(u.id),
+      order: u.orderIndex,
+      role: u.role,
+      subtype: u.subtype ?? null,
+    })),
+    kafuo.teachingModel,
+  );
+  if (!book) return false;
+  const context = { ...kafuo, bookStructure: book };
+  const coverage = lessonSourceCoverage(
+    context,
+    source,
+    prior.inputSnapshot.whiteboardInstructionProfile,
+    prior.inputSnapshot.mathPlannerPromptVersion,
+  );
+  if (!coverage.bookPartMap || !coverage.coverageBook) return false;
+  const { getVerdictStore, resolveMoeBrandProfile } =
+    await import('@/lib/server/visual-compliance');
+  const store = await getVerdictStore();
+  const profileId = resolveMoeBrandProfile().id;
+  const screened: ScreenedSourceImages = { approved: [], withheld: [] };
+  for (const image of source.normalizedImages) {
+    const verdict = await store.get(profileId, image.sha256);
+    if (verdict?.verdict === 'approved') screened.approved.push(image);
+    else
+      screened.withheld.push({
+        image,
+        verdict: verdict ?? {
+          profileId,
+          checksum: image.sha256,
+          verdict: 'unresolved',
+          reasons: [],
+          method: 'none',
+          screenedAt: 0,
+        },
+      });
+  }
+  const media = lessonSourceMedia(context, source, source, screened, true);
+  if (source.manifest.mathResolution != null && !media.mathLayout) return false;
+  const sacredExerciseUnitIds = new Set(
+    book.units.filter(isSacredExerciseElement).map((u) => String(u.contentUnitId)),
+  );
+  const texts = new Map(
+    retainableContentUnits(source.manifest).map((unit) => [
+      String(unit.unitId),
+      sourceUnitPromptText(unit, {
+        sacredExerciseUnitIds,
+        learnerFirst: media.learnerFirst,
+        language: kafuo.language,
+      }),
+    ]),
+  );
+  const guide = coverage.lessonGuide
+    ? resolveTeacherGuide(teacherGuideSnapshotFacts(coverage.lessonGuide), book, coverage.bookFacts)
+    : null;
+  const { projection, unresolved } = projectSourceTasks(
+    context,
+    source,
+    coverage,
+    media,
+    screened,
+    texts,
+    askableFacts(factUnitsOf(coverage.coverageBook, texts), texts),
+    guide,
+  );
+  if (unresolved.size || !projection.input.unitMap.some((u) => u.required)) return false;
+  // Same revision cannot clear a debt simply by omitting a unit or a mandatory check.
+  const sameRevision =
+    resource.contentRevisionId === prior.inputSnapshot.normalizedContentResource?.contentRevisionId;
+  if (
+    sameRevision &&
+    (previous.pendingUnitIds.some((id) => !texts.get(id)?.trim()) ||
+      previous.pendingTaskIds.some((id) => !projection.embeddedHolds.some((h) => h.taskId === id)))
+  )
+    return false;
+  return true;
+}
+
 /** The Kafuo two-layer execution path. */
 async function runKafuoAttempt(
   attemptId: string,
@@ -1134,32 +1552,14 @@ async function runKafuoAttempt(
   } else {
     screenedVisuals = await screenSourceImages(source.normalizedImages);
   }
-  const mathLayout =
-    mathPlanner.version && normalizedSource
-      ? readMathResolution(normalizedSource.manifest, source.normalizedImages)
-      : undefined;
-  const offered = (image: (typeof source.normalizedImages)[number]) =>
-    !mathLayout?.excluded.has(image.id) &&
-    (!image.recoveredMathCrop || !!mathLayout?.owners.has(image.id));
-  // Keep the original screening ledger complete for replay. Narrow only the offered media.
-  screenedVisuals.approved = screenedVisuals.approved.map((image) =>
-    bindMathImage(image, mathLayout),
+  const media = lessonSourceMedia(
+    kafuo,
+    source,
+    normalizedSource,
+    screenedVisuals,
+    !!mathPlanner.version,
   );
-  const approvedVisualIds = new Set(
-    screenedVisuals.approved.filter(offered).map((image) => image.id),
-  );
-  // g5.v10 (learner-first plan, an explicit Teaching Model check): the source
-  // fixes of `learner-first-source.ts` — the parser's English figure
-  // descriptions never reach a prompt (D-6 A). Off for every earlier version.
-  const learnerFirst = isLearnerFirstModel(kafuo.teachingModel);
-  const approvedVisionImages = source.visionImages
-    .filter((image) => approvedVisualIds.has(image.id))
-    .map((image) => bindMathImage(image, mathLayout))
-    .map((image) =>
-      learnerFirst && image.description !== undefined
-        ? { ...image, description: providerSafeImageDescription(image.description, kafuo.language) }
-        : image,
-    );
+  const { mathLayout, offered, learnerFirst, approvedVisionImages } = media;
   const withheldVisualsNote = withheldSourceVisualsNote(screenedVisuals.withheld);
 
   // The W6-derived governance mode, consumed as a VALUE (§B.13): the
@@ -1173,133 +1573,31 @@ async function runKafuoAttempt(
   const contentUnitIds = normalizedSource
     ? [...manifestContentUnitIds(normalizedSource.manifest)]
     : null;
-  const essentialUnitIds = normalizedSource
-    ? essentialContentUnitIds(normalizedSource.manifest, kafuo.bookStructure)
-    : null;
-  // The coverage gate's book map: untyped units with an essential role are
-  // required too, so the planner re-plans them before any scene is paid for.
-  // g5.v8 (an explicit Teaching Model check): the teacher-parity gates read
-  // each check's items and each check / exercise's hidden-step types, measured
-  // here from the approved text and pinned on the checkpoint for re-checks.
-  const teacherParity = isTeacherParityModel(kafuo.teachingModel);
-  // A resume reads the facts its checkpoint pinned, so the engine's exercise
-  // selection (`selectExercises`) stays the set the run was planned with.
-  const bookFacts =
-    teacherParity && kafuo.bookStructure && pinnedRefs?.bookUnitFacts
-      ? pinnedRefs.bookUnitFacts
-      : teacherParity && kafuo.bookStructure && normalizedSource
-        ? // Planner V3: a value in brackets («2) f(4)») is no question of the page.
-          (mathPlanner.version ? plannerUnitFactsOf : bookUnitFactsOf)(
-            kafuo.bookStructure,
-            retainableContentUnits({ contentUnits: normalizedSource.manifest.contentUnits }).map(
-              (unit) => ({ id: unit.unitId, text: unit.normalizedText }),
-            ),
-            // Lesson 2-5 (g5.v11 only): questions sharing a book line are counted each.
-            { inlineQuestions: isGuideAnswerModel(kafuo.teachingModel) },
-          )
-        : null;
-  // g5.v12 (critical items 27 Nov 2026): the lesson's parts, built from the TYPED book
-  // (an untyped practice unit is an exercise by now), so the planner's parts list, the
-  // coverage gates and the placement all read one map.
-  const bookPartMap = bookPartMapFor(
-    kafuo.teachingModel,
-    kafuo.bookStructure,
-    kafuo.learningObjectives,
-    kafuo.teachingFlow,
+  const coverage = lessonSourceCoverage(
+    kafuo,
+    normalizedSource,
+    coverageProfile,
+    mathPlanner.version,
+    pinnedRefs,
   );
-  // g5.v12 (W1.6): every listed part unit and every essential section is required at
-  // planning too (F10: 6752, F11: 6763, 6765 and 6770), so each gets a slide before any
-  // Scene is paid for, or is named in what blocks the plan. Only a listed unit with
-  // retainable text: a figure-only or textless unit has no [[CONTENT_UNIT]] the planner
-  // reads and no row a repair or "Generate slide" can plan from, so requiring it would
-  // refuse a valid package for good (wave 1 review, H1). Such a unit is named on the
-  // attempt instead (`listedUnitsWithoutText`), never dropped silently (EN-8).
-  const unitsWithText = normalizedSource
-    ? new Set(
-        retainableContentUnits({ contentUnits: normalizedSource.manifest.contentUnits }).map(
-          (unit) => String(unit.unitId),
-        ),
-      )
-    : null;
-  const listedUnitIds = bookPartMap ? listedPartUnitIds(bookPartMap) : [];
-  const listedUnitsWithoutText = unitsWithText
-    ? listedUnitIds.filter((id) => !unitsWithText.has(id))
-    : [];
-  // Mathematics whiteboard instruction profile only (D08, D09): ONE classification of
-  // label-only units and optional side notes, read by the planner's unit list, the
-  // required set below, repair and the pinned checkpoint set. Empty for every other
-  // attempt, and on a resume the pinned set is what a correction re-checks.
-  const profileCoverage = whiteboardProfileCoverage({
-    profile: coverageProfile,
-    book: kafuo.bookStructure,
-    units: normalizedSource
-      ? retainableContentUnits({ contentUnits: normalizedSource.manifest.contentUnits }).map(
-          (unit) => ({
-            id: unit.unitId,
-            role: unit.role,
-            subtype: unit.subtype,
-            text: unit.normalizedText,
-          }),
-        )
-      : [],
+  const {
+    unitsWithText,
     essentialUnitIds,
-  });
-  // The units that are cited but never place an episode: a printed section number on any
-  // whiteboard attempt, and under a profile the bare example references. Marked here and
-  // pinned on the checkpoint, so a correction judges the plan's order on the same map;
-  // Submit recomputes the same list from the retained units.
-  const placementOnlyIds = bookPartMap
-    ? placementOnlyUnitIds({
-        whiteboard: teachingMode === 'whiteboard',
-        units: (normalizedSource?.manifest.contentUnits ?? []).map((unit) => ({
-          id: String(unit.id),
-          subtype: unit.subtype,
-          text: unit.normalizedText,
-        })),
-        coverage: profileCoverage,
-      }).filter((id) => bookPartMap.units.has(id))
-    : [];
-  markPlacementOnlyUnits(bookPartMap, placementOnlyIds);
-  const taughtUnitIds = bookPartMap
-    ? [
-        ...new Set([
-          ...listedUnitIds.filter(
-            (id) => !listedUnitsWithoutText.includes(id) && !profileCoverage.notRequiredIds.has(id),
-          ),
-          ...(essentialUnitIds ?? []),
-        ]),
-      ]
-    : null;
+    teacherParity,
+    bookFacts,
+    bookPartMap,
+    listedUnitsWithoutText,
+    profileCoverage,
+    placementOnlyIds,
+    taughtUnitIds,
+    lessonGuide,
+    coverageBook,
+  } = coverage;
   if (listedUnitsWithoutText.length > 0) {
     log.warn(
       `Teaching package attempt ${attemptId}: ${listedUnitsWithoutText.length} listed unit(s) of the lesson's parts have no text a slide could teach, so none is required: ${listedUnitsWithoutText.join(', ')}`,
     );
   }
-  // The guide this lesson is written, keyed and graded with: in a Planner V3 lesson, the
-  // approved answers only. The projection still reads every record as it was sent.
-  const lessonGuide = plannerGuideOf({
-    mathPlannerPromptVersion: mathPlanner.version,
-    teacherGuide: kafuo.teacherGuide,
-  });
-  const parityBook = teacherParityBook(
-    taughtUnitIds
-      ? requireTaughtUnits(
-          requireEssentialUntypedUnits(kafuo.bookStructure, essentialUnitIds),
-          taughtUnitIds,
-        )
-      : requireEssentialUntypedUnits(kafuo.bookStructure, essentialUnitIds),
-    kafuo.teachingModel,
-    bookFacts,
-    // g5.v11 (teacher-guide plan §8.1): the guide marks steer the exercise selection.
-    lessonGuide,
-    // g5.v13 MATH only (C1/C2): one-slide checks.
-    kafuo.subjectCode,
-  );
-  // Profile only: an explanation episode that also cites a check keeps its ideas' credit.
-  const coverageBook =
-    parityBook && profileCoverage.explanationKeepsIdeaCredit
-      ? { ...parityBook, explanationKeepsIdeaCredit: true as const }
-      : parityBook;
   // g5.v11 only (an explicit Teaching Model check): the approved guide answers, resolved
   // against OUR book items. Null for every other model, and without a book map or guide.
   const guideModel =
@@ -1822,117 +2120,17 @@ async function runKafuoAttempt(
     if (!mathPlanner.version || !normalizedSource || !bookPartMap || !coverageBook) return null;
     const texts = checkQuizUnitTexts();
     const askable = askableFacts(lessonFactUnits(), texts);
-    const guidanceOf = new Map(
-      normalizedSource.manifest.contentUnits.map((unit) => [String(unit.id), unit.mathGuidance]),
+    const { projection, unresolved, figures, sourceRevision } = projectSourceTasks(
+      kafuo,
+      normalizedSource,
+      coverage,
+      media,
+      screenedVisuals,
+      texts,
+      askable,
+      guideAnswers,
     );
-    const guidanceSources = mathGuidanceSourcesOf(normalizedSource.manifest);
-    const retainedUnits = retainableContentUnits({
-      contentUnits: normalizedSource.manifest.contentUnits,
-    });
-    const attachedFigures = attachedPlannerFigures(
-      whiteboardPlannerImages(
-        approvedVisionImages,
-        retainedUnits.map(({ unitId }) => ({ id: String(unitId) })),
-        true,
-      ),
-      Object.fromEntries(approvedVisionImages.map((image) => [image.id, image.src])),
-    );
-    const attachedFigureIds = new Set(attachedFigures.map(({ id }) => id));
-    // Each figure with its own source record: its bytes and the blocks that carry it.
-    const sourceOf = new Map(screenedVisuals.approved.map((image) => [image.id, image]));
-    const figures = attachedFigures.map((image) => {
-      const own = sourceOf.get(image.id);
-      return {
-        ...image,
-        ...(own?.sha256 ? { sha256: own.sha256 } : {}),
-        ...(own?.sourceBlockIds ? { sourceBlockIds: own.sourceBlockIds } : {}),
-      };
-    });
-    // The value the unit rows are stored with, which every later reader takes it from.
-    const sourceRevision =
-      normalizedSource.manifest.contentRevisionId ??
-      kafuo.normalizedContentResource?.contentRevisionId ??
-      null;
-    const blocksOf = new Map(
-      normalizedSource.manifest.contentUnits.map((unit) => [
-        String(unit.id),
-        (unit.blocks ?? []).map(({ id, orderIndex, text, page, blockType }) => ({
-          id,
-          page,
-          blockType,
-          order: orderIndex,
-          ...(text !== undefined ? { text } : {}),
-        })),
-      ]),
-    );
-    const projection = projectMathPlannerInput({
-      layout: mathLayout?.tasks,
-      lesson: kafuo.lesson ?? { title: '' },
-      subjectCode: kafuo.subjectCode ?? '',
-      language: kafuo.language,
-      learnerLevel: kafuo.learnerLevel,
-      objectives: kafuo.learningObjectives,
-      flow: kafuo.teachingFlow,
-      book: coverageBook,
-      bookParts: bookPartMap,
-      units: retainedUnits.map((unit) => ({
-        id: String(unit.unitId),
-        order: unit.orderIndex,
-        title: unit.title ?? null,
-        subtype: unit.subtype ?? null,
-        text: texts.get(String(unit.unitId)) ?? '',
-        blocks: blocksOf.get(String(unit.unitId)) ?? [],
-        mathGuidance: guidanceOf.get(String(unit.unitId)),
-        guidanceSource: guidanceSources.get(String(unit.unitId)),
-      })),
-      sourceRevision,
-      requiredUnitIds: taughtUnitIds ?? [],
-      // The obligation as the book map and the package state it, before a unit without a
-      // passage was taken out of the required set above.
-      listedUnitIds: [
-        ...new Set([
-          ...listedUnitIds.filter((id) => !profileCoverage.notRequiredIds.has(id)),
-          ...(essentialUnitIds ?? []),
-        ]),
-      ],
-      coverage: profileCoverage,
-      placementOnlyIds,
-      // What the planning call really attaches: an approved figure that does not fit in it
-      // is evidence nobody has seen, so it counts as withheld.
-      figures,
-      withheldFigures: [
-        ...screenedVisuals.withheld.map(({ image }) => bindMathImage(image, mathLayout)),
-        ...screenedVisuals.approved.filter((image) => !offered(image) && !image.recoveredMathCrop),
-        ...approvedVisionImages
-          .filter(({ id }) => !attachedFigureIds.has(id))
-          .map((image) => ({ ...image, approved: true as const })),
-      ],
-      teacherGuide: kafuo.teacherGuide,
-      resolvedGuide: guideAnswers,
-      factUnits: askable,
-      sourceText: annotateBookMarkers(
-        stripProviderImageDescriptions(source.text, kafuo.language),
-        kafuo.bookStructure,
-      ),
-    });
-    // A resumed plan keeps the bindings it was made with. When the plan is a failed
-    // predecessor's, admission copied them to this row with its label.
-    const unresolved = new Set([
-      ...projection.unboundHoldUnitIds,
-      ...(projection.input.unprovenFigureTasks ?? []).map((t) => t.unitId),
-      ...(mathLayout?.tasks ?? [])
-        .filter((t) => t.status === 'review' && t.kind !== 'question')
-        .map((t) => t.unitId),
-    ]);
-    // Keep a cited continuation with its unresolved task. Headings have no scene of their own.
-    if (mathLayout && unresolved.size) {
-      for (const unit of projection.input.unitMap) {
-        if (unit.required && unit.continues && unresolved.has(unit.continues))
-          unresolved.add(unit.id);
-      }
-    }
     const pendingSource =
-      mathLayout &&
       incremental &&
       recovery &&
       plansAfresh &&
@@ -2083,10 +2281,10 @@ async function runKafuoAttempt(
     await patchSnapshot(pool, attemptId, (snapshot) => ({
       ...snapshot,
       mathPlannerGuidance: guidance,
-      ...(mathLayout
+      ...(mathLayout || plannerV3.pendingSource.length
         ? {
             mathSourceReview: {
-              digest: mathLayout.inputDigest,
+              digest: mathLayout?.inputDigest ?? source.measuredSha256,
               pendingUnitIds: [...plannerV3.unresolved],
               pendingTaskIds: plannerV3.projection.unboundHoldTaskIds ?? [],
               questions: plannerV3.projection.questionSources ?? [],
@@ -2128,7 +2326,8 @@ async function runKafuoAttempt(
         unitParagraphs,
       ),
       images:
-        mathLayout || source.normalizedImages.some((image) => image.recoveredMathCrop)
+        (mathPlanner.version && normalizedSource?.manifest.mathResolution != null) ||
+        source.normalizedImages.some((image) => image.recoveredMathCrop)
           ? approvedVisionImages.map((image) => image.src)
           : source.images,
       // Only screened-and-approved source visuals are ever offered.
@@ -2173,6 +2372,15 @@ async function runKafuoAttempt(
     ...(plannerV3
       ? {
           mathPlannerV3: plannerV3.input,
+          ...(mathLayout
+            ? {
+                mathAttemptMedia: {
+                  tasks: plannerV3.projection.taskFigures,
+                  evidence: plannerV3.evidence(),
+                  isEngineAttempt: (id: string) => isEngineAttempt(id, planOrigins),
+                },
+              }
+            : {}),
           ...(plannerV3.pendingSource.length
             ? { pendingMathSourceUnitIds: plannerV3.pendingSource }
             : {}),
@@ -2196,7 +2404,12 @@ async function runKafuoAttempt(
                     kafuo.teacherGuide?.items,
                   ),
                 embeddedCheckUnitsOf: (outline: SceneOutline, outlines: readonly SceneOutline[]) =>
-                  embeddedCheckUnitsOf(outline, outlines, plannerV3.embeddedHolds),
+                  embeddedCheckUnitsOf(
+                    outline,
+                    outlines,
+                    plannerV3.embeddedHolds,
+                    checkQuizUnitTexts(),
+                  ),
               }
             : {}),
         }
@@ -2358,7 +2571,15 @@ async function runKafuoAttempt(
             // Planner V3: a task's proved figure is the server's to assign, like a mandatory
             // fact: a board can only show what its outline selects.
             return plannerV3
-              ? withTaskFigures(assigned.outlines, plannerV3.projection.taskFigures)
+              ? withTaskFigures(
+                  withMathWorking(
+                    assigned.outlines,
+                    coverageBook!,
+                    checkQuizUnitTexts(),
+                    plannerV3.input.exerciseGroups,
+                  ),
+                  plannerV3.projection.taskFigures,
+                )
               : assigned.outlines;
           },
         }
@@ -2988,7 +3209,11 @@ async function runKafuoAttempt(
                     facts: bookFacts,
                     // An exercise attempt asks the book's own question lines (no answers).
                     // Planner V3 asks «f(4)» whole: what comes back is restored below.
-                    unitTexts: mathPlanner.version ? textsWithValuesGuarded(bookTexts) : bookTexts,
+                    unitTexts: mathPlanner.version
+                      ? textsWithValuesGuarded(mathLayout ? attemptBookTexts(bookTexts) : bookTexts)
+                      : bookTexts,
+                    separateAppliedProblems: !!mathPlanner.version,
+                    wholeUnitAttempt: mathPlanner.version ? determinantAttempt : undefined,
                     ...(coverageBook?.teacherParity
                       ? { exerciseSlideQuestions: slideQuestions }
                       : {}),

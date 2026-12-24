@@ -4,13 +4,14 @@
  *
  * Every quiz payload a LEARNER grant reads is rebuilt through an ALLOWLIST:
  * `{ type, questions: [{ id, type, question, options: [{ label, value }],
- * points }] }`. Answer keys (`answer`), explanations (`analysis`), rubrics
+ * points, attemptFigures?: [{src}] }] }`. Answer keys (`answer`), explanations (`analysis`), rubrics
  * (`commentPrompt`), `hasAnswer` and any field added later are withheld.
  *
  * WB-C04: a whiteboard episode is refused on a LEARNER read until its per-episode
  * projection exists (WB-DL01): the scene is rebuilt through an allowlist that keeps
  * its identity and place and nothing it teaches ({@link WHITEBOARD_EPISODE_LEARNER_REFUSAL}).
  */
+import { stageFigurePath } from './stage-figure-path';
 import { isActivityAction, learnerActivityAction } from '@/lib/delivery/interactive-compatibility';
 import type { WhiteboardBridgeProgram } from '@/packages/@openmaic/whiteboard-runtime/src/host-protocol';
 
@@ -22,12 +23,21 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function learnerQuestion(raw: unknown): Record<string, unknown> | null {
+function learnerQuestion(raw: unknown, attemptStage?: string): Record<string, unknown> | null {
   if (!isRecord(raw)) return null;
   const question: Record<string, unknown> = {};
   if (typeof raw.id === 'string') question.id = raw.id;
   if (typeof raw.type === 'string') question.type = raw.type;
   if (typeof raw.question === 'string') question.question = raw.question;
+  if (
+    attemptStage &&
+    Array.isArray(raw.attemptFigures) &&
+    raw.attemptFigures.length > 0 &&
+    raw.attemptFigures.length <= 8 &&
+    raw.attemptFigures.every((f) => isRecord(f) && stageFigurePath(f.src, attemptStage))
+  ) {
+    question.attemptFigures = raw.attemptFigures.map(({ src }) => ({ src }));
+  }
   if (Array.isArray(raw.options)) {
     question.options = raw.options.filter(isRecord).map((option) => ({
       ...(typeof option.label === 'string' ? { label: option.label } : {}),
@@ -151,6 +161,7 @@ function sanitizeLearnerNode(
   documentRoot = false,
   openHoldSceneId?: string,
   gradedQuizIds?: ReadonlySet<string>,
+  attemptStage?: string,
 ): unknown {
   if (Array.isArray(payload)) return payload.map((entry) => sanitizeLearnerNode(entry));
   if (!isRecord(payload)) return payload;
@@ -171,7 +182,7 @@ function sanitizeLearnerNode(
     return {
       type: 'quiz',
       questions: (payload.questions as unknown[])
-        .map(learnerQuestion)
+        .map((q) => learnerQuestion(q, attemptStage))
         .filter((question): question is Record<string, unknown> => question !== null),
     };
   }
@@ -202,7 +213,14 @@ function sanitizeLearnerNode(
               gradedQuizIds,
             ),
           )
-        : sanitizeLearnerNode(value);
+        : key === 'content' &&
+            payload.type === 'quiz' &&
+            typeof payload.stageId === 'string' &&
+            typeof payload.outlineId === 'string' &&
+            payload.outlineId.endsWith('-attempt') &&
+            isQuizContent(value)
+          ? sanitizeLearnerNode(value, undefined, false, undefined, undefined, payload.stageId)
+          : sanitizeLearnerNode(value);
   }
   return withoutActivityFallbackExplanation(copy);
 }

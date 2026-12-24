@@ -83,7 +83,7 @@ export class PgVerdictStore implements VerdictStore {
    * Upsert. An operator-confirmed verdict outranks automated ones: an automated
    * write never overwrites a row that carries `confirmed_by`.
    */
-  async put(verdict: ComplianceVerdict): Promise<void> {
+  async put(verdict: ComplianceVerdict, preserveRejection = false): Promise<void> {
     await this.ensure();
     await this.queryable.query(
       `INSERT INTO visual_compliance_verdicts
@@ -93,7 +93,8 @@ export class PgVerdictStore implements VerdictStore {
          verdict = EXCLUDED.verdict, reasons = EXCLUDED.reasons, method = EXCLUDED.method,
          model = EXCLUDED.model, confidence = EXCLUDED.confidence,
          screened_at = EXCLUDED.screened_at, confirmed_by = EXCLUDED.confirmed_by
-       WHERE visual_compliance_verdicts.confirmed_by IS NULL OR EXCLUDED.confirmed_by IS NOT NULL`,
+       WHERE (visual_compliance_verdicts.confirmed_by IS NULL OR EXCLUDED.confirmed_by IS NOT NULL)
+         AND (NOT $10::boolean OR visual_compliance_verdicts.verdict <> 'rejected')`,
       [
         verdict.profileId,
         verdict.checksum,
@@ -104,6 +105,7 @@ export class PgVerdictStore implements VerdictStore {
         verdict.confidence ?? null,
         verdict.screenedAt,
         verdict.confirmedBy ?? null,
+        preserveRejection,
       ],
     );
   }
@@ -115,9 +117,10 @@ export class MemoryVerdictStore implements VerdictStore {
   async get(profileId: string, checksum: string) {
     return this.verdicts.get(`${profileId}:${checksum}`);
   }
-  async put(verdict: ComplianceVerdict) {
+  async put(verdict: ComplianceVerdict, preserveRejection = false) {
     const key = `${verdict.profileId}:${verdict.checksum}`;
     const existing = this.verdicts.get(key);
+    if (preserveRejection && existing?.verdict === 'rejected') return;
     if (existing?.confirmedBy && !verdict.confirmedBy) return;
     this.verdicts.set(key, verdict);
   }

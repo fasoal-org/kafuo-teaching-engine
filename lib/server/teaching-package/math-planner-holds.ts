@@ -164,13 +164,22 @@ export function embeddedCheckUnitsOf(
   outline: Pick<SceneOutline, 'id'>,
   outlines: readonly SceneOutline[],
   holds: readonly EmbeddedHold[],
+  sourceText?: ReadonlyMap<string, string>,
 ): Array<{ id: string; text: string; subtype: 'CHECK_UNDERSTANDING' }> {
-  return (
-    holds
-      // The lesson's own units already hold a check that is one of them.
-      .filter((hold) => !hold.own && embeddedHoldHost(outlines, hold.unitId)?.id === outline.id)
-      .map((hold) => ({ id: hold.unitId, text: hold.text, subtype: 'CHECK_UNDERSTANDING' }))
-  );
+  return holds
+    .filter((hold) => {
+      if (!hold.own) return embeddedHoldHost(outlines, hold.unitId)?.id === outline.id;
+      // The board still needs the whole unit for teaching. For the learner turn
+      // alone prefer its verified task span when a separate lesson passage follows.
+      const source = sourceText?.get(hold.unitId)?.trim();
+      return (
+        !!source &&
+        !!hold.text.trim() &&
+        source.startsWith(hold.text + '\n') &&
+        checkEpisodes(outlines, hold.unitId)[0]?.id === outline.id
+      );
+    })
+    .map((hold) => ({ id: hold.unitId, text: hold.text, subtype: 'CHECK_UNDERSTANDING' }));
 }
 
 /** A plan with no episode that can hold the check, or with two, never goes on silently. */

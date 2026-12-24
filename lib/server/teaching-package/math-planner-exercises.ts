@@ -6,6 +6,7 @@
  * Only what is certain is said here. Both writers are told to put an exercise in their own
  * words, so a text that nobody can tie to an exercise is no fault of theirs.
  */
+import { attemptBookTexts, attemptText } from './math-planner-values';
 import {
   ATTEMPT_MAX_QUESTIONS,
   ATTEMPT_OUTLINE_SUFFIX,
@@ -140,11 +141,13 @@ export function readAttempt(
   // Reproduce the exact source statements used by insertAttemptQuizzes, including
   // a single numbered exercise split into separately keyed lettered parts.
   const keyed = evidence.guide?.keyed ?? [];
+  const book = attemptBookTexts(evidence.unitTexts);
   const statements = exerciseStatementEntries(
     [...cited],
     {
-      unitTexts: evidence.unitTexts,
+      unitTexts: new Map([...cited].map((id) => [id, attemptText(book.get(id) ?? '')])),
       inlineQuestions: true,
+      separateAppliedProblems: true,
       keyedParts: keyedExercisePartsOf(keyed),
     },
     undefined,

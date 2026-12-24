@@ -679,6 +679,41 @@ export function figurePassages(
 ): FigurePassage[] {
   const headings = checkHeadingsOf(text);
   if (kind === 'exercise') {
+    // RTL pages sometimes have no readable line-start numbers. An explicit
+    // example reference followed by a numbered task is still local evidence.
+    // Keep the unrelated spans separate: they cannot borrow this task's figure.
+    if (!numbers.length) {
+      const markers = [
+        ...westernDigits(text).matchAll(
+          /^(?:ال)?مثال[ \t]+\d{1,3}[ \t]+\((\d{1,3})\)[ \t]+(?=\p{L})/gmu,
+        ),
+      ];
+      if (markers.length === 1) {
+        const marker = markers[0]!;
+        const key = String(Number(marker[1]));
+        const from = marker.index;
+        const after = from + marker[0].length;
+        const next = text.slice(after).search(/^(?:ال)?مثال[ \t]+[0-9٠-٩]{1,3}(?=\s|$)/mu);
+        const to = next < 0 ? text.length : after + next;
+        const local = text.slice(after, to);
+        if (
+          Number(key) > 0 &&
+          needsFigure(local) &&
+          printedQuestionOf(text, Number(key)) &&
+          !needsFigure(text.slice(0, from)) &&
+          !needsFigure(text.slice(to)) &&
+          [...westernDigits(text).matchAll(new RegExp(labelPattern(key), 'gu'))].length === 1
+        ) {
+          return [
+            ...(from > 0 ? [{ kind: 'question' as const, keys: [], from: 0, to: from }] : []),
+            { kind: 'question', keys: [key], from, to },
+            ...(to < text.length
+              ? [{ kind: 'question' as const, keys: [], from: to, to: text.length }]
+              : []),
+          ];
+        }
+      }
+    }
     return numbers.length > 0
       ? questionPassages(text, 0, text.length, numbers)
       : [{ kind: 'question', keys: [], from: 0, to: text.length }];
@@ -704,7 +739,7 @@ export interface UnitFigures {
   layout?: readonly import('./math-source-resolution').LayoutTask[];
   id: string;
   text: string;
-  blocks?: readonly { id: string; order: number; text?: string }[];
+  blocks?: readonly { id: string; order: number; text?: string; blockType?: string }[];
   /** `rejected`: the screening refused it. It is counted, and it never comes back. */
   figures: readonly (AssessmentFigure & { rejected?: true })[];
   /** A figure of the unit was kept out, and nothing more is known of it. */
@@ -974,6 +1009,73 @@ function unnumberedAfter(text: string, question: string): string {
   return hasTaskMarker(rest) ? rest : '';
 }
 
+/** A printed two-column data table may already be present verbatim in
+ * the question. Only a complete, unambiguous series can supply the data
+ * for a graph the learner must construct. Never use prose, a caption, or
+ * numbers from another question in lieu of a diagram. */
+function printedSeries(unit: UnitFigures, passage: FigurePassage, text: string): boolean {
+  if (
+    !unit.layout ||
+    unit.withheld ||
+    unit.figures.length ||
+    passage.from < 0 ||
+    passage.kind === 'example'
+  )
+    return false;
+  const tables = unit.blocks?.filter((b) => b.blockType === 'table');
+  if (tables?.length !== 1) return false;
+  const raw = tables[0]?.text?.trim();
+  if (!raw || !unit.text.includes(raw) || unit.text.indexOf(raw) !== unit.text.lastIndexOf(raw))
+    return false;
+  const frame = westernDigits(unit.text);
+  if (
+    !/الجدول المجاور/u.test(text) ||
+    !/أنشئ التمثيل البياني/u.test(frame) ||
+    /الشكل|الخريطة|المخطط|الصورة|الرسم|التمثيل البياني المجاور|\\angle/u.test(frame) ||
+    (frame.match(/الجدول/gu) ?? []).length !== 1
+  )
+    return false;
+  const lines = frame
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.filter((l) => /^(?:المثال\s+\d+\s+)?\(?\d{1,3}\)/u.test(l)).length !== 1) return false;
+  if (passage.kind === 'check' && !unit.text.slice(passage.from, passage.to).includes(raw))
+    return false;
+  if (
+    passage.kind === 'question' &&
+    (passage.keys.length !== 1 ||
+      !westernDigits(unit.text.slice(passage.from, passage.to)).startsWith(passage.keys[0] + ')'))
+  )
+    return false;
+  const table = westernDigits(raw);
+  const cells = table.match(/^([^\d\n]+?)\s+((?:\d+(?:\.\d+)?\s+)+\d+(?:\.\d+)?)$/u);
+  if (!cells) return false;
+  const header = cells[1]!.trim();
+  const first = header.startsWith('السنة ');
+  if (!first && !header.endsWith(' السنة')) return false;
+  const measure = (
+    first ? header.slice('السنة '.length) : header.slice(0, -' السنة'.length)
+  ).trim();
+  if (
+    !/^[\p{Script=Arabic}\s()]+$/u.test(measure) ||
+    !/\p{Script=Arabic}{2}/u.test(measure) ||
+    measure.includes('السنة')
+  )
+    return false;
+  const parts = lines.flatMap((line) => line.match(/^([a-hA-H])\)\s/u)?.[1] ?? []);
+  if (parts.length < 2 || !['abcdefgh', 'ABCDEFGH'].some((seq) => seq.startsWith(parts.join(''))))
+    return false;
+  const values = cells[2]!.split(/\s+/u);
+  if (values.length < 6 || values.length % 2) return false;
+  let previous = 0;
+  for (let i = 0; i < values.length; i += 2) {
+    const year = values[i + (first ? 0 : 1)]!;
+    if (!/^[12]\d{3}$/u.test(year) || Number(year) <= previous) return false;
+    previous = Number(year);
+  }
+  return true;
+}
 /**
  * The figures of a whole task: a worked example, a printed check with all its items, or one
  * question. `own` are the passages it prints, each proved apart. `isWhole`: a unit of one
@@ -1003,7 +1105,10 @@ export function taskFigures(
     const words = from >= 0 ? unit.text.slice(from, until) : read;
     const pictured = kind === 'check' ? picturedItems(words) : 0;
     const inherited = kind === 'question' ? unit.pairInstruction : undefined;
-    const isOwn = !!inherited || pictured > 0 || needsFigure(read) || !!evidenceFor(unit, passage);
+    const evidence = evidenceFor(unit, passage);
+    if (!inherited && !pictured && !evidence && !other && printedSeries(unit, passage, read))
+      continue;
+    const isOwn = !!inherited || pictured > 0 || needsFigure(read) || !!evidence;
     const isOther = needsFigure(other);
     if (!isOwn && !isOther) continue;
     needs = true;
@@ -1024,7 +1129,11 @@ export function taskFigures(
         needed === 2 &&
         ids.size === 1 &&
         (pointsAtAPair(asked) || pointsAtAPair(other)) &&
-        unit.figures.some((f) => ids.has(f.id) && showsBoth(f));
+        (unit.figures.some((f) => ids.has(f.id) && showsBoth(f)) ||
+          (evidence?.triangles?.length === 2 &&
+            evidence.triangles.every((name) =>
+              [...asked.matchAll(/\\triangle\s*([A-Z]{3})\b/gu)].some((m) => m[1] === name),
+            )));
       if (ids.size < needed && !composite) reason ??= 'figure_unverified';
       else ids.forEach((id) => figureIds.add(id));
     }

@@ -97,6 +97,12 @@ interface Request {
 
 /** Everything one run leaves behind. Made anew for each run: no lesson can show another's. */
 interface Run {
+  admission?: {
+    context: import('@/lib/server/teaching-package/kafuo-request').KafuoGenerationContext;
+    source: ReturnType<typeof sourceOf>;
+    id: string;
+    request: import('@/lib/server/teaching-package/generation').StartGenerationAttemptRequest;
+  };
   requests: Request[];
   /** Requests no stand-in could answer. The run itself only sees a failed provider. */
   unanswered: string[];
@@ -116,13 +122,14 @@ interface Run {
       embeddedHoldStatus?: EmbeddedHoldRecord[];
     };
   };
-  checkpoint?: { phase: string; diagnostics: Array<{ code: string }> };
+  checkpoint?: { revision: number; phase: string; diagnostics: Array<{ code: string }> };
 }
 
 /** A picture of one pixel for a unit, with the label it is given, if any. It proves no figure. */
 type StandIn = readonly [unitId: string, label?: string];
 
 interface Given extends LessonWriters {
+  admittedRequest?: NonNullable<Run['admission']>['request'];
   reviewUnit?: string;
   replaySource?: ReturnType<typeof sourceOf>;
   standIns?: readonly StandIn[];
@@ -361,22 +368,22 @@ async function runLesson(lesson: SavedLesson, given: Given = {}): Promise<Run> {
     bookStructure: lesson.book,
     teacherGuide: lesson.guide ?? undefined,
   };
-  const started = await startGenerationAttempt(
-    pool as never,
-    {
+  const request =
+    given.admittedRequest ??
+    ({
       ...aggregate,
       ...shared,
       resolvedTeachingMode: 'whiteboard',
-      normalizedContentResource: { id: 'ncr-1' },
+      normalizedContentResource: { id: 'ncr-1', checksumSha256: 'b'.repeat(64) },
       generation: { requirement: 'req', teachingFlow: lesson.flow },
       actorRef: 'actor-1',
       requestId: `lessons-${randomUUID()}`,
       requestDigest: 'a'.repeat(64),
       contentResource: { id: 'cs-1', mimeType: 'application/pdf' },
-    } as never,
-  );
+    } as never);
+  const started = await startGenerationAttempt(pool as never, request);
   const { id } = started.attempt;
-  await runner.runGenerationAttempt(id, started.execution, {
+  const context = {
     aggregate,
     ...shared,
     requirement: 'req',
@@ -388,7 +395,7 @@ async function runLesson(lesson: SavedLesson, given: Given = {}): Promise<Run> {
       mimeType: 'application/pdf',
     },
     normalizedContentResource: {
-      id: 'ncr-1',
+      id: request.normalizedContentResource!.id,
       url: 'https://r2.example.test/n.zip?sig=secret',
       mimeType: 'application/zip',
       schemaVersion: 'kafuo.normalized-content.v1',
@@ -397,7 +404,7 @@ async function runLesson(lesson: SavedLesson, given: Given = {}): Promise<Run> {
       parseRunId: 'run-1',
       structureProfile: { id: 'p-1', versionId: 'pv-1' },
       fileSizeBytes: 100,
-      checksumSha256: 'b'.repeat(64),
+      checksumSha256: request.normalizedContentResource!.checksumSha256,
     },
     generation: {},
     versionId: null,
@@ -409,7 +416,9 @@ async function runLesson(lesson: SavedLesson, given: Given = {}): Promise<Run> {
       nameEn: 'Math',
       academicLanguage: 'ar',
     },
-  } as never);
+  } as never;
+  run.admission = { id, request, context, source };
+  await runner.runGenerationAttempt(id, started.execution, context);
   const { rows } = await db.query<{
     status: string;
     error_code: string | null;
@@ -420,7 +429,7 @@ async function runLesson(lesson: SavedLesson, given: Given = {}): Promise<Run> {
     [id],
   );
   const { rows: paused } = await db.query<NonNullable<Run['checkpoint']>>(
-    'SELECT phase, diagnostics FROM teaching_package_generation_checkpoints WHERE attempt_id = $1',
+    'SELECT revision, phase, diagnostics FROM teaching_package_generation_checkpoints WHERE attempt_id = $1',
     [id],
   );
   const { status, error_code: code, error, input_snapshot: snapshot } = rows[0]!;
@@ -512,7 +521,96 @@ describe('an invented lesson, to its end', () => {
     );
     expect(run.status, run.error ?? '').toBe('awaiting_admin_correction');
     expect(run.checkpoint?.phase).toBe('scenes');
-  });
+    const { id, request, context, source } = run.admission!;
+    const revision = run.checkpoint!.revision;
+    const { resumeGenerationAttempt } =
+      await import('@/lib/server/teaching-package/generation-correction');
+    const { startGenerationAttempt } = await import('@/lib/server/teaching-package/generation');
+    for (const dryRun of [true, false]) {
+      await expect(
+        resumeGenerationAttempt(pool as never, id, {
+          tenantId: request.tenantId,
+          learningItem: request.learningItem,
+          actorRef: 'super-1',
+          isSuperadmin: true,
+          expectedRevision: revision,
+          requestDigest: 'a'.repeat(64),
+          dryRun,
+        }),
+      ).rejects.toMatchObject({ code: 'CORRECTION_INCOMPLETE' });
+    }
+    const replace = {
+      ...request,
+      requestId: 'replace-' + randomUUID(),
+      sourceReplacement: { attemptId: id, revision },
+      requestDigest: 'd'.repeat(64),
+    };
+    await expect(startGenerationAttempt(pool as never, replace, context)).rejects.toMatchObject({
+      code: 'CORRECTION_INCOMPLETE',
+    });
+    const fixed = {
+      ...replace,
+      normalizedContentResource: {
+        ...request.normalizedContentResource!,
+        id: 'ncr-2',
+        checksumSha256: 'c'.repeat(64),
+      },
+    };
+    await expect(
+      startGenerationAttempt(pool as never, {
+        ...fixed,
+        sourceReplacement: { attemptId: id, revision: revision + 1 },
+      }),
+    ).rejects.toMatchObject({ code: 'STALE_STATE' });
+    const nextContext = {
+      ...context,
+      normalizedContentResource: {
+        ...context.normalizedContentResource!,
+        id: 'ncr-2',
+        checksumSha256: 'c'.repeat(64),
+      },
+    };
+    source.measuredSha256 = 'c'.repeat(64);
+    const calls = run.requests.length;
+    await expect(startGenerationAttempt(pool as never, fixed, nextContext)).rejects.toMatchObject({
+      code: 'CORRECTION_INCOMPLETE',
+    });
+    expect(run.requests).toHaveLength(calls);
+    expect(
+      (
+        await db.query(
+          'SELECT state FROM teaching_package_generation_checkpoints WHERE attempt_id=$1',
+          [id],
+        )
+      ).rows,
+    ).toEqual([{ state: 'awaiting' }]);
+    Object.assign(source, sourceOf(invented(), []), { measuredSha256: 'c'.repeat(64) });
+    const child = await startGenerationAttempt(pool as never, fixed, nextContext);
+    expect(child.attempt.inputSnapshot.sourceReplacement).toEqual(replace.sourceReplacement);
+    expect(child.attempt.inputSnapshot.mathSourceReview).toBeUndefined();
+    expect((await startGenerationAttempt(pool as never, fixed)).created).toBe(false);
+    expect(
+      (
+        await db.query(
+          'SELECT state, phase FROM teaching_package_generation_checkpoints WHERE attempt_id = $1',
+          [id],
+        )
+      ).rows,
+    ).toEqual([{ state: 'abandoned', phase: 'scenes' }]);
+    const correctedSource = sourceOf(invented(), []);
+    correctedSource.measuredSha256 = 'c'.repeat(64);
+    const completed = await runLesson(invented(), {
+      board,
+      admittedRequest: fixed,
+      replaySource: correctedSource,
+    });
+    expect(completed.admission?.id).toBe(child.attempt.id);
+    expect(completed.status, completed.error ?? '').toBe('succeeded');
+    expect(sceneOf(completed, 'u-example-2')).toBeDefined();
+    expect(completed.snapshot.mathPlannerAssessment?.embeddedHoldStatus).toContainEqual(
+      expect.objectContaining({ status: 'stopped' }),
+    );
+  }, 120_000);
   it('delivers every quiz whole: a book item, a printed fact and the one conceptual question', async () => {
     const run = await runLesson(invented(), { board });
     const episode = sceneOf(run, 'u-example-2')?.content;
@@ -833,7 +931,7 @@ describe('an invented lesson, to its end', () => {
     }, 120_000);
   });
 
-  it('leaves a refused lesson with no input of its own and none of the lesson before it', async () => {
+  it('quarantines an unverified check even without layout evidence', async () => {
     const lesson = invented();
     const first = await runLesson(lesson, { board });
     expect(first.execution).toBeDefined();
@@ -847,10 +945,9 @@ describe('an invented lesson, to its end', () => {
           : unit,
       ),
     });
-    expect([refused.status, refused.code]).toEqual(['failed', 'MATH_PLANNER_INELIGIBLE']);
-    expect(refused.execution).toBeUndefined();
-    expect(refused.requests).toEqual([]);
-    expect(refused.snapshot.mathPlannerAssessment).toBeUndefined();
+    expect(refused.status, refused.error ?? '').toBe('awaiting_admin_correction');
+    expect(refused.execution?.pendingMathSourceUnitIds).toContain('example-2');
+    expect(sceneOf(refused, 'u-example-2')).toBeUndefined();
     expect(first.requests.length).toBeGreaterThan(0);
   }, 120_000);
 });
@@ -934,7 +1031,7 @@ interface Case {
   name: string;
   lesson: string;
   standIns: StandIn[];
-  /** No picture makes it plannable: it is refused before any model call. */
+  /** Must quarantine the unresolved tasks and retain independent work. */
   refused?: true;
   /** The only tasks it is refused for, and why. */
   unproven?: { unitId: string; reason: string }[];
@@ -1201,12 +1298,19 @@ describe('the saved textbook lessons', () => {
           expect(shown).toContain(`/${id.replace('-', '_')}_`);
       }
       if (refused) {
-        expect(run.status).toBe('failed');
-        expect(run.requests).toEqual([]);
+        expect(run.status, run.error ?? '').toBe('awaiting_admin_correction');
+        expect(run.execution?.pendingMathSourceUnitIds?.length).toBeGreaterThan(0);
+        expect(run.result?.scenes.length).toBeGreaterThan(0);
+        expect(
+          run.result?.pendingWhiteboard?.some((row) => row.reason.includes('WB_SOURCE_REVIEW')),
+        ).toBe(true);
+        for (const id of run.execution!.pendingMathSourceUnitIds!)
+          expect(sceneOf(run, 'u-' + id)).toBeUndefined();
       }
       if (standIns.length === 0)
         expect(run.projection!.input.unprovenFigureTasks).toHaveLength(PICTURED_TASKS[number]!);
       if (unproven) expect(run.projection!.input.unprovenFigureTasks).toEqual(unproven);
+      if (refused) return;
       const input = run.execution?.mathPlannerV3;
       if (run.code === 'MATH_PLANNER_INELIGIBLE') {
         // Refused before any work: nothing was handed on, asked or bound, and it says why.

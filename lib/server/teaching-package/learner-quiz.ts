@@ -8,7 +8,7 @@
  *
  * - {@link sanitizeLearnerDelivery} rebuilds every quiz payload a LEARNER grant
  *   reads through an ALLOWLIST — `{ type, questions: [{ id, type, question,
- *   options: [{ label, value }], points }] }` — and nothing else survives. An
+ *   options: [{ label, value }], points, attemptFigures?: [{src}] }] }` — and nothing else survives. An
  *   allowlist, so a grading field added later is withheld by default. It
  *   returns new objects and never mutates its input.
  * - {@link gradeLearnerQuiz} grades a submission against the TRUSTED stored

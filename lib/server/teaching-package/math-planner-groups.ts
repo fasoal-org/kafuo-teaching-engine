@@ -4,6 +4,7 @@
  */
 import type { MathPlannerExerciseGroup, MathPlannerExerciseItem } from '@openmaic/generation';
 
+import { textsWithValuesGuarded } from './math-planner-values';
 import {
   exerciseAttemptQuestions,
   keyedExercisePartsOf,
@@ -28,7 +29,6 @@ import {
   referenceBlocksOf,
   taskSpanOf,
   westernDigits,
-  withValuesGuarded,
 } from '@/lib/server/teaching-package/math-planner-items';
 import type { MathPlannerProjectionInput } from '@/lib/server/teaching-package/math-planner-projection';
 import { hasTeachingContent } from '@/lib/server/teaching-package/whiteboard-profile-coverage';
@@ -102,9 +102,10 @@ export function exerciseGroupsOf(
   const textOf = new Map(input.units.map((unit) => [unit.id, unit.text]));
   // Read as the run reads it when it inserts the attempts.
   const attempt = {
-    unitTexts: new Map([...textOf].map(([id, text]) => [id, withValuesGuarded(text)] as const)),
+    unitTexts: textsWithValuesGuarded(textOf),
     facts: input.book.unitFacts,
     inlineQuestions: true,
+    separateAppliedProblems: true,
     bookTextOnly: true,
     ...(input.resolvedGuide ? { keyedParts: keyedExercisePartsOf(input.resolvedGuide.keyed) } : {}),
   };

@@ -240,11 +240,16 @@ export function triedInstruction(value: string) {
 }
 export function boardResumeRequirements(
   checkpoint: import('@/lib/types/teaching-package').GenerationCheckpoint,
+  attempt?: Pick<import('@/lib/types/teaching-package').GenerationAttempt, 'inputSnapshot'>,
 ) {
+  let sourceReviewRequired = Boolean(
+    attempt?.inputSnapshot?.mathSourceReview?.pendingUnitIds?.length,
+  );
   let resumeRequiresSuperadmin = false;
   let resumeNeedsInstruction = false;
   for (const row of checkpoint.sourceRefs.partialWhiteboard ?? []) {
     if (!row.pending) continue;
+    if (row.notes[0]?.includes('(WB_SOURCE_REVIEW)')) sourceReviewRequired = true;
     const action = boardAction(row.notes[0] ?? '');
     if (action === 'superadmin') resumeRequiresSuperadmin = true;
     if (action === 'instruction') {
@@ -261,6 +266,7 @@ export function boardResumeRequirements(
     }
   }
   return {
+    ...(sourceReviewRequired ? { sourceReviewRequired: true } : {}),
     ...(resumeRequiresSuperadmin ? { resumeRequiresSuperadmin: true } : {}),
     ...(resumeNeedsInstruction ? { resumeNeedsInstruction: true } : {}),
   };

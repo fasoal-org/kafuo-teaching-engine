@@ -1592,6 +1592,8 @@ export interface CorrectionView {
   state: GenerationCheckpoint['state'];
   revision: number;
   canResume: boolean;
+  sourceReviewRequired?: boolean;
+  sourceVersionId?: string;
   resumeRequiresSuperadmin?: boolean;
   resumeNeedsInstruction?: boolean;
   pausedAt: number;
@@ -1734,7 +1736,7 @@ export function buildCorrectionView(
   // Translate only at the staff boundary. Preserve private checkpoint reasons,
   // diagnostic identities and the server's resume decision.
   const rows = checkpoint.sourceRefs.partialWhiteboard;
-  const requirements = boardResumeRequirements(checkpoint);
+  const requirements = boardResumeRequirements(checkpoint, attempt);
   const boardMessages = new Map(
     diagnostics.flatMap((d) => {
       if (d.code !== 'WHITEBOARD_PARTIAL' || !d.outlineId) return [];
@@ -1759,7 +1761,11 @@ export function buildCorrectionView(
     // visual teaching note by the resume re-planning that slide's visual. Never
     // while the plan review is still working on the plan (P3).
     ...requirements,
+    ...(requirements.sourceReviewRequired && attempt.versionId
+      ? { sourceVersionId: attempt.versionId }
+      : {}),
     canResume:
+      !requirements.sourceReviewRequired &&
       !requirements.resumeNeedsInstruction &&
       checkpoint.state === 'awaiting' &&
       attempt.status === 'awaiting_admin_correction' &&

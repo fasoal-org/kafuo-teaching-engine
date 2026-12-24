@@ -200,6 +200,12 @@ describe('delivery boundary and gates (T-09, T-15)', () => {
       method: 'vision',
       screenedAt: 1,
     });
+    const quiz = { type: 'quiz', questions: [{ attemptFigures: [{ src: held }, { src: fine }] }] };
+    expect(await applyComplianceOverlay(quiz, store)).toEqual({
+      type: 'quiz',
+      questions: [{ attemptFigures: [{ src: '' }, { src: fine }] }],
+    });
+    expect(quiz.questions[0]!.attemptFigures[0]!.src).toBe(held);
     const ops = [
       { op: 'image', id: 'held', src: held },
       { op: 'image', id: 'fine', src: fine },

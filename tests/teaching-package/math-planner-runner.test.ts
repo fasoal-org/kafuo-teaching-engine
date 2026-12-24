@@ -1003,13 +1003,12 @@ describe('a mathematics attempt at the runner', () => {
     });
   });
 
-  it('refuses it when what the check needs to be asked is not proved', async () => {
+  it('quarantines an embedded check whose figure is not proved', async () => {
     lesson = withEmbeddedCheck('2) أوجد ميل المستقيم الموضح في الشكل المجاور.');
     expect(lesson.projection.unboundHoldUnitIds).toEqual(['example-2']);
-    const { attempt } = await run();
-    expect(handoff).not.toHaveBeenCalled();
-    expect(attempt.error_code).toBe('MATH_PLANNER_INELIGIBLE');
-    expect(attempt.error).toContain('embedded_check_without_hold: example-2');
+    const { handed, snapshot } = await run();
+    expect(handed?.pendingMathSourceUnitIds).toContain('example-2');
+    expect(snapshot.mathSourceReview).toMatchObject({ pendingUnitIds: ['example-2'] });
   });
 
   describe('what the finished lesson holds', () => {

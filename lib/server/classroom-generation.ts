@@ -2725,6 +2725,7 @@ export interface GenerateClassroomInput {
   mathPlannerV3?: MathPlannerV3Input;
   /** Private scheduling exclusions, never included in model inputs. */
   pendingMathSourceUnitIds?: readonly string[];
+  mathAttemptMedia?: import('./teaching-package/math-attempt-figures').AttemptMedia;
   /** Recheck a recoverable learner turn before creating speech actions. */
   restorePlannerTurn?: (
     episode: InteractiveEpisode,
@@ -6133,6 +6134,19 @@ export async function generateClassroom(
           ? 'Teacher revision request (content only; preserve all checks and source constraints): ' +
             JSON.stringify(value)
           : undefined;
+      // A resolved check is the task for this turn. Its full source, including
+      // the teaching that follows it, remains available to the lesson.
+      const checks = input.embeddedCheckUnitsOf?.(safeOutline, outlines);
+      const questionSources = checks?.length
+        ? [
+            ...checks,
+            ...(input.sourceUnits ?? []).filter(
+              (unit) =>
+                unit.subtype !== 'CHECK_UNDERSTANDING' ||
+                !checks.some((check) => check.id === unit.id),
+            ),
+          ]
+        : input.sourceUnits;
       const savedSections = resumeScenes?.completedSections?.get(safeOutline.id) ?? [];
       const notes = (input.sourceUnits ?? [])
         .filter(
@@ -6217,12 +6231,7 @@ export async function generateClassroom(
             questions: nativeQuestionScope(
               safeOutline,
               input.guideAnswerGuard,
-              input.embeddedCheckUnitsOf
-                ? [
-                    ...input.embeddedCheckUnitsOf(safeOutline, outlines),
-                    ...(input.sourceUnits ?? []),
-                  ]
-                : input.sourceUnits,
+              questionSources,
               input.subjectCode,
             ),
             sourceNotes: notes,
@@ -6805,6 +6814,38 @@ export async function generateClassroom(
           );
           if (review) log.warn(`Whiteboard math attempt ${index + 1}: ${review}`);
         }
+        let learnerFigures: string[][] | undefined;
+        if (
+          input.mathAttemptMedia &&
+          isAttemptOutline(safeOutline) &&
+          content &&
+          'questions' in content
+        ) {
+          const { attemptMediaFor } = await import('./teaching-package/math-attempt-figures');
+          const media = attemptMediaFor(
+            sceneOutline,
+            content.questions,
+            input.mathAttemptMedia,
+            sourceManifest,
+            stageId,
+          );
+          if (!media) {
+            if (!allowPartial || !whiteboardGraph) throw new Error('WB_SOURCE_REVIEW');
+            const { pendingMathScenes } = await import('./teaching-package/math-source-resolution');
+            for (const id of pendingMathScenes(
+              safeOutline.sourceContentUnitIds ?? [],
+              outlines,
+              whiteboardGraph.predecessorsByEpisodeId,
+            ))
+              sourceReview.add(id);
+            pendingWhiteboard.push({
+              outlineId: safeOutline.id,
+              reason: 'المشهد يحتاج إصلاحًا (WB_SOURCE_REVIEW)',
+            });
+            continue;
+          }
+          learnerFigures = media;
+        }
         // Review finding 1: an attempt's narration writer never reads its hidden key.
         const narrationOutline = guideGuard ? withoutHiddenAnswerKey(sceneOutline) : safeOutline;
         sceneRefusals.push(...produced.contentRefusals);
@@ -7209,7 +7250,23 @@ export async function generateClassroom(
             plannedSceneId = undefined;
           }
           try {
-            sceneId = createSceneWithActions(safeOutline, content, actions, api, plannedSceneId);
+            // Attach only at assembly, after narration. Ignore media supplied
+            // in model output and never copy the solution board into a quiz.
+            const delivered =
+              'questions' in content
+                ? {
+                    ...content,
+                    questions: content.questions.map((q, i) => {
+                      const clean = { ...q };
+                      Reflect.deleteProperty(clean, 'attemptFigures');
+                      const paths = learnerFigures?.[i];
+                      return paths?.length
+                        ? { ...clean, attemptFigures: paths.map((src) => ({ src })) }
+                        : clean;
+                    }),
+                  }
+                : content;
+            sceneId = createSceneWithActions(safeOutline, delivered, actions, api, plannedSceneId);
           } catch (error) {
             // A governed slide/quiz whose generated content cannot be assembled
             // (e.g. invalid slide semantics) is kept as a placeholder instead of

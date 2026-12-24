@@ -137,6 +137,10 @@ export interface AttemptQuizContext {
    * are one statement each (`splitInlineQuestions`). Off for every earlier model.
    */
   inlineQuestions?: boolean;
+  /** Planner V3 can split trailing RTL labels before reading the attempt. */
+  separateAppliedProblems?: boolean;
+  /** A complete item from an oversized whole-unit assignment, if proven. */
+  wholeUnitAttempt?: (text: string) => string | undefined;
   /**
    * Experiment (owner, 1 Dec 2026): the keyed lettered parts of exercise questions
    * ({@link keyedExercisePartsOf}); each becomes its own attempt question.
@@ -303,7 +307,11 @@ interface QuestionGroup {
  * after a section title, or from a task line up to the next question are the shared task
  * of the questions that follow (a section title ends it).
  */
-function questionGroups(text: string, inlineQuestions = false): QuestionGroup[] {
+function questionGroups(
+  text: string,
+  inlineQuestions = false,
+  separateAppliedProblems = false,
+): QuestionGroup[] {
   const groups: QuestionGroup[] = [];
   let task: string[] = [];
   let readingTask = true;
@@ -322,6 +330,13 @@ function questionGroups(text: string, inlineQuestions = false): QuestionGroup[] 
       const own =
         number !== null &&
         (OWN_TASK_TAG.test(line) ||
+          // A new named application after a list of expressions has its own
+          // directions, even when the next question has no margin heading.
+          (separateAppliedProblems &&
+            groups.length > 0 &&
+            !readingTask &&
+            /(?:بس[ّط]|أوجد ناتج|العبارات)/u.test(task.join(' ')) &&
+            /^[\p{Script=Arabic} ]{2,40}[:：]\s+\S/u.test(withoutQuestionNumber(body))) ||
           /^[()\d٠-٩.\s-]+(?:برهان\s*[:：]|اكتب\s+برهان[ًا]*\s+(?:ذا\s+عمودين\s+)?للنظرية)/u.test(
             body,
           ));
@@ -469,6 +484,7 @@ export function exerciseStatementEntries(
     const groups = questionGroups(
       context.unitTexts?.get(id) ?? '',
       context.inlineQuestions === true,
+      context.separateAppliedProblems,
     );
     const present = new Set(groups.map((group) => group.number));
     groups.forEach((group, index) => {
@@ -671,7 +687,14 @@ function exerciseAttempt(
       context,
     )
       .filter((unit) => unit.lines.length > 0)
-      .map((unit) => capStatement(unit.lines.join(' ')));
+      .map((unit) => {
+        const text = unit.lines.join(' ');
+        if (text.length > STATEMENT_MAX_CHARS && !context.keyedParts?.has(unit.id)) {
+          const item = context.wholeUnitAttempt?.(unit.lines.join('\n'));
+          if (item && item.length <= STATEMENT_MAX_CHARS) return item;
+        }
+        return capStatement(text);
+      });
     return whole.length > 0 ? attemptFor(slide, cited, whole, whole.length) : null;
   }
   // v11 and earlier, with no book text: the planner's titles only — never the solving
