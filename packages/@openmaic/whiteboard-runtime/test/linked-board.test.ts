@@ -530,6 +530,52 @@ describe.runIf(existsSync(chromium.executablePath()))('the linked board in a rea
     expect(played.paths.map(([d]) => d)).toEqual(jumped.paths.map(([d]) => d));
   });
 
+  describe('a framed definition that wraps', () => {
+    const definition: WhiteboardBridgeOp = {
+      op: 'write',
+      id: 'definition',
+      text: 'إذا كانت الزاويتان متجاورتين على مستقيم، فإنهما\nمتكاملتان.',
+      size: 40,
+      x: 800,
+      y: 200,
+      anchor: 'middle',
+      cue: cue('work'),
+    };
+    const frame = mark({
+      id: 'frame',
+      style: 'box',
+      target: { id: 'definition' },
+      cue: cue('work'),
+    });
+    const word = mark({
+      id: 'word',
+      style: 'box',
+      target: { id: 'definition', text: 'متكاملتان' },
+      cue: cue('work'),
+    });
+    beforeAll(() => open(small([definition, frame, word], [])), 30_000);
+    afterAll(() => open(episode), 30_000);
+
+    it('draws one outer frame around both Arabic lines and keeps word marks local', async () => {
+      await seek(2_900);
+      const lines = page.locator('[data-id="definition"] text');
+      expect(await lines.count()).toBe(2);
+      const paths = page.locator('[data-semantic-mark="frame"] path');
+      expect(await paths.count()).toBe(1);
+      const box = (await paths.boundingBox())!;
+      for (const line of await lines.all()) {
+        const ink = (await line.boundingBox())!;
+        expect(box.x).toBeLessThan(ink.x);
+        expect(box.y).toBeLessThan(ink.y);
+        expect(box.x + box.width).toBeGreaterThan(ink.x + ink.width);
+        expect(box.y + box.height).toBeGreaterThan(ink.y + ink.height);
+      }
+      const part = (await page.locator('[data-semantic-mark="word"] path').boundingBox())!;
+      expect(part.width).toBeLessThan(box.width);
+      expect(part.y).toBeGreaterThan(box.y);
+    });
+  });
+
   describe('an equation that is wider than its room', () => {
     const LEFT = 60;
     const WIDTH = 420;

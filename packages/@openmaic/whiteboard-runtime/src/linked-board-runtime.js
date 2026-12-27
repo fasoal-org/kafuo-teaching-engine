@@ -782,6 +782,11 @@ semanticGeometry=function(op,map=objs,board=$('#board'),ready=true){
   // A column out of view can lie off the board. The edge of its room stands for it.
   const edge=target=>target.ids.some(id=>map.get(id)?.table)?linkedPlace(target.ids,target.boxes,target.seen,map).boxes:target.boxes;
   const extra={boxes:outside?found.flatMap(edge):seen.flatMap(target=>target.boxes),ids,room,outside};
+  // A wrapped write has one ink box per line. Frame the whole sentence once so the
+  // padding of adjacent frames cannot cross the letters. Keep exact parts and camera boxes.
+  if(op.op==='mark'&&op.style==='box'&&single?.op==='write'&&!op.target.text&&!op.target.math&&all[0].boxes.length>1){
+    return {target:{...all[0],boxes:[EXT.linked.union(all[0].boxes)]},to:null,...extra};
+  }
   if(op.op!=='mark'||!['brace','distribution','arrow'].includes(op.style))return {target:all[0],to:null,...extra};
   const measured=()=>{
     const parts=all.map(target=>EXT.linked.union(target.boxes)),ink=linkedInkBoxes(map,parts,room,tables);

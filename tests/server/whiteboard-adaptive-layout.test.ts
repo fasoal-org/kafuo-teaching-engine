@@ -308,7 +308,7 @@ describe('the board around the plan', () => {
     expect(board.windows).toEqual([
       { id: 'long', version: 1, left: expect.any(Number), width: expect.any(Number) },
     ]);
-    const [{ left, width }] = board.windows! as [{ left: number; width: number }];
+    const { left, width } = board.windows![0]!;
     expect(left).toBeGreaterThanOrEqual(24);
     expect(left + width).toBeLessThanOrEqual(760 - 24);
     // It starts where a reader starts, at its left end, in a size that can be read.
@@ -345,13 +345,33 @@ describe('the board around the plan', () => {
     expect([1600, 1100, 760].map((width) => size(width, 'large'))).toEqual([34, 28, 31]);
   });
 
-  it('stops for a person when an upright phone has no readable place, and says where', async () => {
-    // One word that no phone is wide enough for. It is neither an equation nor a table.
+  it('uses a full line before reducing the size of an unbreakable run on phones', async () => {
+    for (const length of [32, 40]) {
+      const text = 'نقرأ الكلمة ' + 'ك'.repeat(length);
+      const { program, at } = await plan([
+        [line('head', 'العنوان')],
+        [line('long', text, null, below('head'))],
+      ]);
+      expect(whiteboardBoardWidths(program)).toEqual([1600, 1100, 760]);
+      const op = whiteboardProgramAt(program, 760).steps[1]!.ops[0]!;
+      if (op.op !== 'write') throw new Error('Missing line');
+      expect(op.text.replace(/\s+/g, ' ')).toBe(text);
+      expect(op.size).toBe(length === 32 ? 40 : 34);
+      expect(at('long', 760).top).toBeGreaterThan(at('head', 760).bottom);
+      expect(at('long', 760).left).toBeGreaterThanOrEqual(24);
+      expect(at('long', 760).right).toBeLessThanOrEqual(760 - 24);
+    }
+  });
+
+  it('keeps a whole wider board and reports an irreparable phone margin', async () => {
     const lesson = [[line('head', 'نقرأ الكلمة')], [line('long', 'ك'.repeat(60))]];
-    await expect(plan(lesson)).rejects.toMatchObject({
-      path: expect.stringMatching(/^\/program\/steps\/1\/ops\/0/),
-      message: BOARD_PLAN_REASONS.margin,
-    });
+    const { program, reports } = await plan(lesson);
+    expect(whiteboardBoardWidths(program)).toContain(1600);
+    expect(program.boardLayouts?.some(({ width }) => width === 760)).toBeFalsy();
+    expect(reports.find(({ width }) => width === 760)?.fallback).toContain(BOARD_PLAN_REASONS.margin);
+  });
+
+  it('still stops when a frame has no place for its contents', async () => {
     // A hand-drawn box that is too low on a phone for its second line.
     const box = { op: 'rect', id: 'box', x: 200, y: 300, w: 700, h: 200, color: 'ink' };
     const inside = (id: string, place: unknown) => line(id, 'داخل الإطار', null, { place });

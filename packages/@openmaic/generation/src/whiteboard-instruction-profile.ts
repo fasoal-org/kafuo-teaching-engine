@@ -90,6 +90,14 @@ export interface WhiteboardInstructionFeatures {
   readonly compactRemainingSections?: boolean;
   /** Short, ungraded learner turns within fully sourced worked examples. */
   readonly workedExampleTurns?: boolean;
+  /** Approved Arabic wording and proofreading for Planner V3 and the Najdi maths Writer. */
+  readonly arabicProofreading?: boolean;
+  /** B+ Mark delivery in every Najdi maths episode, independent of learner turns. */
+  readonly conversationalTeaching?: boolean;
+  /** Require timed B+ Mark turns in sourced examples and task-free explanations. */
+  readonly mandatoryThinkingTurns?: boolean;
+  /** Classify this episode's teaching, topical rules and actual learner turns together. */
+  readonly scopedMathTeaching?: boolean;
   /**
    * The profile's own approved mathematics board text, a file beside the baseline method.
    * Absent selects the baseline method. Null omits the subject skill from the
@@ -156,6 +164,14 @@ const mathBoard29 = { ...mathBoard28, compactSceneMathFlow: true } as const;
 const mathBoard30 = { ...mathBoard29, compactEpisodeContract: true } as const;
 const mathBoard31 = { ...mathBoard30, compactRemainingSections: true } as const;
 
+const mathBoard32 = { ...mathBoard31, workedExampleTurns: true } as const;
+
+const mathBoard33 = { ...mathBoard32, arabicProofreading: true } as const;
+
+const mathBoard34 = { ...mathBoard33, conversationalTeaching: true } as const;
+
+const mathBoard35 = { ...mathBoard34, mandatoryThinkingTurns: true } as const;
+
 const profiles: Readonly<Record<string, WhiteboardInstructionFeatures>> = {
   // Mechanism rehearsal: a labelled attempt that renders the baseline bytes.
   'math-board-0': { teaching: false, drawing: false, thinkingStops: false },
@@ -214,7 +230,11 @@ const profiles: Readonly<Record<string, WhiteboardInstructionFeatures>> = {
   'math-board-29': mathBoard29,
   'math-board-30': mathBoard30,
   'math-board-31': mathBoard31,
-  'math-board-32': { ...mathBoard31, workedExampleTurns: true },
+  'math-board-32': mathBoard32,
+  'math-board-33': mathBoard33,
+  'math-board-34': mathBoard34,
+  'math-board-35': mathBoard35,
+  'math-board-36': { ...mathBoard35, scopedMathTeaching: true },
 };
 
 /** The features of a known profile. Undefined for no label and for an unknown one. */

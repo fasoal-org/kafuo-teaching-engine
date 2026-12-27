@@ -74,11 +74,11 @@ describe('a new attempt', () => {
     bookStructure: { units: [] },
     normalizedContentResource: { id: 'ncr-1' },
   };
-  const admit = (change: object = {}, capability: string | null = null) =>
+  const admit = (change: object = {}, capability: string | null = null, profile = PROFILE) =>
     admittedMathPlanner(
       { query: () => Promise.reject(new Error('a new attempt reads no row')) } as never,
       { ...request, ...change },
-      PROFILE,
+      profile,
       capability,
     );
   beforeEach(() => vi.stubEnv(MATH_PLANNER_VERSION_ENV, MATH_PLANNER_V3));
@@ -87,6 +87,12 @@ describe('a new attempt', () => {
   it('takes the pair for a whole governed lesson on a compatible board only', async () => {
     const label = { mathPlannerPromptVersion: MATH_PLANNER_V3 };
     expect(await admit()).toEqual(label);
+    expect(await admit({}, null, 'math-board-34')).toEqual(label);
+    expect(await admit({}, 'board-links-1', 'math-board-34')).toEqual(label);
+    expect(await admit({}, 'board-links-1', 'math-board-35')).toEqual(label);
+    expect(await admit({}, 'board-links-1', 'math-board-36')).toEqual(label);
+    expect(await admit({}, null, 'math-board-33')).toEqual(label);
+    expect(await admit({}, 'board-links-1', 'math-board-33')).toEqual(label);
     expect(await admit({}, 'board-links-1')).toEqual(label);
     // Everything else keeps today's route: no label, and nothing to refuse later.
     expect(await admit({ learningItem: { type: 'section' } })).toEqual({});
@@ -152,6 +158,10 @@ describe('a retained label', () => {
 
   it('is honoured or refused, and never replaced by today’s Planner', () => {
     expect(at(MATH_PLANNER_V3)).toEqual({ version: MATH_PLANNER_V3 });
+    expect(at(MATH_PLANNER_V3, 'math-board-34')).toEqual({ version: MATH_PLANNER_V3 });
+    expect(at(MATH_PLANNER_V3, 'math-board-35')).toEqual({ version: MATH_PLANNER_V3 });
+    expect(at(MATH_PLANNER_V3, 'math-board-36')).toEqual({ version: MATH_PLANNER_V3 });
+    expect(at(MATH_PLANNER_V3, 'math-board-33')).toEqual({ version: MATH_PLANNER_V3 });
     expect(at('whiteboard-math-lesson-planner-v9')).toEqual({ refusal: 'unknown_version' });
     for (const [profile, change] of [
       ['math-board-31', {}],

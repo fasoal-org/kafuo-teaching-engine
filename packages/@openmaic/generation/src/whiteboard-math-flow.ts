@@ -1,3 +1,4 @@
+import { clockMaterial, episodeMaterial } from './whiteboard-episode-guidance.js';
 import { createHash } from 'node:crypto';
 import type { SceneOutline } from './outline-types.js';
 import { loadPromptAsset } from './prompts/loader.js';
@@ -192,10 +193,48 @@ function specificRules(topic: Topic, section: string, flow: string): string[] | 
     : undefined;
 }
 
+function dataPrediction(text: string) {
+  return /بيانات|احصا|جدول|عين[ةه]|نمط|استقصاء|data|survey results|pattern/iu.test(text) &&
+    /خمن|توقع|predict|guess/iu.test(text);
+}
+
+function applies(topic: Topic, text: string) {
+  if (topic === 'estimate')
+    return /تقدير|قدر\s|تقريب\s+(?:العدد|الناتج)|\b(?:estimate|estimation|rounding)\b/iu.test(text)
+      && /بيانات|جدول|عين[ةه]|احصا|مسح (?:ل|شمل)|data|sample|statistics/iu.test(text);
+  if (topic === 'clock') return clockMaterial.test(text);
+  if (topic === 'line') return topicCues.line.test(text) || /الميل|مقطع صادي|slope/iu.test(text);
+  if (topic === 'conjecture') return topicCues.conjecture.test(text) || /ادعاء|claim/iu.test(text);
+  if (topic === 'orderedSet') return topicCues.orderedSet.test(text) || /شهر|هجري|ميلادي/iu.test(text);
+  return topicCues[topic].test(text);
+}
+
+// Only the known objective body reaches this projection. Keep general working
+// and all unfamiliar clauses, including when mixed sources prevent compaction.
+function topicRules(section: string, text: string) {
+  const topicsByPrefix: [string, Topic][] = [
+    ['terms from an ordered named set', 'orderedSet'],
+    ['clock times are worked', 'clock'],
+    ['a number pattern shows', 'pattern'],
+    ['an estimate from data shows', 'estimate'],
+  ];
+  return section.split('\n').flatMap(line => {
+    if (/^- (?:When introducing the forms of a straight-line equation|For a non-vertical line|A story about a starting amount)/.test(line) &&
+        !applies('line', text)) return [];
+    if (line.startsWith('- Before a counterexample') && !applies('conjecture', text)) return [];
+    if (line.startsWith('CHECKS: for an item that asks to guess') && !dataPrediction(text)) return [];
+    if (!line.startsWith('VISIBLE WORKING: terms from an ordered named set')) return [line];
+    const retained = line.slice('VISIBLE WORKING: '.length).split('; ').filter(part =>
+      !topicsByPrefix.some(([prefix, topic]) => part.startsWith(prefix) && !applies(topic, text)));
+    return ['VISIBLE WORKING: ' + retained.join('; ')];
+  }).join('\n');
+}
+
 export function compactMathFlowSection(
   system: string,
   outline: SceneOutline,
   options: WhiteboardWriterOptions,
+  scoped = false,
 ): string {
   const flow = options.flowContext?.instructions;
   if (!flow) return system;
@@ -205,6 +244,9 @@ export function compactMathFlowSection(
     // An unrecognised or incomplete input retains the existing rendered Flow.
     // Do not interpret or append its arbitrary planning/quiz text.
     if (!standardFlow(flow)) return section;
+    const local = scoped ? episodeMaterial(outline, options) : undefined;
+    // Even mixed passages retain their role, visuals, side notes and assessment rules.
+    if (local) section = topicRules(section, normalized(local));
     const selection = sceneSelection(outline, options);
     if (!selection) return section;
     const { kind, topic, book, plan } = selection;
@@ -213,9 +255,10 @@ export function compactMathFlowSection(
       topic === 'line' ||
       topic === 'formula' ||
       /(?:صيغه|قانون|معادل[ةه]|formula|equation|f\s*\()/iu.test(normalized(material));
-    const specifics = specificRules(topic, section, flow);
+    const specifics = local && !applies(topic, normalized(local)) ? [] : specificRules(topic, section, flow);
     if (!specifics) return section;
-    const predicts = /خمن|توقع|predict|guess/iu.test(normalized(material));
+    const predicts = /خمن|توقع|predict|guess/iu.test(normalized(material)) &&
+      (!local || dataPrediction(normalized(local)));
     const prediction = predicts
       ? flow.match(/CHECKS: for an item that asks to guess or predict[^.]+\./)?.[0]
       : undefined;

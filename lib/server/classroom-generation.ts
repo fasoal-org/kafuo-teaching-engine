@@ -1,4 +1,8 @@
 import {
+  normalizedTeachingChecks,
+  TeachingTurnReview,
+} from './teaching-package/whiteboard-episode/teaching-turns';
+import {
   boardCorrectionCode,
   recoverInkCue,
 } from './teaching-package/whiteboard-episode/board-correction';
@@ -133,14 +137,14 @@ import {
   episodeActions,
   questionInstructions,
   compactEpisodeQuestionInstructions,
-  ordinaryWorkedExample,
+  eligibleTeachingTurns,
   splitQuestions,
   type QuestionScope,
   type InteractiveEpisode,
 } from './teaching-package/whiteboard-episode/questions';
 import { auditedQuestionDigest } from './teaching-package/math-planner-counts';
 import { bookQuestionDirective, withBookQuestions } from './teaching-package/math-planner-stem';
-import { MATH_PLANNER_PROFILE } from './teaching-package/math-planner-version';
+import { supportsMathPlannerV3Profile } from './teaching-package/math-planner-version';
 import { episodeWhiteboardProfile } from './teaching-package/whiteboard-instruction-profile';
 import type { Action, SpeechAction } from '@/lib/types/action';
 import {
@@ -158,7 +162,11 @@ import {
   type BoardReviewFinding,
 } from './teaching-package/whiteboard-episode/board-review';
 import { markIds } from './teaching-package/whiteboard-episode/pen-members';
+import { prepareTeacherBoard } from './teaching-package/whiteboard-episode/prepare-teacher-board';
+import { isQuizDefect, reviewQuizContent, sceneTypeFinding, unsupportedScenes, omitUnsupportedImages, planAdvice, teacherIssue, type TeacherCode } from './teaching-package/whiteboard-episode/teacher-review';
+import { figureForTeacher } from '@/lib/server/teaching-package/whiteboard-episode/source-advisory';
 import { resolveBoardFigureReferences } from './teaching-package/whiteboard-episode/figure-references';
+import { planForValidation, type AttemptOwner } from './teaching-package/practice-validation';
 import { attemptReviewContext, isAttemptOutline } from './teaching-package/attempt-quizzes';
 import {
   exerciseSections,
@@ -293,6 +301,8 @@ import {
   normalizeSceneDigits,
   type LessonDigitStyle,
 } from '@/lib/server/teaching-package/learner-first-source';
+import type { ConceptDiagram } from './teaching-package/math-source-resolution';
+import { allowConceptMedia, restoreConceptDiagrams } from './teaching-package/whiteboard-episode/concept-diagrams';
 import {
   BoardMeasurementError,
   checkMeasuredEpisode,
@@ -1241,6 +1251,8 @@ export async function generateClassroomWhiteboardEpisode(
   } catch (error) {
     if (
       !retained ||
+      (features?.scopedMathTeaching && error instanceof BoardMeasurementError && error.preserveWriter) ||
+      error instanceof TeachingTurnReview ||
       isBoardPlanFailure(error) ||
       (features?.guidedBoard && isGuidedAuthoringRejection(error)) ||
       (features?.semanticMarks &&
@@ -1409,7 +1421,9 @@ async function runBoardWriter(
   const boardLinks = features?.boardLinks === true;
   // A person reviews these. Another reply would be paid for without a reason to differ.
   const guidedFailure = (error: unknown) =>
-    isBoardPlanFailure(error) || (guidedBoard && isGuidedAuthoringRejection(error));
+    error instanceof TeachingTurnReview ||
+    isBoardPlanFailure(error) ||
+    (guidedBoard && isGuidedAuthoringRejection(error));
   const markApprovals = semanticMarks
     ? scopeMarkApprovals(
         options.markApprovals ??
@@ -1492,7 +1506,7 @@ async function runBoardWriter(
         !options.sectionReports &&
         !parts.length &&
         options.questions?.subject?.toUpperCase() === 'MATH' &&
-        ordinaryWorkedExample(options.questions, episode, exampleEvidence)
+        episodeProfile && eligibleTeachingTurns(options.questions, episode, exampleEvidence, episodeProfile)
       );
       // ONE decision for this call (code review fix CR-05): the check instructions and the
       // label handed to the generation package read the same result, from the Flow
@@ -1558,6 +1572,7 @@ async function runBoardWriter(
           context: episodeContext,
           ...(features?.compactEpisodeContract &&
             episodeProfile && {
+              workedExampleTurns: workedTurns,
               compactRules: [
                 options.questions &&
                   compactEpisodeQuestionInstructions(
@@ -1732,7 +1747,11 @@ async function runBoardWriter(
       // A relational reply is resolved into coordinates on its way into the parser only.
       // `raw` stays the reply as written: recovery records, patches and replays use it.
       // A replayed checkpoint was accepted before: it keeps the form it was accepted in.
+      const teacherWarnings = new Set<TeacherCode>();
       const placeBoard = (body: string) => {
+        if (features?.scopedMathTeaching)
+          body = prepareTeacherBoard(body,
+            new Set(options.approvedSourceAssets?.map(asset => asset.ref)), teacherWarnings);
         // Section checkpoints store the merged coordinate program, not individual replies.
         if (!placed || mergedSections || (parts.length && currentCheckpoint)) return body;
         // A stored reply of an older contract has no sources, and none are invented for it.
@@ -1759,6 +1778,7 @@ async function runBoardWriter(
           guidedBoard,
           boardLinks: linked,
           adaptive: linked || options.boardPlanner === true,
+          repairTables: features?.scopedMathTeaching === true,
           onBoardPlan: (report) => {
             options.onBoardPlan?.(report);
             reportBoardFallback(report);
@@ -1838,6 +1858,33 @@ async function runBoardWriter(
         result = await writeCandidate();
         beforeTimingRepair = undefined;
       } catch (error) {
+        if (
+          features?.scopedMathTeaching &&
+          lastResponse &&
+          error instanceof BoardMeasurementError &&
+          error.preserveWriter
+        ) {
+          // Preserve a completed Writer reply if the browser died before it could be
+          // validated. This record remains private and can never be replayed as accepted.
+          try {
+            await options.recoveryScene?.captureRejected?.(
+              {
+                code: 'WHITEBOARD_MEASUREMENT_UNAVAILABLE',
+                path: '/program',
+                reason: error.fault,
+                field: undefined,
+                attempt,
+                mode: wasPatch ? 'patch' : 'episode',
+                next: 'review',
+              },
+              lastResponse,
+              raw,
+            );
+          } catch {
+            log.warn('Private whiteboard diagnostic unavailable');
+          }
+          throw error;
+        }
         // Rebuild from the unmodified step. Never turn service failures or
         // unrelated validation errors into review notes.
         const empty = error instanceof TimingRepairUnavailable;
@@ -1868,6 +1915,7 @@ async function runBoardWriter(
           next: 'review',
         });
       }
+      if (teacherWarnings.size) result.teacherWarnings = [...teacherWarnings].map(teacherIssue);
       if (timingReview.length) result.timingReview = timingReview;
       const focusConflict = conflictingFigureFocus(result.content.program);
       if (focusConflict)
@@ -1877,14 +1925,22 @@ async function runBoardWriter(
           'Distinct lines cannot target the same whole image',
         );
       if (options.questions) {
+        const checkedSidecar =
+          workedTurns && features?.scopedMathTeaching
+            ? normalizedTeachingChecks(result.content.program, sidecar, (index, before, after) =>
+                log.info('WB_LOCAL_THINKING_TIME', { index, before, after }),
+              )
+            : sidecar;
         const questions = checkedQuestions(
           result.content.program,
-          sidecar,
+          checkedSidecar,
           options.questions,
           !!options.sectionReports,
           // The same decision the instructions above were written under.
           episodeProfile,
           workedTurns,
+          options.sourceContext,
+          features?.scopedMathTeaching === true,
         );
         result.checks = questions.checks;
         result.initialPause = questions.initialPause;
@@ -2725,7 +2781,14 @@ export interface GenerateClassroomInput {
   mathPlannerV3?: MathPlannerV3Input;
   /** Private scheduling exclusions, never included in model inputs. */
   pendingMathSourceUnitIds?: readonly string[];
+  reviewQuestionUnitIds?: readonly string[];
   mathAttemptMedia?: import('./teaching-package/math-attempt-figures').AttemptMedia;
+  /** Resolve only engine-assigned textbook exercises before model routing or retries. */
+  bookPractice?: (
+    outline: SceneOutline,
+  ) => import('./teaching-package/math-attempt-questions').BookAttempt | null;
+  conceptDiagrams?: readonly ConceptDiagram[];
+  materializeConcepts?: (stageId: string, units: Set<string>) => Promise<SourceVisualManifestEntry[]>;
   /** Recheck a recoverable learner turn before creating speech actions. */
   restorePlannerTurn?: (
     episode: InteractiveEpisode,
@@ -3054,6 +3117,7 @@ const filesystemClassroomSink: ClassroomPersistenceSink = {
  * Without it every prompt, gate and failure behaves exactly as before.
  */
 export interface GenerationCorrectionOptions {
+  isEnginePractice?: AttemptOwner;
   /**
    * App-authority outline findings (Content-Unit grounding, Teaching Skill
    * selections), reported as admin-correctable diagnostics. Runs after the
@@ -3904,6 +3968,14 @@ export async function generateClassroom(
   });
 
   const correction = options.correction;
+  const teacherReview = whiteboardOnly && !!correction &&
+    isDevelopmentTeachingModel(input.governed?.teachingModel);
+  const adviceById = new Map<string, Set<TeacherCode>>();
+  const invalidQuizzes = new Set<string>();
+  const unsupported = new Set<string>();
+  const teacherFigure = (issue: OutlineDiagnostic) =>
+    whiteboardOnly && !!correction && isDevelopmentTeachingModel(input.governed?.teachingModel) &&
+    figureForTeacher(issue);
   const resumeOutlines = correction?.resumeOutlines;
   const resumeScenes = correction?.resumeScenes;
   const revisionInstructions = new Map<string, string>();
@@ -4047,7 +4119,8 @@ export async function generateClassroom(
             revisionInstructions.set(o.id, recoveryInstruction);
           return clean;
         });
-    const analysis = analyzeOutlines(candidate, {
+    const plan = planForValidation(candidate, correction?.isEnginePractice);
+    const analysis = analyzeOutlines(plan.planned, {
       ...(whiteboardOnly ? { teachingMode: 'whiteboard' } : {}),
       ...(input.teachingFlow !== undefined && input.teachingFlow.length > 0
         ? { teachingFlow: input.teachingFlow }
@@ -4060,9 +4133,9 @@ export async function generateClassroom(
       ...(input.learnerFirstVisuals ? { learnerFirstVisuals: input.learnerFirstVisuals } : {}),
       ...(input.allowNarrationPoints ? { allowNarrationPoints: true } : {}),
     });
-    outlines = analysis.outlines;
-    outlineRepairs = analysis.repairs;
-    outlineBlocking = blockingOutlineDiagnostics(analysis);
+    outlines = plan.restore(analysis.outlines);
+    outlineRepairs = plan.remap(analysis.repairs);
+    outlineBlocking = plan.remap(blockingOutlineDiagnostics(analysis));
     courseTitle = resumeOutlines.courseTitle ?? undefined;
     modelLanguageDirective = resumeOutlines.languageDirective;
   } else {
@@ -4117,7 +4190,7 @@ export async function generateClassroom(
     // definitions this run really resolved decide, and today's prompt never replaces it.
     if (input.mathPlannerV3)
       requireMathPlannerInput(
-        plannerProfile === MATH_PLANNER_PROFILE,
+        supportsMathPlannerV3Profile(plannerProfile),
         'whiteboardInstructionProfile',
         'the lesson no longer runs on the instruction profile the pair belongs to',
       );
@@ -4225,7 +4298,7 @@ export async function generateClassroom(
           ...(input.mathPlannerV3
             ? {
                 mathPlannerV3: input.mathPlannerV3,
-                ...(input.planProblems ? { planProblems: input.planProblems } : {}),
+                ...(input.planProblems && !teacherReview ? { planProblems: input.planProblems } : {}),
               }
             : {}),
           ...(correctiveContext ? { correctiveContext } : {}),
@@ -4733,7 +4806,32 @@ export async function generateClassroom(
     const appIssues = (await correction.collectOutlineIssues?.(outlines)) ?? [];
     const isIgnored = correction.isIgnoredIssue;
     const open = (issues: OutlineDiagnostic[]) =>
-      isIgnored ? issues.filter((issue) => !isIgnored(issue)) : issues;
+      issues.filter((issue) => {
+        if (teacherFigure(issue)) return false;
+        if (teacherReview) {
+          const entry = issue.outlineId
+            ? outlines.find(o => o.id === issue.outlineId)
+            : outlines[issue.outlineIndex ?? -1];
+          if (allowPartial && entry && sceneTypeFinding(issue, entry)) {
+            unsupported.add(entry.id);
+            return false;
+          }
+          if (isQuizDefect(issue, entry)) {
+            if (entry) invalidQuizzes.add(entry.id);
+            return false;
+          }
+          const code = planAdvice(issue, outlines, input.teachingFlow);
+          const target = entry ?? outlines.find(o => issue.flowIndex !== undefined &&
+            o.teachingStage?.flowIndex === issue.flowIndex) ?? outlines[0];
+          if (code && target && (target.type === 'quiz' || target.type === 'whiteboard-episode')) {
+            const codes = adviceById.get(target.id) ?? new Set<TeacherCode>();
+            codes.add(code);
+            adviceById.set(target.id, codes);
+            return false;
+          }
+        }
+        return !isIgnored?.(issue);
+      });
     let blocking = open([...outlineBlocking, ...appIssues]);
     // P1 order (package-planner-issue-resolve-plan-2026-11-22 §3b, owner 22 Nov
     // 2026): 1. the free rule fixes; 2. the book repair, which keeps itself off
@@ -4802,6 +4900,7 @@ export async function generateClassroom(
   }
   // Recovery re-enters the planner gates. Save their input before the engine
   // adds practice quizzes and guide keys, but only commit after graph validation.
+  if (teacherReview) outlines = outlines.map(omitUnsupportedImages);
   if (whiteboardOnly && input.governed) outlines = outlines.map(classifyBoardOpener);
   if (whiteboardOnly) outlines = preflightHolds(outlines);
   const recoveryPlan =
@@ -4812,6 +4911,18 @@ export async function generateClassroom(
     outlines = correction.finalizeOutlines(outlines);
     if (whiteboardOnly) outlines = preflightHolds(outlines);
   }
+  if (teacherReview && input.reviewQuestionUnitIds?.length) {
+    const units = new Set(input.reviewQuestionUnitIds);
+    for (const outline of outlines) {
+      if (!outline.sourceContentUnitIds?.some(id => units.has(id))) continue;
+      const codes = adviceById.get(outline.id) ?? new Set<TeacherCode>();
+      codes.add('WB_REVIEW_CHECK');
+      adviceById.set(outline.id, codes);
+    }
+  }
+  if (teacherReview && allowPartial) {
+    for (const id of unsupportedScenes(outlines, outlineBlocking)) unsupported.add(id);
+  }
   let whiteboardGraph: ReturnType<typeof buildEpisodeDependencyGraph> | undefined;
   if (whiteboardOnly) {
     const invalid = blockingOutlineDiagnostics(
@@ -4819,7 +4930,8 @@ export async function generateClassroom(
         teachingMode: 'whiteboard',
         sourceImages: sourceImages ?? [],
       }),
-    ).find((diagnostic) => diagnostic.code === OUTLINE_EPISODE_SEMANTICS_ERROR);
+    ).find((diagnostic) => diagnostic.code === OUTLINE_EPISODE_SEMANTICS_ERROR &&
+      !teacherFigure(diagnostic) && !(diagnostic.outlineId && unsupported.has(diagnostic.outlineId)));
     if (invalid) {
       throw new TeachingPackageError('OUTLINE_SCENE_CONFIG_INVALID', invalid.message, {
         outlineId: invalid.outlineId,
@@ -4969,14 +5081,40 @@ export async function generateClassroom(
     const selectedActual = selected.filter((image) => availableIds.has(image.id));
     if (selectedActual.length > 0) {
       const materialized = await options.sourceVisuals.materialize(stageId, selectedActual);
-      if (materialized.failedIds.length > 0) {
+      if (materialized.failedIds.length > 0 && !teacherReview) {
         throw new SourceVisualProcessingError(
           false,
           `source visual materialization failed for ${materialized.failedIds.length} selected image(s)`,
         );
       }
-      sourceServingMapping = materialized.servingMapping;
-      sourceManifest = materialized.manifest;
+      sourceServingMapping = Object.fromEntries(Object.entries(materialized.servingMapping)
+        .filter(([id]) => !materialized.failedIds.includes(id)));
+      sourceManifest = materialized.manifest.filter(f => !materialized.failedIds.includes(f.id));
+    }
+  }
+  if (teacherReview) {
+    const served = new Set(sourceManifest.filter(f => sourceServingMapping[f.id] === f.servingPath)
+      .map(f => f.id));
+    for (const outline of outlines) {
+      if (outline.type === 'quiz' && input.checkQuizKeys?.figuresOf?.(outline)
+        .some(id => !served.has(id))) invalidQuizzes.add(outline.id);
+    }
+  }
+  if (input.conceptDiagrams?.length && input.materializeConcepts) {
+    const units = new Set(
+      outlines
+        .filter((o) => o.type === 'whiteboard-episode' && o.teachingRole === 'explanation')
+        .flatMap((o) => o.sourceContentUnitIds ?? []),
+    );
+    try {
+      const additions = await input.materializeConcepts(stageId, units);
+      // Keep these out of the image mapping offered to the model.
+      sourceManifest = [
+        ...sourceManifest,
+        ...additions.filter((a) => !sourceManifest.some((b) => b.id === a.id)),
+      ];
+    } catch {
+      log.warn('Instructional diagrams unavailable for the affected boards');
     }
   }
   // The selected answer drawings (owner, 17 Nov 2026) are stored beside them, on a resumed
@@ -5022,9 +5160,49 @@ export async function generateClassroom(
     log.info('Stage 2: Generating scene content and actions...');
     let generatedScenes = 0;
     const sceneScientificReports = new Map<string, ScientificIssueReportInput[]>();
+    // Read private evidence before scheduling. Only the book question and its
+    // verified local media may cross into a Scene, including on correction/resume.
+    const practice = new Map<
+      string,
+      { questions: import('@/lib/types/stage').QuizQuestion[]; media: string[][] }
+    >();
+    const unresolvedPractice = new Set<string>();
+    if (input.bookPractice) {
+      const { attemptMediaFor } = await import('./teaching-package/math-attempt-figures');
+      for (const outline of outlines) {
+        if (unsupported.has(outline.id) || invalidQuizzes.has(outline.id)) continue;
+        const source = input.bookPractice(outline);
+        if (!source) continue;
+        const media =
+          input.mathAttemptMedia &&
+          attemptMediaFor(
+            outline,
+            source.questions,
+            input.mathAttemptMedia,
+            sourceManifest,
+            stageId,
+            source.items,
+          );
+        if (source.unresolved.length || !source.questions.length || !media) {
+          if (teacherReview && outline.type === 'quiz') invalidQuizzes.add(outline.id);
+          else unresolvedPractice.add(outline.id);
+          log.warn('WB_SOURCE_REVIEW', {
+            outlineId: outline.id,
+            positions: source.unresolved,
+            reason: media ? 'source' : 'figure',
+          });
+          continue;
+        }
+        practice.set(outline.id, { questions: source.questions, media });
+      }
+    }
     if (recovery) {
       outlines.forEach((outline, index) => {
-        if (outline.type === 'quiz')
+        if (
+          outline.type === 'quiz' &&
+          !practice.has(outline.id) &&
+          !unresolvedPractice.has(outline.id) && !invalidQuizzes.has(outline.id)
+        )
           quizRecovery.set(plannedSceneIdOf(index), sceneRecovery(recovery, index, stageId));
       });
     }
@@ -5045,6 +5223,23 @@ export async function generateClassroom(
     const retainedByOutline = new Map<string, Scene>();
     for (const scene of resumeScenes?.scenes ?? []) {
       if (scene.outlineId && !regenerate.has(scene.outlineId)) {
+        const original = practice.get(scene.outlineId);
+        if (original) {
+          // Never restore a legacy generated question, key, narration or stale figure.
+          const { matchesBookQuestion } = await import('./teaching-package/math-attempt-questions');
+          const speech = scene.actions?.[0];
+          if (
+            scene.content.type !== 'quiz' ||
+            scene.content.questions.length !== original.questions.length ||
+            scene.content.questions.some(
+              (q, i) => !matchesBookQuestion(q, original.questions[i]!, original.media[i]!),
+            ) ||
+            scene.actions?.length !== 1 ||
+            speech?.type !== 'speech' ||
+            speech.text !== bankQuizActions(input.language, input.subjectCode)[0]?.text
+          )
+            continue;
+        }
         retainedByOutline.set(scene.outlineId, scene);
       }
     }
@@ -5054,7 +5249,8 @@ export async function generateClassroom(
     // nor keeps a key that slide was settled without. Never set on any other run.
     if (input.guideAnswerGuard && resumeScenes) {
       for (const outline of outlines) {
-        if (!retainedByOutline.has(outline.id)) continue;
+        // Direct book turns carry no generated keys to settle or discard.
+        if (practice.has(outline.id) || !retainedByOutline.has(outline.id)) continue;
         const solutions = input.guideAnswerGuard.solutionsOf(outline.id);
         if (solutions.some((id) => !retainedByOutline.has(id))) {
           retainedByOutline.delete(outline.id);
@@ -5134,6 +5330,7 @@ export async function generateClassroom(
     // governed run each Scene's exact Flow entry is resolved fail-closed (W1,
     // TAE-RQ-009) — exactly the two refusals the loop used to make per Scene first.
     const prepared = outlines.map((outline, index) => {
+      if (unsupported.has(outline.id) || invalidQuizzes.has(outline.id)) return null;
       if (retainedByOutline.has(outline.id) || keptCheckQuizDrops.has(outline.id)) return null;
       const safeOutline = applyOutlineFallbacks(outline, true, {
         allowProceduralSkill: vocationalActive,
@@ -5204,11 +5401,15 @@ export async function generateClassroom(
         // gets the provider-bound AICallFn and the app injects its agentic PBL loop
         // as the classified fallback, preserving single-call → loop routing.
         // W6: a bank check quiz needs no content model and no narration model.
-        const bankQuiz = Boolean(input.bankCheckQuizzes) && isBankCheckQuizOutline(safeOutline);
+        const book = practice.get(safeOutline.id);
+        const bankQuiz =
+          !book && Boolean(input.bankCheckQuizzes) && isBankCheckQuizOutline(safeOutline);
         // g5.v12 (QZ-2, Q-AK): a check quiz the question bank imports is written from its
         // references and its keys are checked by code; none → no model call at all.
         const keyReferences =
-          !bankQuiz && input.checkQuizKeys ? input.checkQuizKeys.referencesOf(safeOutline) : null;
+          !book && !bankQuiz && input.checkQuizKeys
+            ? input.checkQuizKeys.referencesOf(safeOutline)
+            : null;
         const sceneSourceUnits =
           (keyReferences && input.checkQuizKeys?.sourceUnitsOf?.(safeOutline)) || input.sourceUnits;
         const ownFigures = keyReferences ? input.checkQuizKeys?.figuresOf?.(safeOutline) : null;
@@ -5218,6 +5419,7 @@ export async function generateClassroom(
           safeOutline.type === 'quiz' &&
           input.bookGroundedQuestions &&
           sceneSourceUnits?.length &&
+          !book &&
           !bankQuiz
             ? quizEvidence(
                 sceneSourceUnits,
@@ -5272,7 +5474,7 @@ export async function generateClassroom(
               }
             : safeOutline;
         const contentCall =
-          bankQuiz || (keyReferences?.length === 0 && !derived)
+          book || bankQuiz || (keyReferences?.length === 0 && !derived)
             ? null
             : await resolveSceneContentCall(safeOutline.type);
         // The outline's assigned source visuals (slide scenes only): a visual
@@ -5415,7 +5617,11 @@ export async function generateClassroom(
             return containPBLGenerationError(error, safeOutline.title);
           }
         };
-        let content = bankQuiz ? bankQuizContent() : await generateContent();
+        let content = book
+          ? { questions: book.questions }
+          : bankQuiz
+            ? bankQuizContent()
+            : await generateContent();
         assertRouteAvailable();
         // Governed runs stay single-shot per scene, with ONE exception: an answer
         // that could not even be parsed (`invalid-model-output`) is re-asked once,
@@ -5662,7 +5868,7 @@ export async function generateClassroom(
         // once more without its guide answer) — never a slide dropped, never a person.
         let guideOutline: SceneOutline | undefined;
         const guard = input.guideAnswerGuard;
-        if (content && guard?.planOf(safeOutline.id)) {
+        if (!book && content && guard?.planOf(safeOutline.id)) {
           const checked = await guardedSceneContent(
             guard,
             safeOutline,
@@ -5770,6 +5976,7 @@ export async function generateClassroom(
           bankQuiz,
           content,
           contentFailure,
+          invalidAssessment: quizProblems.some(code => code !== 'unverified' && code !== 'terminology'),
           sceneIssues,
           contentRefusals,
           // Planner V3: what the independent check read and found right, so a later edit shows.
@@ -5827,6 +6034,21 @@ export async function generateClassroom(
       return true;
     };
     const sourceReview = new Set<string>();
+    if (unsupported.size && whiteboardGraph) {
+      const { pendingMathDependents } = await import('./teaching-package/math-source-resolution');
+      for (const id of pendingMathDependents(unsupported, outlines, whiteboardGraph.predecessorsByEpisodeId))
+        sourceReview.add(id);
+    }
+    if (unresolvedPractice.size) {
+      if (!allowPartial || !whiteboardGraph) throw new Error('WB_SOURCE_REVIEW');
+      const { pendingMathDependents } = await import('./teaching-package/math-source-resolution');
+      for (const id of pendingMathDependents(
+        unresolvedPractice,
+        outlines,
+        whiteboardGraph.predecessorsByEpisodeId,
+      ))
+        sourceReview.add(id);
+    }
     if (input.pendingMathSourceUnitIds?.length) {
       if (!allowPartial || !whiteboardGraph) throw new Error('WB_SOURCE_REVIEW');
       const { pendingMathScenes } = await import('./teaching-package/math-source-resolution');
@@ -5845,7 +6067,7 @@ export async function generateClassroom(
       sceneContentConcurrency(),
       async (outline, index) => {
         const ready = prepared[index];
-        if (sourceReview.has(outline.id)) return null;
+        if (sourceReview.has(outline.id) || invalidQuizzes.has(outline.id)) return null;
         // g5.v11: an outline already dropped is never paid for.
         if (droppedGuideOutlines.has(outline.id)) return null;
         if (!ready || (whiteboardOnly && ready.safeOutline.type === 'whiteboard-episode'))
@@ -5869,7 +6091,7 @@ export async function generateClassroom(
           !produced.sceneIssues.length
         )
           await checkpoint.commit();
-        if (!produced.content && produced.checkQuizDropped) knownCheckQuizDrops.add(outline.id);
+        if (!teacherReview && !produced.content && produced.checkQuizDropped) knownCheckQuizDrops.add(outline.id);
         return produced;
       },
       // Once the run is stopping for ANY reason (the loop threw, a Scene's content
@@ -5933,8 +6155,20 @@ export async function generateClassroom(
     };
     const buildSceneActionsOptions = (params: SceneActionsOptionsInput) => {
       const joinedCorrective = params.correctiveParts.filter(Boolean).join('\n\n');
+      const quizProfile =
+        params.safeOutline.type === 'quiz' && registerPolicy?.register === 'saudi-white-spoken'
+          ? episodeWhiteboardProfile(retainedProfile, {
+              teachingModelKey: params.flowContext?.teachingModelKey,
+              teachingModelVersion: params.flowContext?.teachingModelVersion,
+              subjectCode: input.subjectCode,
+              resolvedSkills: params.resolvedSkills,
+            })
+          : undefined;
       return {
         ctx: params.sceneCtx,
+        ...(whiteboardInstructionFeatures(quizProfile)?.conversationalTeaching
+          ? { mathQuizTeacher: { learnerLevel: input.learnerLevel } }
+          : {}),
         agents,
         languageDirective,
         ...(registerPolicy ? { spokenLanguagePolicy: registerPolicy.directive } : {}),
@@ -6296,6 +6530,7 @@ export async function generateClassroom(
         ),
       );
       const sceneIssues = reviews.forBoard(result);
+      if (result.teacherWarnings) sceneIssues.push(...result.teacherWarnings);
       if (result.questionWarning) sceneIssues.push(result.questionWarning);
       if (result.timingReview)
         sceneIssues.push(timingWarning(result.timingReview, result.content.program.steps));
@@ -6317,6 +6552,17 @@ export async function generateClassroom(
     let hasWriterTimeout = false;
     let hasOtherFailure = false;
     let hasBoardCorrection = false;
+    // Keep the quiz slot and a teacher decision, but never manufacture a graded key.
+    const keepReviewQuiz = async (index: number, code: TeacherCode) => {
+      await commitStartedNarrations(0);
+      const outline = outlines[index]!;
+      const review = reviewQuizContent(textDirection === 'rtl');
+      const id = createSceneWithActions(outline, review, [], api, plannedSceneIdOf(index));
+      if (!id) throw new Error('Could not store an ungraded quiz review scene');
+      markSceneIssues(store, id, [teacherIssue(code)]);
+      sceneRefusalScope = null;
+      generatedScenes += 1;
+    };
     const blockedEpisodes = new Set<string>();
     const pendingWhiteboard: NonNullable<GenerateClassroomResult['pendingWhiteboard']> = [];
     const retainQuizGap = (index: number) => {
@@ -6412,10 +6658,17 @@ export async function generateClassroom(
       for (const [index, outline] of outlines.entries()) {
         loopSceneId = null;
         if (droppedGuideOutlines.has(outline.id) || keptCheckQuizDrops.has(outline.id)) continue;
+        if (!retainedByOutline.has(outline.id) && invalidQuizzes.has(outline.id) &&
+          !sourceReview.has(outline.id)) {
+          await keepReviewQuiz(index, 'WB_REVIEW_QUIZ_SOURCE');
+          continue;
+        }
         if (sourceReview.has(outline.id)) {
           pendingWhiteboard.push({
             outlineId: outline.id,
-            reason: 'المشهد يحتاج إصلاحًا (WB_SOURCE_REVIEW)',
+            reason: unsupported.has(outline.id)
+              ? 'نوع المشهد غير مدعوم (WB_UNSUPPORTED_SCENE_TYPE)'
+              : 'المشهد يحتاج إصلاحًا (WB_SOURCE_REVIEW)',
           });
           continue;
         }
@@ -6544,6 +6797,25 @@ export async function generateClassroom(
               ),
             };
             phase = 'technical';
+            if (input.conceptDiagrams?.length && safeOutline.teachingRole === 'explanation') {
+              const diagrams = input.conceptDiagrams.filter((d) =>
+                safeOutline.sourceContentUnitIds?.includes(d.unitId),
+              );
+              if (diagrams.length) {
+                // A learner hold has its own strict source boundary.
+                const safeAssets = allowConceptMedia(retainedProfile, raw.initialPause, raw.checks)
+                  ? sourceManifest
+                  : [];
+                const recovered = await restoreConceptDiagrams(
+                  result.content,
+                  diagrams,
+                  safeAssets,
+                  whiteboardPriorContents,
+                );
+                result.content = recovered.content;
+                if (recovered.issue) sceneIssues.push(recovered.issue);
+              }
+            }
             const technical = await checkMeasuredEpisode(result.content, whiteboardPriorContents);
             await recordSceneActionsIssues(
               [...new Set(technical.findings.map(({ code }) => code))],
@@ -6713,7 +6985,8 @@ export async function generateClassroom(
         if (retainQuizGap(index)) continue;
         if (!produced) continue; // only when a route failure stopped the pool (thrown above)
         const guideGuard = input.guideAnswerGuard;
-        if (produced.content && guideGuard) {
+        const book = practice.get(safeOutline.id);
+        if (!book && produced.content && guideGuard) {
           // An attempt comes BEFORE the solution slides of its items: their settlement (an
           // exercise left out, a check item without its guide answer) is awaited first.
           for (const solutionId of guideGuard.solutionsOf(safeOutline.id)) {
@@ -6745,6 +7018,13 @@ export async function generateClassroom(
         }
         const { bankQuiz, contentFailure, sceneIssues } = produced;
         let content = produced.content;
+        if (teacherReview && safeOutline.type === 'quiz' &&
+          (produced.invalidAssessment || produced.checkQuizDropped || !content ||
+           !('questions' in content) || !Array.isArray(content.questions) || !content.questions.length)) {
+          await keepReviewQuiz(index, produced.invalidAssessment || produced.checkQuizDropped
+            ? 'WB_REVIEW_QUIZ_CONTENT' : 'WB_REVIEW_QUIZ_STRUCTURE');
+          continue;
+        }
         // A later narration failure must not cost another validated quiz.
         if (content && !contentFailure && !sceneIssues.length) {
           await quizRecovery.get(plannedSceneIdOf(index))?.commit();
@@ -6777,9 +7057,13 @@ export async function generateClassroom(
               : planned,
           );
         }
-        if (content && guideGuard) {
+        if (!book && content && guideGuard) {
           const pruned = guideGuard.pruneAttempt(safeOutline, content);
           if ('drop' in pruned) {
+            if (teacherReview && safeOutline.type === 'quiz') {
+              await keepReviewQuiz(index, 'WB_REVIEW_QUIZ_CONTENT');
+              continue;
+            }
             sceneRefusalScope = null;
             dropGuideOutlines([safeOutline.id]);
             continue;
@@ -6814,8 +7098,9 @@ export async function generateClassroom(
           );
           if (review) log.warn(`Whiteboard math attempt ${index + 1}: ${review}`);
         }
-        let learnerFigures: string[][] | undefined;
+        let learnerFigures = book?.media;
         if (
+          !book &&
           input.mathAttemptMedia &&
           isAttemptOutline(safeOutline) &&
           content &&
@@ -6830,18 +7115,8 @@ export async function generateClassroom(
             stageId,
           );
           if (!media) {
-            if (!allowPartial || !whiteboardGraph) throw new Error('WB_SOURCE_REVIEW');
-            const { pendingMathScenes } = await import('./teaching-package/math-source-resolution');
-            for (const id of pendingMathScenes(
-              safeOutline.sourceContentUnitIds ?? [],
-              outlines,
-              whiteboardGraph.predecessorsByEpisodeId,
-            ))
-              sourceReview.add(id);
-            pendingWhiteboard.push({
-              outlineId: safeOutline.id,
-              reason: 'المشهد يحتاج إصلاحًا (WB_SOURCE_REVIEW)',
-            });
+            if (!teacherReview) throw new Error('WB_SOURCE_REVIEW');
+            await keepReviewQuiz(index, 'WB_REVIEW_QUIZ_SOURCE');
             continue;
           }
           learnerFigures = media;
@@ -6915,7 +7190,7 @@ export async function generateClassroom(
           continue;
         }
 
-        const sendActions = bankQuiz ? null : await getSceneActionsAiCall();
+        const sendActions = book || bankQuiz ? null : await getSceneActionsAiCall();
         // The action generator may convert a failed call to default speech.
         // Save the validated quiz content, but never commit a timeout placeholder.
         const actionsAiCall: BoardAICall | null =
@@ -7274,6 +7549,10 @@ export async function generateClassroom(
             if (!input.governed || !regenerable) throw error;
             assemblyFailure = error instanceof Error ? error.message : String(error);
           }
+          if (!sceneId && teacherReview && safeOutline.type === 'quiz') {
+            await keepReviewQuiz(index, 'WB_REVIEW_QUIZ_STRUCTURE');
+            return;
+          }
           if (!sceneId && input.governed && regenerable) {
             sceneIssues.push({
               code: 'GOVERNED_SCENE_GENERATION_FAILED',
@@ -7408,6 +7687,10 @@ export async function generateClassroom(
     }
 
     const scenes = store.getState().scenes;
+    for (const scene of scenes) {
+      const codes = scene.outlineId && adviceById.get(scene.outlineId);
+      if (codes) markSceneIssues(store, scene.id, [...codes].map(teacherIssue));
+    }
     // On a `scenes` resume only the newly generated Scenes need source-visual
     // precedence, media and narration audio; retained Scenes already have them.
     const freshScenes = resumeScenes
@@ -7997,6 +8280,9 @@ export async function generateClassroom(
         input.language,
       );
       for (const scene of freshScenes) {
+        // Book turns are already weighted at construction. Preserve each
+        // printed digit and symbol even in books that mix numeral systems.
+        if (scene.outlineId && practice.has(scene.outlineId)) continue;
         normalizeSceneDigits(scene as never, style);
         // Quality plan W5: one point per choice question, two per short answer.
         normalizeQuizPoints(scene as never);
@@ -8010,6 +8296,7 @@ export async function generateClassroom(
       const notation = detectBookLogicNotation(input.sourceUnits.map((unit) => unit.text));
       let changed = 0;
       for (const scene of freshScenes) {
+        if (scene.outlineId && practice.has(scene.outlineId)) continue;
         changed += normalizeSceneLogicNotation(scene as never, notation);
       }
       if (changed > 0) log.warn(`Kept the book's logic notation in ${changed} slide value(s)`);

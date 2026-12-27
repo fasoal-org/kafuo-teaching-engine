@@ -3008,14 +3008,14 @@ describe('every other label and subject reads a reply as before this work (F4-05
   });
 });
 
-describe('math-board-32 worked example learner turns', () => {
+describe.each(['math-board-32', 'math-board-34'])('%s worked example learner turns', (profile) => {
   const rows = [
     { afterStepId: 'setup', think: 'prediction' },
     { afterStepId: 'predict', think: 'simpleCalculation' },
   ];
   it('preserves multiple authored pauses in order, each before the next speech', () => {
     const board = program();
-    const result = checkedQuestions(board, rows, explanation, false, 'math-board-32', true);
+    const result = checkedQuestions(board, rows, explanation, false, profile, true);
     expect(result.questionWarning).toBeUndefined();
     const actions = episodeActions('scene', {
       content: { type: 'whiteboard-episode', formatVersion: 1, program: board },
@@ -3033,13 +3033,13 @@ describe('math-board-32 worked example learner turns', () => {
   it('does not time legacy, unverified, required, terminal or malformed stops', () => {
     for (const result of [
       checkedQuestions(program(), rows, explanation, false, 'math-board-31', true),
-      checkedQuestions(program(), rows, explanation, false, 'math-board-32'),
+      checkedQuestions(program(), rows, explanation, false, profile),
       checkedQuestions(
         program(),
         rows,
         { ...explanation, required: true },
         false,
-        'math-board-32',
+        profile,
         true,
       ),
       checkedQuestions(
@@ -3047,15 +3047,40 @@ describe('math-board-32 worked example learner turns', () => {
         [{ afterStepId: 'result', think: 'prediction' }],
         explanation,
         false,
-        'math-board-32',
+        profile,
         true,
       ),
-      checkedQuestions(program(), [...rows, rows[1]], explanation, false, 'math-board-32', true),
+      checkedQuestions(program(), [...rows, rows[1]], explanation, false, profile, true),
     ]) {
       expect(result.checks.size).toBeGreaterThan(0);
       expect(
         [...result.checks.values()].every((h) => h.type === 'pause' && h.resume === 'learner'),
       ).toBe(true);
+    }
+  });
+});
+
+describe('math-board-35 mandatory turns', () => {
+  const profile = 'math-board-35';
+  it('requires an explicit timed invitation with a later response', () => {
+    const row = { afterStepId: 'predict', think: 'prediction' };
+    for (const invalid of [[], [row, row], [{ ...row, think: true }],
+      [{ ...row, afterStepId: 'result' }], [{ ...row, afterStepId: 'missing' }]]) {
+      expect(() => checkedQuestions(program(), invalid, explanation, false, profile, true)).toThrow();
+    }
+    expect(checkedQuestions(program(), [], explanation, false, 'math-board-34', true).checks.size).toBe(0);
+    expect(checkedQuestions(program(), [], explanation, false, profile).checks.size).toBe(0);
+  });
+  it('keeps all authored turns for examples and task-free explanations', () => {
+    for (const scope of [explanation, { ...explanation, optionalStop: true }]) {
+      const result = checkedQuestions(program(), [
+        { afterStepId: 'setup', think: 'relationship' },
+        { afterStepId: 'predict', think: 'simpleCalculation' },
+      ], scope, false, profile, true);
+      expect([...result.checks.values()]).toMatchObject([
+        { type: 'pause', durationMs: 5000, resume: 'auto' },
+        { type: 'pause', durationMs: 10000, resume: 'auto' },
+      ]);
     }
   });
 });

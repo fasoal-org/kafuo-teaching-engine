@@ -476,25 +476,19 @@ describe('Submit of a labelled lesson', () => {
     [
       'a quiz a question short',
       { scenes: asks('quiz-1', [SEVENTH]) },
-      ['QUIZ_ITEM_MISSING', 'QUIZ_GATE_NOT_DELIVERED'],
+      ['QUIZ_ITEM_MISSING'],
       ['s-quiz-1'],
     ],
     [
       'a right question under a wrong key',
       { scenes: asks('quiz-1', [SEVENTH, slope('(41, 43)، (42, 46)', '4', '3')]) },
-      ['QUIZ_ITEM_MISKEYED', 'QUIZ_GATE_NOT_DELIVERED'],
+      ['QUIZ_ITEM_MISKEYED'],
       ['s-quiz-1'],
     ],
     [
       'a book question in other words than the book’s',
       { scenes: asks('quiz-1', [ANEW, EIGHTH]) },
-      ['QUIZ_QUESTION_REWORDED', 'QUIZ_GATE_NOT_DELIVERED'],
-      ['s-quiz-1'],
-    ],
-    [
-      'its questions in another order',
-      { scenes: asks('quiz-1', [EIGHTH, SEVENTH]) },
-      ['QUIZ_OUT_OF_ORDER', 'QUIZ_GATE_NOT_DELIVERED'],
+      ['QUIZ_QUESTION_REWORDED'],
       ['s-quiz-1'],
     ],
     [
@@ -502,12 +496,6 @@ describe('Submit of a labelled lesson', () => {
       { scenes: asks('quiz-3', [choice('ما عاصمة فرنسا؟', 'باريس', 'لندن')]) },
       ['QUIZ_ITEM_MISSING', 'QUIZ_QUESTION_FOREIGN'],
       ['s-quiz-3'],
-    ],
-    [
-      'an example that no longer stops on its check',
-      { held: false },
-      ['EMBEDDED_CHECK_NOT_HELD'],
-      ['s-example-1'],
     ],
     [
       'an attempt that lost an exercise of its group',
@@ -522,47 +510,43 @@ describe('Submit of a labelled lesson', () => {
       ['s-group-1-attempt'],
     ],
     [
+      'its questions in another order',
+      { scenes: asks('quiz-1', [EIGHTH, SEVENTH]) },
+      ['QUIZ_OUT_OF_ORDER'],
+      ['s-quiz-1'],
+    ],
+    [
+      'an example that no longer stops on its check',
+      { held: false },
+      ['EMBEDDED_CHECK_NOT_HELD'],
+      ['s-example-1'],
+    ],
+    [
       'a board that solves an exercise before the quiz asks it as new',
       { scenes: writes('teach-1', `${ANEW.question}\n(36 - 33) / (32 - 31) = 3`) },
       ['QUIZ_ITEM_SHOWN_BEFORE'],
       ['s-teach-1'],
     ],
-  ])('refuses %s, and names the slide to generate again', async (_name, given, codes, slides) => {
+    ['an early check on an example', { scenes: writes('example-1', ANEW.question, false) },
+      ['QUIZ_ITEM_SHOWN_BEFORE'], ['s-example-1']],
+    ['an early check on an explanation', { scenes: writes('teach-1', ANEW.question, true) },
+      ['QUIZ_ITEM_SHOWN_BEFORE'], ['s-teach-1']],
+  ])('requires a teacher decision for %s', async (_name, given, codes, slides) => {
     await seed(given);
-    const error = (await refused())!;
-    expect(error).toMatchObject({
-      code: 'SLIDES_NEED_REGENERATION',
-      details: { reason: 'math_planner_delivery' },
-    });
-    const details = error.details as {
-      findings: { code: string }[];
-      slides: { sceneId: string }[];
-    };
-    expect(details.findings.map(({ code }) => code)).toEqual(codes);
-    expect(details.slides.map(({ sceneId }) => sceneId)).toEqual(slides);
+    const warnings = await accepted();
+    for (const code of codes) {
+      expect(warnings).toContainEqual(expect.objectContaining({
+        code, accepterRole: 'teacher', scope: expect.objectContaining({ sceneIds: slides }),
+      }));
+    }
+    expect(await submitBlockers(tx(), VERSION, TENANT, { acceptedWarnings: [] })).not.toEqual([]);
+    expect(await refused()).toBeNull();
   });
 
-  // A board that stops for the learner is only written again where the plan owes that stop.
-  it.each([
-    ['promises a new board where the plan owes the learner its turn', 'example-1', true],
-    ['promises none for a stop the plan does not owe', 'teach-1', false],
-  ])('%s', async (_name, id, isPromised) => {
-    await seed({ scenes: writes(id, ANEW.question, !isPromised) });
-    const error = (await refused())!;
-    expect(error.details).toMatchObject({
-      findings: [{ code: 'QUIZ_ITEM_SHOWN_BEFORE', sceneId: `s-${id}` }],
-    });
-    if (isPromised) expect(error.details).toMatchObject({ slides: [{ sceneId: `s-${id}` }] });
-    else expect(error.details).not.toHaveProperty('slides');
-  });
-
-  it('says the whole sentence when no slide generated again settles it', async () => {
+  it('sends a changed question figure to the teacher', async () => {
     await seed({ visuals: [] });
-    const error = (await refused())!;
-    // The figure the question was bound with is not what the Stage holds now.
-    expect(error.details).toMatchObject({ findings: [{ code: 'QUIZ_EVIDENCE_CHANGED' }] });
-    expect(error.details).not.toHaveProperty('slides');
-    expect(error.message).toContain('فلا يمكن التحقق منه');
+    expect((await accepted()).map(w => w.code)).toContain('QUIZ_EVIDENCE_CHANGED');
+    expect(await refused()).toBeNull();
   });
 
   // Independent check of round 2: with the list of checks gone, an example without its pause
@@ -593,14 +577,13 @@ describe('Submit of a labelled lesson', () => {
       expect(await refused()).toBeNull();
     });
 
-    it('is refused when an episode waits for it, recorded or not', async () => {
+    it('allows a recorded quiz omission after review without blocking its successor', async () => {
       await seed({ dropped: ['quiz-1'] });
-      const error = (await refused())!;
-      expect(error.details).toMatchObject({ findings: [{ code: 'QUIZ_GATE_NOT_DELIVERED' }] });
-      expect(error.details).not.toHaveProperty('slides');
+      expect((await accepted()).map(w => w.code)).toContain('QUIZ_DROPPED');
+      expect(await refused()).toBeNull();
     });
 
-    it('is refused when a person took it out, though its plan entry was marked', async () => {
+    it('warns when an editor removed the quiz without an engine drop record', async () => {
       await seed({
         scenes: without('quiz-3'),
         outlines: (outlines) =>
@@ -611,11 +594,13 @@ describe('Submit of a labelled lesson', () => {
               : {}),
           })) as SceneOutline[],
       });
-      expect(await refused()).not.toBeNull();
+      expect((await accepted()).map(w => w.code)).toContain('QUIZ_NOT_ON_STAGE');
+      // Removing the only scene of a mandatory stage still breaks the plan.
+      expect(await refused()).toMatchObject({ code: 'TEACHING_MODEL_FLOW_MISMATCH' });
     });
   });
 
-  it('cannot submit a greeting left in place of a cited explanation', async () => {
+  it('requires teacher review when a quiz tests a concept no scene explained', async () => {
     await seed({
       scenes: (ss) =>
         ss.map((scene) => {
@@ -628,10 +613,11 @@ describe('Submit of a labelled lesson', () => {
           return shortened;
         }),
     });
-    expect(await refused()).toMatchObject({ details: { reason: 'math_planner_delivery' } });
+    expect((await accepted()).map(w => w.code)).toContain('QUIZ_BEFORE_TEACHING');
+    expect(await refused()).toBeNull();
   });
 
-  it('cannot submit an unchecked concept even after accepting warnings', async () => {
+  it('requests a teacher decision on an unchecked concept', async () => {
     await seed({
       scenes: (ss) =>
         ss.map((z) => {
@@ -641,7 +627,8 @@ describe('Submit of a labelled lesson', () => {
           return changed;
         }),
     });
-    expect(await refused()).toMatchObject({ details: { reason: 'math_planner_delivery' } });
+    expect((await accepted()).map(w => w.code)).toContain('QUIZ_CHECK_OUTDATED');
+    expect(await refused()).toBeNull();
   });
   it.each([
     ['the wrong key', { answer: ['B'] }],
@@ -655,10 +642,11 @@ describe('Submit of a labelled lesson', () => {
       },
     ],
     ['a contradictory explanation', { analysis: 'الميل يساوي 17 لأن 34 ÷ 2 = 17.' }],
-  ] as const)('cannot submit an exercise with %s', async (_name, change) => {
+  ] as const)('requests a teacher decision on an exercise with %s', async (_name, change) => {
     const [first, ...rest] = QUESTIONS['group-1-attempt']!;
     await seed({ scenes: asks('group-1-attempt', [{ ...first, ...change }, ...rest]) });
-    expect(await refused()).toMatchObject({ details: { reason: 'math_planner_delivery' } });
+    expect((await accepted()).map(w => w.code)).toContain('ATTEMPT_KEY_UNVERIFIED');
+    expect(await refused()).toBeNull();
   });
 
   // The safety of the third verdict: nobody proved the question, so a person has to take it.
@@ -715,8 +703,8 @@ describe('Submit of a labelled lesson', () => {
       return error;
     };
     expect(await submitDuring(() => saveStage({ scenes: miskeyed }))).toMatchObject({
-      code: 'SLIDES_NEED_REGENERATION',
-      details: { reason: 'math_planner_delivery' },
+      code: 'WARNING_ACCEPTANCE_REQUIRED',
+      details: { warnings: expect.arrayContaining([expect.objectContaining({code: 'QUIZ_ITEM_MISKEYED'})]) },
     });
     expect((await readVersion(qp(), VERSION, { tenantId: TENANT }))!.status).toBe('draft');
     // A sound save in the same place costs one more judgement and nothing else.
@@ -729,16 +717,10 @@ describe('Submit of a labelled lesson', () => {
     await seed({ label: null, held: false, scenes: asks('quiz-1', [SEVENTH]) });
     const codes = (await accepted()).map(({ code }) => code);
     expect(codes.filter((code) => /QUIZ_|EMBEDDED_/u.test(code))).toEqual([]);
-    // Today's rules alone: a title cited with its task is two checks there, as it always was.
-    const blockers = await submitBlockers(tx(), VERSION, TENANT, {
+    expect(codes.filter(code => code === 'WB_REVIEW_CHECK')).toHaveLength(2);
+    expect(await submitBlockers(tx(), VERSION, TENANT, {
       acceptedWarnings: await accepted(),
-    });
-    expect(blockers).toMatchObject([
-      {
-        code: 'ESSENTIAL_SECTION_UNCOVERED',
-        details: { findings: [{ code: 'CHECKS_MERGED' }, { code: 'CHECKS_MERGED' }] },
-      },
-    ]);
+    })).toEqual([]);
   });
 
   it('refuses a label this build does not know before it judges anything', async () => {
@@ -787,22 +769,19 @@ describe('Submit of a labelled lesson', () => {
       expect(await reviewed()).toEqual([]);
     });
 
-    it('states what Submit refuses, quizzes, gates and pauses alike', async () => {
+    it('keeps quiz and pause warnings out of the blocking review list', async () => {
       await seed({ held: false, scenes: asks('quiz-1', [SEVENTH]) });
-      expect(await reviewed()).toEqual([
-        ['s-quiz-1', 'open'],
-        ['s-teach-3', 'open'],
-        ['s-example-1', 'open'],
-      ]);
-      expect(await refused()).not.toBeNull();
+      expect(await reviewed()).toEqual([]);
+      expect((await accepted()).map(w => w.code)).toEqual(expect.arrayContaining([
+        'QUIZ_ITEM_MISSING', 'EMBEDDED_CHECK_NOT_HELD',
+      ]));
+      expect(await refused()).toBeNull();
     });
 
     it('reads the Stage again after a repair that lost a pause and settled a quiz', async () => {
       await seed({ scenes: asks('quiz-3', [choice('ما عاصمة فرنسا؟', 'باريس', 'لندن')]) });
-      expect(await reviewed(() => saveStage({ held: false }))).toEqual([
-        ['s-quiz-3', 'fixed'],
-        ['s-example-1', 'open'],
-      ]);
+      expect(await reviewed(() => saveStage({ held: false }))).toEqual([]);
+      expect((await accepted()).map(w => w.code)).toContain('EMBEDDED_CHECK_NOT_HELD');
     });
   });
 });

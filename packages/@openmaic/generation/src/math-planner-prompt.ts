@@ -218,6 +218,8 @@ export interface MathPlannerV3Input {
   learnerLevel?: string | null;
   objectiveMap: MathPlannerObjective[];
   unitMap: MathPlannerUnit[];
+  /** Consecutive applications allowed to share an episode, in book order. */
+  applicationGroups: string[][];
   exerciseGroups: MathPlannerExerciseGroup[];
   tailOrder: MathPlannerTail;
   /** Present, even empty, only when a guide exists for the lesson. */
@@ -250,6 +252,8 @@ export interface MathPlannerV3Input {
 
 /** What the outline generator supplies from its own trusted context. */
 export interface MathPlannerPromptServices {
+  /** From the retained instruction profile, never from supplied lesson text. */
+  arabicProofreading?: boolean;
   authoritativeLanguageDirective: string | undefined;
   skillPolicyText: string;
   sacredText: SacredTextPromptContext | undefined;
@@ -627,7 +631,11 @@ export function buildMathPlannerPrompt(
   const guidance = Object.fromEntries(
     MATH_PLANNER_GUIDANCE_FLAGS.map((flag) => [flag, input.guidance[flag]]),
   );
+  const arabicProofreading =
+    services.arabicProofreading === true && /^ar(?:[-_]|$)/i.test(identity.language);
   const variables: Record<string, unknown> = {
+    arabicProofreading,
+    originalPlannerLanguage: !arabicProofreading,
     authoritativeLanguageDirective: services.authoritativeLanguageDirective.trim(),
     skillPolicyText: services.skillPolicyText,
     hasSacredTextPolicy: sacred.hasSacredTextPolicy === true,
@@ -639,6 +647,7 @@ export function buildMathPlannerPrompt(
     learnerLevel: input.learnerLevel?.trim() ?? '',
     objectiveMap: input.objectiveMap,
     unitMap,
+    applicationGroups: input.applicationGroups ?? [],
     exerciseGroups: input.exerciseGroups,
     tailOrder: input.tailOrder,
     hasTeacherGuide: input.teacherGuideRecords !== undefined,

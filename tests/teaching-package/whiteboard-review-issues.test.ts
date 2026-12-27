@@ -364,3 +364,21 @@ describe('board review decisions', () => {
     expect(isBoardReviewIssue(quiz, DERIVED_KEY_REVIEW)).toBe(false);
   });
 });
+
+it('routes an unverified concept diagram to review of just its own board', async () => {
+  const board = whiteboardEpisodeScene('b', 'st', 1);
+  const code = 'WB_CONCEPT_DIAGRAM_REVIEW';
+  board.generationIssues = [{ code, message: 'verify' }];
+  const result = await boardIssueWarnings({
+    gate: 'submit',
+    version: { teachingMode: 'whiteboard', teachingModel: { key: 'g5', version: 'g5.v16' } },
+    scenes: async () => [board, whiteboardEpisodeScene('other', 'st', 2)],
+  } as never);
+  expect(result).toMatchObject([
+    {
+      code,
+      scope: { sceneIds: ['b'] },
+      messageKey: 'teachingPackage.warnings.boardDiagramReview',
+    },
+  ]);
+});

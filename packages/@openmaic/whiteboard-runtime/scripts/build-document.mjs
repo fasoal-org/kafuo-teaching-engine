@@ -804,10 +804,7 @@ export function buildDocument(options = {}) {
     if (at < 0 || page.indexOf(LINKED_RUNTIME_TAG, at + 1) >= 0)
       throw new Error('Missing or ambiguous linked runtime tag');
     const path = 'src/linked-board-runtime.js';
-    const content = readFileSync(
-      /* turbopackIgnore: true */ join(SRC_DIRECTORY, 'linked-board-runtime.js'),
-      'utf8',
-    );
+    const content = linkedBoardSource();
     new Function(content);
     located.push({ tag: LINKED_RUNTIME_TAG, path, element: 'script', at, content });
     inlined.push(path, 'src/ext/linked.ts');
@@ -878,6 +875,14 @@ let cachedNativeRastersDocument = null;
 let cachedNativeWidgetInputDocument = null;
 
 const rtlDocuments = new Map();
+const linkedDocuments = new Map();
+
+function linkedBoardSource() {
+  return readFileSync(
+    /* turbopackIgnore: true */ join(SRC_DIRECTORY, 'linked-board-runtime.js'),
+    'utf8',
+  );
+}
 
 /**
  * Returns the cached approved runtime profile.
@@ -895,12 +900,14 @@ export function getRuntimeDocument(
 ) {
   if (profile === 'linked-board') {
     const key = JSON.stringify([profile, rtlLayout, longHistory, stepInk]);
-    if (!rtlDocuments.has(key))
-      rtlDocuments.set(
-        key,
-        buildDocument({ linkedBoard: true, rtlLayout, longHistory, stepInk }),
-      );
-    return rtlDocuments.get(key);
+    // Local previews read the renderer outside the module graph. Replace a stale
+    // document in place after an edit, without retaining past versions.
+    const revision = process.env.NODE_ENV === 'development' ? sha256(linkedBoardSource()) : null;
+    const cached = linkedDocuments.get(key);
+    if (cached && cached.revision === revision) return cached.document;
+    const document = buildDocument({ linkedBoard: true, rtlLayout, longHistory, stepInk });
+    linkedDocuments.set(key, { revision, document });
+    return document;
   }
   if (profile === 'guided-board') {
     const key=JSON.stringify([profile,rtlLayout,longHistory,stepInk]);

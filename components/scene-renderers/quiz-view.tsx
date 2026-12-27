@@ -1,6 +1,15 @@
 'use client';
 
-import { memo, useState, useMemo, useCallback, useEffect, useRef, useContext } from 'react';
+import {
+  createContext,
+  memo,
+  useState,
+  useMemo,
+  useCallback,
+  useEffect,
+  useRef,
+  useContext,
+} from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { answerIncludesOption } from '@/lib/quiz/grading';
 import {
@@ -76,6 +85,7 @@ import {
   type PendingQuizGrade,
 } from '@/lib/interaction/activity-storage';
 import { useStageStore } from '@/lib/store/stage';
+import { stageFigurePath } from '@/lib/server/teaching-package/stage-figure-path';
 import { renderQuizMathText } from '@/lib/quiz/math-text';
 import { writeDraftRecovery } from '@/lib/quiz/persistence';
 import { EditorQuizContext, type EditorQuizPreview } from '@/lib/quiz/editor-preview';
@@ -268,7 +278,10 @@ export async function remoteLearnerQuizResults(
   // nor one the durable lineage says another answer replaced (in this tab or another).
   const keep = (recordState: string | null) => {
     if (isQuizGradeSettlementStale(partition, entry)) return;
-    savePendingQuizGrade(partition, { ...entry, ...(recordState !== null ? { recordState } : {}) });
+    savePendingQuizGrade(partition, {
+      ...entry,
+      ...(recordState !== null ? { recordState } : {}),
+    });
   };
   let joined: PendingQuizGradeSync = { record: null, results: null };
   let settle!: (sync: PendingQuizGradeSync) => void;
@@ -371,7 +384,12 @@ function noteQuizTerminal(
       submissionKey: entry.submissionKey,
       recordState: record.recorded ? 'recorded' : record.recordState,
       ...(lineage
-        ? { lineage: { state: lineage, currentSubmissionKey: record.currentSubmissionKey ?? null } }
+        ? {
+            lineage: {
+              state: lineage,
+              currentSubmissionKey: record.currentSubmissionKey ?? null,
+            },
+          }
         : {}),
     },
   );
@@ -516,7 +534,12 @@ export function syncPendingQuizGrade(
     return {
       record: grade.staffPreviewOnly
         ? { ...STAFF_PREVIEW_REFUSED_RECORD }
-        : { recorded: false, recordState: 'failed', retryable: false, provenance: null },
+        : {
+            recorded: false,
+            recordState: 'failed',
+            retryable: false,
+            provenance: null,
+          },
       results: null,
     };
   })().finally(() => quizGradeRetries.delete(entry.submissionKey));
@@ -1009,6 +1032,42 @@ function questionTypeLabel(type: QuizQuestion['type'], t: (key: string) => strin
   }
 }
 
+// Read only the stage-scoped textbook media the delivery allowlist preserves.
+const QuizStage = createContext('');
+export function AttemptFigures({
+  question,
+  stageId,
+  number,
+}: {
+  question: QuizQuestion & { attemptFigures?: unknown };
+  stageId: string;
+  number: number;
+}) {
+  const figures = question.attemptFigures;
+  if (
+    !Array.isArray(figures) ||
+    !figures.length ||
+    figures.length > 8 ||
+    !figures.every((f) => f && stageFigurePath(f.src, stageId))
+  )
+    return null;
+  const arabic = /[ء-ي]/u.test(question.question);
+  return (
+    <div className="my-3 flex flex-wrap justify-center gap-3">
+      {figures.map(({ src }, i) => (
+        <img
+          key={src + i}
+          src={src}
+          className="h-auto max-h-80 max-w-full object-contain rounded bg-white p-1"
+          alt={
+            arabic ? `رسم السؤال ${number}، الشكل ${i + 1}` : `Question ${number}, figure ${i + 1}`
+          }
+        />
+      ))}
+    </div>
+  );
+}
+
 function QuestionCard({
   question,
   index,
@@ -1021,6 +1080,7 @@ function QuestionCard({
   children: React.ReactNode;
 }) {
   const { t } = useI18n();
+  const stageId = useContext(QuizStage);
   const isReview = !!result;
   const pts = question.points ?? 1;
 
@@ -1071,6 +1131,7 @@ function QuestionCard({
           <div>
             <div className="text-sm font-medium text-gray-800 dark:text-gray-100 leading-relaxed">
               <QuizMathText text={question.question} allowDisplayMode />
+              <AttemptFigures question={question} stageId={stageId} number={index + 1} />
             </div>
             <p className="text-xs text-gray-400 mt-0.5">
               {questionTypeLabel(question.type, t)}
@@ -1261,12 +1322,14 @@ export function QuizView(props: QuizViewProps) {
       ? access
       : null;
   return (
-    <QuizViewBody
-      key={preview ? 'preview:' + props.stageId : (learnerKey ?? '')}
-      {...props}
-      learnerKey={learnerKey}
-      preview={preview}
-    />
+    <QuizStage.Provider value={props.stageId}>
+      <QuizViewBody
+        key={preview ? 'preview:' + props.stageId : (learnerKey ?? '')}
+        {...props}
+        learnerKey={learnerKey}
+        preview={preview}
+      />
+    </QuizStage.Provider>
   );
 }
 
@@ -1304,7 +1367,9 @@ function QuizViewBody({
   const phaseRef = useRef<Phase>('not_started');
   phaseRef.current = phase;
   const shownSubmissionRef = useRef<string | null>(null);
-  const [runtimeGate, setRuntimeGate] = useState<QuizRuntimeGate>({ status: 'loading' });
+  const [runtimeGate, setRuntimeGate] = useState<QuizRuntimeGate>({
+    status: 'loading',
+  });
   const [hydrationVersion, setHydrationVersion] = useState(0);
   /**
    * GTP fix-plan V1.1 B-review Major 4: "see that attempt" after an answered-elsewhere or
@@ -1595,7 +1660,9 @@ function QuizViewBody({
           return;
         }
       }
-      const choiceResults = gradeChoiceQuestions(questions, answers, { learner });
+      const choiceResults = gradeChoiceQuestions(questions, answers, {
+        learner,
+      });
       // GTP DG5-WP3: typed questions by the shared evaluator (editor/preview only).
       const typedResults = gradeTypedQuestions(questions, answers, { learner });
 

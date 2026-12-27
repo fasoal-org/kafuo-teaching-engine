@@ -314,6 +314,22 @@ describe('one mathematics lesson, from its request to its quizzes', () => {
       if (!isPlanning(request)) expect(request.system + request.user).not.toMatch(REFERENCE);
   });
 
+  it.each(['math-board-34', 'math-board-35', 'math-board-36'])('%s keeps quiz writing separate from the Najdi opening', async (profile) => {
+    vi.stubEnv('WHITEBOARD_INSTRUCTION_PROFILE', profile);
+    await generate();
+    expect(asked().length).toBeGreaterThan(0);
+    for (const { system } of asked()) expect(system).not.toContain('You’re معلم كفو');
+    const openings = requests.filter(({ system }) => system.includes('# Quiz Action Generator'));
+    expect(openings.length).toBeGreaterThan(0);
+    for (const { system } of openings) {
+      expect(system).toContain('You’re معلم كفو');
+      expect(system).toContain('Speak natural modern Najdi Arabic');
+      expect(system).toContain('NEVER reveal or hint at the correct answer');
+      expect(system).not.toContain('offer a clue before finishing together');
+      expect(system).not.toContain('Teach this example as a conversation.');
+    }
+  });
+
   it('never keeps a question of another exercise that has the same answer', async () => {
     const other = 'أوجد ميل المستقيم المار بالنقطتين (31, 33)، (32, 36)';
     let written = 0;

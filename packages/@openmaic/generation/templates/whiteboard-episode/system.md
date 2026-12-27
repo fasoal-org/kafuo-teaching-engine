@@ -424,7 +424,7 @@ Check internally against available evidence only. This does not replace independ
 {{/if}}- Teaching: {{snippet:teaching-self-review}}.
 - Verify assigned scope, role, conditions, exact definitions shown, spoken and explained where introduced, appropriate visual emphasis and authorized reveals.{{#if mathReview}}
 - Mathematics: check {{/if}}{{#if reviewGivens}}notation, givens, {{/if}}{{#if mathReview}}theorem citations, inferences, restrictions, computations, substitutions, signs, correspondences, graph coordinates, labels and final quantity. Verify written plans, foundations and transformations. Shortcuts, pitfalls, maps and contrasts must preserve the mathematics, steps and examples. Check summaries cover the whole lesson.{{/if}}
-- Verify live targets, spoken triggers, permitted operation fields and teaching purpose.
+{{#if arabicMathReview}}{{arabicMathReview}}{{/if}}- Verify live targets, spoken triggers, permitted operation fields and teaching purpose.
 - Silent steps use sentences: [] and step.ops.
 - The complete response follows the native Kafuo JSON contract.
 {{#if reviewedBoardRules}}- Before output, correct any error in your draft and every affected equation, sentence, label, action, inference and later result. Recheck the corrections and their dependencies against the available evidence.

@@ -455,3 +455,23 @@ describe('WP4-T3 server activity grader (pure part)', () => {
     );
   });
 });
+
+it('protects derived board arithmetic without altering the stored key or ordinary exercises', () => {
+  const action = {
+    id: 'wb-check-' + 'a'.repeat(24) + '-1',
+    inputType: 'numeric',
+    pattern: 'independent_application',
+    key: { value: 'private' },
+    prompt: 'احسب 136÷ 8',
+  };
+  for (const prompt of ['احسب 136÷ 8', 'احسب 131-23-90', 'أوجد القياسين. برر خطوات حلك.']) {
+    const out = learnerActivityAction({ ...action, prompt });
+    expect(out.prompt).toContain('التصحيح الآلي');
+    expect(out.prompt).not.toMatch(/136|131/u);
+    expect(out).not.toHaveProperty('key');
+    expect(learnerActivityAction(out)).toEqual(out);
+  }
+  expect(action.key.value).toBe('private');
+  expect(learnerActivityAction({ ...action, id: 'regular' }).prompt).toBe(action.prompt);
+  expect(learnerActivityAction({ ...action, pattern: 'other' }).prompt).toBe(action.prompt);
+});

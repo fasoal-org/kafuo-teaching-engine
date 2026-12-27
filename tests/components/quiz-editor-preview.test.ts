@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { isClassroomPreview } from '@/lib/access-code/classroom-preview';
 import { AccessCodeGuard } from '@/components/access-code-guard';
-import { QuizView } from '@/components/scene-renderers/quiz-view';
+import { AttemptFigures, QuizView } from '@/components/scene-renderers/quiz-view';
 import { createEditorQuizPreview } from '@/lib/quiz/editor-preview';
 import { loadQuizAttemptState } from '@/lib/quiz/runtime';
 
@@ -19,7 +19,9 @@ vi.mock('motion/react', async (original) => ({
   },
 }));
 vi.mock('next/navigation', () => ({ usePathname: () => route.path }));
-vi.mock('@/components/access-code-modal', () => ({ AccessCodeModal: () => 'Login required' }));
+vi.mock('@/components/access-code-modal', () => ({
+  AccessCodeModal: () => 'Login required',
+}));
 vi.mock('@/lib/hooks/use-i18n', () => ({
   useI18n: () => ({ t: (key: string) => key, locale: 'en-US' }),
 }));
@@ -27,6 +29,24 @@ vi.mock('@/lib/quiz/runtime', async (original) => ({
   ...(await original<typeof import('@/lib/quiz/runtime')>()),
   loadQuizAttemptState: vi.fn(async () => ({ attemptId: 'normal' })),
 }));
+
+it('rejects foreign, malformed or excessive attempt figures', () => {
+  const src = '/api/classroom-media/stage-a/media/src_4_123abcde.png';
+  for (const attemptFigures of [
+    [{ src: 'https://example.org' }],
+    [{ src: src + '?x' }],
+    [{ src: src.replace('stage-a', 'stage-b') }],
+    Array(9).fill({ src }),
+  ]) {
+    expect(
+      AttemptFigures({
+        question: { question: 'x', attemptFigures } as never,
+        stageId: 'stage-a',
+        number: 1,
+      }),
+    ).toBeNull();
+  }
+});
 
 describe('editor quiz preview', () => {
   let root: Root;
@@ -60,6 +80,13 @@ describe('editor quiz preview', () => {
               {
                 id: 'q',
                 type: 'single',
+                ...{
+                  attemptFigures: [
+                    {
+                      src: '/api/classroom-media/stage-a/media/src_4_123abcde.png',
+                    },
+                  ],
+                },
                 question: 'Choose four',
                 options: [{ label: 'Four', value: 'A' }],
                 answer: ['A'],
@@ -83,11 +110,20 @@ describe('editor quiz preview', () => {
     expect(loadQuizAttemptState).not.toHaveBeenCalled();
     expect(request).toHaveBeenCalledWith('/api/access-code/status?stageId=stage-a');
     await act(async () =>
-      resolve(Response.json({ enabled: true, authenticated: false, editorGrantCovered: true })),
+      resolve(
+        Response.json({
+          enabled: true,
+          authenticated: false,
+          editorGrantCovered: true,
+        }),
+      ),
     );
     expect(isClassroomPreview('stage-a')).toBe(true);
     expect(isClassroomPreview('stage-b')).toBe(false);
     expect(host.textContent).toContain('Choose four');
+    expect(host.querySelector('img')?.getAttribute('src')).toBe(
+      '/api/classroom-media/stage-a/media/src_4_123abcde.png',
+    );
     const click = async (text: string) => {
       const button = Array.from(host.querySelectorAll('button')).find((b) =>
         b.textContent?.includes(text),
@@ -112,10 +148,18 @@ describe('editor quiz preview', () => {
       vi
         .fn()
         .mockResolvedValueOnce(
-          Response.json({ enabled: true, authenticated: false, editorGrantCovered: true }),
+          Response.json({
+            enabled: true,
+            authenticated: false,
+            editorGrantCovered: true,
+          }),
         )
         .mockResolvedValueOnce(
-          Response.json({ enabled: true, authenticated: false, editorGrantCovered: false }),
+          Response.json({
+            enabled: true,
+            authenticated: false,
+            editorGrantCovered: false,
+          }),
         ),
     );
     await render();
@@ -131,7 +175,11 @@ describe('editor quiz preview', () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async () =>
-        Response.json({ enabled: true, authenticated: true, editorGrantCovered: false }),
+        Response.json({
+          enabled: true,
+          authenticated: true,
+          editorGrantCovered: false,
+        }),
       ),
     );
     await render();

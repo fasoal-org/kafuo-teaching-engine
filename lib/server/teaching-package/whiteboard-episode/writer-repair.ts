@@ -122,6 +122,13 @@ export function bindEpisodeAnchors(
 
 // Fixed validator messages only. Dynamic messages may contain model-supplied text.
 const knownReasons = new Set([
+  'Give each labelled case its own thinking turn before working it.',
+  'End the step with a meaningful invitation before the response.',
+  'Choose a thinking duration from the approved example instructions.',
+  'Match the thinking time to the requested calculation or justification.',
+  'Keep the relevant answer out of narration and ink until after the invitation.',
+  'Respond to a plausible partial attempt, give a useful clue and work through the reasoning together.',
+  'End each invitation with a timed ungraded thinking check before the next solution step.',
   'Missing native checks',
   'Use fresh ink and reference only available objects',
   'Ask first with a single thinking pause, then solve',
@@ -391,6 +398,7 @@ export type WriterDiagnostic = Omit<ReturnType<typeof rejectionPolicy>, 'code'> 
       | 'MSA_ONLY_NARRATION'
       | 'WHITEBOARD_SPEECH_EDIT_REJECTED'
       | 'WHITEBOARD_TIMING_REWRITE_REQUESTED'
+      | 'WHITEBOARD_MEASUREMENT_UNAVAILABLE'
       | 'WHITEBOARD_TIMING_REPAIR_UNRESOLVED';
     speechOnly?: true;
     attempt: number;

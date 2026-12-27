@@ -85,6 +85,9 @@ describe('what each subject may use', () => {
       return false;
     });
     expect(linked).toContain('math-board-32');
+    expect(linked).toContain('math-board-34');
+    expect(linked).toContain('math-board-35');
+    expect(linked).toContain('math-board-36');
     expect(linked).not.toContain('math-board-22');
     expect(linked).not.toContain('math-board-12');
   });
@@ -250,6 +253,9 @@ describe('the Writer request', () => {
   it.each([
     ['PHYSICS', undefined],
     ['MATH', 'math-board-32'],
+    ['MATH', 'math-board-34'],
+    ['MATH', 'math-board-35'],
+    ['MATH', 'math-board-36'],
   ])(
     'gives %s the approved example as written, or the existing board',
     async (subject, profile) => {

@@ -29,9 +29,11 @@ import {
   readAllContentUnitsForVersion,
   readRetainedVersionContext,
 } from '@/lib/persistence/teaching-package';
+import { mixedBoardParts } from './whiteboard-episode/source-advisory';
 import { TeachingPackageError } from '@/lib/server/teaching-package/errors';
 import {
   findBookCoverageGaps,
+  isDevelopmentTeachingModel,
   isBookPartPlacementModel,
   isGuideAnswerModel,
   mergedCheckSlides,
@@ -89,6 +91,8 @@ export interface SubmitBookCheck {
   uncovered: SubmitBookFinding[];
   /** A slide out of the book's order: `TEACHING_MODEL_FLOW_MISMATCH`. */
   outOfOrder: SubmitBookFinding[];
+  /** Cross-objective whiteboard references are decided by the teacher at review. */
+  mixedBoards?: string[];
 }
 
 /**
@@ -275,13 +279,22 @@ export async function checkSubmitBookRules(
   const found = parts
     ? bookOrderFindingsOfBothReadings(asPlanned, runMap ?? parts, runMap ? parts : null, flow)
     : [];
-  const order = found.map((diagnostic) => ({
-    sceneId: sceneAt(diagnostic.outlineIndex),
-    unitId: null,
-    code: diagnostic.code,
-    message: diagnostic.message,
-  }));
-  return { uncovered: [...gaps, ...merged], outOfOrder: order };
+  const mixedBoards: string[] = [];
+  const outOfOrder: SubmitBookFinding[] = [];
+  for (const diagnostic of found) {
+    const index = diagnostic.outlineIndex;
+    const sceneId = sceneAt(index);
+    if (
+      sceneId && index !== undefined && isDevelopmentTeachingModel(version.teachingModel) &&
+      mixedBoardParts(diagnostic, asPlanned[index])
+    ) {
+      mixedBoards.push(sceneId);
+    } else {
+      outOfOrder.push({ sceneId, unitId: null, code: diagnostic.code, message: diagnostic.message });
+    }
+  }
+  return { uncovered: [...gaps, ...merged], outOfOrder,
+    ...(mixedBoards.length ? { mixedBoards } : {}) };
 }
 
 /**

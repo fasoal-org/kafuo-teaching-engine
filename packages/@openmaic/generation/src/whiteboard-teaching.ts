@@ -5,8 +5,12 @@ import {
   hasApprovedBody,
   MathMethodDigestMismatch,
 } from './whiteboard-rule-projection.js';
-import { minimalMathTeacher, teacherBehavior } from './whiteboard-teacher.js';
-import { whiteboardLanguagePolicy } from './whiteboard-language.js';
+import { mathTeachingStyle, minimalMathTeacher, teacherBehavior } from './whiteboard-teacher.js';
+import {
+  ARABIC_MATH_BOARD_LANGUAGE,
+  ARABIC_MATH_REVIEW,
+  whiteboardLanguagePolicy,
+} from './whiteboard-language.js';
 import { episodeContextBoundaries } from './context-boundaries.js';
 import { flowInstructionsForRole } from './flow-role-instructions.js';
 import { CHEMICAL_READINGS, classifySceneTransition } from './narration-script.js';
@@ -366,8 +370,16 @@ export function whiteboardTeaching(
   const boardLanguage = whiteboardLanguagePolicy(register);
   const najdiWhiteboard = register === 'saudi-white-spoken';
   const minimalTeacher =
-    profile?.minimalPersona && najdiWhiteboard ? minimalMathTeacher(options.learnerLevel) : '';
+    profile?.minimalPersona && najdiWhiteboard
+      ? [
+          minimalMathTeacher(options.learnerLevel),
+          profile.conversationalTeaching && !options.episodeContract?.workedExampleTurns
+            ? mathTeachingStyle
+            : '',
+        ].filter(Boolean).join('\n\n')
+      : '';
   // The approved linked board wording fits the concise board text, with either teacher.
+  const arabicProofreading = !!minimalTeacher && profile?.arabicProofreading === true;
   const compactBoard = !!minimalTeacher || profile?.boardLinks === true;
   const historicalSaudiPolicy = useSaudi && !boardLanguage;
   const saudiExamples =
@@ -407,6 +419,7 @@ export function whiteboardTeaching(
     preferFigureLabelSizes: compactBoard && profile?.preferFigureLabelSizes === true,
     compactFigureLabelSpacing: compactBoard && profile?.compactFigureLabelSpacing === true,
     compactOperationNotes: compactBoard && profile?.compactOperationNotes === true,
+    scopedMathTeaching: !!minimalTeacher && profile?.scopedMathTeaching === true,
     compactSceneMathFlow: !!minimalTeacher && compactMathFlow && profile?.compactSceneMathFlow === true,
     compactEpisodeContract: !!minimalTeacher && profile?.compactEpisodeContract === true,
     unifiedTeacher: unifiedTeacher && !minimalTeacher,
@@ -415,9 +428,13 @@ export function whiteboardTeaching(
       unifiedTeacher && !minimalTeacher ? teacherBehavior(options.language, register) : '',
     historicalNarrator: !unifiedTeacher,
     historicalIdentity: !unifiedTeacher && flow?.teachingModelVersion === 'g5.v16',
-    boardLanguage: minimalTeacher
-      ? 'Use formal academic Arabic for all written whiteboard content. Read official definitions and protected quotations verbatim. Keep humor away from sensitive or sacred passages. Give no clues before an authorized reveal.'
-      : boardLanguage,
+    arabicProofreading,
+    arabicMathReview: arabicProofreading ? ARABIC_MATH_REVIEW + '\n' : '',
+    boardLanguage: arabicProofreading
+      ? ARABIC_MATH_BOARD_LANGUAGE
+      : minimalTeacher
+        ? 'Use formal academic Arabic for all written whiteboard content. Read official definitions and protected quotations verbatim. Keep humor away from sensitive or sacred passages. Give no clues before an authorized reveal.'
+        : boardLanguage,
     najdiWhiteboard,
     allowEnglishTerms: najdiWhiteboard && subject === 'ENGLISH',
     allowChemicalReadings: najdiWhiteboard && chemistry && !!spokenScript?.chemicalSymbolsByName,
@@ -475,7 +492,10 @@ export function whiteboardTeaching(
       'WARNING',
     ),
     mathHistoryNotes: needs('HISTORY_NOTE', 'REAL_WORLD_LINK'),
-    mathOpener: needs('LESSON_OPENER'),
+    mathOpener: needs('LESSON_OPENER') && !(profile?.scopedMathTeaching &&
+      options.episodeContract?.workedExampleTurns &&
+      options.sourceContext?.bookSections?.every(({text}) =>
+        !/[؟?]/u.test(text.replace(/^\s*لماذا\s*[؟?]\s*$/gmu, '')))),
     // Paired flat conditionals: the loader cannot nest and has no else, so each changed
     // sentence is two adjacent blocks. Exactly one of a pair is true wherever its parent
     // block renders. Without a profile, and for every recovery input, it is the standard one.

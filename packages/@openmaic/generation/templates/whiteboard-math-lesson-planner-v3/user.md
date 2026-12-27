@@ -16,6 +16,12 @@
 
 {{unitMap}}
 
+## Applications eligible for grouping during teaching
+
+Each list contains Content Unit IDs in book order. These are optional teaching groups, separate from the selected exercise groups below. An empty list of groups means no application units may be grouped.
+
+{{applicationGroups}}
+
 ## Selected exercise groups in order
 
 {{exerciseGroups}}

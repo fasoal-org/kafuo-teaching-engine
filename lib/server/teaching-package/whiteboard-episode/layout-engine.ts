@@ -55,6 +55,7 @@ import {
 } from '@openmaic/dsl';
 import { WhiteboardWriterError, type WhiteboardWriterOptions } from '@openmaic/generation';
 import { boardMeasurement, layoutBox } from './checker';
+import { continueGrid } from './responsive-proof-table';
 import { prepareTableReveals } from './progressive-table';
 import { prepareFigures } from './figure-engine';
 import { rejectLink, storeBoardLinks } from './board-links';
@@ -192,6 +193,7 @@ export interface BoardPlacementContext {
   readonly boardWidth?: number;
   /** Arrange independent groups by their measured sizes and stored relationships. */
   readonly adaptive?: boolean;
+  readonly repairTables?: boolean;
   /** The height one view of this board comfortably shows. */
   readonly viewHeight?: number;
   readonly onBoardPlan?: (report: BoardPlanReport) => void;
@@ -1512,6 +1514,7 @@ async function placeBoard(raw: string, context: BoardPlacementContext): Promise<
           : arabic.test(nodes[0]!.content),
       priorBottom,
       partial: boardWidth !== BOARD_WIDTH,
+      repairTables: context.repairTables,
       roomier: context.roomier ?? new Map(),
       tables,
       extentOf,
@@ -1519,10 +1522,11 @@ async function placeBoard(raw: string, context: BoardPlacementContext): Promise<
       measure: measureAll,
       fail: failPlan,
     });
-    for (const [node, { columns, rowHeight, cells, looks, blocks, room, scrollFirst }] of tables)
+    for (const [node, { columns, rowHeight, stacked, cells, looks, blocks, room, scrollFirst }] of tables)
       reveals!.setGrid(node.id, {
         columns,
         rowHeight,
+        stacked,
         blocks,
         room,
         scrollFirst,
@@ -2505,7 +2509,31 @@ export async function resolveBoardPlacement(
   if (!context.adaptive) return placeBoard(raw, context);
   const routes = boardRoutes();
   try {
-    return await placeWidths(raw, context, routes);
+    try {
+      return await placeWidths(raw, context, routes);
+    } catch (error) {
+      if (
+        !context.repairTables ||
+        !(error instanceof WhiteboardWriterError) ||
+        !(
+          error.message === BOARD_PLAN_REASONS.cell ||
+          error.message === BOARD_PLAN_REASONS.blockWidth
+        )
+      )
+        throw error;
+      // Retry only this measured failure. Every candidate must pass the entire
+      // normal placement, target and route validation at every width.
+      for (const count of [6, 4, 2]) {
+        const copy = parse(raw);
+        if (!copy || !continueGrid(paintOrder(copy), error.path, count)) continue;
+        try {
+          return await placeWidths(JSON.stringify(copy), context, routes);
+        } catch (retry) {
+          if (!(retry instanceof WhiteboardWriterError)) throw retry;
+        }
+      }
+      throw error;
+    }
   } finally {
     await routes.close();
   }
@@ -2596,7 +2624,12 @@ async function placeWidths(
         };
       },
     );
-    if (last && narrow && stopped) throw stopped;
+    // A margin failure can leave only a prefix on a phone. Never offer that
+    // prefix as a complete view. Keep the verified wider board for review.
+    if (last && narrow && stopped) {
+      if (!blocked && stopped.message === BOARD_PLAN_REASONS.margin) continue;
+      throw stopped;
+    }
     if (!narrow) {
       if (last) failPlan('/program', 'twin');
       const fallback = 'the two placements hold different operations';

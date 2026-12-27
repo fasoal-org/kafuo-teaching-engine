@@ -700,16 +700,36 @@ describe('the instruction profile in effect', () => {
     }
   });
 
-  it('admits on the newest profile, and on the baseline or an earlier one by the switch', async () => {
+  it('keeps the default pinned and admits the proofreading and conversational profiles by switch', async () => {
     const { admissionWhiteboardProfile, WHITEBOARD_INSTRUCTION_PROFILE_ENV } =
       await import('@/lib/server/teaching-package/whiteboard-instruction-profile');
     const { whiteboardInstructionFeatures, whiteboardInstructionProfiles } =
       await import('@openmaic/generation');
     const env = (value?: string) => ({ [WHITEBOARD_INSTRUCTION_PROFILE_ENV]: value });
-    // No switch, or an empty one: the default, which is the last profile of the table.
+    // No switch, or an empty one: keep the released default until rollout.
     for (const unset of [env(), env(''), env('  ')])
       expect(admissionWhiteboardProfile(unset)).toBe('math-board-32');
-    expect(whiteboardInstructionProfiles().at(-1)).toBe('math-board-32');
+    expect(whiteboardInstructionProfiles().at(-1)).toBe('math-board-36');
+    expect(admissionWhiteboardProfile(env('math-board-36'))).toBe('math-board-36');
+    expect(whiteboardInstructionFeatures('math-board-36')).toEqual({
+      ...whiteboardInstructionFeatures('math-board-35'),
+      scopedMathTeaching: true,
+    });
+    expect(admissionWhiteboardProfile(env('math-board-35'))).toBe('math-board-35');
+    expect(whiteboardInstructionFeatures('math-board-35')).toEqual({
+      ...whiteboardInstructionFeatures('math-board-34'),
+      mandatoryThinkingTurns: true,
+    });
+    expect(admissionWhiteboardProfile(env('math-board-34'))).toBe('math-board-34');
+    expect(whiteboardInstructionFeatures('math-board-34')).toEqual({
+      ...whiteboardInstructionFeatures('math-board-33'),
+      conversationalTeaching: true,
+    });
+    expect(admissionWhiteboardProfile(env('math-board-33'))).toBe('math-board-33');
+    expect(whiteboardInstructionFeatures('math-board-33')).toEqual({
+      ...whiteboardInstructionFeatures('math-board-32'),
+      arabicProofreading: true,
+    });
     expect(whiteboardInstructionFeatures('math-board-32')).toEqual({
       ...whiteboardInstructionFeatures('math-board-31'),
       workedExampleTurns: true,

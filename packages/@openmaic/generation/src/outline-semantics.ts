@@ -215,10 +215,11 @@ export function outlineEpisodeDiagnostics(
   );
   for (const [outlineIndex, outline] of outlines.entries()) {
     const episode = outline.type === 'whiteboard-episode';
-    const report = (field: string, message: string, allowedValues?: string[]) => {
+    const report = (field: string, message: string, allowedValues?: string[], approvedFigureUnitMismatch = false) => {
       diagnostics.push({
         code: OUTLINE_EPISODE_SEMANTICS_ERROR,
         disposition: 'admin_correctable',
+        ...(approvedFigureUnitMismatch ? { approvedFigureUnitMismatch: true as const } : {}),
         outlineIndex,
         ...(outline.id ? { outlineId: outline.id } : {}),
         field,
@@ -313,6 +314,8 @@ export function outlineEpisodeDiagnostics(
           report(
             'sourceFigureIds',
             `figure ${JSON.stringify(id)} belongs to a different Content Unit`,
+            undefined,
+            Array.isArray(outline.sourceContentUnitIds) && outline.sourceContentUnitIds.length > 0,
           );
         }
       }

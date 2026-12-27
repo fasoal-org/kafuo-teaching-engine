@@ -269,20 +269,15 @@ function transcript(store: WhiteboardRecovery, index: number, stageId: string, s
       const safe = (text: string) => (Buffer.byteLength(text) <= limit ? scrub(text) : undefined);
       const saved = safe(response);
       if (!saved) return;
-      await store.save(
-        // A resumed run inherits the earlier diagnostic slots. Keep its
-        // dialect attempts distinct without mixing them into accepted replies.
-        'rejected:' +
-          slot +
-          ':' +
-          diagnostic.attempt +
-          (diagnostic.speechOnly ? ':speech:' + randomUUID() : ''),
-        JSON.stringify({
-          diagnostic,
-          response: saved,
-          candidate: candidate && candidate !== response ? safe(candidate) : undefined,
-        }),
-      );
+      // Append distinct failures on resume without replacing an earlier response
+      // in the same slot. Identical replays share the same private diagnostic.
+      const payload = JSON.stringify({
+        diagnostic,
+        response: saved,
+        candidate: candidate && candidate !== response ? safe(candidate) : undefined,
+      });
+      const suffix = diagnostic.speechOnly ? ':speech:' + randomUUID() : ':' + recoveryHash(payload);
+      await store.save('rejected:' + slot + ':' + diagnostic.attempt + suffix, payload);
     },
     async reuse(input: unknown, onTimingReview?: (review: TimingReview[]) => void) {
       loaded ??= store.read(part).then((text) => {

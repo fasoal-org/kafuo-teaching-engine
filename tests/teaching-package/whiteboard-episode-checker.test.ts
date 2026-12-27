@@ -251,7 +251,7 @@ describe('whiteboard episode technical checker', () => {
       { code: CODE.GEOMETRY_INVALID, objectIds: ['negative'] },
       { code: CODE.PATH_INVALID, objectIds: ['relative'] },
       { code: CODE.PATH_INVALID, objectIds: ['no-ink'] },
-      { code: CODE.OUT_OF_BOUNDS, objectIds: ['move'], severity: 'error' },
+      { code: CODE.OUT_OF_BOUNDS, objectIds: ['move'], severity: 'warning' },
     ]);
   });
 

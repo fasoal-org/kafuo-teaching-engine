@@ -42,8 +42,10 @@ export { mathPlannerPin } from '@/lib/server/teaching-package/math-planner-pin';
 /** Off until the prompt experiment is approved. */
 const ADMISSION_DEFAULT: string | null = null;
 
-/** The one instruction profile the pair was written for. */
-export const MATH_PLANNER_PROFILE = 'math-board-32';
+/** These profiles use the same V3 contract. The attempt pins its exact wording. */
+export function supportsMathPlannerV3Profile(profile: unknown): boolean {
+  return profile === 'math-board-32' || profile === 'math-board-33' || profile === 'math-board-34' || profile === 'math-board-35' || profile === 'math-board-36';
+}
 
 /**
  * The boards the pair runs on (plan §3 "Route decisions": "`math-board-32` profile with
@@ -149,7 +151,7 @@ export async function admittedMathPlanner(
     hasLessonData &&
     request.teachingSkillsContract &&
     boardIsCompatible(capability) &&
-    profile === MATH_PLANNER_PROFILE &&
+    supportsMathPlannerV3Profile(profile) &&
     effectiveWhiteboardProfile(profile, {
       teachingModel: request.teachingModel,
       subjectCode: request.subjectCode,
@@ -192,7 +194,7 @@ function refusalOf(
   if (label !== MATH_PLANNER_V3) return 'unknown_version';
   if (scope.learningItemType !== 'lesson') return 'learning_item';
   if (!scope.teachingSkillsContract) return 'governance';
-  if (retainedWhiteboardProfile(profile, scope) !== MATH_PLANNER_PROFILE) {
+  if (!supportsMathPlannerV3Profile(retainedWhiteboardProfile(profile, scope))) {
     return 'instruction_profile';
   }
   return boardIsCompatible(scope.boardCapability) ? null : 'board_capability';
@@ -233,12 +235,14 @@ export function requireMathPlannerDefinitions(run: {
   definitions: Parameters<typeof episodeWhiteboardProfile>[1]['resolvedSkills'];
 }): void {
   requireMathPlannerInput(
-    episodeWhiteboardProfile(run.profile, {
-      teachingModelKey: run.teachingModel?.key,
-      teachingModelVersion: run.teachingModel?.version,
-      subjectCode: run.subjectCode,
-      resolvedSkills: run.definitions,
-    }) === MATH_PLANNER_PROFILE,
+    supportsMathPlannerV3Profile(
+      episodeWhiteboardProfile(run.profile, {
+        teachingModelKey: run.teachingModel?.key,
+        teachingModelVersion: run.teachingModel?.version,
+        subjectCode: run.subjectCode,
+        resolvedSkills: run.definitions,
+      }),
+    ),
     'whiteboardInstructionProfile',
     'the lesson no longer runs on the instruction profile the pair belongs to',
   );

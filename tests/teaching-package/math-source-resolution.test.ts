@@ -360,3 +360,57 @@ it('requires the exact source blocks for automatic comparison links', () => {
     )?.owners.size,
   ).toBe(0);
 });
+
+it('recognises concept crops without quarantining units or assigning images to questions', () => {
+  const ref = 'math-crop-' + sha + '-p1';
+  const source = {
+    ...manifest,
+    contentUnits: [
+      ...manifest.contentUnits,
+      {
+        id: 'u',
+        role: 'POSTULATE',
+        blocks: [{ id: 'b', page: 1, disposition: 'included', text: 'استعمل المنقلة لقياس ∠ABC' }],
+      },
+    ],
+    visuals: [
+      ...manifest.visuals,
+      {
+        id: ref,
+        pageNumber: 1,
+        checksumSha256: sha,
+        contentUnitIds: ['u'],
+        sourceBlockId: 'b',
+      },
+    ],
+    mathResolution: {
+      ...(manifest.mathResolution as object),
+      tasks: [
+        task,
+        {
+          unitId: 'u',
+          blockId: 'b',
+          page: 1,
+          kind: 'concept',
+          purpose: 'protractor',
+          status: 'linked',
+          labels: [],
+          visualIds: [ref],
+          crop: { sha256: sha },
+        },
+      ],
+    },
+  } as unknown as NormalizedLessonManifest;
+  const crop = { ...image, id: 'src-2', providerImageId: ref, recoveredMathCrop: true as const };
+  const layout = readMathResolution(source, [image, crop])!;
+  expect(layout.invalidUnitIds.has('u')).toBe(false);
+  expect(layout.concepts).toMatchObject([{ imageId: 'src-2', angleName: 'ABC' }]);
+  expect(layout.tasks).toHaveLength(1);
+  expect(layout.owners.has('src-2')).toBe(false);
+  for (const stale of [
+    { ...crop, sha256: 'b'.repeat(64) },
+    { ...crop, recoveredMathCrop: undefined },
+  ]) {
+    expect(readMathResolution(source, [image, stale])!.concepts[0]?.imageId).toBeUndefined();
+  }
+});

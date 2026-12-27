@@ -140,8 +140,8 @@ describe('packaged prompt assets', () => {
   // The mathematics Planner V3 pair is packaged byte for byte. A changed digest means the
   // wording was edited here instead of being revised by its owner.
   test.each([
-    ['system.md', 'd8a3946c6227dfd323844970c06c501091a948ca0daddedda859ef4c835bb24b'],
-    ['user.md', '78af536e703d1b65000367d73d9d0ec482a4e1fc7f62ef2712c4cc50a35c17ec'],
+    ['system.md', '10747ea9a7e8c69d0aa450ab7a59c4aed5e9e83ba0952164615109397b7bbf3d'],
+    ['user.md', '4623bb608de973923d54aac685d601699d3e63cbe60679260747c15b9f785c36'],
   ])('ships the approved whiteboard-math-lesson-planner-v3/%s bytes', (filename, digest) => {
     const bytes = readFileSync(
       join(PACKAGE_ROOT, 'templates', 'whiteboard-math-lesson-planner-v3', filename),

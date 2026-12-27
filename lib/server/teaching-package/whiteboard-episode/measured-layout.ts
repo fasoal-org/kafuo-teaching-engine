@@ -686,10 +686,23 @@ export async function checkMeasuredEpisode(
     ]);
     result.verdict = 'fail';
   };
-  // An upright phone has no other board to go to, so its width is part of the lesson.
   const phone = BOARD_SIZES.at(-1)!.width;
   const upright = program.boardLayouts?.find(({ width }) => width === phone);
-  if (upright && boardWidthShared(prior, phone) && !whiteboardLayoutWhole(upright, program.steps)) {
+  // The planner omits the phone view when a margin cannot be repaired.
+  // A stored but incomplete phone view remains a separate integrity failure.
+  const shared = boardWidthShared(prior, phone);
+  if (!upright && program.boardView?.width === BOARD_SIZES[0].width && shared) {
+    add([
+      {
+        code: WHITEBOARD_CHECKER_CODES.OUT_OF_BOUNDS,
+        severity: 'warning',
+        episodeId: program.episodeId,
+        path: '/program/boardLayouts',
+        message: 'راجع عرض المشهد على الموبايل. قد يحتاج الطالب لتدوير الشاشة لعرض السبورة كاملة.',
+      },
+    ]);
+  }
+  if (upright && shared && !whiteboardLayoutWhole(upright, program.steps)) {
     const step = program.steps.findIndex((item) => !whiteboardLayoutWhole(upright, [item]));
     const op = upright.steps[program.steps[step]!.id]!.indexOf(null);
     add([
@@ -793,7 +806,7 @@ export function refreshBoardLayoutIssues(scene: AppScene, checked: WhiteboardChe
     code === 'WHITEBOARD_LAYOUT_OVERLAP' || code === 'WHITEBOARD_OUT_OF_BOUNDS';
   const issues = [
     ...(scene.generationIssues ?? []).filter(
-      ({ code }) => !layoutCode(code) && code !== 'WHITEBOARD_MEASUREMENT_UNAVAILABLE',
+      ({ code }) => !layoutCode(code) && code !== 'WB_REVIEW_OVERLAP' && code !== 'WHITEBOARD_MEASUREMENT_UNAVAILABLE',
     ),
     ...checked.findings
       .filter(({ code }) => layoutCode(code))

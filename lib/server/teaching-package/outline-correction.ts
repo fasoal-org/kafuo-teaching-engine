@@ -32,7 +32,10 @@ import {
 } from '@openmaic/generation';
 
 import { teachingFigureIdsOf, teachingRoleOf } from '@/lib/server/teaching-package/teaching-scene';
-import { pendingBoardMessage, boardResumeRequirements } from './whiteboard-episode/pending-reason';
+import { planForValidation, type AttemptOwner } from './practice-validation';
+import { pendingBoardMessage, boardResumeRequirements, retryablePracticeRows } from './whiteboard-episode/pending-reason';
+import { isQuizDefect, planAdvice } from './whiteboard-episode/teacher-review';
+import { figureForTeacher, mixedBoardParts } from './whiteboard-episode/source-advisory';
 import { resolveBoardFigureReferences } from './whiteboard-episode/figure-references';
 import {
   buildEpisodeDependencyGraph,
@@ -43,7 +46,6 @@ import {
 import {
   ATTEMPT_MAX_QUESTIONS,
   ATTEMPT_OUTLINE_SUFFIX,
-  isAttemptOutline,
 } from '@/lib/server/teaching-package/attempt-quizzes';
 import {
   BOOK_COVERAGE_INCOMPLETE,
@@ -215,6 +217,7 @@ export interface OutlineDiagnosisContext {
    * plan with it; a checkpoint judges an edit with the same rules from what the attempt
    * retained, so a changed quiz is never resumed as if it were still bound.
    */
+  isEnginePractice?: AttemptOwner;
   quizBindingIssues?: (outlines: readonly SceneOutline[]) => OutlineDiagnostic[];
   /** Checkpoint phase when re-diagnosing a paused attempt (`'outline'` or `'scenes'`). */
   phase?: GenerationCheckpointPhase;
@@ -334,7 +337,8 @@ export function appOutlineDiagnostics(
         context.bookParts,
         context.bookPartsAsPrinted,
         context.flow,
-      ),
+      ).filter((issue) => !(context.bookStructure?.developmentModel &&
+        mixedBoardParts(issue, outlines[issue.outlineIndex ?? -1]))),
     );
   }
   return diagnostics;
@@ -346,17 +350,6 @@ export interface CandidateDiagnosis {
   blocking: OutlineDiagnostic[];
 }
 
-function remapOutlineIndex(
-  diagnostics: readonly OutlineDiagnostic[],
-  plannedIndices: readonly number[],
-): OutlineDiagnostic[] {
-  return diagnostics.map((diagnostic) => {
-    if (diagnostic.outlineIndex === undefined) return diagnostic;
-    const mapped = plannedIndices[diagnostic.outlineIndex];
-    return mapped !== undefined ? { ...diagnostic, outlineIndex: mapped } : diagnostic;
-  });
-}
-
 /**
  * P1 (g5.v13): consistency checks for engine-injected attempt quizzes (count, keys, target
  * slide) when re-diagnosing a scenes-phase checkpoint without running plan-only rules on them.
@@ -364,10 +357,11 @@ function remapOutlineIndex(
 function attemptQuizConsistencyDiagnostics(
   outlines: readonly SceneOutline[],
   plannedIds: ReadonlySet<string>,
+  practice: ReadonlySet<number>,
 ): OutlineDiagnostic[] {
   const diagnostics: OutlineDiagnostic[] = [];
   outlines.forEach((outline, index) => {
-    if (!isAttemptOutline(outline)) return;
+    if (!practice.has(index)) return;
     const baseId = outline.id.slice(0, -ATTEMPT_OUTLINE_SUFFIX.length);
     if (!plannedIds.has(baseId)) {
       diagnostics.push({
@@ -415,23 +409,10 @@ export function diagnoseCandidateOutlines(
   const lessonBudget =
     context.allowNarrationPoints === true || context.bookStructure?.lessonBudget === true;
 
-  // P1 (g5.v13): engine-injected attempt quizzes (and guide-written attempts attached to
-  // them) are injected AFTER the plan gate, so the plan rules (`analyzeOutlines` flow check
-  // and `EXERCISES_MISPLACED`) must judge only the planned outlines while keeping the
-  // injected attempts unchanged in the stored outline list.
-  const hasInjectedAttempts = lessonBudget && outlines.some((outline) => isAttemptOutline(outline));
-  const plannedIndices: number[] = [];
-  const plannedInput: SceneOutline[] = [];
-  if (hasInjectedAttempts) {
-    outlines.forEach((outline, index) => {
-      if (!isAttemptOutline(outline)) {
-        plannedIndices.push(index);
-        plannedInput.push(outline);
-      }
-    });
-  }
-
-  const planned = hasInjectedAttempts ? plannedInput : outlines;
+  const { planned, practice, restore, remap } = planForValidation(
+    outlines,
+    context.isEnginePractice ?? (lessonBudget ? 'legacy' : undefined),
+  );
   const whiteboard = planned.some((outline) => outline.type === 'whiteboard-episode');
   const graphDiagnostics = whiteboard ? episodeDependencyDiagnostics(planned) : [];
   const analysis = analyzeOutlines(planned, {
@@ -453,7 +434,16 @@ export function diagnoseCandidateOutlines(
     ...(lessonBudget ? { allowNarrationPoints: true } : {}),
   });
 
-  if (!hasInjectedAttempts) {
+  const needsCorrection = (issue: OutlineDiagnostic) => {
+    if (!whiteboard || !context.bookStructure?.developmentModel) return true;
+    const row = issue.outlineId ? outlines.find(o => o.id === issue.outlineId)
+      : analysis.outlines[issue.outlineIndex ?? -1];
+    return !(figureForTeacher(issue) || isQuizDefect(issue, row) ||
+      planAdvice(issue, analysis.outlines, context.flow));
+  };
+  const blocking = blockingOutlineDiagnostics(analysis).filter(needsCorrection);
+
+  if (!practice.size) {
     const normalized = analysis.outlines.map((outline, index) => ({
       ...outline,
       order: index + 1,
@@ -469,9 +459,9 @@ export function diagnoseCandidateOutlines(
       outlines: normalized,
       repairs: analysis.repairs,
       blocking: [
-        ...blockingOutlineDiagnostics(analysis),
+        ...blocking,
         ...graphDiagnostics,
-        ...appOutlineDiagnostics(normalized, context),
+        ...appOutlineDiagnostics(normalized, context).filter(needsCorrection),
         ...(budgetDiagnostic ? [budgetDiagnostic] : []),
       ],
     };
@@ -481,12 +471,8 @@ export function diagnoseCandidateOutlines(
     ...outline,
     order: index + 1,
   }));
-  const appDiagnostics = appOutlineDiagnostics(normalizedPlanned, context);
-  const recombined = [...outlines];
-  plannedIndices.forEach((origIndex, plannedIdx) => {
-    recombined[origIndex] = normalizedPlanned[plannedIdx]!;
-  });
-  const ordered = recombined.map((outline, index) => ({ ...outline, order: index + 1 }));
+  const appDiagnostics = appOutlineDiagnostics(normalizedPlanned, context).filter(needsCorrection);
+  const ordered = restore(normalizedPlanned);
   const plannedIds = new Set(normalizedPlanned.map((outline) => outline.id));
   const budgetDiagnostic =
     context.phase === 'scenes' && context.bookStructure?.mathV5Depth !== true
@@ -496,12 +482,12 @@ export function diagnoseCandidateOutlines(
 
   return {
     outlines: ordered,
-    repairs: remapOutlineIndex(analysis.repairs, plannedIndices),
+    repairs: remap(analysis.repairs),
     blocking: [
-      ...remapOutlineIndex(blockingOutlineDiagnostics(analysis), plannedIndices),
-      ...remapOutlineIndex(graphDiagnostics, plannedIndices),
-      ...remapOutlineIndex(appDiagnostics, plannedIndices),
-      ...attemptQuizConsistencyDiagnostics(ordered, plannedIds),
+      ...remap(blocking),
+      ...remap(graphDiagnostics),
+      ...remap(appDiagnostics),
+      ...attemptQuizConsistencyDiagnostics(ordered, plannedIds, practice).filter(needsCorrection),
       ...(budgetDiagnostic ? [budgetDiagnostic] : []),
     ],
   };
@@ -730,7 +716,10 @@ export function diagnosisContextFromCheckpoint(
   }
   return {
     ...(assessments
-      ? { quizBindingIssues: (outlines) => plannerIssuesOf(assessments, outlines, flow) }
+      ? {
+          quizBindingIssues: (outlines) => plannerIssuesOf(assessments, outlines, flow),
+          isEnginePractice: (id) => !!assessments.origins && isEngineAttempt(id, assessments.origins),
+        }
       : {}),
     ...(coverageBook ? { bookStructure: coverageBook } : {}),
     ...(parts && checkpoint.phase !== 'scenes' ? { bookParts: parts } : {}),
@@ -1737,6 +1726,7 @@ export function buildCorrectionView(
   // diagnostic identities and the server's resume decision.
   const rows = checkpoint.sourceRefs.partialWhiteboard;
   const requirements = boardResumeRequirements(checkpoint, attempt);
+  const retryable = retryablePracticeRows(checkpoint, attempt);
   const boardMessages = new Map(
     diagnostics.flatMap((d) => {
       if (d.code !== 'WHITEBOARD_PARTIAL' || !d.outlineId) return [];
@@ -1744,7 +1734,9 @@ export function buildCorrectionView(
       return [
         [
           d.outlineId,
-          pendingBoardMessage(d.message, previous?.[0], previous?.[1] === 'WB_INSTRUCTION_RETRIED'),
+          retryable.has(d.outlineId)
+            ? 'السؤال التدريبي وحلّه جاهزين للاستكمال من نفس المصدر.'
+            : pendingBoardMessage(d.message, previous?.[0], previous?.[1] === 'WB_INSTRUCTION_RETRIED'),
         ] as const,
       ];
     }),

@@ -16,6 +16,7 @@ import {
 } from '@/lib/server/teaching-package/guide-answers';
 import type { GuideWrittenAttempt } from '@/lib/server/teaching-package/guide-written-attempts';
 import type { BookUnitFacts } from '@/lib/server/teaching-package/hidden-step-types';
+import { isProviderImageDescription } from '@/lib/server/teaching-package/learner-first-source';
 import {
   printedNumbersIn,
   restored,
@@ -70,6 +71,36 @@ export function exerciseRows(text: string): string {
     changes.set(index, ordered.join('\n'));
   }
   return changes.size ? rows.map((line, i) => changes.get(i) ?? line).join('\n') : text;
+}
+
+/** A closed label between complete angle measurements starts a second exercise.
+ * Keep the printed labels and algebra intact. Never split a parenthesized value.
+ * Apply the same reading to selection, guide matching and the learner's attempt. */
+export function inlineAngleExercises(text: string): string {
+  if (!text.includes('الزوايا') || !text.includes('\\angle')) return text;
+  const lines = text.split('\n');
+  const opening = /^\s*\((\d{1,3})\)\s+m\\angle\s+\d+\s*=/u;
+  const boundary = /\^\\circ(\s+)\((\d{1,3})\)\s+m\\angle\s+\d+\s*=/gu;
+  for (const [i, raw] of lines.entries()) {
+    const line = westernDigits(raw);
+    const first = opening.exec(line);
+    if (!first || !/\^\\circ\s*$/u.test(line)) continue;
+    const marks = [...line.matchAll(boundary)];
+    if (marks.length !== 1 || Number(marks[0]![2]) !== Number(first[1]) + 1) continue;
+    const mark = marks[0]!;
+    const cut = mark.index! + '^\\circ'.length;
+    lines[i] = raw.slice(0, cut) + '\n' + raw.slice(cut + mark[1]!.length);
+    // A neighbouring illustration's extracted numerals can masquerade as another
+    // exercise. Only drop a standalone English visual description with that prefix.
+    const adjacent = lines[i + 1]?.trim();
+    if (
+      adjacent &&
+      /^(?:\d{1,3}\s+){3,}(?:A|An|The)\s/u.test(westernDigits(adjacent)) &&
+      isProviderImageDescription(adjacent.replaceAll(';', '.'))
+    )
+      lines[i + 1] = '';
+  }
+  return lines.join('\n');
 }
 
 /** A printed row of two angle equations followed by the next row of

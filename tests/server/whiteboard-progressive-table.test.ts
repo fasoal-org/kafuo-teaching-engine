@@ -103,6 +103,38 @@ describe('progressive table placement', () => {
     });
   });
 
+  it('resolves a math gesture to the revealed statement, never another cell or the grid', async () => {
+    const formula = String.raw`\(\angle 3\cong\angle 1\)`;
+    const grid = { ...table, rows: [['العبارة', 'المبرر'], ['', formula]], from: null };
+    const reveal = { ...cell, column: 0, text: formula, from: null };
+    const mark = {
+      op: 'mark',
+      id: 'point',
+      style: 'circle',
+      persistence: 'temporary',
+      target: { id: table.id, row: 1, column: 0, math: String.raw`\angle 1` },
+    };
+    const place = (input: string) =>
+      resolveBoardPlacement(input, {
+        ...context,
+        boardLinks: true,
+        guidedBoard: true,
+        semanticMarks: true,
+      });
+    const input = raw([grid], [reveal], [mark]);
+    const placed = await place(input);
+    const steps = JSON.parse(placed).program.steps;
+    const ink = steps[1].ops[0];
+    expect(ink).toMatchObject({ op: 'write', text: formula });
+    expect(steps[2].ops[0].target).toEqual({ ...mark.target, members: [ink.id] });
+    expect(await place(input)).toEqual(placed);
+    await expect(place(raw([grid], [mark], [reveal]))).rejects.toThrow();
+    const ambiguous = { ...reveal, text: formula + ' ' + formula };
+    await expect(place(raw([grid], [ambiguous], [mark]))).rejects.toThrow(/pen target/);
+    const missing = { ...reveal, text: String.raw`\(\angle 10\)` };
+    await expect(place(raw([grid], [missing], [mark]))).rejects.toThrow(/pen target/);
+  });
+
   it('keeps an ordinary table native', async () => {
     const result = JSON.parse(await resolveBoardPlacement(raw([table]), context));
     expect(result.program.steps[0].ops).toMatchObject([{ op: 'table', rows: table.rows }]);

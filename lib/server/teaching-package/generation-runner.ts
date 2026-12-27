@@ -1,3 +1,5 @@
+import { questionSourceWarnings, reviewableSequence, teacherPlannerFindings } from './whiteboard-episode/teacher-review';
+import { bookAttemptQuestions, isBookAttempt } from './math-attempt-questions';
 /**
  * In-process Teaching Package generation runner (plan §8.3/§4.3.8), mirroring
  * `lib/server/classroom-job-runner.ts`: an in-memory `Map<string, Promise>`
@@ -1136,9 +1138,13 @@ function projectSourceTasks(
   });
   // A resumed plan keeps the bindings it was made with. When the plan is a failed
   // predecessor's, admission copied them to this row with its label.
+  const advisoryChecks = new Set(
+    resolvedTeachingModeOf(kafuo.teachingMode) === 'whiteboard' &&
+    isDevelopmentTeachingModel(kafuo.teachingModel) ? questionSourceWarnings(projection) : [],
+  );
   const unresolved = new Set([
     ...(mathLayout?.invalidUnitIds ?? []),
-    ...projection.unboundHoldUnitIds,
+    ...projection.unboundHoldUnitIds.filter(id => !advisoryChecks.has(id)),
     ...(projection.input.unprovenFigureTasks ?? []).map((t) => t.unitId),
     ...(mathLayout?.tasks ?? [])
       .filter((t) => t.status === 'review' && t.kind !== 'question')
@@ -2233,7 +2239,7 @@ async function runKafuoAttempt(
   if (
     plannerV3 &&
     !plannerV3.pendingSource.length &&
-    plannerV3.projection.unboundHoldUnitIds.length > 0
+    plannerV3.projection.unboundHoldUnitIds.some(id => plannerV3.unresolved.has(id))
   ) {
     // Its exact words or its figure could not be proved, so nothing would hold the learner's
     // attempt on it. One that is proved is held natively (`math-planner-holds.ts`). A plan
@@ -2270,6 +2276,7 @@ async function runKafuoAttempt(
     Object.assign(coverageBook!, bookUnits);
     bookPartMap!.isBoundQuiz = (outlineId) => assessments.bindingOf(outlineId) !== undefined;
     // A new plan, a corrected one and one taken over from a failed attempt are judged alike.
+    diagnosisContext.isEnginePractice = (id) => isEngineAttempt(id, planOrigins);
     diagnosisContext.quizBindingIssues = (outlines) => [
       ...assessments.diagnostics(outlines),
       ...embeddedHoldDiagnostics(outlines, plannerV3.embeddedHolds),
@@ -2372,8 +2379,33 @@ async function runKafuoAttempt(
     ...(plannerV3
       ? {
           mathPlannerV3: plannerV3.input,
+          ...(mathLayout?.concepts.length
+            ? {
+                conceptDiagrams: mathLayout.concepts,
+                materializeConcepts: async (stageId: string, units: Set<string>) => {
+                  const approved = screenedVisuals.approved.filter(
+                    (im) =>
+                      im.recoveredMathCrop &&
+                      !mathLayout.excluded.has(im.id) &&
+                      !mathLayout.owners.has(im.id) &&
+                      mathLayout.concepts.some(
+                        (c) => units.has(c.unitId) && c.imageId === im.id && c.sha256 === im.sha256,
+                      ),
+                  );
+                  if (!approved.length) return [];
+                  return (await materializeSourceImages(approved, stageId, kafuo.contentResource.id))
+                    .manifest;
+                },
+              }
+            : {}),
           ...(mathLayout
             ? {
+                ...(coverageProfile === 'math-board-36' && {
+                  bookPractice: (outline: SceneOutline) =>
+                    isBookAttempt(outline, planOrigins, kafuo.bookStructure)
+                      ? bookAttemptQuestions(outline, plannerV3.evidence(), kafuo.bookStructure ?? null)
+                      : null,
+                }),
                 mathAttemptMedia: {
                   tasks: plannerV3.projection.taskFigures,
                   evidence: plannerV3.evidence(),
@@ -2381,6 +2413,7 @@ async function runKafuoAttempt(
                 },
               }
             : {}),
+          reviewQuestionUnitIds: questionSourceWarnings(plannerV3.projection),
           ...(plannerV3.pendingSource.length
             ? { pendingMathSourceUnitIds: plannerV3.pendingSource }
             : {}),
@@ -3145,6 +3178,7 @@ async function runKafuoAttempt(
         // admin-correctable: a candidate that fails them pauses the attempt
         // (plan §3.2) instead of failing it, still before any reservation.
         correction: {
+          isEnginePractice: diagnosisContext.isEnginePractice,
           // An issue a person ignored on the checkpoint this run resumes.
           ...(resume
             ? {
@@ -3774,6 +3808,8 @@ async function runKafuoAttempt(
                     .map(({ id }) => id),
                 ),
               });
+        if (teachingMode === 'whiteboard' && isDevelopmentTeachingModel(kafuo.teachingModel))
+          plannerIssues = teacherPlannerFindings(plannerIssues);
         plannerWarnings = plannerIssues.map(({ code, outlineId, message }) => ({
           code,
           ...(outlineId ? { outlineId } : {}),
@@ -3922,7 +3958,8 @@ async function runKafuoAttempt(
         result.outlines,
         isBookPartPlacementModel(kafuo.teachingModel) ? droppedCheckQuizIds : undefined,
       );
-      if (!flowCheck.valid) {
+      if (!flowCheck.valid && !(teachingMode === 'whiteboard' &&
+        isDevelopmentTeachingModel(kafuo.teachingModel) && reviewableSequence(flowCheck))) {
         // Discovered after Scene generation: the Stage is RETAINED and only the
         // Scenes the violation can be scoped to are regenerated on resume
         // (plan §3.5). A violation that cannot be scoped keeps the historical

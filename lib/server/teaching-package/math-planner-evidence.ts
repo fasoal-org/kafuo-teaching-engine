@@ -81,7 +81,7 @@ export interface AssessmentEvidence {
   guide: Pick<ResolvedTeacherGuide, 'keyed'> | null;
   /** Every record of the guide as sent, held and unresolved ones included. */
   guideItems: readonly (Pick<KafuoTeacherGuideItem, 'contentUnitId' | 'label' | 'status'> &
-    Partial<Pick<KafuoTeacherGuideItem, 'answer'>>)[];
+    Partial<Pick<KafuoTeacherGuideItem, 'answer' | 'modelAnswer'>>)[];
   /** The units' prompt text. */
   unitTexts: ReadonlyMap<string, string>;
   factUnits: readonly FactUnit[];

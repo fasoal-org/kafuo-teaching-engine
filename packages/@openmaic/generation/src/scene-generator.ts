@@ -6,6 +6,7 @@
  */
 
 import { nanoid } from 'nanoid';
+import { mathQuizOpening } from './whiteboard-teacher.js';
 import katex from 'katex';
 import type {
   Action,
@@ -294,6 +295,8 @@ export interface SceneContentOptions {
 }
 
 export interface SceneActionsOptions {
+  /** Only for the opening of a governed Najdi maths whiteboard quiz. */
+  mathQuizTeacher?: { learnerLevel?: string };
   ctx?: SceneGenerationContext;
   agents?: AgentInfo[];
   userProfile?: string;
@@ -2644,7 +2647,9 @@ export async function generateSceneActions(
     }
 
     const response = await aiCall(
-      prompts.system,
+      options.mathQuizTeacher
+        ? mathQuizOpening(options.mathQuizTeacher.learnerLevel) + '\n\n' + prompts.system
+        : prompts.system,
       options.correctiveContext
         ? withActionsCorrection(prompts.user, options.correctiveContext)
         : prompts.user,

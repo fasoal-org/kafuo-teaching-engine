@@ -191,6 +191,7 @@ export function v3Input(shape: V3FixtureShape = {}): MathPlannerV3Input {
       teachingRoles: ['explanation', 'worked_example', 'activity', 'summary'],
     })),
     unitMap: units,
+    applicationGroups: [],
     exerciseGroups: groups,
     tailOrder: shape.tail ?? (groupCount === 0 ? ['summary'] : ['summary', 'groups']),
     ...(shape.guide

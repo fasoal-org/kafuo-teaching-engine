@@ -66,6 +66,8 @@ export interface WhiteboardWriterOptions
     context: string;
     /** Profile-specific assessment text; legacy recovery still reads rules. */
     compactRules?: string;
+    /** The approved ordinary example already carries the full conversation. */
+    workedExampleTurns?: boolean;
     /** Actual scoped task wording used to select pronunciation examples. */
     symbolMaterials?: readonly string[];
   };
@@ -317,10 +319,10 @@ function episodePrompt(
     }
     systemRules = compactBoardRules(systemRules, board);
     if (board.compactSceneMathFlow) {
-      systemRules = compactMathFlowSection(systemRules, outline, options);
+      systemRules = compactMathFlowSection(systemRules, outline, options, board.scopedMathTeaching);
     }
     const narrationRules = board.compactEpisodeContract && typeof learnerFirst.learnerFirstNarrationRules === 'string'
-      ? compactEpisodeNarrationRules(learnerFirst.learnerFirstNarrationRules, outline, options)
+      ? compactEpisodeNarrationRules(learnerFirst.learnerFirstNarrationRules, outline, options, board.scopedMathTeaching)
       : learnerFirst.learnerFirstNarrationRules;
     const questionRules = board.compactEpisodeContract && options.episodeContract?.compactRules !== undefined
       ? options.episodeContract.compactRules

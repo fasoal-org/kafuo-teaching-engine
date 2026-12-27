@@ -1094,7 +1094,7 @@
     "prevPart": "Previous part",
     "nextPart": "Next part",
     "checkpoint": "Quiz",
-    "previewError": "Could not open the board. Retry or open the preview from the lesson page.",
+    "previewError": "Could not open the board. In the same browser, open the lesson package and choose “Try as student”. Allow a new tab if the browser blocked it.",
     "evidenceSaveFailed": "Could not save the board preview for review.",
     "resumeLesson": "Continue lesson",
     "returnToTeacher": "Return to explanation",

@@ -1,3 +1,4 @@
+import { teacherPlannerFindings } from './whiteboard-episode/teacher-review';
 /**
  * What a mathematics Planner V3 lesson really delivers of its plan, read from its live Scenes:
  * the final questions of each quiz, the episodes that wait for one, and the pause on a check
@@ -266,6 +267,8 @@ export interface PlannerDefect {
    * such entry, or its order is wrong.
    */
   rewriteOutlineId?: string;
+  /** Quiz that alone caused a not-delivered gate, even if it cannot be rewritten. */
+  incompleteQuizId?: string;
   /** Why a printed check is not held. */
   problem?: EmbeddedHoldProblem;
   /** Which printed check of the unit is not held. */
@@ -763,7 +766,7 @@ export function plannerDefects(input: PlannerDeliveryInput): PlannerDefect[] {
       code: 'QUIZ_GATE_NOT_DELIVERED',
       outlineId,
       ...sceneIdOf(outlineId),
-      ...(reason === 'not_delivered' ? rewritten(quizId) : {}),
+      ...(reason === 'not_delivered' ? { ...rewritten(quizId), incompleteQuizId: quizId } : {}),
       message: `episode ${outlineId} waits for quiz ${quizId}, which ${
         reason === 'not_in_plan'
           ? 'is no quiz of the plan'
@@ -1071,14 +1074,17 @@ export async function readPlannerJudge(
   });
   return {
     evidence,
-    defectsOf: (scenes, plan = outline) =>
-      plannerDefects({
+    defectsOf: (scenes, plan = outline) => {
+      const findings = plannerDefects({
         plan: snapshot,
         outlines: plan?.outlines ?? [],
         scenes: orderedScenes(scenes),
         evidence,
         droppedQuizIds,
-      }),
+      });
+      return scenes.some(scene => scene.type === 'whiteboard-episode')
+        ? teacherPlannerFindings(findings) : findings;
+    },
   };
 }
 

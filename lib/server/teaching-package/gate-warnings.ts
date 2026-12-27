@@ -138,6 +138,11 @@ function digestOf(value: unknown): string {
 
 const byId = (a: { id: string }, b: { id: string }) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 
+// A different figure, source unit, teaching block or slide edit needs a new decision.
+export function boardSourceDigest(scene: AppScene, evidence: unknown): string {
+  return digestOf([scene.id, sceneEditDigest(scene), evidence]);
+}
+
 /** A `slides` scope: each slide's content except its geometry, in id order. */
 export function slideScopeDigest(scenes: readonly AppScene[]): string {
   return digestOf([...scenes].sort(byId).map((scene) => [scene.id, sceneEditDigest(scene)]));

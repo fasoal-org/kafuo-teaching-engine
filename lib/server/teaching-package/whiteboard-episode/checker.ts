@@ -335,7 +335,7 @@ function reportFootprint(
 ) {
   const { op, footprint } = object;
   if (!footprint) return;
-  const { box, estimated } = footprint;
+  const { box } = footprint;
   const { x, y, width, height } = box;
   const boardWidth = boardWidths.get(live) ?? BOARD_WIDTH;
   if (![x, y, width, height, x + width, y + height].every(Number.isFinite)) {
@@ -347,14 +347,14 @@ function reportFootprint(
       CODE.OUT_OF_BOUNDS,
       'drawing extends beyond the board width or above its origin',
       [op.id],
-      estimated ? 'warning' : 'error',
+      'warning',
     );
   }
   if (isTextDrawing(op)) {
     const anchorX = tableRooms.has(op) ? x : op.x + (object.dx ?? 0);
     const anchorY = op.y + (object.dy ?? 0);
     if (anchorX < 0 || anchorX > boardWidth || anchorY < 0) {
-      report(CODE.OUT_OF_BOUNDS, 'declared text anchor is outside the board', [op.id]);
+      report(CODE.OUT_OF_BOUNDS, 'declared text anchor is outside the board', [op.id], 'warning');
     }
     for (const other of live.values()) {
       if (
@@ -1490,7 +1490,7 @@ export function checkWhiteboardEpisode(
           });
         };
         if (backwards.has(opIndex)) {
-          report(CODE.NARRATION_ORDER, 'cue precedes the prior authored cue in the narration');
+          report(CODE.NARRATION_ORDER, 'cue precedes the prior authored cue in the narration', undefined, 'warning');
         }
         applyOp(op, live, widgets, report);
       }

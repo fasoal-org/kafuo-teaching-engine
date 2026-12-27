@@ -698,6 +698,8 @@ export function projectMathPlannerInput(input: MathPlannerProjectionInput): Math
         unitMap[index]!.element === 'exercise',
     ),
   );
+  // The Planner and the coverage check use the same grouping permissions.
+  const applicationGroups = applicationGroupsOf(applicationUnitIds, input);
   const teacherGuideRecords = guideRecordsOf(input);
   const tailOrder: MathPlannerTail =
     groups.length === 0
@@ -816,6 +818,7 @@ export function projectMathPlannerInput(input: MathPlannerProjectionInput): Math
       ...(input.learnerLevel ? { learnerLevel: input.learnerLevel } : {}),
       objectiveMap,
       unitMap,
+      applicationGroups,
       exerciseGroups: groups,
       tailOrder,
       ...(teacherGuideRecords ? { teacherGuideRecords } : {}),
@@ -847,7 +850,7 @@ export function projectMathPlannerInput(input: MathPlannerProjectionInput): Math
     questionSources,
     taskFigures: provedFigures,
     applicationUnitIds,
-    applicationGroups: applicationGroupsOf(applicationUnitIds, input),
+    applicationGroups,
     headingTasks: Object.fromEntries(
       [...headingOf].filter(([id]) => book.get(id)?.element === 'try_it'),
     ),

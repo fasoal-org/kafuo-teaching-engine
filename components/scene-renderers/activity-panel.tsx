@@ -23,6 +23,7 @@
  * acknowledgement only), and recognition gets the replay and help facts.
  */
 import { BoardHelpOffer, answerHelpReason } from './board-help-offer';
+import { boardTaskDisplay, independentBoardNumber } from '@/lib/interaction/board-task-display';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Clock, HelpCircle, Lightbulb, SkipForward, Timer } from 'lucide-react';
 
@@ -1529,11 +1530,25 @@ function ActivityPanelBody({
         </p>
       )}
       <p className="mb-3 text-sm font-medium leading-relaxed text-gray-800 dark:text-gray-100">
-        {action.prompt}
+        {boardTaskDisplay(action)}
       </p>
 
       {!done && (
         <div className="space-y-3">
+          {independentBoardNumber(action) && (
+            <label className="block text-xs">
+              {/[ء-ي]/u.test(action.prompt)
+                ? 'باقي الحل والتبرير (مسودة اختيارية، لا تُرسل ولا تُحفظ)'
+                : 'Working and reasons (optional scratchpad, not sent or saved)'}
+              <textarea
+                key={action.id}
+                dir="auto"
+                rows={2}
+                disabled={state.phase !== 'answering'}
+                className="mt-1 block w-full rounded border bg-transparent p-2 text-sm"
+              />
+            </label>
+          )}
           {action.inputType === 'choice' ? (
             <div className="grid gap-2" role="radiogroup">
               {(action.options ?? []).map((option) => (

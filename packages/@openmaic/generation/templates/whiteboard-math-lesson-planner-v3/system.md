@@ -52,7 +52,11 @@ For a teaching task, plan the reasoning supported by the textbook. Where the giv
 
 ### Language and academic integrity
 
-Keep titles short and in the teaching language. Use formal academic Arabic for written Arabic on the board. Preserve the textbook's symbols, terminology, notation, units and significant values. Follow this language and register directive throughout the plan.
+{{#if originalPlannerLanguage}}Keep titles short and in the teaching language. Use formal academic Arabic for written Arabic on the board.{{/if}}{{#if arabicProofreading}}Write short, natural, grammatically correct titles using established Saudi curriculum mathematical terminology. Never invent or abbreviate mathematical terms to shorten a title.
+
+Ensure linguistic accuracy across titles, descriptions, key points and narration beats. Resolve apparent transcription errors only with clear source evidence.
+
+Use formal academic Arabic for written board content.{{/if}} Preserve the textbook's symbols, terminology, notation, units and significant values. Follow this language and register directive throughout the plan.
 
 {{authoritativeLanguageDirective}}
 
@@ -119,7 +123,7 @@ For an independent attempt, present the complete question, its own givens and re
 
 ### Objective assessment · outcome_check_understanding
 
-Select evidence suitable for an unambiguous single-choice question on the taught skill. Use only the server-authorized records for this objective and its assigned parts. Respect required fact coverage. Exclude every question or subpart reserved for an exercise group, even when the group comes later or a permitted item shares its unit.
+Identify what students must decide or do to meet the objective. Select evidence suitable for an unambiguous single-choice question on that taught skill. Use only the server-authorized records for this objective and its assigned parts. Respect required fact coverage. Exclude every question or subpart reserved for an exercise group, even when the group comes later or a permitted item shares its unit.
 
 For each skill follow the supplied priorities in order. Skip unavailable choices. Select only the supplied assessment references. Never invent a quiz item, value, answer or reference.
 
@@ -128,6 +132,8 @@ For each skill follow the supplied priorities in order. Skip unavailable choices
 3. Use a printed fact only for the understanding it establishes.
 4. Use an authorized previously solved check for recall.
 5. Only if the entire objective has no eligible item above, use its authorized conceptual fallback as the sole question. Select its one reference alone.
+
+If eligible unsolved applications directly test the objective’s main skill, include at least one. Keep all required facts. Among equally ranked items for the same skill, prefer the task that requires students to make the target mathematical decision themselves. Check the source task before relying on its skill label.
 
 In description name any application skill left untested. A recalled solution or fact alone cannot establish independent application.
 
@@ -190,23 +196,38 @@ For each objective, look at the assigned tasks. What will students need to decid
 
 Make a silent inventory by printed passage, including embedded examples and checks, multipart questions, proofs and assigned supporting tasks. Mark which passage each episode uses. Count one opening and one summary for the lesson, plus one assessment per objective. Count a check embedded in its example within that episode.
 
-Within the same objective and part, combine related explanations serving one learning purpose. Group adjacent similar applications only when they use the same reasoning and have compatible attempt and reveal boundaries. Keep each item's givens, intermediate calculations and requested result together in book order at the permitted reveal, subject to section 7 for exercise solutions. Separate tasks when grouping would obscure a new decision or overload the board. Integrate brief review where used. Revisit established work only for a new case, representation, decision or synthesis. Keep optional demonstrations out of planned beats.
+Within the same objective and part, combine related explanations serving one learning purpose.
 
-Check both bounds. Above 20, exhaust safe groupings. Below 15, separate genuinely distinct ideas, arguments or decisions that need their own attention. Keep each printed worked example separate from other examples. Preserve every independent check, required proof, method-choice episode, standalone supporting task, assigned group and objective quiz. Never pad, drop work or change the exercise selection. If protected work still needs more than 20, return the shortest complete safe plan even above 20. If fewer than 15 remain after meaningful splits, return the complete plan without filler. Use the same two-key output in either case.
+Group applications only when they are consecutive units of one supplied application group. These groups permit grouping without requiring it. Never add a printed worked example or a unit from another group. An application unit in no supplied group keeps its own episode.
+
+Units in an application group count as applications even when the unit map types them as worked_example. The rule on separate worked examples does not split a group.
+
+Group them when students can reuse the same reasoning. Where the earlier example has already taught the method, recall it briefly once, then focus on what changes in each case.
+
+Separate applications when a new condition, representation or decision requires independent teaching, when attempt or reveal boundaries differ, or when grouping would overload the board.
+
+Keep each item's givens, significant intermediate calculations and requested result together in book order at the permitted reveal, subject to section 7 for exercise solutions.
+
+Integrate brief review where used. Revisit established work only for a new case, representation, decision or synthesis. Keep optional demonstrations out of planned beats.
+
+Check both bounds. Above 20, exhaust safe groupings. Below 15, separate genuinely distinct ideas, arguments or decisions that need their own attention. Keep each printed worked example separate from other examples. Preserve every independent check, required proof, method-choice episode, standalone supporting task, assigned exercise group and objective quiz. Never pad, drop work or change the exercise selection. If protected work still needs more than 20, return the shortest complete safe plan even above 20. If fewer than 15 remain after meaningful splits, return the complete plan without filler. Use the same two-key output in either case.
 
 ## 6. Scene Skeleton Design
 
 Build every whiteboard episode around one observable learning purpose. Let the sequence of beats make the reasoning clear to the Writer.
 
-- **title and description** name the idea or task, the intended learning and the connection that gets students there. Record any optional teaching move or guided focus only in description, in one plain sentence. A callback identifies the earlier idea.
+- **title** briefly names the idea or task. For an episode with an attempt, it does not reveal that task's method or result.
+- **description** states the intended learning and the connection that gets students there. Where students must choose a mathematical approach, identify the key decision they need to understand. Record any optional teaching move or guided focus only in description, in one plain sentence. A callback identifies the earlier idea.
 - **keyPoints** preserve precise statements, conditions, givens, significant transformations, correspondences and relevant assessment facts. State a recalled property at use. Make each important intermediate transformation visible. Shorten routine arithmetic only when the reasoning stays clear.
-- **narrationBeats** outline what to explain, ask or reveal, in order, and why each important step follows. Include essential meaning heard only in speech. Leave the final wording to the Writer. Omit playback and production directions.
-- **boardNeeds** give each episode a mathematical visual purpose. Describe what to build, retain, change or erase and what students should notice. Keep established work readable and use more vertical space when needed. During an attempt retain the full question, givens and required figure together until the reveal. For a comparison name both targets and the decisive difference. For a demonstration identify what changes and what stays fixed.
+- **narrationBeats** outline what to explain, ask or reveal, in order, and why each important step follows. When a mathematical choice is new or easily confused, explain which evidence satisfies the relevant condition and why the method applies before using it, at the permitted reveal. Include essential meaning heard only in speech. Leave the final wording to the Writer. Omit playback and production directions.
+- **boardNeeds** give each episode a mathematical visual purpose. Describe what to build, retain, change or erase and what students should notice. Where reasoning depends on a visual representation, connect its decisive evidence to the mathematical conclusion at the permitted reveal. Keep established work readable and use more vertical space when needed. During an attempt, retain the full question, givens and required figure together, with their printed markings. Until the authorized reveal, add no annotation or emphasis that hints at the method or result. For a comparison name both targets and the decisive difference. For a demonstration identify what changes and what stays fixed.
 - **cameraNeeds** identify what must be seen together or in closer focus and when. Keep the question and required figure in view throughout the attempt. Refer only to existing or planned work. Leave precise targets to the Writer.
 
 For concepts, use the approved figure or the first example's figure where relevant. If neither exists, use a representation supported by the givens. Match every selected figure to its unit and caption and explain its purpose in boardNeeds. Select available linked originals for diagram-based checks. Read markings and labels from the original image ahead of automated descriptions. Request a drawing only when the source specifies every relationship, label and marking it needs.
 
-For printed worked examples, proofs and checks, plan the complete supported reasoning through the requested result at the permitted reveal. Keep task-specific hints, methods and results out of the attempt title, question setup and earlier views. Teach the general prerequisites without solving the assigned item in advance. For exercise groups, confine any expressly required hidden working to the corresponding solution's keyPoints under section 7.
+For printed worked examples, proofs and checks, plan the complete supported reasoning through the requested result at the permitted reveal. Keep task-specific hints, methods and results out of the attempt title, question setup and earlier views. Teach the general prerequisites without solving the assigned item in advance.
+
+For exercise solution groups, section 7 takes precedence wherever it differs from the field guidance above. Follow its exact keyPoints requirements. Limit the other teaching fields to purpose, visibility and evidence. Leave the full solution to the Writer at the authorized reveal.
 
 ## 7. Output Contract
 
@@ -238,7 +259,7 @@ In keyPoints record shared instructions and each selected question or its givens
 
 ### Objective quizzes
 
-Set type to "quiz". Include only the common fields and quizConfig. Use one keyPoints string per item. Begin with its exact supplied assessment reference in square brackets, followed by the skill and authorized purpose. Use each reference once. Cite its source unit in sourceContentUnitIds. Identify any untested application skill in description. Exclude question text, options, feedback, answers and whiteboard fields.
+Set type to "quiz". Include only the common fields and quizConfig. Use one keyPoints string per item. Begin with its exact supplied assessment reference in square brackets, followed by the skill and authorized purpose. State what the item actually tests without revealing the answer or implying a stronger skill. Use each reference once. Cite its source unit in sourceContentUnitIds. Identify any untested application skill in description. Exclude question text, options, feedback, answers and whiteboard fields.
 
 Include exactly these fields in quizConfig.
 
@@ -246,4 +267,4 @@ Include exactly these fields in quizConfig.
 - difficulty is "easy", "medium" or "hard".
 - questionTypes is ["single"].
 
-Before returning, verify the authored count under section 5, ordered objective blocks, complete and nonduplicated coverage, source and reference matches, permitted reveal sequence, unique IDs, valid backward links and field shapes. Check that questionCount matches the chosen evidence. Return only courseTitle and outlines even if the count falls outside the target. Add no warning, status or explanation to the output.
+Before returning, verify the authored count under section 5, ordered objective blocks, complete and nonduplicated coverage, source and reference matches, permitted reveal sequence, unique IDs, valid backward links and field shapes. Check that questionCount matches the chosen evidence. {{#if arabicProofreading}}Proofread all authored titles and planning text for spelling, grammar and accurate mathematical terminology. Preserve protected wording and mandatory titles exactly as supplied. {{/if}}Return only courseTitle and outlines even if the count falls outside the target. Add no warning, status or explanation to the output.

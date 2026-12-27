@@ -954,6 +954,8 @@ function buildMathPlannerV3(
     attachedFigures,
   );
   return buildMathPlannerPrompt(input, {
+    arabicProofreading: whiteboardInstructionFeatures(context.whiteboardInstructionProfile)
+      ?.arabicProofreading,
     authoritativeLanguageDirective: context.authoritativeLanguageDirective,
     skillPolicyText: buildSkillPolicyText(context.teachingFlow),
     sacredText: context.sacredText,

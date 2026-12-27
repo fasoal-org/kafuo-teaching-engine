@@ -73,6 +73,10 @@ import {
   holdsExpandableBoard,
 } from '@/lib/server/teaching-package/lecture-board-validation-screen';
 import { readStageScenesOn } from '@/lib/server/teaching-package/package-review-freshness';
+import type { AppDocumentOutline } from '@/lib/document-store/persistence-types';
+import { liveTeacherWarnings } from './whiteboard-episode/live-teacher-warnings';
+import { checkSubmitBookRules } from './submit-book-rules';
+import { boardSourceWarnings } from './whiteboard-episode/board-source-warnings';
 import { openReviewFindingsWarnings } from '@/lib/server/teaching-package/review-findings-warning';
 import { scenePlayPositions } from '@/lib/server/teaching-package/scene-position';
 import { listInconclusiveScientificIssueReports } from '@/lib/server/teaching-package/scientific-issue-reports';
@@ -577,6 +581,25 @@ export const plannerDeliveryWarnings: WarningSource = async (context) => {
   });
 };
 
+// Resolve stored and current findings together, once per gate. A missing plan
+// must not hide issues recorded by the writer or the whiteboard checker.
+export const boardSourceWarningSource: WarningSource = async (context) => {
+  const { gate, version, queryable, scenes } = context;
+  if (version.teachingMode !== 'whiteboard' || !isDevelopmentTeachingModel(version.teachingModel))
+    return [];
+  const live = await scenes();
+  const stored = live.some(scene => scene.generationIssues?.length)
+    ? await boardIssueWarnings({ ...context, scenes: async () => live })
+    : [];
+  if (!live.some((scene) => scene.type === 'whiteboard-episode')) return stored;
+  const raw = await readStoredRecordOn(queryable, 'document_outlines', version.currentStageId);
+  if (!raw || !Array.isArray(raw.outlines)) return stored;
+  const plan = raw as unknown as AppDocumentOutline;
+  const check = await checkSubmitBookRules(queryable, version, live, plan);
+  const source = boardSourceWarnings(gate, live, plan, check?.mixedBoards ?? []);
+  return liveTeacherWarnings(queryable, version.id, gate, live, plan, check, stored, source);
+};
+
 /**
  * Each gate's warning sources, in the order the gate reads them.
  * SCI-02 (29 Nov 2026): `inconclusiveScientificIssueReportsSource` is registered
@@ -591,7 +614,7 @@ export const WARNING_SOURCES: Record<WarningGate, WarningSource[]> = {
     lectureBoardValidationSource,
     teachingIntentWarningSource,
     whiteboardRenderedEvidenceWarnings,
-    boardIssueWarnings,
+    boardSourceWarningSource,
     whiteboardPredecessorWarnings,
     plannerDeliveryWarnings,
     // Owner, 17 Dec 2026: the teacher's approval approves the package, so Submit raises it too.
@@ -603,7 +626,7 @@ export const WARNING_SOURCES: Record<WarningGate, WarningSource[]> = {
     lectureBoardValidationSource,
     teachingIntentWarningSource,
     whiteboardRenderedEvidenceWarnings,
-    boardIssueWarnings,
+    boardSourceWarningSource,
     whiteboardPredecessorWarnings,
     plannerDeliveryWarnings,
     // Decision 5 (owner, 28 Nov and 17 Dec 2026).

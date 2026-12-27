@@ -78,10 +78,10 @@ import {
   compareSuccessorMaterialScenes,
   isCloneOnlySuccessor,
   readProducingAttemptTeachingModel,
-  readSectionCoverageForVersion,
   teachingModelLineageDrift,
 } from '@/lib/server/teaching-package/successor-model';
-import { findUntaughtEssentialSections } from '@/lib/server/teaching-package/content-unit-coverage';
+import { uncoveredUnits } from './whiteboard-episode/live-teacher-warnings';
+import { reviewableSequence } from './whiteboard-episode/teacher-review';
 import {
   bookOrderRefusal,
   checkSubmitBookRules,
@@ -89,7 +89,7 @@ import {
   readSubmitPlanner,
   uncoveredSectionsRefusal,
 } from '@/lib/server/teaching-package/submit-book-rules';
-import { readInsertedSlideUnits } from '@/lib/server/teaching-package/scene-insertion-store';
+
 import { scenePlayPositions } from '@/lib/server/teaching-package/scene-position';
 import { deriveSceneAlignment } from '@/lib/server/teaching-package/alignment';
 import { validateSceneActionStructure } from '@/lib/server/teaching-package/action-validation';
@@ -430,27 +430,17 @@ async function assertLegacySuccessorCloneOnly(
  * counts only once "Generate slide" built a slide for it. Packages generated
  * before the gate recorded no coverage authority and pass unchanged.
  */
+function teacherDecides(version: Pick<TeachingPackageVersion, 'teachingMode' | 'teachingModel'>) {
+  return version.teachingMode === 'whiteboard' && isDevelopmentTeachingModel(version.teachingModel);
+}
+
 async function assertEssentialSectionsCovered(
   pool: ConnectableQueryable,
   versionId: string,
   scenes: readonly AppScene[],
   outline: unknown,
 ): Promise<void> {
-  const record = await readSectionCoverageForVersion(pool, versionId);
-  if (!record || record.essentialContentUnitIds.length === 0) return;
-  const gaps =
-    record.gapContentUnitIds.length > 0
-      ? {
-          gapUnitIds: new Set(record.gapContentUnitIds),
-          insertedSlideUnits: await readInsertedSlideUnits(pool, versionId),
-        }
-      : undefined;
-  const untaught = findUntaughtEssentialSections(
-    record.essentialContentUnitIds,
-    scenes,
-    outline as Parameters<typeof findUntaughtEssentialSections>[2],
-    gaps,
-  );
+  const untaught = await uncoveredUnits(pool, versionId, scenes, outline);
   if (untaught.length > 0) {
     throw new TeachingPackageError(
       'ESSENTIAL_SECTION_UNCOVERED',
@@ -740,7 +730,7 @@ async function prepareSubmitValidation(
     outlineRecord?.outlines,
     droppedCheckQuizIds,
   );
-  if (!check.valid) {
+  if (!check.valid && !(teacherDecides(version) && reviewableSequence(check))) {
     throw new TeachingPackageError(
       'TEACHING_MODEL_FLOW_MISMATCH',
       `the scene sequence does not cover the exact Teaching Model Flow (${check.violation.reason})`,
@@ -766,15 +756,17 @@ async function prepareSubmitValidation(
       { offendingSceneIds: misplacedGames },
     );
   }
-  await assertEssentialSectionsCovered(pool, version.id, document.scenes, document.outline);
-  // g5.v12 (EN-6, critical items 27 Nov 2026): the book's coverage and order, re-checked
-  // on the live Stage a person edited since the plan's gates. The same two refusals the
-  // collect-all reader lists, in the same order; every other model is not checked.
-  const bookRules = await checkSubmitBookRules(pool, version, document.scenes, document.outline);
-  const uncoveredBook = uncoveredSectionsRefusal(bookRules);
-  if (uncoveredBook) throw uncoveredBook;
-  const bookOrder = bookOrderRefusal(bookRules);
-  if (bookOrder) throw bookOrder;
+  if (!teacherDecides(version)) {
+    await assertEssentialSectionsCovered(pool, version.id, document.scenes, document.outline);
+    // g5.v12 (EN-6, critical items 27 Nov 2026): the book's coverage and order, re-checked
+    // on the live Stage a person edited since the plan's gates. The same two refusals the
+    // collect-all reader lists, in the same order; every other model is not checked.
+    const bookRules = await checkSubmitBookRules(pool, version, document.scenes, document.outline);
+    const uncoveredBook = uncoveredSectionsRefusal(bookRules);
+    if (uncoveredBook) throw uncoveredBook;
+    const bookOrder = bookOrderRefusal(bookRules);
+    if (bookOrder) throw bookOrder;
+  }
   const undelivered = await plannerDeliveryRefusal(
     pool as unknown as Queryable,
     version,
@@ -1030,7 +1022,7 @@ export async function submitBlockers(
       outlineRecord?.outlines,
       droppedCheckQuizIds,
     );
-    if (!check.valid) {
+    if (!check.valid && !(teacherDecides(version) && reviewableSequence(check))) {
       throw new TeachingPackageError(
         'TEACHING_MODEL_FLOW_MISMATCH',
         `the scene sequence does not cover the exact Teaching Model Flow (${check.violation.reason})`,
@@ -1054,19 +1046,21 @@ export async function submitBlockers(
       );
     }
   });
-  await collect(() =>
-    assertEssentialSectionsCovered(pool, version.id, document.scenes, document.outline),
-  );
-  // g5.v12 (EN-6): the book's coverage and order, each finding its own blocker.
-  const bookRules = await checkSubmitBookRules(pool, version, document.scenes, document.outline);
-  await collect(async () => {
-    const refusal = uncoveredSectionsRefusal(bookRules);
-    if (refusal) throw refusal;
-  });
-  await collect(async () => {
-    const refusal = bookOrderRefusal(bookRules);
-    if (refusal) throw refusal;
-  });
+  if (!teacherDecides(version)) {
+    await collect(() =>
+      assertEssentialSectionsCovered(pool, version.id, document.scenes, document.outline),
+    );
+    // g5.v12 (EN-6): the book's coverage and order, each finding its own blocker.
+    const bookRules = await checkSubmitBookRules(pool, version, document.scenes, document.outline);
+    await collect(async () => {
+      const refusal = uncoveredSectionsRefusal(bookRules);
+      if (refusal) throw refusal;
+    });
+    await collect(async () => {
+      const refusal = bookOrderRefusal(bookRules);
+      if (refusal) throw refusal;
+    });
+  }
   await collect(async () => {
     const refusal = await plannerDeliveryRefusal(
       pool as unknown as Queryable,
@@ -1192,6 +1186,9 @@ async function enforceGovernedSkillGate(
   ];
   for (const validate of deterministic) {
     const failure = validate();
+    if (failure && teacherDecides(version) &&
+      (failure.code === 'SKILL_REQUIREMENT_UNSATISFIED' ||
+       failure.code === 'SCENE_CLASSIFICATION_INVALID')) continue;
     if (failure) throw toTeachingPackageError(failure);
   }
 

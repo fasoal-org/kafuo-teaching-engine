@@ -9,6 +9,7 @@
  * It sees no words, subject, lesson or device. The same input always gives the same board.
  */
 import { WhiteboardWriterError } from '@openmaic/generation';
+import { fitProgressiveGrid, selfContainedGrid } from './responsive-proof-table';
 import { rowSources } from './board-links';
 import { leastSize, type BoardPlanReport } from './board-view';
 import { boardMeasurement } from './checker';
@@ -39,6 +40,7 @@ export interface BoardInput {
   priorBottom: number;
   /** Keep what could be placed when a later line has no place at this width. */
   partial: boolean;
+  repairTables?: boolean;
   /** More room above a line, by its id: a teacher's line of the same sentence passes there. */
   roomier: ReadonlyMap<string, number>;
   /** Tables that are filled in while they are taught, with the text of each later cell. */
@@ -64,6 +66,7 @@ export interface ProgressiveTable {
   /** Set by the plan: column widths in source order, and the height of a row in sizes. */
   columns?: number[];
   rowHeight?: number;
+  stacked?: boolean;
   /** Set by the plan for a table with no room for its words as they are. */
   looks?: TableShape['looks'];
   blocks?: number[][];
@@ -260,16 +263,23 @@ export async function planBoard(board: BoardInput): Promise<BoardPlan> {
     const frame = node.group.container;
     if (frame) inner.set(node, node.group.right - node.group.left);
     if (node.measure.op === 'image' || node.measure.op === 'table') continue;
-    const smaller = node.math || frame ? [node.size, Math.round(node.size * 0.85), least] : [];
+    const natural = [node.measure as TextOp, ...node.versions.map((v) => v.measure as TextOp)];
+    // Inline math is indivisible. A sentence may fit across the board even when
+    // its formula alone is wider than every standard prose column.
+    const wideWrite =
+      !frame && node.measure.op === 'write' && natural.some((op) => widthOf(look(op)) > room);
+    const smaller =
+      node.math || frame || wideWrite ? [node.size, Math.round(node.size * 0.85), least] : [];
     const sizes = [node.size, ...smaller].filter(
       (size, i, all) => (size >= least || !i) && all.indexOf(size) === i,
     );
     const widths = frame ? [...wraps, inner.get(node)!].sort((a, b) => b - a) : wraps;
-    const natural = [node.measure as TextOp, ...node.versions.map((v) => v.measure as TextOp)];
     const texts = natural.map((op) =>
       sizes.map((size, i) => {
         const into: Look[] = [];
-        setText(into, i ? { ...op, size } : op, !i, widths);
+        // Try the full row last. setText retains it only if the usual wraps failed.
+        const candidates = wideWrite ? (i ? [room] : [...widths, room]) : widths;
+        setText(into, i ? { ...op, size } : op, !i, candidates);
         return into;
       }),
     );
@@ -422,6 +432,57 @@ export async function planBoard(board: BoardInput): Promise<BoardPlan> {
   if (cellBatch.length) await board.measure(cellBatch);
   for (const finish of cellPending) finish();
 
+  // Successful placements (including saved episodes) never enter repair.
+  if (board.repairTables)
+    for (const [node, table] of board.tables) {
+      const size = (tableLooks.get(node)![0]!.op as TextOp).size!;
+      const tall = size * table.rowHeight! * table.initial.length > board.height - 20;
+      if (
+        !tall &&
+        table.cells.every((cell) =>
+          cellLooks
+            .get(cell)!
+            .some(
+              (item) =>
+                widthOf(item) <= table.columns![cell.column]! - 12 &&
+                item.h <= size * table.rowHeight! - 6,
+            ),
+        )
+      )
+        continue;
+      const fit = await fitProgressiveGrid(
+        board,
+        table,
+        Math.min(room, inner.get(node) ?? room),
+        size,
+        least,
+        selfContainedGrid(board.rows, node.id),
+      );
+      if (!fit) {
+        if (tall && !table.room && !table.blocks && table.cells.length)
+          return fail(node.path, 'blockWidth');
+        continue;
+      }
+      table.stacked = fit.stacked;
+      const { columns, height, looks } = fit;
+      const main = tableLooks.get(node)![0]!;
+      table.columns = columns;
+      table.rowHeight = height / (size * table.initial.length);
+      table.looks = new Map([...looks].map(([at, op]) => [at, { text: op.text, size: op.size! }]));
+      for (const cell of table.cells) {
+        const op = looks.get(cell.row + ':' + cell.column)!;
+        cellLooks.set(cell, [look(op)]);
+      }
+      tableLooks.set(node, [
+        {
+          ...main,
+          l: 0,
+          r: fit.stacked ? columns[0]! : columns.reduce((a, b) => a + b, 0),
+          h: height,
+        },
+      ]);
+    }
+
   // ---- The board as it stands while the lesson is painted.
   const now = new Map<Element, Box>();
   const set = (element: Element, box: Box | undefined, t: number) => {
@@ -515,6 +576,7 @@ export async function planBoard(board: BoardInput): Promise<BoardPlan> {
     const { sizes, texts } = looks.get(node)!;
     const out = texts.slice(0, 1 + node.versions.filter((v) => v.t <= end).length);
     for (const [i, size] of sizes.entries()) {
+      if (i && !scroll && !node.math && !node.group.container) break;
       const chosen = out.map((bySize) => bySize[i]!.find((item) => widthOf(item) <= width));
       if (chosen.every((item) => item !== undefined)) return whole(size, chosen);
     }
@@ -607,7 +669,7 @@ export async function planBoard(board: BoardInput): Promise<BoardPlan> {
     const at = from.wide ? { left: track.left, right: track.right } : span(track);
     const width = at.right - at.left;
     if (width < Math.min(COLUMN, room) && !track.frame) return undefined;
-    const fit = fitTo(node, comfortable(node, width), end, from.scroll);
+    const fit = fitTo(node, from.scroll ? width : comfortable(node, width), end, from.scroll);
     if (!fit) return undefined;
     const w = Math.min(fit.w, width);
     const x = startOf(node, fit, track, at);
@@ -1048,8 +1110,14 @@ export async function planBoard(board: BoardInput): Promise<BoardPlan> {
   };
   const place = (node: Node, found: Seat | undefined, end: number) =>
     found ? commit(node, found, end) : tooWide(node);
-  const follow = (node: Node, track: Track, end: number, fresh: boolean) =>
-    track.frame ? inside(node, track.frame, end) : place(node, under(node, track, end, fresh), end);
+  const follow = (node: Node, track: Track, end: number, fresh: boolean) => {
+    if (track.frame) return inside(node, track.frame, end);
+    let found = under(node, track, end, fresh);
+    if (!found && node.measure.op === 'write' && track.right - track.left < room) {
+      found = seat(node, newTrack(), end, { top: low, gap: GROUP_GAP, scroll: true });
+    }
+    return place(node, found, end);
+  };
 
   /** In the row of its target, or on the next line of the same column. */
   const beside = (node: Node, target: Node, end: number) => {
@@ -1327,7 +1395,7 @@ export async function planBoard(board: BoardInput): Promise<BoardPlan> {
         for (const cell of table.cells) {
           if (cell.t !== t) continue;
           const ways = cellLooks.get(cell)!;
-          const tall = (tableSize(table) ?? 32) * table.rowHeight! - 6;
+          const tall = ((tableSize(table) ?? 32) * table.rowHeight!) / (table.stacked ? 2 : 1) - 6;
           const found = ways.find(
             (item) => widthOf(item) <= table.columns![cell.column]! - 12 && item.h <= tall,
           );

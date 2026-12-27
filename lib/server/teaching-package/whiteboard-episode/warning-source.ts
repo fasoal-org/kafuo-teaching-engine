@@ -1,3 +1,4 @@
+import { isTeacherCode, teacherIssue } from './teacher-review';
 import { boardReviewDetails, registerReview, topicReview } from '@/lib/whiteboard/review-details';
 import { isDevelopmentTeachingModel } from '@/lib/server/teaching-package/book-coverage';
 import { WHITEBOARD_PREDECESSOR_CHANGED } from '@/lib/server/teaching-package/definition-verbatim-guard';
@@ -30,6 +31,7 @@ import type { TeachingPackageVersion } from '@/lib/types/teaching-package';
 import { sceneMaterialFingerprint } from '../alignment';
 import {
   BOARD_OUT_OF_BOUNDS,
+  CONCEPT_DIAGRAM_REVIEW,
   isBoardReviewIssue,
   QUIZ_MATH_REVIEW,
   SYMBOL_REVIEW,
@@ -54,6 +56,18 @@ export async function boardIssueWarnings({
       if (!isBoardReviewIssue(scene, code)) continue;
       const position = positions.get(scene.id) ?? scene.order;
       const title = scene.title ?? '';
+      if (isTeacherCode(code)) {
+        warnings.push({
+          code, gate, messageKey: 'teachingPackage.warnings.' + code,
+          message: teacherIssue(code).message,
+          params: { position, title },
+          scenes: [{ id: scene.id, position, title }],
+          scope: { kind: 'slides', sceneIds: [scene.id], unitIds: [], key: code, digest: material },
+          accepterRole: gate === 'submit' ? 'teacher' : 'reviewer',
+          reasonRequired: false,
+        });
+        continue;
+      }
       const pronunciation = code === SYMBOL_REVIEW;
       const timing = code === WHITEBOARD_TIMING_REVIEW;
       const ungraded = code === WHITEBOARD_UNGRADED_CHECK;
@@ -81,36 +95,42 @@ export async function boardIssueWarnings({
           unitIds: [],
           digest,
         },
-        messageKey: register
-          ? 'teachingPackage.warnings.boardRegisterReview'
-          : topic
-            ? 'teachingPackage.warnings.boardTopicReview'
-            : timing
-              ? 'teachingPackage.warnings.boardTimingReview'
-              : ungraded
-                ? 'teachingPackage.warnings.boardUngradedCheck'
-                : pronunciation
-                  ? 'teachingPackage.warnings.boardSymbolReading'
-                  : outOfBounds
-                    ? 'teachingPackage.warnings.boardOutOfBounds'
-                    : quizMath
-                      ? 'teachingPackage.warnings.boardQuizMathReview'
-                      : 'teachingPackage.warnings.boardDerivedKey',
-        message: register
-          ? `راجع لهجة الشرح في المشهد ${position} «${title}». عدّل كلام المعلّم عند الحاجة، وأبقِ نصوص الكتاب كما هي.`
-          : topic
-            ? `راجع بداية المشهد ${position} «${title}». وضّح الموضوع إن لم يتّضح من المقدمة.`
-            : timing
-              ? `راجع توقيت الرسم المؤقت في المشهد ${position} «${title}» وعدّله في الخط الزمني قبل التأكيد.`
-              : ungraded
-                ? `راجع السؤال وموضع الوقفة والحل في المشهد ${position} «${title}». صحّح ما يلزم قبل التأكيد. الوقفة للتفكير دون درجات.`
-                : pronunciation
-                  ? `راجع نطق الرموز في المشهد ${position} «${title}» واستمع إلى الصوت قبل تأكيد صحته.`
-                  : outOfBounds
-                    ? `جزء من الرسم في المشهد ${position} «${title}» يتجاوز حدود السبورة. راجع المشهد وعدّل موضع الرسم إن لزم قبل التأكيد.`
-                    : quizMath
-                      ? `طلب التدقيق الآلي مراجعة أسئلة الاختبار في المشهد ${position} «${title}». راجع نص كل سؤال ودليله وتبريره وصحّح ما يلزم قبل التأكيد.`
-                      : `تحقّق من السؤال ومفتاح التصحيح والتبرير في المشهد ${position} «${title}». اجتاز السؤال الحل المستقل من دون مفتاح من دليل المعلم.`,
+        messageKey:
+          code === CONCEPT_DIAGRAM_REVIEW
+            ? 'teachingPackage.warnings.boardDiagramReview'
+            : register
+              ? 'teachingPackage.warnings.boardRegisterReview'
+              : topic
+                ? 'teachingPackage.warnings.boardTopicReview'
+                : timing
+                  ? 'teachingPackage.warnings.boardTimingReview'
+                  : ungraded
+                    ? 'teachingPackage.warnings.boardUngradedCheck'
+                    : pronunciation
+                      ? 'teachingPackage.warnings.boardSymbolReading'
+                      : outOfBounds
+                        ? 'teachingPackage.warnings.boardOutOfBounds'
+                        : quizMath
+                          ? 'teachingPackage.warnings.boardQuizMathReview'
+                          : 'teachingPackage.warnings.boardDerivedKey',
+        message:
+          code === CONCEPT_DIAGRAM_REVIEW
+            ? `راجع رسومات الكتاب وترقيم الزوايا عند الشرح في المشهد ${position} «${title}». تأكد من ظهور كل رسم كاملًا قبل الاعتماد.`
+            : register
+              ? `راجع لهجة الشرح في المشهد ${position} «${title}». عدّل كلام المعلّم عند الحاجة، وأبقِ نصوص الكتاب كما هي.`
+              : topic
+                ? `راجع بداية المشهد ${position} «${title}». وضّح الموضوع إن لم يتّضح من المقدمة.`
+                : timing
+                  ? `راجع توقيت الرسم المؤقت في المشهد ${position} «${title}» وعدّله في الخط الزمني قبل التأكيد.`
+                  : ungraded
+                    ? `راجع السؤال وموضع الوقفة والحل في المشهد ${position} «${title}». صحّح ما يلزم قبل التأكيد. الوقفة للتفكير دون درجات.`
+                    : pronunciation
+                      ? `راجع نطق الرموز في المشهد ${position} «${title}» واستمع إلى الصوت قبل تأكيد صحته.`
+                      : outOfBounds
+                        ? `جزء من الرسم في المشهد ${position} «${title}» يتجاوز حدود السبورة. راجع المشهد وعدّل موضع الرسم إن لزم قبل التأكيد.`
+                        : quizMath
+                          ? `طلب التدقيق الآلي مراجعة أسئلة الاختبار في المشهد ${position} «${title}». راجع نص كل سؤال ودليله وتبريره وصحّح ما يلزم قبل التأكيد.`
+                          : `تحقّق من السؤال ومفتاح التصحيح والتبرير في المشهد ${position} «${title}». اجتاز السؤال الحل المستقل من دون مفتاح من دليل المعلم.`,
         params: {
           position,
           title,

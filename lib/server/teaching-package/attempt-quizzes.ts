@@ -118,6 +118,8 @@ const ATTEMPT_DESCRIPTION =
 type Book = Pick<KafuoBookStructure, 'units'> | undefined;
 
 export interface AttemptQuizContext {
+  /** Direct textbook delivery. The guide cannot limit which printed parts a learner sees. */
+  completeExercises?: boolean;
   /** The pinned facts of the book's check and exercise units. */
   facts?: Record<string, BookUnitFacts> | null;
   /** The book text of each unit (verses and hadith already removed), by unit id. */
@@ -184,7 +186,7 @@ const BOX_TITLE_LINE =
  * box titles, by unit; a unit whose items all went with the sacred-text rule gives none.
  * At most {@link ATTEMPT_MAX_BOOK_LINES} lines in all.
  */
-function bookLinesByUnit(
+export function bookLinesByUnit(
   cited: readonly string[],
   context: AttemptQuizContext,
 ): Array<{ id: string; lines: string[] }> {
@@ -311,6 +313,7 @@ function questionGroups(
   text: string,
   inlineQuestions = false,
   separateAppliedProblems = false,
+  completeExercises = false,
 ): QuestionGroup[] {
   const groups: QuestionGroup[] = [];
   let task: string[] = [];
@@ -358,7 +361,7 @@ function questionGroups(
       current.hasText = true;
     };
     if (SUB_ITEM_LINE.test(line)) joinCurrent();
-    else if (TASK_LINE.test(line)) {
+    else if (TASK_LINE.test(line) || (completeExercises && isChoiceInstruction(line))) {
       if (!readingTask) task = [];
       task.push(line);
       readingTask = true;
@@ -440,6 +443,7 @@ function exercisePartText(
   next: QuestionGroup | undefined,
   present: ReadonlySet<number>,
   letter: string,
+  complete = false,
 ): string | null {
   const lines = ownLines(group, next, present);
   // Owner, 2 Dec 2026 (lesson 350, unit 6798): the first part may be printed on the
@@ -456,7 +460,12 @@ function exercisePartText(
       subItemLetter(lines[firstPartLine]!)
       ? inline[1]!.toLowerCase()
       : null;
-  const stem = inlineLetter !== null ? head.slice(0, inline!.index).trim() : head;
+  const stem =
+    inlineLetter !== null
+      ? head.slice(0, inline!.index).trim()
+      : complete && firstPartLine > 0
+        ? lines.slice(0, firstPartLine).join(' ')
+        : head;
   if (inlineLetter !== null && letter === inlineLetter) {
     const ownPart = head.slice(inline!.index).trim();
     return [stem, ownPart, ...lines.slice(1, firstPartLine)].join(' ');
@@ -465,6 +474,12 @@ function exercisePartText(
   if (start <= 0) return null;
   const end = lines.findIndex((line, at) => at > start && subItemLetter(line) !== null);
   return [stem, ...lines.slice(start, end < 0 ? lines.length : end)].join(' ');
+}
+
+export function isChoiceInstruction(text: string): boolean {
+  return /اختيار من متعدد|اختر (?:الإجابة|الاجابة|الجواب|البديل|جميع الإجابات|كل ما ينطبق)|multiple[ -]choice|select all that apply|choose (?:the )?(?:correct|best) answer/iu.test(
+    text,
+  );
 }
 
 /**
@@ -485,6 +500,7 @@ export function exerciseStatementEntries(
       context.unitTexts?.get(id) ?? '',
       context.inlineQuestions === true,
       context.separateAppliedProblems,
+      context.completeExercises,
     );
     const present = new Set(groups.map((group) => group.number));
     groups.forEach((group, index) => {
@@ -493,10 +509,32 @@ export function exerciseStatementEntries(
       // unkeyed part (a drawing such as Q12b) is not asked in the attempt.
       // A single-question unit's parts are keyed under `null` (see KeyedExerciseParts).
       const unitParts = context.keyedParts?.get(String(id));
-      const letters =
+      const keyedLetters =
         unitParts?.get(group.number) ?? (groups.length === 1 ? unitParts?.get(null) : undefined);
+      // Reuse the same boundaries and extraction as the plan. On a textbook
+      // attempt keep every part, even when only some have a guide answer.
+      const whole = ownLines(group, groups[index + 1], present);
+      const direction = [group.task, whole[0]].join(' ');
+      const options = isChoiceInstruction(direction);
+      const partsOnLines = whole
+        .slice(1)
+        .map(subItemLetter)
+        .filter((letter): letter is string => !!letter);
+      const first = INLINE_FIRST_PART.exec(whole[0] ?? '')?.[1]?.toLowerCase();
+      const letters = context.completeExercises
+        ? options
+          ? []
+          : [...new Set([...(first ? [first] : []), ...partsOnLines])]
+        : keyedLetters;
+      const keep = context.completeExercises ? (text: string) => text : capStatement;
       const parts = (letters ?? []).flatMap((letter) => {
-        const text = exercisePartText(group, groups[index + 1], present, letter);
+        const text = exercisePartText(
+          group,
+          groups[index + 1],
+          present,
+          letter,
+          context.completeExercises,
+        );
         return text === null ? [] : [{ letter, text }];
       });
       if (parts.length > 0) {
@@ -505,7 +543,7 @@ export function exerciseStatementEntries(
             unitId: id,
             number: group.number,
             letter: part.letter,
-            statement: capStatement(group.task ? `${group.task} — ${part.text}` : part.text),
+            statement: keep(group.task ? `${group.task} — ${part.text}` : part.text),
           });
         }
         return;
@@ -514,7 +552,7 @@ export function exerciseStatementEntries(
       statements.push({
         unitId: id,
         number: group.number,
-        statement: capStatement(group.task ? `${group.task} — ${statement}` : statement),
+        statement: keep(group.task ? `${group.task} — ${statement}` : statement),
       });
     });
   }

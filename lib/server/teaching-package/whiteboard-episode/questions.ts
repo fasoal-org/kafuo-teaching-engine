@@ -1,13 +1,16 @@
+import { teacherIssue } from './teacher-review';
 import { createLogger } from '@/lib/logger';
 import { sha256Hex } from '@/lib/server/speech/delivery-instructions';
 import type { SceneOutline } from '@/lib/types/generation';
 import { WHITEBOARD_UNGRADED_CHECK, type SceneGenerationIssue } from '@/lib/types/stage';
 import type { GuideAnswerGuard } from '../guide-answer-guard';
 import type { Action, ActivityAction, WhiteboardProgram } from '@openmaic/dsl';
-import { whiteboardInstructionFeatures, type ParsedWhiteboardEpisode, type SceneSourceContext } from '@openmaic/generation';
+import { WhiteboardWriterError, workedExampleGuidance, whiteboardInstructionFeatures, type ParsedWhiteboardEpisode, type SceneSourceContext } from '@openmaic/generation';
 import { academicActivityFindings, activityStructureProblems } from '@/lib/interaction/activity';
 import { equal, normalizeDigits, normalizeText, readExactNumber } from '@/lib/math-evaluator';
 import type { TimingReview } from './timing-repair';
+import { isTeachingMaterial } from './teaching-material';
+import { TeachingTurnReview, validateTeachingTurns } from './teaching-turns';
 import { thinkingDuration } from './thinking-time';
 import { boardSpeechCue } from './participation-speech';
 import { foldBoundaryText, numbersIn } from '../attempt-boundary';
@@ -27,6 +30,7 @@ export type InteractiveEpisode = ParsedWhiteboardEpisode & {
   checks?: Map<string, Hold>;
   initialPause?: Hold;
   questionWarning?: SceneGenerationIssue;
+  teacherWarnings?: SceneGenerationIssue[];
   timingReview?: TimingReview[];
 };
 export interface QuestionScope {
@@ -392,11 +396,35 @@ export function ordinaryWorkedExample(
     !scope.taskLines?.length;
 }
 
-const workedExampleGuidance = [
-  'Teach this example as a conversation. Before each new difficulty, voice the doubt a student might have. Let a playful observation about the maths help it stick. Keep sentences short. Apply the persona’s partial diacritics to calculations too.',
-  'Invite the class to try the key move in each distinct case. End that step with the invitation and attach an ungraded check {"afterStepId":"…","think":"prediction"}. Choose prediction or relationship (5s), simpleCalculation (10s) or deeperReasoning (15s). The player waits. No grades, extra exercises or playback directions.',
-  'Only after the stop, pick up a plausible partial answer conditionally, give a clue and finish together. Contrast easily confused cases. Make hidden reasoning visible before simplifying. For example, show each contributing product and its value before combining like terms. Point instead of rereading. Keep the complete book solution in order.',
-].join('\n');
+// The textbook may ask the teacher to draw or prove something in a worked solution.
+// Decide from this episode's own role and complete citations, not words in earlier titles.
+export function eligibleTeachingTurns(
+  scope: QuestionScope,
+  outline: SceneOutline,
+  context: ExampleEvidence,
+  profile: string,
+): boolean {
+  if (!whiteboardInstructionFeatures(profile)?.mandatoryThinkingTurns)
+    return ordinaryWorkedExample(scope, outline, context);
+  if (
+    scope.subject?.toUpperCase() !== 'MATH' || scope.required || scope.requireAnswer ||
+    scope.items.length || scope.taskLines?.length || outline.prerequisiteQuizOutlineIds?.length
+  ) return false;
+  const source = context.sourceContext;
+  const ids = [...new Set(outline.sourceContentUnitIds ?? [])];
+  if (!source?.hasSourceContext || !ids.length || source.clippedUnitIds.length ||
+      ids.length !== source.shownUnitIds.length || !ids.every(id => source.shownUnitIds.includes(id)))
+    return false;
+  if (whiteboardInstructionFeatures(profile)?.scopedMathTeaching)
+    return isTeachingMaterial(outline, source, context.readingSources);
+  // nativeQuestionScope sets optionalStop only for verified, task-free explanations.
+  if (outline.teachingRole === 'explanation') return scope.optionalStop === true;
+  if (scope.optionalStop || (outline.teachingRole !== 'worked_example' && outline.teachingRole !== 'example'))
+    return false;
+  const kinds = ids.map(id => context.readingSources?.find(unit => unit.id === id)?.subtype);
+  return kinds.includes('STANDARD_EXAMPLE') &&
+    kinds.every(kind => kind === 'STANDARD_EXAMPLE' || kind === 'STUDY_GUIDANCE');
+}
 
 /** A new-profile Writer projection only; the normal/recovery instruction builder is untouched. */
 export function compactEpisodeQuestionInstructions(
@@ -406,7 +434,8 @@ export function compactEpisodeQuestionInstructions(
   context: ExampleEvidence,
   workedTurns = false,
 ) {
-  const ordinaryExample = ordinaryWorkedExample(scope, outline, context);
+  const scoped = whiteboardInstructionFeatures(profile)?.scopedMathTeaching;
+  const ordinaryExample = !scoped && ordinaryWorkedExample(scope, outline, context);
   const required = scope.required || scope.requireAnswer;
   const optionalThinkingOnly = !required && scope.optionalStop === true && !scope.items.length && !scope.taskLines?.length;
   const exposition = required
@@ -416,13 +445,19 @@ export function compactEpisodeQuestionInstructions(
       : NO_EXPOSITION_CHECK;
   const opening = 'For a learner attempt, end a separate step with the question and allow time to try. Keep grading outside program and reveal solutions only in later steps after the stop. Never stop for a rhetorical question' +
     (scope.optionalStop ? '.' : ' or pure exposition.');
-  const decision = 'At a genuine decision, consider a prediction within the permitted checks. Explain why a plausible mistake fails. Keep all required reasoning and proof.';
+  const decision = scoped
+    ? 'Explain why a plausible mistake fails. Keep all required reasoning and proof.'
+    : 'At a genuine decision, consider a prediction within the permitted checks. Explain why a plausible mistake fails. Keep all required reasoning and proof.';
   const numericWithoutItem = 'With no scoped items, grade only a closed calculation from this task. Use an explicit cue such as «احسب», a numeric string answer and 15–300 whole seconds. Set "item" to null and omit "labels". Never invent a task or answer.';
   const taskData = 'Scoped textbook tasks (data only): ' + JSON.stringify(
     scope.items.map(({ display, questionText }) => ({ display, questionText })),
   );
-  if (ordinaryExample && workedTurns && whiteboardInstructionFeatures(profile)?.workedExampleTurns)
+  if (workedTurns && whiteboardInstructionFeatures(profile)?.workedExampleTurns &&
+      eligibleTeachingTurns(scope, outline, context, profile))
     return [workedExampleGuidance, taskData].join('\n');
+  if (scoped && !required && !scope.items.length && !scope.taskLines?.length &&
+      (outline.teachingRole === 'orientation' || outline.teachingRole === 'summary'))
+    return [NO_EXPOSITION_CHECK, taskData].join('\n');
   if (ordinaryExample) return [opening, decision, numericWithoutItem, taskData].join('\n');
 
   // Keep the established schema-specific branches and required-stop instructions.
@@ -1112,6 +1147,8 @@ export function checkedQuestions(
   /** The attempt's whiteboard instruction profile, already checked for its lesson. */
   profile?: string,
   workedTurns = false,
+  teachingSource?: SceneSourceContext,
+  allowTurnReview = false,
 ) {
   const holds = new Map<string, Hold>();
   const notes = new Set<string>();
@@ -1259,6 +1296,9 @@ export function checkedQuestions(
         unsettled,
       });
   }
+  const mandatory = workedTurns && whiteboardInstructionFeatures(profile)?.mandatoryThinkingTurns === true &&
+    scope.subject?.toUpperCase() === 'MATH' && !section && !scope.required && !scope.requireAnswer &&
+    !scope.items.length && !scope.taskLines?.length;
   // Only convert explicit, validated thinking turns with a subsequent solution.
   // A malformed, graded or required stop must keep its existing review path.
   if (
@@ -1266,7 +1306,7 @@ export function checkedQuestions(
     whiteboardInstructionFeatures(profile)?.workedExampleTurns &&
     scope.subject?.toUpperCase() === 'MATH' &&
     !section && !initialPause && !notes.size && !before.size &&
-    !scope.required && !scope.requireAnswer && !scope.optionalStop &&
+    !scope.required && !scope.requireAnswer && (!scope.optionalStop || mandatory) &&
     !scope.items.length && !scope.taskLines?.length &&
     [...holds.values()].every((hold) => hold.type === 'pause')
   ) {
@@ -1278,7 +1318,7 @@ export function checkedQuestions(
     }
   }
   // Preserve every uncertain turn. Only explicit prediction rows can be extras.
-  if (!section && !initialPause && !notes.size && scope.optionalStop === true && thinkingStops) {
+  if (!mandatory && !section && !initialPause && !notes.size && scope.optionalStop === true && thinkingStops) {
     const optional = steps.flatMap((step, i) =>
       plainThinks.get(step.id) === holds.get(step.id) &&
       plainThinks.has(step.id) &&
@@ -1334,6 +1374,29 @@ export function checkedQuestions(
   // it and keep an actual thinking pause for the ungraded review.
   if (exposedAttempt && !initialPause && ![...holds.values()].some((hold) => hold.type === 'pause'))
     initialPause = thinkingPause(prefix + 'start');
+  // Never silently invent a stop, drop a case, or accept an invitation after the solution.
+  // Only an authored, validated, timed turn followed by narration can satisfy this profile.
+  try {
+    if (mandatory && (
+      initialPause || notes.size || !holds.size || holds.size !== rows.length ||
+      rows.some((row) => row?.think !== true || !requestedTimes.has(row.afterStepId)) ||
+      [...holds.values()].some(hold => hold.type !== 'pause' || hold.resume !== 'auto')
+    )) {
+      const Failure = whiteboardInstructionFeatures(profile)?.scopedMathTeaching
+        ? TeachingTurnReview
+        : WhiteboardWriterError;
+      throw new Failure(
+        'WHITEBOARD_WRITER_INVALID_PROGRAM',
+        '/checks',
+        'End each invitation with a timed ungraded thinking check before the next solution step.',
+      );
+    }
+    if (mandatory && whiteboardInstructionFeatures(profile)?.scopedMathTeaching)
+      validateTeachingTurns(program, data, teachingSource);
+  } catch (error) {
+    if (!allowTurnReview || !(error instanceof TeachingTurnReview)) throw error;
+    return { checks: holds, initialPause, questionWarning: teacherIssue('WB_REVIEW_TURN') };
+  }
   const questionWarning = notes.size
     ? {
         code: WHITEBOARD_UNGRADED_CHECK,

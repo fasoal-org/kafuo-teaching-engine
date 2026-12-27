@@ -1,3 +1,4 @@
+import { bookAttemptQuestions, bookSolutionConflicts, matchesBookQuestion } from './math-attempt-questions';
 /**
  * What a mathematics Planner V3 lesson does with the book's exercises outside its objective
  * quizzes: the learner's attempt that the engine puts before a group's solution, and a board
@@ -87,6 +88,7 @@ export interface AttemptReading {
   invalid?: number;
   /** The question is in the assignment, but its guide has no key for the teacher to compare. */
   forReview?: number;
+  conflicts?: number;
 }
 
 /**
@@ -126,10 +128,47 @@ function isForeign(entry: unknown, listed: readonly string[]): boolean {
  * lists as the book prints them, and what it asks beside them.
  */
 export function readAttempt(
-  outline: Pick<SceneOutline, 'keyPoints' | 'quizConfig' | 'sourceContentUnitIds'> | undefined,
+  outline:
+    | (Pick<SceneOutline, 'keyPoints' | 'quizConfig' | 'sourceContentUnitIds'> &
+        Partial<Pick<SceneOutline, 'id' | 'type'>>)
+    | undefined,
   questions: readonly unknown[],
   evidence: AssessmentEvidence,
+  onMissingKey?: (index: number) => void,
+  solutionText = '',
 ): AttemptReading {
+  // Exact, engine-built turns can include unkeyed subparts and the printed
+  // choices of a real MCQ. Never try to identify them by the words of a
+  // neighboring question. Figures are validated independently at the gate.
+  if (
+    outline?.id &&
+    outline.type === 'quiz' &&
+    questions.some((q) => String((q as { id?: string })?.id).startsWith('practice-'))
+  ) {
+    const source = bookAttemptQuestions(
+      { ...outline, id: outline.id, type: outline.type },
+      evidence,
+    );
+    if (source && source.questions.length && !source.unresolved.length) {
+      const intact =
+        questions.length === source.questions.length &&
+        questions.every((q, i) => matchesBookQuestion(q, source.questions[i]!));
+      if (!intact) return { lost: 0, pictured: 0, others: [], invalid: 1 };
+      const conflicts = bookSolutionConflicts(source.items, solutionText).size;
+      const pending = source.items.filter((item, i) => {
+        if (item.status === 'approved') return false;
+        onMissingKey?.(i);
+        return true;
+      });
+      return {
+        lost: 0,
+        pictured: 0,
+        others: [],
+        ...(pending.length ? { forReview: pending.length } : {}),
+        ...(conflicts ? { conflicts } : {}),
+      };
+    }
+  }
   const listed = (outline?.keyPoints ?? []).map((point) => flat(point));
   const due = Math.max(
     1,

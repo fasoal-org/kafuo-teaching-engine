@@ -128,6 +128,35 @@ describe('the rendered request', () => {
     for (const body of [pair.system, pair.user]) expect(body).not.toMatch(/\{\{[#/\w]/);
   });
 
+  test('math-board-33 changes only the two approved Arabic Planner passages', () => {
+    const next = build(input, { whiteboardInstructionProfile: 'math-board-33' });
+    expect(build(input, { whiteboardInstructionProfile: 'math-board-34' })).toEqual(next);
+    expect(build(input, { whiteboardInstructionProfile: 'math-board-35' })).toEqual(next);
+    expect(build(input, { whiteboardInstructionProfile: 'math-board-36' })).toEqual(next);
+    const language = `Write short, natural, grammatically correct titles using established Saudi curriculum mathematical terminology. Never invent or abbreviate mathematical terms to shorten a title.
+
+Ensure linguistic accuracy across titles, descriptions, key points and narration beats. Resolve apparent transcription errors only with clear source evidence.
+
+Use formal academic Arabic for written board content.`;
+    const review =
+      'Proofread all authored titles and planning text for spelling, grammar and accurate mathematical terminology. Preserve protected wording and mandatory titles exactly as supplied.';
+    expect(next.user).toBe(pair.user);
+    expect(next.system).toContain(language);
+    expect(next.system).toContain(review);
+    expect(next.system).toBe(
+      pair.system
+        .replace(
+          'Keep titles short and in the teaching language. Use formal academic Arabic for written Arabic on the board.',
+          language,
+        )
+        .replace('Return only courseTitle', review + ' Return only courseTitle'),
+    );
+    const english = { ...input, lessonIdentity: { ...input.lessonIdentity, language: 'en' } };
+    expect(build(english, { whiteboardInstructionProfile: 'math-board-33' })).toEqual(
+      build(english),
+    );
+  });
+
   test('carries the directive once, in System only', () => {
     expect(occurrences(pair.system, V3_DIRECTIVE)).toBe(1);
     expect(pair.user).not.toContain(V3_DIRECTIVE);
@@ -177,6 +206,30 @@ describe('the rendered request', () => {
     expect(build({ ...v3Input(), teacherGuideRecords: [] }).user).toContain(
       '## Teacher guide for this lesson\n\n[]',
     );
+  });
+
+  test('keeps grouping permission separate from the assigned exercise solutions', () => {
+    const teaching = pair.user.split('## Applications eligible for grouping during teaching')[1]!;
+    expect(teaching.split('## Selected exercise groups in order')[0]!.trim()).toMatch(/\[\]$/);
+    expect(teaching).toContain(JSON.stringify(input.exerciseGroups, null, 2));
+    expect(pair.system).toContain('The rule on separate worked examples does not split a group.');
+  });
+
+  test('plans a mathematical decision without revealing the method during an attempt', () => {
+    expect(pair.system).toContain('explain which evidence satisfies the relevant condition');
+    expect(pair.system).toContain('Until the authorized reveal, add no annotation or emphasis');
+    expect(pair.system).toContain('For exercise solution groups, section 7 takes precedence');
+  });
+
+  test('selects direct applications alongside required facts without authoring quiz content', () => {
+    expect(pair.system).toContain(
+      'If eligible unsolved applications directly test the objective’s main skill, include at least one. Keep all required facts.',
+    );
+    expect(pair.system).toContain('Among equally ranked items for the same skill');
+    expect(pair.system).toContain(
+      'State what the item actually tests without revealing the answer',
+    );
+    expect(pair.system).toContain('Exclude question text, options, feedback, answers');
   });
 
   test('keeps an empty exercise assignment explicit', () => {

@@ -15,6 +15,21 @@ const layoutSchema = z.object({
   parseRunId: id,
   tasks: z.array(z.unknown()).max(2000),
 });
+const conceptSchema = z.object({
+  unitId: id,
+  blockId: id,
+  page: z.number().int().positive(),
+  kind: z.literal('concept'),
+  purpose: z.enum(['angles', 'protractor']),
+  labels: z.array(z.string().regex(/^\d$/)).max(8),
+  status: z.enum(['linked', 'review']),
+  visualIds: z.array(id).max(1),
+  crop: z.object({ sha256: digest }),
+});
+export type ConceptDiagram = Pick<
+  z.infer<typeof conceptSchema>,
+  'unitId' | 'blockId' | 'purpose' | 'labels' | 'page'
+> & { imageId?: string; sha256: string; angleName?: string };
 const taskSchema = z.object({
   unitId: id,
   blockId: id,
@@ -63,12 +78,72 @@ export function readMathResolution(
   const excluded = new Set<string>();
   const invalidUnitIds = new Set<string>();
   const tasks: LayoutTask[] = [];
+  const concepts: ConceptDiagram[] = [];
   function quarantine(task: LayoutTask) {
     task.status = 'review';
     invalidUnitIds.add(task.unitId);
     for (const ref of task.figureIds) excluded.add(ref);
   }
   for (const raw of evidence.tasks) {
+    // These belong to the board only. They are neither task anchors nor
+    // candidates for the planner or the writer. Keep the screening boundary.
+    if ((raw as { kind?: unknown } | null)?.kind === 'concept') {
+      const parsed = conceptSchema.safeParse(raw);
+      if (!parsed.success) continue;
+      const { unitId, blockId, page, purpose, labels, crop, status, visualIds } = parsed.data;
+      const unit = units.get(unitId);
+      const block = unit?.blocks?.find(
+        (b) => b.id === blockId && b.page === page && b.disposition === 'included',
+      );
+      if (
+        !block ||
+        !unit ||
+        !['CONCEPT_EXPLANATION', 'REFERENCE', 'DEFINITION', 'THEOREM', 'POSTULATE'].includes(
+          unit.role,
+        )
+      )
+        continue;
+      const expected = new Set(
+        [...westernDigits(block.text ?? '').matchAll(/(?:\\angle|∠)\s*(\d)(?!\d)/gu)].map(
+          (m) => m[1],
+        ),
+      );
+      if (
+        purpose === 'angles'
+          ? labels.length < 2 ||
+            new Set(labels).size !== labels.length ||
+            labels.some((n) => !expected.has(n))
+          : labels.length || !/المنقلة/u.test(block.text ?? '')
+      )
+        continue;
+      const item: ConceptDiagram = { unitId, blockId, page, purpose, labels, sha256: crop.sha256 };
+      if (purpose === 'protractor') {
+        const names = new Set(
+          [...(block.text ?? '').matchAll(/(?:\\angle|∠)\s*([A-Z]{3})(?![A-Za-z])/gu)].map(
+            (m) => m[1],
+          ),
+        );
+        if (names.size === 1) item.angleName = [...names][0];
+      }
+      const ref = visualIds[0],
+        pair = ref && visuals.get(ref);
+      if (
+        status === 'linked' &&
+        ref &&
+        pair &&
+        pair.image?.recoveredMathCrop &&
+        pair.v.pageNumber === page &&
+        pair.v.checksumSha256 === crop.sha256 &&
+        pair.image.sha256 === crop.sha256 &&
+        pair.image.providerImageId === ref &&
+        ['math-crop-' + crop.sha256, 'math-crop-' + crop.sha256 + '-p' + page].includes(ref) &&
+        pair.v.contentUnitIds?.includes(unitId) &&
+        (pair.v.sourceBlockId === blockId || pair.v.blockIds?.includes(blockId))
+      )
+        item.imageId = pair.image.id;
+      concepts.push(item);
+      continue;
+    }
     const parsedRow = taskSchema.safeParse(raw);
     if (!parsedRow.success) {
       const row = raw as Partial<z.infer<typeof taskSchema>> | null;
@@ -213,7 +288,7 @@ export function readMathResolution(
     }
     for (const ref of task.figureIds) owners.set(ref, [...(owners.get(ref) ?? []), task]);
   }
-  return { tasks, excluded, owners, invalidUnitIds, inputDigest: evidence.inputDigest };
+  return { tasks, concepts, excluded, owners, invalidUnitIds, inputDigest: evidence.inputDigest };
 }
 
 export function bindMathImage<T extends { id: string; sourceBlockIds?: readonly string[] }>(
@@ -409,6 +484,17 @@ export function pendingMathScenes(
       }
   }
   if (missing.size) return new Set(outlines.map((o) => o.id));
+  return pendingMathDependents(pending, outlines, predecessors);
+}
+
+/** A known assignment failure affects its paired solution and actual dependents,
+ * not every exercise from a shared page or Content Unit. */
+export function pendingMathDependents(
+  affected: ReadonlySet<string>,
+  outlines: readonly { id: string; prerequisiteQuizOutlineIds?: readonly string[] }[],
+  predecessors: ReadonlyMap<string, readonly string[]>,
+) {
+  const pending = new Set(affected);
   let size = -1;
   while (size !== pending.size) {
     size = pending.size;

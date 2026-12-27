@@ -16,6 +16,7 @@ import {
 import type { TeachingModelUnavailableError } from '@/lib/server/teaching-model/execute';
 import {
   boardPlanCode,
+  boardResumeRequirements,
   exhaustedWriterReason,
   pausedBoardFailure,
   recordPausedBoard,
@@ -301,4 +302,41 @@ it('keeps private codes and saved speech intact while exposing the same action i
   expect(project().blockingIssues[0]!.message).toBe(pendingBoardNote('paused'));
   Reflect.deleteProperty(checkpoint.diagnostics[0]!, 'outlineId');
   expect(JSON.stringify(project().blockingIssues)).not.toContain('SECRET');
+});
+
+it('retries only an engine practice pair whose pinned V3 source has no unresolved evidence', () => {
+  const checkpoint = {
+    outlines: [
+      { id: 'a-attempt', type: 'quiz' },
+      { id: 'a', type: 'whiteboard-episode' },
+    ],
+    pendingOutlineIds: ['a-attempt', 'a'],
+    sourceRefs: {
+      partialWhiteboard: ['a-attempt', 'a'].map((outlineId) => ({
+        outlineId,
+        pending: true,
+        notes: ['المشهد يحتاج إصلاحًا (WB_SOURCE_REVIEW)'],
+      })),
+    },
+  } as unknown as Parameters<typeof boardResumeRequirements>[0];
+  const source = { digest: 'd', pendingUnitIds: [], pendingTaskIds: [], figures: [] };
+  const requirements = (changes: object, owner = 'attempt') =>
+    boardResumeRequirements(checkpoint, {
+      inputSnapshot: {
+        whiteboardInstructionProfile: 'math-board-36',
+        mathPlannerPromptVersion: 'whiteboard-math-lesson-planner-v3',
+        mathSourceReview: { ...source, ...changes },
+        mathPlannerCounts: { origins: { inserted: { 'a-attempt': owner }, planned: ['a'] } },
+      },
+    } as unknown as Parameters<typeof boardResumeRequirements>[1]);
+  expect(requirements({})).toEqual({});
+  expect(requirements({}, 'person').sourceReviewRequired).toBe(true);
+  expect(requirements({ pendingUnitIds: ['u'] }).sourceReviewRequired).toBe(true);
+  expect(requirements({ pendingTaskIds: ['task'] }).sourceReviewRequired).toBe(true);
+  expect(requirements({ figures: [{ unitId: 'u' }] }).sourceReviewRequired).toBe(true);
+  expect(boardResumeRequirements(checkpoint).sourceReviewRequired).toBe(true);
+  checkpoint.pendingOutlineIds = ['a-attempt'];
+  expect(requirements({}).sourceReviewRequired).toBe(true);
+  checkpoint.pendingOutlineIds = null;
+  expect(requirements({}).sourceReviewRequired).toBe(true);
 });

@@ -15,6 +15,7 @@ interface Plan {
   columns?: readonly number[];
   /** Row height in font sizes, fixed before any later cell is known. */
   rowHeight?: number;
+  stacked?: boolean;
   /** The cells as they were fitted to their fixed column. */
   looks?: ReadonlyMap<string, { text: string; size: number }>;
   /** A table in parts: the authored columns of each. */
@@ -160,7 +161,7 @@ export function prepareTableReveals(
     },
     setGrid(
       id: string,
-      grid: Pick<Plan, 'columns' | 'rowHeight' | 'looks' | 'blocks' | 'room' | 'scrollFirst'>,
+      grid: Pick<Plan, 'columns' | 'stacked' | 'rowHeight' | 'looks' | 'blocks' | 'room' | 'scrollFirst'>,
     ) {
       Object.assign(planned.get(id)!, grid);
     },
@@ -199,7 +200,7 @@ function expandReveals(
       blocks.findIndex((block) => block.includes(c)),
     );
     const order = rtlGrid(plan.full) ? [...blocks[part]!].reverse() : blocks[part]!;
-    const before = order.slice(0, order.indexOf(c)).reduce((sum, i) => sum + columns[i]!, 0);
+    const before = plan.stacked ? 0 : order.slice(0, order.indexOf(c)).reduce((sum, i) => sum + columns[i]!, 0);
     return { before, part };
   };
   const partHeight = (plan: Plan) =>
@@ -228,7 +229,8 @@ function expandReveals(
       y:
         table.y +
         (plan.rowHeight
-          ? size * plan.rowHeight * (r + 0.5) - look.size * lines * 0.65
+          ? size * plan.rowHeight * (r + (plan.stacked ? (c + 0.5) / 2 : 0.5)) -
+            look.size * lines * 0.65
           : size * (ROW_HEIGHT * r + 0.15)) +
         part * (partHeight(plan) + PART_GAP) +
         plan.dy,
@@ -267,7 +269,11 @@ function expandReveals(
       const rtl = rtlGrid(source.full);
       const sum = (a: readonly number[]) => a.reduce((acc, v) => acc + v, 0);
       const total = sum(widths);
-      if (t.text !== undefined || named.has(t)) {
+      // A mathematical part of a revealed cell lives on its inline write, not the
+      // grid rectangle. Resolve in paint order, then validate the exact math span.
+      const cellMath =
+        !named.has(t) && t.math !== undefined && r !== undefined && c !== undefined;
+      if (t.text !== undefined || cellMath || named.has(t)) {
         const names: string[] = [];
         source.initial.forEach((line, ri) =>
           line.forEach((_, ci) => {
@@ -279,7 +285,7 @@ function expandReveals(
         if (!names.length) invalid(path, PROGRESSIVE_TABLE_REASONS.cell);
         t.members = names;
         // A source is the writing in those cells, each written at its own cue.
-        if (t.text === undefined) {
+        if (t.text === undefined && !cellMath) {
           delete t.row;
           delete t.column;
           if (r === undefined && c === undefined) t.members.unshift(t.id);
@@ -314,7 +320,7 @@ function expandReveals(
       const size = table.size ?? 32;
       const columns = plan.columns!;
       const blocks = plan.blocks ?? [columns.map((_, i) => i)];
-      const w = blocks[0]!.reduce((total, c) => total + columns[c]!, 0);
+      const w = plan.stacked ? columns[0]! : blocks[0]!.reduce((total, c) => total + columns[c]!, 0);
       const high = size * (plan.rowHeight ?? ROW_HEIGHT);
       const h = high * plan.initial.length;
       const rtl = rtlGrid(plan.full);
@@ -347,7 +353,8 @@ function expandReveals(
         let x = table.x;
         for (const c of ordered.slice(0, -1)) {
           x += columns[c]!;
-          line(x, top, x, top + h);
+          if (plan.stacked) line(table.x + w * 0.2, top + high / 2, table.x + w * 0.8, top + high / 2);
+          else line(x, top, x, top + h);
         }
       });
       const rules: string[] = [];

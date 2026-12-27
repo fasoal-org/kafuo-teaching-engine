@@ -79,13 +79,17 @@ export function boardReviewDetails(scene: Scene): BoardReviewDetail[] {
 }
 
 export function boardLayoutIssue(
-  { code, message, path }: { code: string; message: string; path: string },
+  { code, message, path, severity }: { code: string; message: string; path: string; severity?: string },
   content: Scene['content'],
 ): SceneGenerationIssue {
   const match = /^\/program\/steps\/(\d+)\/ops\/(\d+)(?:\/|$)/.exec(path);
   const step =
     match && content.type === 'whiteboard-episode' && content.program.steps[Number(match[1])];
   const opIndex = Number(match?.[2]);
+  if (severity === 'warning' && code === 'WHITEBOARD_LAYOUT_OVERLAP')
+    return { code: 'WB_REVIEW_OVERLAP', message };
+  if (severity === 'warning' && code === 'WHITEBOARD_NARRATION_ORDER')
+    return { code: 'WB_REVIEW_TURN', message };
   if (code !== 'WHITEBOARD_OUT_OF_BOUNDS' || !step || !step.ops[opIndex]) return { code, message };
   const op = step.ops[opIndex]!;
   return {

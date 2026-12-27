@@ -19,6 +19,8 @@
 export type OutlineDiagnosticDisposition = 'repaired' | 'admin_correctable';
 
 export interface OutlineDiagnostic {
+  /** Only an approved image with a different unit. Unknown or malformed IDs never qualify. */
+  approvedFigureUnitMismatch?: true;
   /** Stable machine code, e.g. `CONTENT_KIND_DROPPED`, `CONTENT_ROLE_NOT_ALLOWED`. */
   code: string;
   disposition: OutlineDiagnosticDisposition;

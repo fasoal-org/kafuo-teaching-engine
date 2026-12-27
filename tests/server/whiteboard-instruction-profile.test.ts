@@ -4,7 +4,7 @@ import { beforeTeacherUpdate } from './whiteboard-teacher-fixture';
 // whiteboard instruction profile may and may not change.
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   buildSceneSourceContext,
   whiteboardInstructionFeatures,
@@ -576,7 +576,7 @@ it('preserves the baseline sizes outside the shared teacher update', async () =>
 });
 
 const pinnedProfiles = teachingProfiles.filter(
-  (name) => !['math-board-13', 'math-board-14', 'math-board-15', 'math-board-16', 'math-board-17', 'math-board-18', 'math-board-19', 'math-board-20', 'math-board-21', 'math-board-22', 'math-board-23', 'math-board-24', 'math-board-25', 'math-board-26', 'math-board-27', 'math-board-28', 'math-board-29', 'math-board-30', 'math-board-31', 'math-board-32'].includes(name),
+  (name) => !['math-board-13', 'math-board-14', 'math-board-15', 'math-board-16', 'math-board-17', 'math-board-18', 'math-board-19', 'math-board-20', 'math-board-21', 'math-board-22', 'math-board-23', 'math-board-24', 'math-board-25', 'math-board-26', 'math-board-27', 'math-board-28', 'math-board-29', 'math-board-30', 'math-board-31', 'math-board-32', 'math-board-33', 'math-board-34', 'math-board-35', 'math-board-36'].includes(name),
 );
 it.each(pinnedProfiles)('pins the %s instructions in every format', async (profile) => {
   const seen: Record<string, readonly [number, string, string]> = {};
@@ -1582,6 +1582,10 @@ it.each([
   'math-board-30',
   'math-board-31',
   'math-board-32',
+  'math-board-33',
+  'math-board-34',
+  'math-board-35',
+  'math-board-36',
 ])(
   'keeps the %s prompt, example and strict wire schema consistent',
   async (profile) => {
@@ -1677,6 +1681,31 @@ it.each(teachingProfiles)(
       expect(labelled.keys.some((key) => same(key, plain.keys[0]!))).toBe(false);
       expect(plain.keys.some((key) => same(key, labelled.keys[0]!))).toBe(false);
       for (const other of teachingProfiles.filter((name) => name !== profile)) {
+        if ([profile, other].includes('math-board-36') &&
+            [profile, other].some(p => ['math-board-34', 'math-board-35'].includes(p))) {
+          // With no cited content all three keep the same conservative fallback.
+          const { scene, options } = mathFlowFixture('1.3 نظرية: الزاويتان متتامتان.', 'نظرية', 'THEOREM', 'explanation');
+          const get = (whiteboardInstructionProfile: string) => capture('MATH', format, scene, {
+            ...options, learnerFirst: true, whiteboardInstructionProfile,
+            approvedSourceAssets: [{ ref: 'book', width: 240, height: 120 }],
+          });
+          const selected = await get(profile);
+          const sibling = await get(other);
+          expect(selected.keys.some((key) => same(key, sibling.keys[0]!))).toBe(false);
+          continue;
+        }
+        if ([profile, other].includes('math-board-35') && [profile, other].includes('math-board-34')) {
+          // The prompts diverge only when a native check can accompany the new teaching turn.
+          const { scene, options } = mathFlowFixture('ارسم شكلًا يوضح المسألة.');
+          const get = (whiteboardInstructionProfile: string) => capture('MATH', format, scene, {
+            ...options, learnerFirst: true, whiteboardInstructionProfile,
+          });
+          const selected = await get(profile);
+          const sibling = await get(other);
+          if (!format.includes('checks')) expect(selected.system).toBe(sibling.system);
+          else expect(selected.keys.some((key) => same(key, sibling.keys[0]!))).toBe(false);
+          continue;
+        }
         if ([profile, other].includes('math-board-32') && [profile, other].includes('math-board-31')) {
           const { scene, options } = mathFlowFixture(formulaExample);
           const selected = await capture('MATH', format, scene, { ...options, learnerFirst: true, whiteboardInstructionProfile: profile });
@@ -1934,7 +1963,8 @@ it.each(teachingProfiles)(
         'Keep humor away from sensitive or sacred passages.',
         'Give no clues before an authorized reveal.',
       ]) {
-        if (whiteboardInstructionFeatures(profile)!.omitSpokenSections)
+        if (whiteboardInstructionFeatures(profile)!.omitSpokenSections &&
+            !whiteboardInstructionFeatures(profile)!.arabicProofreading)
           expect(system).not.toContain(phrase);
         else expect(system).toContain(phrase);
       }
@@ -2939,4 +2969,172 @@ it('math-board-32 invites ungraded turns only in fully sourced ordinary examples
     const pair = await compare(overrides);
     expect(pair.current.system).toBe(pair.old.system);
   }
+});
+
+it('math-board-33 changes only the three approved Arabic Writer passages in every format', async () => {
+  const language = `Written board content only: Use clear, grammatically correct formal academic Arabic with the precision of a Saudi mathematics textbook editor. Ensure correct spelling, word forms, grammatical agreement and natural headings.
+
+Spoken narration: Maintain the approved natural Najdi dialect.
+
+Use accurate Saudi curriculum mathematical terminology in both. Never invent terms or reproduce obvious transcription errors in your own wording.
+
+Read official definitions and protected quotations verbatim. Keep humor away from sensitive or sacred passages. Give no clues before an authorized reveal.`;
+  const authority =
+    "- The textbook's intended content is authoritative. Extracted text and planning notes may contain transcription errors. Resolve discrepancies only with clear source evidence. Never guess or silently alter protected content.";
+  const review =
+    '- Proofread every title, board element and spoken sentence for spelling, grammar and mathematical terminology. Preserve natural Najdi speech. Correct linguistic errors without changing mathematical meaning or protected text.';
+  const { scene, options } = mathFlowFixture(contractExampleText);
+  const structural = {
+    teachingRole: 'orientation' as const,
+    teachingSkills: { classification: 'non-instructional' as const },
+  };
+  for (const format of formats) {
+    for (const outline of [scene, structural]) {
+      const get = (whiteboardInstructionProfile: string) =>
+        capture('MATH', format, outline, {
+          ...(outline === scene ? options : {}),
+          whiteboardInstructionProfile,
+        });
+      const before = await get('math-board-32');
+      const after = await get('math-board-33');
+      expect(after.user).toBe(before.user);
+      expect(after.keys[0]).toEqual([after.system, after.user]);
+      for (const part of [language, authority, review]) expect(after.system.split(part)).toHaveLength(2);
+      expect(after.system).toBe(
+        before.system
+          .replace('### Scope and source', '### Arabic language\n\n' + language + '\n\n### Scope and source')
+          .replace('- Follow the cited units', authority + '\n- Follow the cited units')
+          .replace('- Verify each operation', review + '\n- Verify each operation'),
+      );
+    }
+  }
+});
+
+describe('math-board-34 B+ Mark delivery', () => {
+  const style =
+    'Teach this example as a conversation. Before each new difficulty, voice the doubt a student might have. Let a playful observation about the maths help it stick. Keep sentences short. Apply the persona’s partial diacritics to calculations too.';
+  const teaching = 'Make hidden reasoning visible before simplifying.';
+  const invitation = 'Invite the class to try the key move in each distinct case.';
+  const pair = async (
+    scene: Partial<SceneOutline>,
+    options: Partial<ClassroomWhiteboardWriterOptions>,
+    format: (typeof formats)[number] = 'episode_checks_reports',
+  ) => {
+    const get = (whiteboardInstructionProfile: string) =>
+      capture('MATH', format, scene, { learnerFirst: true, ...options, whiteboardInstructionProfile });
+    const before = await get('math-board-33');
+    const after = await get('math-board-34');
+    expect(after.keys[0]).toEqual([after.system, after.user]);
+    expect(after.user).toBe(before.user);
+    expect(after.system.split(style)).toHaveLength(2);
+    expect(after.system.split(teaching)).toHaveLength(2);
+    expect(after.system.split('## Episode contract')[1]).toBe(before.system.split('## Episode contract')[1]);
+    return { before: before.system, after: after.system };
+  };
+
+  it('keeps the original complete example including its timed turns exactly once', async () => {
+    const { scene, options } = mathFlowFixture(contractExampleText);
+    const { before, after } = await pair(scene, options);
+    expect(after).toBe(before);
+    expect(after.split(invitation)).toHaveLength(2);
+    expect(after).toContain('Only after the stop, pick up a plausible partial answer conditionally');
+  });
+
+  it.each(['ارسم', 'أثبت', 'تحقق من فهمك', 'برهن'])(
+    'keeps the conversation for %s without adding an example stop',
+    async (cue) => {
+      const { scene, options } = mathFlowFixture(cue + ' شكلًا يوضح المسألة.');
+      const { before, after } = await pair(scene, options);
+      expect(before).not.toContain(style);
+      expect(after).not.toContain(invitation);
+      expect(after).not.toContain('Only after the stop, pick up');
+    },
+  );
+
+  it('keeps an independent attempt and its graded check intact', async () => {
+    const { scene, options } = mathFlowFixture(contractExampleText);
+    const { after } = await pair(scene, {
+      ...options,
+      questions: { required: true, items: [], subject: 'MATH', requireAnswer: true },
+    });
+    expect(after).toContain('Give no clues before an authorized reveal.');
+    expect(after).not.toContain(invitation);
+  });
+
+  it('includes the same style on structural, explanation and no-check episodes', async () => {
+    for (const format of formats) {
+      for (const teachingRole of ['orientation', 'explanation', 'summary'] as const) {
+        const { after } = await pair({ teachingRole }, {}, format);
+        expect(after).not.toContain(invitation);
+      }
+    }
+  });
+});
+
+describe('math-board-35 mandatory thinking', () => {
+  const profile = 'math-board-35';
+  const invite = 'Invite the class to try the key move in each distinct case.';
+  it('keeps the entire approved block once for teacher drawing and proof', async () => {
+    const fixture = mathFlowFixture(contractExampleText);
+    const approved = await capture('MATH', 'episode_checks_reports', fixture.scene, {
+      ...fixture.options, learnerFirst: true, whiteboardInstructionProfile: 'math-board-32',
+    });
+    const block = approved.system.split('\n').filter(line =>
+      line.startsWith('Teach this example as') || line.startsWith(invite) || line.startsWith('Only after the stop,')
+    );
+    expect(block).toHaveLength(3);
+    for (const text of ['ارسم شكلًا يوضح المسألة.', 'أثبت أن الزاويتين متطابقتان.']) {
+      const { scene, options } = mathFlowFixture(text);
+      const { system } = await capture('MATH', 'episode_checks_reports', scene, {
+        ...options, learnerFirst: true, whiteboardInstructionProfile: profile,
+      });
+      expect(system.split(block.join('\n'))).toHaveLength(2);
+      expect(system).not.toContain('consider a prediction');
+    }
+  });
+  it('does not add a clue or another turn to a protected task or a review', async () => {
+    const { scene, options } = mathFlowFixture(contractExampleText);
+    const cases: [Partial<SceneOutline>, Partial<ClassroomWhiteboardWriterOptions>][] = [
+      [scene, { questions: { required: true, requireAnswer: true, items: [], subject: 'MATH' } }],
+      [{ ...scene, prerequisiteQuizOutlineIds: ['quiz'] }, {}],
+      [scene, { sourceContext: { ...options.sourceContext, clippedUnitIds: ['line'] } }],
+    ];
+    for (const [outline, extra] of cases) {
+      const { system } = await capture('MATH', 'episode_checks_reports', outline, {
+        ...options, ...extra, learnerFirst: true, whiteboardInstructionProfile: profile,
+      });
+      expect(system).not.toContain(invite);
+    }
+  });
+});
+
+describe('math-board-36 scoped final Writer', () => {
+  const get = (text: string, history = '') => {
+    const {scene, options} = mathFlowFixture(text, 'مسألة من الكتاب');
+    return capture('MATH','episode_checks_reports',scene,{
+      ...options,learnerFirst:true,whiteboardInstructionProfile:'math-board-36',
+      ctx:{pageIndex:2,totalPages:2,allTitles:[history,scene.title],previousSpeeches:[history]},
+      approvedSourceAssets:[{ref:'book',width:240,height:120,alt:'A drawing of triangle ABC'}],
+    });
+  };
+  it('keeps image and pronunciation safeguards without importing unrelated earlier topics',async()=>{
+    const {system}=await get('مثال: قياس الزاوية ABC يساوي ٧٣ تقريبًا.','الساعة والتخمين، شهر صفر، ميل المستقيم');
+    expect(system).toContain('C/c «سِي»');
+    expect(system).toContain('Match visible names');
+    expect(system).toContain('Invite the class to try');
+    expect(system).not.toMatch(/An estimate from data|Whenever the speech names the Hijri|When the episode shows a clock time|Before a counterexample|For a non-vertical line/);
+  });
+  it('does not treat answer-guide proof boilerplate as a conjecture', async () => {
+    const { system } = await get('بيّن تطابق الزاويتين. The same givens, claims, reasons and conclusion, step by step.');
+    expect(system).not.toMatch(/Before a counterexample|episode checks a conjecture/);
+  });
+  it.each([
+    ['تبدأ الرحلة الساعة 8:30 صباحًا.', 'When the episode shows a clock time'],
+    ['أسماء الشهور الهجرية ومنها شهر صفر.', 'Whenever the speech names the Hijri'],
+    ['ضع تخمينًا ثم أعط مثالا مضادًا.', 'Before a counterexample'],
+    ['تقدير عدد الطلاب من بيانات الجدول.', 'estimate from data'],
+    ['ميل المستقيم والمقطع الصادي.', 'For a non-vertical line'],
+  ])('retains relevant guidance for %s',async(text,phrase)=>{
+    expect((await get(text)).system.toLowerCase()).toContain(phrase.toLowerCase());
+  });
 });

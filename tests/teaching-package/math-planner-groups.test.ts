@@ -1,6 +1,7 @@
 // Planner V3 (22 Dec 2026): which printed applications of an earlier example may share an
 // episode, what the coverage rule does with them, and that one question of an exercise group
 // carries nothing of another.
+import { buildMathPlannerPrompt } from '@openmaic/generation';
 import { describe, expect, it } from 'vitest';
 import type { SceneOutline } from '@/lib/types/generation';
 import {
@@ -33,6 +34,27 @@ const SECOND = application('apply-2', 'المثال 3 (2) قارن بين الم
 const THIRD = application('apply-3', 'المثال 3 (3) قارن بين الميلين 6 و 8.');
 
 describe('the applications that may share an episode', () => {
+  it('sends precisely the groups used for coverage, in book order, apart from exercises', () => {
+    const { projection } = lessonWith(FIRST, SECOND, THIRD);
+    expect(projection.input.applicationGroups).toEqual([['apply-1', 'apply-2', 'apply-3']]);
+    expect(projection.input.applicationGroups).toEqual(projection.applicationGroups);
+    const { system, user } = buildMathPlannerPrompt(projection.input, {
+      authoritativeLanguageDirective: 'اشرح بالعربية.',
+      skillPolicyText: '0. stage="lesson_opener"',
+      sacredText: undefined,
+      attachedFigures: [],
+      maxSourceChars: 50_000,
+    });
+    const groups = JSON.stringify(projection.applicationGroups, null, 2);
+    expect(system).not.toContain('apply-1');
+    expect(user).toContain(
+      groups +
+        '\n\n## Selected exercise groups in order\n\n' +
+        JSON.stringify(projection.input.exerciseGroups, null, 2),
+    );
+    expect(lessonWith(FIRST).projection.input.applicationGroups).toEqual([]);
+  });
+
   it('apply one same example, one right after the other, in one part', () => {
     expect(groupsOf(FIRST, SECOND)).toEqual([['apply-1', 'apply-2']]);
     expect(groupsOf(FIRST, SECOND, THIRD)).toEqual([['apply-1', 'apply-2', 'apply-3']]);

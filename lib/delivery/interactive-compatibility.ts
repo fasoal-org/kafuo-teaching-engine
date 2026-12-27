@@ -1,3 +1,5 @@
+import { boardTaskDisplay } from '@/lib/interaction/board-task-display';
+
 /**
  * GTP DG5: the delivery compatibility entries (AD-6) for the interactive teaching additions
  * of `@openmaic/dsl` 0.11.7 (DG5 part): the `pause` and `activity` actions and the typed
@@ -158,6 +160,7 @@ export function learnerActivityAction(action: Record<string, unknown>): Record<s
   for (const field of ['id', 'title', 'pattern', 'prompt', 'inputType', 'evaluation'] as const) {
     if (typeof action[field] === 'string') out[field] = action[field];
   }
+  if (typeof out.prompt === 'string') out.prompt = boardTaskDisplay(out);
   // GTP fix-plan V1.1 C1-refusal: the ungraded-practice label (no answer content).
   if (action.practice === 'ungraded') out.practice = 'ungraded';
   // GTP fix-plan V1.1 D1: an authored recheck is delivered marked (the learner engine skips

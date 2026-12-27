@@ -52,6 +52,16 @@ describe.runIf(existsSync(chromium.executablePath()))('the widths of one lesson'
     expect([one![0], two![0], three![0]]).toEqual([expect.anything(), expect.anything(), null]);
   }, 60_000);
 
+  it('warns the teacher if only the complete wider views can be used', async () => {
+    const saved = await content();
+    saved.program.boardLayouts = saved.program.boardLayouts!.filter(({ width }) => width !== 760);
+    const checked = await checkMeasuredEpisode(saved, []);
+    expect(checked.verdict).toBe('pass');
+    expect(checked.findings).toContainEqual(
+      expect.objectContaining({ code: 'WHITEBOARD_OUT_OF_BOUNDS', severity: 'warning' }),
+    );
+  }, 60_000);
+
   it('does not pass a lesson that an upright phone cannot show to its end', async () => {
     const saved = await content();
     expect((await checkMeasuredEpisode(saved, [])).verdict).toBe('pass');

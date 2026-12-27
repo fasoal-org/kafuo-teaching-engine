@@ -200,8 +200,39 @@ function letterSubset(text: string) {
   return { latin, arabic };
 }
 
-function symbolRule(text: string | undefined, legacy: string): string {
-  const selected = text === undefined ? undefined : letterSubset(text);
+// Topic evidence is local. A picture may require extra label readings, but never
+// makes unrelated lesson titles, past narration or opaque IDs evidence of a topic.
+export const clockMaterial = /توقيت|الساع[ةه]|دقائق|صباح|مساء|منتصف الليل|وقت (?:الوصول|الانطلاق|البداي[ةه])|clock|elapsed time|\b[ap]\.?m\b/iu;
+
+export function episodeMaterial(outline: SceneOutline, options: WhiteboardWriterOptions) {
+  const source = options.sourceContext;
+  const ids = [...new Set(outline.sourceContentUnitIds ?? [])];
+  // Orientation deliberately has no book excerpt. Its current plan still gives
+  // the subject of the opener. Never use unrelated lesson history for it.
+  if (!source?.hasSourceContext && outline.teachingRole === 'orientation')
+    return [outline.title, outline.description, ...outline.keyPoints, ...(outline.narrationBeats ?? [])].join('\n');
+  if (!source?.hasSourceContext || !ids.length || source.clippedUnitIds.length ||
+      source.shownUnitIds.length !== ids.length || source.bookSections?.length !== ids.length ||
+      ids.some(id => !source.shownUnitIds.includes(id))) return undefined;
+  return [
+    ...source.bookSections.flatMap(({header, text}) => [header.split('\n')[0]!, text]),
+    ...[outline.title, outline.description, ...outline.keyPoints,
+      ...(outline.narrationPoints ?? []), ...(outline.narrationBeats ?? []),
+      ...(outline.boardNeeds ?? []), outline.teachingObjective ?? '',
+      ...(options.episodeContract?.symbolMaterials ?? [])].flatMap(planText),
+  ].join('\n')
+    // This sentence is the guide's proof-fidelity instruction, not a
+    // conjecture in the book. Strip only from the topic evidence.
+    .replace(/\bgivens,\s*claims,\s*reasons and conclusion\b/giu, '');
+}
+
+function symbolRule(text: string | undefined, legacy: string, scoped = false): string {
+  // Descriptive English captions are not labels. Preserve standalone variables,
+  // geometric names and LaTeX commands in the same caption.
+  const labels = scoped ? text?.replace(/\b[Aa]\s+(?=[a-z]{2,}\b)/g, ' ')
+    .replace(/\b[a-zA-Z]{2,}\b/g, word => /^[A-Z]{2,4}$/.test(word) ? word : ' ')
+    .replace(/\sو\s(?=\d|\\)/gu, ' ') : text;
+  const selected = labels === undefined ? undefined : letterSubset(labels);
   if (!selected) return '- ' + legacy.replace(/^3\. /, '').replace('C/c = «سي»', 'C/c = «سِي»');
   const latin = Object.entries(LATIN_LETTER_READINGS)
     .filter(([letter]) => selected.latin.has(letter))
@@ -224,20 +255,24 @@ export function compactEpisodeNarrationRules(
   legacy: string,
   outline: SceneOutline,
   options: WhiteboardWriterOptions,
+  scoped = false,
 ): string {
   const lines = legacy.split('\n');
   const oldItem = lines.find((line) => line.startsWith('1. '));
   const oldSymbols = lines.find((line) => line.startsWith('3. '));
   if (!oldItem || !oldSymbols) return legacy;
-  const text = completeText(outline, options);
+  const text = scoped ? episodeMaterial(outline, options) : completeText(outline, options);
   const normalized = text?.replace(/[ً-ٰٟـ]/g, '').replace(/[أإآ]/g, 'ا');
   const conjecture =
     !normalized || /تخمين|مثال\s+مضاد|ادعاء|conjecture|counterexample|claim/iu.test(normalized);
-  const clock =
+  const clock = scoped && normalized ? clockMaterial.test(normalized) :
     !normalized ||
     /الوقت|الساع[ةه]|دقائق|صباح|مساء|clock|[0-9٠-٩]{1,2}:[0-9٠-٩]{2}/iu.test(normalized);
-  const safar = !normalized || /صفر|شهر|هجر|safar|hijri/iu.test(normalized);
+  const safar = scoped && normalized
+    ? /هجري|هجريه|شهر\s+صفر|محرم|ربيع\s+الاول|safar|hijri/iu.test(normalized)
+    : !normalized || /صفر|شهر|هجر|safar|hijri/iu.test(normalized);
   const detailedVisual =
+    (scoped && Boolean(options.approvedSourceAssets?.length || outline.sourceFigureIds?.length)) ||
     !normalized || /شكل|رسم|مخطط|صورة|بياني|diagram|figure|graph|image/iu.test(normalized);
   const task = isLearnerTaskRole(outline.teachingRole);
   const item = task
@@ -262,7 +297,8 @@ export function compactEpisodeNarrationRules(
     item +
       " Use the episode's labels aloud. Never read printed question numbers or grey book tags.",
     '- Match visible names, numbers, directions and shapes. For what is on screen trust visible elements over conflicting key points. The textbook governs the science. Explain meaningful visual features, ignore decoration and point only after the target appears.',
-    symbolRule(text, oldSymbols),
+    symbolRule(scoped && text ? [text, ...boardText(options.predecessorBoard),
+      ...(options.approvedSourceAssets ?? []).map(a => a.alt ?? '')].join('\n') : text, oldSymbols, scoped),
     visual,
     ...(conjecture
       ? [

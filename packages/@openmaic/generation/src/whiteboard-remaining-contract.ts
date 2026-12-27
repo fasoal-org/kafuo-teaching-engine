@@ -1,4 +1,5 @@
 import { loadPromptAsset } from './prompts/loader.js';
+import { ARABIC_MATH_REVIEW } from './whiteboard-language.js';
 
 /** Replace the three reviewed fixed sections of the final strict Writer prompt. */
 export function compactRemainingEpisodeSections(system: string, checksEnabled: boolean): string {
@@ -30,6 +31,18 @@ export function compactRemainingEpisodeSections(system: string, checksEnabled: b
     if (episode < 0 || start <= 0 || start >= episode) continue;
     let from = oldSection;
     let to = newSection;
+    if (heading === '## Before returning') {
+      // Preserve the profile's extra line through both exact compact variants.
+      const review = ARABIC_MATH_REVIEW + '\n';
+      const full = from.replace('- Verify live targets', review + '- Verify live targets');
+      if (
+        updated.startsWith(full, start) ||
+        updated.startsWith(full.replace(mathematicsReview, ''), start)
+      ) {
+        from = full;
+        to = to.replace('- Verify each operation', review + '- Verify each operation');
+      }
+    }
     if (heading === '## Before returning' && !updated.startsWith(from, start)) {
       from = from.replace(mathematicsReview, '');
       to = to.replace(compactMathematicsReview, '');

@@ -670,10 +670,8 @@ describe('F4-08: one reversed pair the two readings name differently', () => {
       pendingOutlineIds: null,
     });
     expect(moved.map((outline) => outline.id)).toEqual(['a', 'try', 'b']);
-    // The edit's own re-check (`diagnoseCandidateOutlines`), on the pinned checkpoint.
-    expect(slides(diagnoseCandidateOutlines(moved, correctionContext(twoParts)).blocking)).toEqual([
-      earlyCheck,
-    ]);
+    // The run still reports the early check, but correction leaves it for the teacher.
+    expect(slides(diagnoseCandidateOutlines(moved, correctionContext(twoParts)).blocking)).toEqual([]);
     // A person placed the plan, so the resumed run never places it again: it reads the
     // order on its own map and raises the same finding.
     expect(personPlacedOutlines([{ event: 'edited', operations }])).toBe(true);

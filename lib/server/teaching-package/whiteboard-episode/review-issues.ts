@@ -1,3 +1,4 @@
+import { isTeacherCode } from './teacher-review';
 import {
   registerReview,
   symbolReview,
@@ -14,6 +15,7 @@ import {
 } from '@/lib/types/stage';
 import type { SceneOutline } from '@openmaic/generation';
 
+export const CONCEPT_DIAGRAM_REVIEW = 'WB_CONCEPT_DIAGRAM_REVIEW';
 export const DERIVED_KEY_REVIEW = 'QUIZ_DERIVED_KEY_REVIEW';
 export const SYMBOL_REVIEW = symbolReview;
 export const QUIZ_MATH_REVIEW = 'QUIZ_MATH_REVIEW_REQUIRED';
@@ -106,6 +108,9 @@ export function refreshEditedSpeechIssues(
 // These remain server-owned marks. They need an explicit decision on both
 // transitions and must never be cleared by the editor as advisory notes.
 export function isBoardReviewIssue(scene: AppScene, code: string): boolean {
+  if (isTeacherCode(code))
+    return (scene.type === 'whiteboard-episode' || scene.type === 'quiz') &&
+      scene.content.type === scene.type;
   // Owner, 17 Dec 2026: a person who reviewed the scene decides, with a reason,
   // on a drawing past the board edge and on a quiz the math audit questioned.
   if (code === BOARD_OUT_OF_BOUNDS)
@@ -123,6 +128,7 @@ export function isBoardReviewIssue(scene: AppScene, code: string): boolean {
   if (
     registerReview(code) ||
     code === topicReview ||
+    code === CONCEPT_DIAGRAM_REVIEW ||
     code === SYMBOL_REVIEW ||
     code === WHITEBOARD_TIMING_REVIEW
   )

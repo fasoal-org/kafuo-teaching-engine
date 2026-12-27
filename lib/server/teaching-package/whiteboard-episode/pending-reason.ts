@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import { MATH_PLANNER_V3 } from '@openmaic/generation';
+import { isPracticePair } from '../practice-validation';
 import {
   boardPlanReason,
   pendingBoardNote,
@@ -238,18 +240,57 @@ export function boardAction(message: string) {
 export function triedInstruction(value: string) {
   return createHash('sha256').update(value.trim()).digest('hex');
 }
+export function retryablePracticeRows(
+  checkpoint: import('@/lib/types/teaching-package').GenerationCheckpoint,
+  attempt?: Pick<import('@/lib/types/teaching-package').GenerationAttempt, 'inputSnapshot'>,
+) {
+  const snapshot = attempt?.inputSnapshot;
+  const review = snapshot?.mathSourceReview;
+  // A prior worker could classify an injected attempt as unsupported and
+  // incorrectly label its paired solution as needing a new source export.
+  const retryable = new Set<string>();
+  if (
+    snapshot?.whiteboardInstructionProfile === 'math-board-36' &&
+    snapshot.mathPlannerPromptVersion === MATH_PLANNER_V3 &&
+    review?.digest &&
+    review.pendingUnitIds?.length === 0 &&
+    review.pendingTaskIds?.length === 0 &&
+    review.figures?.length === 0
+  ) {
+    const origins = snapshot.mathPlannerCounts?.origins;
+    const pending = new Map(
+      checkpoint.sourceRefs.partialWhiteboard
+        ?.filter(row => row.pending && checkpoint.pendingOutlineIds?.includes(row.outlineId))
+        .map(row => [row.outlineId, row.notes[0] ?? ''] as const),
+    );
+    const source = (id: string) => pendingParts(pending.get(id) ?? '')?.[2] === 'WB_SOURCE_REVIEW';
+    for (const [index, quiz] of checkpoint.outlines.entries()) {
+      const solution = checkpoint.outlines[index + 1];
+      if (!solution || !isPracticePair(quiz, solution, id => origins?.inserted?.[id] === 'attempt'))
+        continue;
+      const misclassified = pending.get(quiz.id) === 'نوع المشهد غير مدعوم (WB_UNSUPPORTED_SCENE_TYPE)';
+      if (!(source(quiz.id) || misclassified) || !source(solution.id)) continue;
+      retryable.add(quiz.id);
+      retryable.add(solution.id);
+    }
+  }
+  return retryable;
+}
+
 export function boardResumeRequirements(
   checkpoint: import('@/lib/types/teaching-package').GenerationCheckpoint,
   attempt?: Pick<import('@/lib/types/teaching-package').GenerationAttempt, 'inputSnapshot'>,
 ) {
-  let sourceReviewRequired = Boolean(
-    attempt?.inputSnapshot?.mathSourceReview?.pendingUnitIds?.length,
-  );
+  let sourceReviewRequired = Boolean(attempt?.inputSnapshot.mathSourceReview?.pendingUnitIds?.length);
+  const retryable = retryablePracticeRows(checkpoint, attempt);
   let resumeRequiresSuperadmin = false;
   let resumeNeedsInstruction = false;
   for (const row of checkpoint.sourceRefs.partialWhiteboard ?? []) {
     if (!row.pending) continue;
-    if (row.notes[0]?.includes('(WB_SOURCE_REVIEW)')) sourceReviewRequired = true;
+    if (row.notes[0]?.includes('(WB_SOURCE_REVIEW)')) {
+      if (retryable.has(row.outlineId)) continue;
+      sourceReviewRequired = true;
+    }
     const action = boardAction(row.notes[0] ?? '');
     if (action === 'superadmin') resumeRequiresSuperadmin = true;
     if (action === 'instruction') {
