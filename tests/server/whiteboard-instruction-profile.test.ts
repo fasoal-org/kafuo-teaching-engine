@@ -576,7 +576,7 @@ it('preserves the baseline sizes outside the shared teacher update', async () =>
 });
 
 const pinnedProfiles = teachingProfiles.filter(
-  (name) => !['math-board-13', 'math-board-14', 'math-board-15', 'math-board-16', 'math-board-17', 'math-board-18', 'math-board-19', 'math-board-20', 'math-board-21', 'math-board-22', 'math-board-23', 'math-board-24', 'math-board-25', 'math-board-26', 'math-board-27', 'math-board-28', 'math-board-29', 'math-board-30', 'math-board-31', 'math-board-32', 'math-board-33', 'math-board-34', 'math-board-35', 'math-board-36'].includes(name),
+  (name) => !['math-board-13', 'math-board-14', 'math-board-15', 'math-board-16', 'math-board-17', 'math-board-18', 'math-board-19', 'math-board-20', 'math-board-21', 'math-board-22', 'math-board-23', 'math-board-24', 'math-board-25', 'math-board-26', 'math-board-27', 'math-board-28', 'math-board-29', 'math-board-30', 'math-board-31', 'math-board-32', 'math-board-33', 'math-board-34', 'math-board-35', 'math-board-36', 'math-board-37', 'math-board-38', 'math-board-39'].includes(name),
 );
 it.each(pinnedProfiles)('pins the %s instructions in every format', async (profile) => {
   const seen: Record<string, readonly [number, string, string]> = {};
@@ -1586,6 +1586,9 @@ it.each([
   'math-board-34',
   'math-board-35',
   'math-board-36',
+  'math-board-37',
+  'math-board-38',
+  'math-board-39',
 ])(
   'keeps the %s prompt, example and strict wire schema consistent',
   async (profile) => {
@@ -3108,6 +3111,109 @@ describe('math-board-35 mandatory thinking', () => {
   });
 });
 
+it.each(['math-board-37', 'math-board-38'])('%s delivers the Planner cues to an independent Writer with no earlier speech', async (profile) => {
+  const { scene, options } = mathFlowFixture(
+    'مثال: قياس الزاوية ABC يساوي ٧٣ تقريبًا.',
+    'زاوية من الكتاب',
+  );
+  const pacing: NonNullable<SceneOutline['pacing']> = {
+    targetDurationSeconds: 95,
+    explanationDepth: 'detailed',
+    focusOn: 'اختيار العلاقة',
+    highlight: { kind: 'text', target: 'زاوية من الكتاب' },
+    examples: [
+      {
+        exampleGroupId: 'g1',
+        exampleIndex: 1,
+        sourceContentUnitId: 'a',
+        targetDurationSeconds: 70,
+        explanationDepth: 'detailed',
+        focusOn: 'ضلع مشترك',
+        highlight: { kind: 'figure', target: 'الضلع المشترك' },
+      },
+      {
+        exampleGroupId: 'g1',
+        exampleIndex: 2,
+        sourceContentUnitId: 'a',
+        targetDurationSeconds: 20,
+        explanationDepth: 'concise',
+        focusOn: 'التعويض',
+        highlight: { kind: 'math', target: '٧٣' },
+      },
+    ],
+  };
+  const get = (profile: string) =>
+    capture(
+      'MATH',
+      'episode_checks_reports',
+      {
+        ...scene,
+        sourceContentUnitIds: ['a'],
+        pacing,
+      },
+      { ...options, learnerFirst: true, whiteboardInstructionProfile: profile },
+    );
+  const paced = await get(profile);
+  expect(JSON.parse(paced.system.split('\n\n').at(-1)!).pacing).toEqual(pacing);
+  expect(paced.system).toContain('use mark on the live object');
+  expect(paced.system).toContain('Defer any revealing emphasis');
+  expect(paced.user).not.toContain('exampleGroupId');
+  expect((await get('math-board-36')).system).not.toContain('exampleGroupId');
+});
+
+it('math-board-37 keeps the B+ Mark Writer intact around its pacing guidance', async () => {
+  const { scene, options } = mathFlowFixture('مثال: قياس الزاوية ABC يساوي ٧٣ تقريبًا.', 'زاوية من الكتاب');
+  const get = (profile: string) => capture('MATH', 'episode_checks_reports', {
+    ...scene, narrationBeats: ['بعد المحاولة اربط الحل بالطريقة السابقة وبيّن ما تغيّر.'],
+  }, {
+    ...options, learnerFirst: true, whiteboardInstructionProfile: profile,
+    approvedSourceAssets: [{ ref: 'book', width: 240, height: 120 }],
+  });
+  const prior = await get('math-board-36');
+  const paced = await get('math-board-37');
+  const note = readFileSync('packages/@openmaic/generation/templates/whiteboard-episode/pacing-math-board-37.md', 'utf8').trim();
+  expect(paced.system).toContain(note);
+  expect(paced.system.replace(note + '\n\n', '')).toBe(prior.system);
+  expect(paced.user).toEqual(prior.user);
+  expect(paced.system).toContain('بعد المحاولة اربط الحل');
+  expect(paced.system).toContain('Invite the class to try');
+  expect(paced.system).toContain('25 minutes across the whole lesson');
+  expect(paced.system).toContain('Same method again');
+  expect(paced.system).toContain('before an independent attempt');
+  expect(paced.system).not.toContain('about 30 minutes of teaching');
+});
+
+it('math-board-38 changes only Writer pacing and removes the arithmetic shortcut', async () => {
+  const { scene, options } = mathFlowFixture('مثال: قياس الزاوية ABC يساوي ٧٣ تقريبًا.', 'زاوية من الكتاب');
+  const get = (profile: string) =>
+    capture('MATH', 'episode_checks_reports', scene, {
+      ...options,
+      learnerFirst: true,
+      whiteboardInstructionProfile: profile,
+      approvedSourceAssets: [{ ref: 'book', width: 240, height: 120 }],
+    });
+  const prior = await get('math-board-37');
+  const next = await get('math-board-38');
+  const pacing = (version: number) =>
+    readFileSync(
+      `packages/@openmaic/generation/templates/whiteboard-episode/pacing-math-board-${version}.md`,
+      'utf8',
+    ).trim();
+  const shortcut = ' Shorten routine arithmetic only when the reasoning stays visible.';
+  expect(prior.system).toContain(shortcut);
+  expect(next.system).toBe(prior.system.replace(pacing(37), () => pacing(38)).replace(shortcut, ''));
+  expect(next.user).toBe(prior.user);
+  expect(next.system).not.toContain('Avoid reading every familiar line aloud');
+  expect(next.system).not.toContain(shortcut);
+  expect(next.system).toContain('explain every calculation aloud every time');
+  expect(next.system).toContain('Give each idea once');
+  expect(next.system).toContain('In a summary, connect the key decisions');
+  expect(next.system).toContain('Teach this example as a conversation.');
+  expect(next.system).toContain('Invite the class to try');
+  expect(next.system).toContain('before an independent attempt');
+  expect(next.system).toContain('25 minutes across the whole lesson');
+});
+
 describe('math-board-36 scoped final Writer', () => {
   const get = (text: string, history = '') => {
     const {scene, options} = mathFlowFixture(text, 'مسألة من الكتاب');
@@ -3137,4 +3243,40 @@ describe('math-board-36 scoped final Writer', () => {
   ])('retains relevant guidance for %s',async(text,phrase)=>{
     expect((await get(text)).system.toLowerCase()).toContain(phrase.toLowerCase());
   });
+});
+
+it('math-board-39 keeps the final B+ instructions but scopes introductions and calculation time', async () => {
+  const { scene, options } = mathFlowFixture('مثال: قياس الزاوية ABC يساوي ٧٣ تقريبًا.', 'زاوية من الكتاب');
+  const highlight = { kind: 'figure' as const, target: 'الزاوية' };
+  const pacing: NonNullable<SceneOutline['pacing']> = {
+    targetDurationSeconds: 60, explanationDepth: 'concise', focusOn: 'الرسم', highlight,
+    thinkingPauses: [], attempt: { targetDurationSeconds: 8, explanationDepth: 'concise' },
+    examples: [{
+      exampleGroupId: 'g8', sourceContentUnitId: 'line', exampleIndex: 1,
+      targetDurationSeconds: 50, explanationDepth: 'concise', focusOn: 'التقاطع', highlight,
+      firstUse: { outlineId: 'first', exampleIndex: 1, focusOn: 'أدلة الرسم' }, thinkingPauses: [],
+    }],
+  };
+  const get = () => capture('MATH', 'episode_checks_reports', {
+    ...scene, sourceContentUnitIds: ['line'], pacing,
+  }, { ...options, learnerFirst: true, whiteboardInstructionProfile: 'math-board-39' });
+  const { system, user } = await get();
+  expect(system).not.toMatch(/Assume each idea is new|Never compress for length|must introduce it as an example|25 minutes|Shorten routine arithmetic|For worked solutions state givens/);
+  expect(system).toContain('Follow the planned first uses');
+  expect(system).toContain('explain every calculation aloud every time');
+  expect(system).toContain('Defer any revealing emphasis');
+  const read = (s: string) => JSON.parse(s.split('\n\n').at(-1)!);
+  const data = read(system);
+  expect(data.transition).toContain('After the independent attempt');
+  expect(data.pacing.framingWordTarget).toBe(19);
+  expect(data.pacing.examples[0].firstUse).toEqual(pacing.examples[0]!.firstUse);
+  expect(data.pacing.examples[0].spokenWordTarget).toBe(95);
+  expect(user).not.toMatch(/firstUse|exampleGroupId|thinkingPauses/);
+  delete pacing.attempt;
+  pacing.examples[0]!.thinkingPauses = [{ kind: 'simpleCalculation', decision: 'احسب' }];
+  const next = (await get()).system;
+  expect(read(next).pacing.examples[0].spokenWordTarget).toBe(76);
+  expect(read(next).transition).toContain('changed evidence');
+  expect(next).toContain('Invite the class to try');
+  expect(next).toContain('using the planned kind');
 });

@@ -1190,6 +1190,46 @@ describe('saved guided board pages', () => {
     camera.dispose();
   });
 
+  it('stays on the working page during an inline reference but follows a longer one', () => {
+    const page: WhiteboardProgram = {
+      ...planned,
+      boardView: { v: 1, width: 1600, height: 900, tops: [0, 1000], tones: [], bottom: 1900 },
+      steps: [{
+        ...planned.steps[0]!,
+        ops: [
+          { op: 'write', id: 'a', x: 40, y: 100, text: 'a', cue },
+          { op: 'write', id: 'b', x: 40, y: 1200, text: 'b', cue },
+          { op: 'refer', ids: ['a'], cue },
+          { op: 'write', id: 'c', x: 40, y: 1300, text: 'c', cue },
+          { op: 'refer', ids: ['a'], cue },
+          { op: 'write', id: 'd', x: 40, y: 1400, text: 'd', cue },
+        ],
+      }],
+    };
+    const sent: WhiteboardHostMessage[] = [];
+    const camera = createWhiteboardEpisodeCamera({
+      episode: {
+        episodeId: page.episodeId,
+        program: page,
+        timeline: {
+          entries: [100, 1500, 3100, 3550, 5200, 8000].map((startMs, opIndex) => ({
+            kind: 'op' as const, stepId: page.steps[0]!.id, sentenceId: cue.sentenceId,
+            opIndex, startMs, endMs: startMs + 200,
+          })),
+        },
+      },
+      programs: [page],
+      send: (message) => sent.push(message),
+      onView: vi.fn(),
+      viewHeight: 900,
+    });
+    camera.start(3250, cue.sentenceId);
+    expect(sent.findLast((m) => m.kind === 'view')!.top).toBe(1000);
+    camera.start(5350, cue.sentenceId);
+    expect(sent.findLast((m) => m.kind === 'view')!.top).toBe(0);
+    camera.dispose();
+  });
+
   it('opens the view of a later recording, whose times start at zero again', () => {
     const twoRuns: WhiteboardProgram = {
       ...planned,
@@ -1510,7 +1550,7 @@ describe('saved guided board pages', () => {
         played.jump(0, 'two');
         paint();
         const views = ops.map((op, i) => {
-          const row = op.op === 'mark' ? (op.target as { row: number }).row : null;
+          const row = op.op === 'mark' && 'target' in op ? (op.target as { row: number }).row : null;
           played.camera.cue(
             whiteboardRuntimeMessage('camera-cue', {
               requestId: played.sent.findLast((message) => message.kind === 'camera-follow')!

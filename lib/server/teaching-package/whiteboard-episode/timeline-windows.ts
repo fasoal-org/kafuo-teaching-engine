@@ -281,10 +281,12 @@ function operationStarts(
 
 // Gesture preflight happens on the same media clock as ink. The runtime
 // measures only live targets 350 ms before the stroke. Shorten an adjacent
-// reveal, never change a spoken cue, overdraw another stroke or delay audio.
+// reveal or trim a leading gesture after a hold. Never delay audio.
 function reserveGestureWindows(
   content: WhiteboardEpisodeContent,
   entries: WhiteboardOpTimelineEntry[],
+  afterHold: boolean,
+  onsetSources?: WeakMap<WhiteboardOpTimelineEntry, string>,
 ) {
   const steps = new Map(content.program.steps.map((s) => [s.id, s]));
   const painted = new Map<string, WhiteboardOpTimelineEntry>();
@@ -308,6 +310,18 @@ function reserveGestureWindows(
       ]);
     };
     if (ids.length) {
+      // On resume the board is visible, but the camera clock restarts at zero.
+      // Reserve its lead inside the first gesture without moving the next cue,
+      // changing the audio, or claiming a word-exact onset for the delayed pen.
+      if (
+        afterHold &&
+        entry === entries[0] &&
+        entry.startMs < leadMs &&
+        Math.min(entry.endMs, entries[1]?.startMs ?? Infinity) >= leadMs + minStrokeMs
+      ) {
+        entry.startMs = leadMs;
+        onsetSources?.delete(entry);
+      }
       const prepareAt = entry.startMs - leadMs;
       if (prepareAt < 0 || entry.endMs - entry.startMs < minStrokeMs)
         conflict('There is not enough time to frame and draw the requested gesture at this cue');
@@ -465,7 +479,8 @@ export function buildWhiteboardEpisodeWindows(
   // Each narration run starts at zero. Ink and gestures from an earlier
   // run have finished by the time playback resumes after a hold.
   if (content.program.steps.some((s) => s.ops.some((op) => gestureIds(op).length))) {
-    for (const windows of windowsByRun) reserveGestureWindows(content, windows);
+    for (const [index, windows] of windowsByRun.entries())
+      reserveGestureWindows(content, windows, index > 0, onsetSources);
   }
   const timeline: WhiteboardTimeline = {
     formatVersion: WHITEBOARD_TIMELINE_FORMAT_VERSION,

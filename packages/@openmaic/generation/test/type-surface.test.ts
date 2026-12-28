@@ -50,6 +50,7 @@ type _SceneContentKeys = Assert<
 type _SceneActionKeys = Assert<
   Equal<
     keyof SceneActionsOptions,
+    | 'mathQuizTeacher'
     | 'ctx'
     | 'agents'
     | 'userProfile'

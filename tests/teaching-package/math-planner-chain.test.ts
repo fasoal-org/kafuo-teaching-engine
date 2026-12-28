@@ -314,21 +314,83 @@ describe('one mathematics lesson, from its request to its quizzes', () => {
       if (!isPlanning(request)) expect(request.system + request.user).not.toMatch(REFERENCE);
   });
 
-  it.each(['math-board-34', 'math-board-35', 'math-board-36'])('%s keeps quiz writing separate from the Najdi opening', async (profile) => {
-    vi.stubEnv('WHITEBOARD_INSTRUCTION_PROFILE', profile);
-    await generate();
-    expect(asked().length).toBeGreaterThan(0);
-    for (const { system } of asked()) expect(system).not.toContain('You’re معلم كفو');
-    const openings = requests.filter(({ system }) => system.includes('# Quiz Action Generator'));
-    expect(openings.length).toBeGreaterThan(0);
-    for (const { system } of openings) {
-      expect(system).toContain('You’re معلم كفو');
-      expect(system).toContain('Speak natural modern Najdi Arabic');
-      expect(system).toContain('NEVER reveal or hint at the correct answer');
-      expect(system).not.toContain('offer a clue before finishing together');
-      expect(system).not.toContain('Teach this example as a conversation.');
-    }
-  });
+  it.each(['math-board-34', 'math-board-35', 'math-board-36', 'math-board-37'])(
+    '%s keeps quiz writing separate from the Najdi opening',
+    async (profile) => {
+      vi.stubEnv('WHITEBOARD_INSTRUCTION_PROFILE', profile);
+      if (profile === 'math-board-37')
+        planner = (input) => {
+          const plan = v3PlanFor(input);
+          let first = true;
+          for (const o of plan.outlines) {
+            if (o.type === 'quiz') {
+              o.pacing = {
+                targetDurationSeconds: 9,
+                explanationDepth: 'concise',
+                focusOn: '',
+                highlight: null,
+                examples: [],
+              };
+              continue;
+            }
+            const group = input.exerciseGroups.find((g) => o.id === 'group-' + g.order);
+            const unit = input.unitMap.find((u) => o.id === 'u-' + u.id);
+            const items =
+              group?.items.map((item) => item.unitId) ??
+              (o.teachingRole === 'worked_example' && unit
+                ? Array(Math.max(1, unit.items?.length ?? 0)).fill(unit.id)
+                : []);
+            const cue = {
+              focusOn: 'قارن المعطيات بعد المحاولة',
+              highlight: { kind: 'text', target: 'النقطتين' },
+            };
+            o.pacing = {
+              targetDurationSeconds: 140,
+              explanationDepth: 'detailed',
+              ...cue,
+              examples: items.map((sourceContentUnitId, i) => {
+                const explanationDepth = first ? 'detailed' : 'concise';
+                first = false;
+                return {
+                  ...cue,
+                  exampleGroupId: 'g1',
+                  exampleIndex: i + 1,
+                  sourceContentUnitId,
+                  explanationDepth,
+                  targetDurationSeconds: explanationDepth === 'detailed' ? 75 : 20,
+                };
+              }),
+              ...(group &&
+              input.unitMap.some(
+                (u) => group.citedUnitIds.includes(u.id) && u.participation === 'engine_attempt',
+              )
+                ? { attempt: { targetDurationSeconds: 6, explanationDepth: 'concise' } }
+                : {}),
+            };
+          }
+          return plan;
+        };
+      await generate();
+      expect(asked().length).toBeGreaterThan(0);
+      for (const { system } of asked()) expect(system).not.toContain('You’re معلم كفو');
+      const openings = requests.filter(({ system }) => system.includes('# Quiz Action Generator'));
+      expect(openings.length).toBeGreaterThan(0);
+      if (profile === 'math-board-37') {
+        expect(plannings()).toHaveLength(1);
+        expect(plannings()[0]?.system).toContain('Include pacing as a required common field');
+        expect(openings.some(({ system }) => system.includes('about 9 seconds'))).toBe(true);
+        for (const { system, user } of [...openings, ...asked()])
+          expect(system + user).not.toMatch(/exampleGroupId|قارن المعطيات بعد المحاولة/);
+      }
+      for (const { system } of openings) {
+        expect(system).toContain('You’re معلم كفو');
+        expect(system).toContain('Speak natural modern Najdi Arabic');
+        expect(system).toContain('NEVER reveal or hint at the correct answer');
+        expect(system).not.toContain('offer a clue before finishing together');
+        expect(system).not.toContain('Teach this example as a conversation.');
+      }
+    },
+  );
 
   it('never keeps a question of another exercise that has the same answer', async () => {
     const other = 'أوجد ميل المستقيم المار بالنقطتين (31, 33)، (32, 36)';

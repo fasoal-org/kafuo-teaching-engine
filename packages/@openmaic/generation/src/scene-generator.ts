@@ -296,7 +296,7 @@ export interface SceneContentOptions {
 
 export interface SceneActionsOptions {
   /** Only for the opening of a governed Najdi maths whiteboard quiz. */
-  mathQuizTeacher?: { learnerLevel?: string };
+  mathQuizTeacher?: { learnerLevel?: string } & Partial<import('./outline-types.js').MathTiming>;
   ctx?: SceneGenerationContext;
   agents?: AgentInfo[];
   userProfile?: string;
@@ -2648,7 +2648,7 @@ export async function generateSceneActions(
 
     const response = await aiCall(
       options.mathQuizTeacher
-        ? mathQuizOpening(options.mathQuizTeacher.learnerLevel) + '\n\n' + prompts.system
+        ? mathQuizOpening(options.mathQuizTeacher.learnerLevel, options.mathQuizTeacher) + '\n\n' + prompts.system
         : prompts.system,
       options.correctiveContext
         ? withActionsCorrection(prompts.user, options.correctiveContext)

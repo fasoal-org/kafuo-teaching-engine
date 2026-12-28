@@ -436,6 +436,7 @@ export function visibleBoardView(
   delivered: Pick<WhiteboardProgram, 'steps'>['steps'],
   sources?: ReadonlyMap<string, readonly number[]>,
   predecessors?: ReadonlySet<string>,
+  projection: 'prefix' | 'raster' = 'prefix',
 ): Pick<WhiteboardProgram, 'boardView' | 'boardLayouts'> {
   const { boardView, boardLayouts } = program;
   if (!boardView) return {};
@@ -451,11 +452,20 @@ export function visibleBoardView(
     ),
   );
   const stepsOut = new Map(delivered.map((step) => [step.id, step]));
+  // Raster resolution only filters ops on an already released prefix. Its private
+  // openers were stripped on first projection. Never reuse tops on a shorter cut.
+  const sameRelease =
+    projection === 'raster' &&
+    delivered.length === program.steps.length &&
+    delivered.every(
+      (step, i) =>
+        step.id === program.steps[i]?.id && step.sentences === program.steps[i]?.sentences,
+    );
   /** A view is named once the sentence that opened it is out. */
   const seen = ({ tops, opens }: Pick<WhiteboardBoardView, 'tops' | 'opens'>) =>
     tops.filter((_, i) => {
       const opener = opens?.[i];
-      if (!i) return true;
+      if (!i || (sameRelease && !opens)) return true;
       const step = opener && stepsOut.get(opener.step);
       if (!step) return false;
       const all = program.steps.find(({ id }) => id === opener.step)!.sentences;

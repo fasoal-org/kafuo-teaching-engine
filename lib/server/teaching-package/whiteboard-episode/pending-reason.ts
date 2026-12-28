@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { MATH_PLANNER_V3 } from '@openmaic/generation';
+import { MATH_PLANNER_V3, whiteboardInstructionFeatures } from '@openmaic/generation';
 import { isPracticePair } from '../practice-validation';
 import {
   boardPlanReason,
@@ -250,7 +250,7 @@ export function retryablePracticeRows(
   // incorrectly label its paired solution as needing a new source export.
   const retryable = new Set<string>();
   if (
-    snapshot?.whiteboardInstructionProfile === 'math-board-36' &&
+    snapshot && whiteboardInstructionFeatures(snapshot.whiteboardInstructionProfile)?.scopedMathTeaching &&
     snapshot.mathPlannerPromptVersion === MATH_PLANNER_V3 &&
     review?.digest &&
     review.pendingUnitIds?.length === 0 &&

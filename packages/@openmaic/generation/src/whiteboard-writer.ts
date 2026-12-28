@@ -1,3 +1,4 @@
+import { thinkingSeconds } from './math-pacing.js';
 import { learnerFirstNarrationVars } from './learner-first.js';
 import { noopGenerationLogger } from './logger.js';
 import type { SceneOutline } from './outline-types.js';
@@ -19,6 +20,25 @@ import {
   type ParsedWhiteboardEpisode,
   type WhiteboardEpisodeParseOptions,
 } from './whiteboard-episode-parser.js';
+
+function plannedBrief(pacing: NonNullable<SceneOutline['pacing']>) {
+  // Estimate speech only. A separate invitation and its learner-controlled hold
+  // are never charged to the solution. Round only after subtracting all pauses.
+  const words = (seconds: number) => Math.max(0, Math.floor(seconds * 115 / 60));
+  const pauses = (cue: Pick<typeof pacing, 'thinkingPauses'>) =>
+    (cue.thinkingPauses ?? []).reduce((sum, turn) => sum + thinkingSeconds(turn.kind), 0);
+  const { attempt, examples, ...scene } = pacing;
+  const framing = scene.targetDurationSeconds - pauses(scene) -
+    examples.reduce((sum, item) => sum + item.targetDurationSeconds, 0);
+  return {
+    ...scene,
+    afterIndependentAttempt: !!attempt,
+    framingWordTarget: words(framing),
+    examples: examples.map((item) => ({
+      ...item, spokenWordTarget: words(item.targetDurationSeconds - pauses(item)),
+    })),
+  };
+}
 
 export type WhiteboardWriterModelCall = (
   stage: 'scene-actions',
@@ -260,6 +280,16 @@ function episodePrompt(
     // admitted excerpt, never the full unit list (which can include answers).
     const sections = source.hasSourceContext ? source.bookSections : undefined;
     const book = sections?.map(({ text }) => text).join('\n\n') ?? source.sourceContextText;
+    const plan = board.plannedMathTeaching && outline.pacing;
+    const plannedOpening = plan && (
+      plan.attempt
+        ? 'After the independent attempt, start directly with the visible evidence for the first solution. Keep each exact task and figure visible. Do not repeat the invitation.'
+        : plan.examples.length || outline.teachingRole === 'worked_example'
+          ? 'Open on the assigned decision or task. Respect the attempt boundary. Introduce only a first use briefly. Start a repeat at the changed evidence once permitted.'
+          : plan.explanationDepth === 'concise' && outline.teachingRole === 'explanation'
+            ? 'Go directly to the assigned observation or recall. No new-topic introduction.'
+            : undefined
+    );
     const data = {
       episodeId: options.episodeId,
       language: options.language,
@@ -267,9 +297,12 @@ function episodePrompt(
       title: outline.title,
       keyPoints: outline.keyPoints,
       plan: outline.description,
+      ...(board.pacedMathExamples && outline.pacing
+        ? { pacing: plan ? plannedBrief(plan) : outline.pacing }
+        : {}),
       purpose: roleGuidance || undefined,
       requiredNarration: narrationPoints.length ? narrationPoints : undefined,
-      transition: shared.hasSceneTransition ? shared.sceneTransitionText : undefined,
+      transition: plannedOpening || (shared.hasSceneTransition ? shared.sceneTransitionText : undefined),
       course: variables.courseContext || undefined,
       priorBoard: variables.hasPredecessorBoard
         ? JSON.parse(variables.predecessorBoard)
@@ -317,9 +350,28 @@ function episodePrompt(
       ).system.trimEnd();
       systemRules = systemRules.replace(teachingSection, () => compact + '\n\n');
     }
+    if (board.plannedMathTeaching) {
+      // Replace the fixed mission before the strict pass can compact it into
+      // "Assume each idea is new". No source data or corrections are edited.
+      const mission = loadPromptAsset(
+        'templates/whiteboard-episode/remaining-current-math-board-31.md',
+      ).split('\n\n## ')[0]!;
+      systemRules = systemRules
+        .replace(mission, '## Teaching Mission\n\nFollow the planned first uses and recalls. Build on prerequisites, explain why and help learners apply the mathematics independently.')
+        .replace('For worked solutions state givens and goal,', 'Keep the givens and goal visible,')
+        .replace('Never compress for length or pad.', 'Condense repeated framing and preserve every mathematical reason.');
+    }
     systemRules = compactBoardRules(systemRules, board);
     if (board.compactSceneMathFlow) {
       systemRules = compactMathFlowSection(systemRules, outline, options, board.scopedMathTeaching);
+    }
+    if (board.explainEveryCalculation) {
+      // The worked-example and learner-task flows both allow an arithmetic shortcut.
+      // Remove only that legacy sentence, before attaching the plan and source data.
+      systemRules = systemRules.replace(
+        ' Shorten routine arithmetic only when the reasoning stays visible.',
+        '',
+      );
     }
     const narrationRules = board.compactEpisodeContract && typeof learnerFirst.learnerFirstNarrationRules === 'string'
       ? compactEpisodeNarrationRules(learnerFirst.learnerFirstNarrationRules, outline, options, board.scopedMathTeaching)
@@ -336,6 +388,14 @@ function episodePrompt(
       source.clippedUnitIds.length && 'The book excerpt is incomplete due to the length limit.',
       narrationRules,
       questionRules,
+      board.pacedMathExamples &&
+        loadPromptAsset(
+          board.plannedMathTeaching
+            ? 'templates/whiteboard-episode/pacing-math-board-39.md'
+            : board.explainEveryCalculation
+              ? 'templates/whiteboard-episode/pacing-math-board-38.md'
+              : 'templates/whiteboard-episode/pacing-math-board-37.md',
+        ).trim(),
       JSON.stringify(data),
     ]
       .filter(Boolean)

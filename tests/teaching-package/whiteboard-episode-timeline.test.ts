@@ -147,6 +147,35 @@ describe('whiteboard episode op timeline', () => {
     expect(shortSentence.timeline.entries[2]).toMatchObject({ startMs: 1500, endMs: 3000 });
   });
 
+  it('lets the camera frame the first gesture after a hold within its own stroke', () => {
+    const content = episode(
+      step('before', [{ id: 'a', text: 'الرسم' }], [write('diagram')]),
+      step('after', [{ id: 'b', text: 'إذا لاحظنا الشكل' }], [
+        {
+          op: 'laser',
+          target: 'diagram',
+          part: { id: 'diagram' },
+          cue: { sentenceId: 'b', text: 'إذا' },
+        },
+      ]),
+    );
+    content.program.penGestures = true;
+    const clock = timeMap(content, [['a', 2000]], [['b', 1200]]);
+    const word = { start: 0, end: 3, startMs: 166, endMs: 400, source: 'provider' as const };
+    clock.runs[1]!.sentences[0]!.words = [word];
+    const sources = new WeakMap();
+    const { timeline } = buildWhiteboardEpisodeWindows(content, clock, undefined, sources);
+    expect(timeline.entries).toMatchObject([
+      { startMs: 0, endMs: 2000 },
+      { startMs: 350, endMs: 1200 },
+    ]);
+    expect(sources.has(timeline.entries[1]!)).toBe(false);
+    expect(word.startMs).toBe(166);
+    const short = timeMap(content, [['a', 2000]], [['b', 529]]);
+    short.runs[1]!.sentences[0]!.words = [word];
+    expect(() => buildWhiteboardEpisodeWindows(content, short)).toThrow(/frame and draw/);
+  });
+
   it('reserves gesture time on each run clock without shortening ink across a hold', () => {
     const content = episode(
       step('before', [{ id: 'a', text: 'نبدأ هنا' }], [

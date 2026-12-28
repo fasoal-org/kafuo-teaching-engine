@@ -709,7 +709,22 @@ describe('the instruction profile in effect', () => {
     // No switch, or an empty one: keep the released default until rollout.
     for (const unset of [env(), env(''), env('  ')])
       expect(admissionWhiteboardProfile(unset)).toBe('math-board-32');
-    expect(whiteboardInstructionProfiles().at(-1)).toBe('math-board-36');
+    expect(whiteboardInstructionProfiles().at(-1)).toBe('math-board-39');
+    expect(admissionWhiteboardProfile(env('math-board-39'))).toBe('math-board-39');
+    expect(whiteboardInstructionFeatures('math-board-39')).toEqual({
+      ...whiteboardInstructionFeatures('math-board-38'),
+      plannedMathTeaching: true,
+    });
+    expect(admissionWhiteboardProfile(env('math-board-38'))).toBe('math-board-38');
+    expect(whiteboardInstructionFeatures('math-board-38')).toEqual({
+      ...whiteboardInstructionFeatures('math-board-37'),
+      explainEveryCalculation: true,
+    });
+    expect(admissionWhiteboardProfile(env('math-board-37'))).toBe('math-board-37');
+    expect(whiteboardInstructionFeatures('math-board-37')).toEqual({
+      ...whiteboardInstructionFeatures('math-board-36'),
+      pacedMathExamples: true,
+    });
     expect(admissionWhiteboardProfile(env('math-board-36'))).toBe('math-board-36');
     expect(whiteboardInstructionFeatures('math-board-36')).toEqual({
       ...whiteboardInstructionFeatures('math-board-35'),

@@ -97,8 +97,15 @@ async function measuredPreviewRun(
     return null;
 
   if (!(await verifyNativeNarrationRun(stageId, fileName, segmentMap))) return null;
+  // A local author can mark a silent gap within one verified recording.
+  // Bind the stop to that exact recording; a replacement must not inherit it.
+  const stop = 'boardThinkingBreak' in speech ? speech.boardThinkingBreak : undefined;
+  const at = stop && typeof stop === 'object' && 'fingerprint' in stop &&
+    stop.fingerprint === provenance.fingerprint && 'atMs' in stop ? stop.atMs : undefined;
   return {
     audioId,
+    ...(typeof at === 'number' && Number.isSafeInteger(at) &&
+      windows.some((w) => w.startMs < at && at < w.endMs) && { thinkingBreakMs: at }),
     windows: windows.map(({ sentenceId, startMs, endMs }) => ({ sentenceId, startMs, endMs })),
     timeline,
     ...(participating ? { startSentenceId: windows[0]?.sentenceId } : {}),

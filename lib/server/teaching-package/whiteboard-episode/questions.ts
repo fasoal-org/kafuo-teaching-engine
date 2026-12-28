@@ -5,7 +5,7 @@ import type { SceneOutline } from '@/lib/types/generation';
 import { WHITEBOARD_UNGRADED_CHECK, type SceneGenerationIssue } from '@/lib/types/stage';
 import type { GuideAnswerGuard } from '../guide-answer-guard';
 import type { Action, ActivityAction, WhiteboardProgram } from '@openmaic/dsl';
-import { WhiteboardWriterError, workedExampleGuidance, whiteboardInstructionFeatures, type ParsedWhiteboardEpisode, type SceneSourceContext } from '@openmaic/generation';
+import { WhiteboardWriterError, workedExampleGuidance, plannedExampleGuidance, whiteboardInstructionFeatures, type ParsedWhiteboardEpisode, type SceneSourceContext } from '@openmaic/generation';
 import { academicActivityFindings, activityStructureProblems } from '@/lib/interaction/activity';
 import { equal, normalizeDigits, normalizeText, readExactNumber } from '@/lib/math-evaluator';
 import type { TimingReview } from './timing-repair';
@@ -434,14 +434,25 @@ export function compactEpisodeQuestionInstructions(
   context: ExampleEvidence,
   workedTurns = false,
 ) {
-  const scoped = whiteboardInstructionFeatures(profile)?.scopedMathTeaching;
+  const features = whiteboardInstructionFeatures(profile);
+  const scoped = features?.scopedMathTeaching;
+  const planned = features?.plannedMathTeaching && outline.pacing?.thinkingPauses;
+  const hasTurn = planned && (planned.length || outline.pacing?.examples.some(
+    (item) => item.thinkingPauses?.length,
+  ));
   const ordinaryExample = !scoped && ordinaryWorkedExample(scope, outline, context);
   const required = scope.required || scope.requireAnswer;
   const optionalThinkingOnly = !required && scope.optionalStop === true && !scope.items.length && !scope.taskLines?.length;
   const exposition = required
     ? REQUIRED_TASK_STOPS_ONLY
     : scope.optionalStop === true
-      ? timedExplanation(scope, profile) ? TIMED_EXPOSITION_STOP : OPTIONAL_EXPOSITION_STOP
+      ? timedExplanation(scope, profile)
+        ? planned
+          ? hasTurn
+            ? 'Use the planned ungraded decision only. End the question step with a check {"afterStepId":"...","think":"prediction"} using the planned kind. Only say or draw the answer after the stop.'
+            : NO_EXPOSITION_CHECK
+          : TIMED_EXPOSITION_STOP
+        : OPTIONAL_EXPOSITION_STOP
       : NO_EXPOSITION_CHECK;
   const opening = 'For a learner attempt, end a separate step with the question and allow time to try. Keep grading outside program and reveal solutions only in later steps after the stop. Never stop for a rhetorical question' +
     (scope.optionalStop ? '.' : ' or pure exposition.');
@@ -454,7 +465,7 @@ export function compactEpisodeQuestionInstructions(
   );
   if (workedTurns && whiteboardInstructionFeatures(profile)?.workedExampleTurns &&
       eligibleTeachingTurns(scope, outline, context, profile))
-    return [workedExampleGuidance, taskData].join('\n');
+    return [planned ? plannedExampleGuidance : workedExampleGuidance, taskData].join('\n');
   if (scoped && !required && !scope.items.length && !scope.taskLines?.length &&
       (outline.teachingRole === 'orientation' || outline.teachingRole === 'summary'))
     return [NO_EXPOSITION_CHECK, taskData].join('\n');

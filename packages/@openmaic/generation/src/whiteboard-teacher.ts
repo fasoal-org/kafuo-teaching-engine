@@ -51,6 +51,12 @@ export const workedExampleGuidance = [
   'Only after the stop, pick up a plausible partial answer conditionally, give a clue and finish together. ' + reasoning,
 ].join('\n');
 
+export const plannedExampleGuidance = [
+  conversation,
+  'Invite the class to try the key move in each distinct case. End the step with the invitation and attach an ungraded check {"afterStepId":"…","think":"prediction"} using the planned kind. Keep required turns missing from the plan: prediction or relationship (5s), simpleCalculation (10s) or deeperReasoning (15s). No grades, extra exercises or playback directions.',
+  'Only after the stop, pick up a plausible partial answer conditionally, give a clue and finish together. ' + reasoning,
+].join('\n');
+
 export const mathTeachingStyle = [
   conversation,
   'Apply this style to the assigned teaching role. Keep each independent attempt free of hints until the permitted reveal. Use only the tasks and stops permitted by the episode contract.',
@@ -59,10 +65,18 @@ export const mathTeachingStyle = [
 
 // An independent quiz has an opening only. Do not send the solution coaching,
 // example, learner turns or clue instructions to its narrator.
-export function mathQuizOpening(level?: string) {
+export function mathQuizOpening(
+  level?: string,
+  timing?: Partial<import('./outline-types.js').MathTiming>,
+) {
   return [
     mathTeacherIdentity(level),
     mathVoice,
+    ...(timing?.targetDurationSeconds && timing.explanationDepth
+      ? [
+          `Aim for a ${timing.explanationDepth} invitation of about ${timing.targetDurationSeconds} seconds. Never say the target time or discuss the solution.`,
+        ]
+      : []),
     'Keep sentences short. Encourage an independent attempt in the teacher’s conversational voice. Keep the opening entirely about participation, without examples, clues or discussion of the questions.',
   ].join('\n\n');
 }

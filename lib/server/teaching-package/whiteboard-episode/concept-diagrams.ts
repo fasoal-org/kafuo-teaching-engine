@@ -1,3 +1,4 @@
+import { whiteboardInstructionFeatures } from '@openmaic/generation';
 import {
   whiteboardBoardViewError,
   whiteboardLayoutWhole,
@@ -5,6 +6,7 @@ import {
   type WhiteboardEpisodeContent,
   type WhiteboardProgram,
 } from '@openmaic/dsl';
+import type { SceneOutline } from '@/lib/types/generation';
 import type { SourceVisualManifestEntry } from '@/lib/types/teaching-package';
 import type { ConceptDiagram } from '../math-source-resolution';
 import { westernDigits } from '../math-planner-items';
@@ -124,7 +126,7 @@ export function allowConceptMedia(
   if (initial) return false;
   if (!checks?.size) return true;
   return (
-    profile === 'math-board-36' &&
+    whiteboardInstructionFeatures(profile)?.scopedMathTeaching === true &&
     [...checks.values()].every(
       (hold) =>
         hold.type === 'pause' &&
@@ -133,6 +135,30 @@ export function allowConceptMedia(
         [5000, 10000, 15000].includes(hold.durationMs ?? 0),
     )
   );
+}
+
+// A protractor and its single angle can occupy adjacent rows. Do not
+// take an angle from an unrelated example or guess between two names.
+function splitProtractorReference(p: WhiteboardProgram, name: string): Site | undefined {
+  const candidates: Site[] = [];
+  for (const [step, row] of p.steps.entries()) {
+    const text = row.ops.map((o) =>
+      o.op === 'write' ? o.text : o.op === 'equation' ? o.latex : '',
+    );
+    if (!text.some((line) => /المنقلة/u.test(line))) continue;
+    const names = new Set<string>();
+    let first: number | undefined;
+    text.forEach((line, i) => {
+      for (const m of line.matchAll(/(?:\\angle|∠)\s*([A-Z]{3})(?![A-Za-z])/gu)) {
+        names.add(m[1]!);
+        first ??= i;
+      }
+    });
+    if (first !== undefined && names.size === 1 && names.has(name)) {
+      candidates.push({ step, op: first });
+    }
+  }
+  return candidates.length === 1 ? candidates[0] : undefined;
 }
 
 function firstReference(p: WhiteboardProgram, d: ConceptDiagram): Site | undefined {
@@ -161,6 +187,7 @@ function firstReference(p: WhiteboardProgram, d: ConceptDiagram): Site | undefin
       }
     }
   }
+  if (d.purpose === 'protractor' && d.angleName) return splitProtractorReference(p, d.angleName);
 }
 
 /** Reserve a band at the exact teaching cue. Translate only ink which has
@@ -281,6 +308,54 @@ function insert(p: WhiteboardProgram, site: Site, asset: SourceVisualManifestEnt
   return !whiteboardBoardViewError(p);
 }
 
+function matchingAssets(d: ConceptDiagram, assets: readonly SourceVisualManifestEntry[]) {
+  return assets.filter(
+    (a) =>
+      a.id === d.imageId &&
+      a.sha256 === d.sha256 &&
+      a.pageNumber === d.page &&
+      a.sourceContentUnitIds?.includes(d.unitId) &&
+      a.sourceBlockIds?.includes(d.blockId) &&
+      isFigure(a.servingPath, a),
+  );
+}
+
+// Only engine-inserted, fully bound figures may extend an explanation's
+// saved manifest. The planner and writer never receive these extra assets.
+export function linkRestoredConcepts(
+  outline: SceneOutline,
+  content: WhiteboardEpisodeContent,
+  diagrams: readonly ConceptDiagram[],
+  assets: readonly SourceVisualManifestEntry[],
+): SceneOutline {
+  if (outline.type !== 'whiteboard-episode' || outline.teachingRole !== 'explanation')
+    return outline;
+  const program = content.program;
+  const ids = new Set(outline.sourceFigureIds);
+  for (const d of diagrams) {
+    if (!d.imageId || !outline.sourceContentUnitIds?.includes(d.unitId)) continue;
+    const matches = matchingAssets(d, assets);
+    const asset = matches[0];
+    if (!asset || matches.length !== 1 || assets.filter((a) => a.id === asset.id).length !== 1)
+      continue;
+    if (
+      program.steps.some((step) =>
+        step.ops.some(
+          (o) =>
+            o.op === 'image' &&
+            !o.crop &&
+            o.id === 'book-' + asset.id + '-' + program.episodeId &&
+            o.src === asset.servingPath,
+        ),
+      )
+    )
+      ids.add(asset.id);
+  }
+  return ids.size === (outline.sourceFigureIds?.length ?? 0)
+    ? outline
+    : { ...outline, sourceFigureIds: [...ids] };
+}
+
 export async function restoreConceptDiagrams(
   content: WhiteboardEpisodeContent,
   diagrams: readonly ConceptDiagram[],
@@ -290,15 +365,7 @@ export async function restoreConceptDiagrams(
   const pending = new Set<string>();
   let current = content;
   for (const [index, d] of diagrams.entries()) {
-    const matches = assets.filter(
-      (a) =>
-        a.id === d.imageId &&
-        a.sha256 === d.sha256 &&
-        a.pageNumber === d.page &&
-        a.sourceContentUnitIds?.includes(d.unitId) &&
-        a.sourceBlockIds?.includes(d.blockId) &&
-        isFigure(a.servingPath, a),
-    );
+    const matches = matchingAssets(d, assets);
     const site = firstReference(current.program, d);
     const asset = matches[0];
     if (

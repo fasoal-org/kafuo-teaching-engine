@@ -304,7 +304,7 @@ it('keeps private codes and saved speech intact while exposing the same action i
   expect(JSON.stringify(project().blockingIssues)).not.toContain('SECRET');
 });
 
-it('retries only an engine practice pair whose pinned V3 source has no unresolved evidence', () => {
+it.each(['math-board-36', 'math-board-37', 'math-board-38', 'math-board-39'])('retries only a practice pair with resolved V3 evidence for %s', (profile) => {
   const checkpoint = {
     outlines: [
       { id: 'a-attempt', type: 'quiz' },
@@ -323,7 +323,7 @@ it('retries only an engine practice pair whose pinned V3 source has no unresolve
   const requirements = (changes: object, owner = 'attempt') =>
     boardResumeRequirements(checkpoint, {
       inputSnapshot: {
-        whiteboardInstructionProfile: 'math-board-36',
+        whiteboardInstructionProfile: profile,
         mathPlannerPromptVersion: 'whiteboard-math-lesson-planner-v3',
         mathSourceReview: { ...source, ...changes },
         mathPlannerCounts: { origins: { inserted: { 'a-attempt': owner }, planned: ['a'] } },

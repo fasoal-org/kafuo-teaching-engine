@@ -128,6 +128,36 @@ describe('the rendered request', () => {
     for (const body of [pair.system, pair.user]) expect(body).not.toMatch(/\{\{[#/\w]/);
   });
 
+  test('math-board-37 assigns one time target including solutions and groups by method', () => {
+    const old = build(input, { whiteboardInstructionProfile: 'math-board-36' });
+    const next = build(input, { whiteboardInstructionProfile: 'math-board-37' });
+    expect(build(input, { whiteboardInstructionProfile: 'math-board-38' })).toEqual(next);
+    expect(next.user).toBe(old.user);
+    expect(next.system).toContain('Target 25 minutes for the entire lesson');
+    expect(next.system).toContain('every post-attempt solution');
+    expect(next.system).toContain('plan only the first example in detail');
+    expect(next.system).toContain('Keep separately printed examples');
+    expect(next.system).toContain('Include pacing as a required common field');
+    expect(next.system).toContain('exampleGroupId');
+    expect(next.system).toContain('highlight is');
+    expect(old.system).not.toContain('exampleGroupId');
+    expect(next.system).not.toMatch(/30 minutes|fall outside that time reference|\{\{/);
+    expect(old.system).toContain('Use about 30 minutes');
+    expect(old.system).not.toContain('Target 25 minutes');
+  });
+
+  test('math-board-39 delegates timing, method reuse and main decisions to the Planner', () => {
+    const prior = build(input, { whiteboardInstructionProfile: 'math-board-38' });
+    const next = build(input, { whiteboardInstructionProfile: 'math-board-39' });
+    expect(next.user).toEqual(prior.user);
+    expect(next.system).toContain('1,500 seconds');
+    expect(next.system).toContain('Reuse its exampleGroupId');
+    expect(next.system).toContain('thinkingPauses');
+    expect(next.system).toContain('simpleCalculation (10)');
+    expect(next.system).not.toMatch(/Assume each idea is new|Leave optional turns to the Writer|30 minutes/);
+    expect(prior.system).not.toContain('thinkingPauses');
+  });
+
   test('math-board-33 changes only the two approved Arabic Planner passages', () => {
     const next = build(input, { whiteboardInstructionProfile: 'math-board-33' });
     expect(build(input, { whiteboardInstructionProfile: 'math-board-34' })).toEqual(next);
@@ -729,6 +759,180 @@ describe('attachedPlannerFigures', () => {
   });
 });
 
+describe('math-board-37 private pacing contract', () => {
+  const input = v3Input();
+  function answer() {
+    const plan = JSON.parse(v3Answer(input));
+    let first = true;
+    for (const o of plan.outlines) {
+      const quiz = o.type === 'quiz';
+      const cue = { focusOn: 'الحد المتغير', highlight: { kind: 'math', target: 'س' } };
+      const group = o.id.startsWith('group-');
+      const n = group ? 1 : o.teachingRole === 'worked_example' ? 2 : 0;
+      o.pacing = {
+        targetDurationSeconds: quiz ? 8 : 100,
+        explanationDepth: quiz ? 'concise' : 'detailed',
+        ...(quiz ? { focusOn: '', highlight: null } : cue),
+        examples: Array.from({ length: n }, (_, i) => {
+          const detail = first;
+          first = false;
+          return {
+            ...cue,
+            sourceContentUnitId: o.sourceContentUnitIds[0],
+            exampleIndex: i + 1,
+            exampleGroupId: 'g1',
+            targetDurationSeconds: detail ? 70 : 20,
+            explanationDepth: detail ? 'detailed' : 'concise',
+          };
+        }),
+        ...(group ? { attempt: { targetDurationSeconds: 6, explanationDepth: 'concise' } } : {}),
+      };
+    }
+    return plan;
+  }
+  const parse = (plan: ReturnType<typeof answer>, profile = 'math-board-37') =>
+    generateSceneOutlinesFromRequirements(
+      requirements,
+      undefined,
+      v3Figures,
+      async () => JSON.stringify(plan),
+      {
+        ...v3Options(input),
+        whiteboardInstructionProfile: profile,
+        collectCorrectableIssues: true,
+      },
+    );
+  function planned() {
+    const plan = answer();
+    for (const scene of plan.outlines) {
+      if (scene.type === 'quiz') continue;
+      scene.pacing.thinkingPauses = [];
+      for (const item of scene.pacing.examples) item.thinkingPauses = [];
+    }
+    plan.outlines[1].pacing.thinkingPauses = [{ kind: 'relationship', decision: 'ما العلاقة؟' }];
+    return plan;
+  }
+  test('math-board-39 resolves same-scene and remote first uses without changing the answer', async () => {
+    const plan = planned();
+    const group = plan.outlines.find((o: { id: string }) => o.id.startsWith('group-'));
+    group.pacing.examples[0].postAttemptRecall = 'تذكير بالعلاقة السابقة';
+    const result = await parse(plan, 'math-board-39');
+    expect(result.error).toBeUndefined();
+    const items = result.data!.outlines.flatMap((o) => o.pacing!.examples);
+    expect(items[0]!.firstUse).toBeUndefined();
+    expect(items.length).toBeGreaterThan(2);
+    for (const item of items.slice(1)) {
+      expect(item.firstUse).toEqual({
+        outlineId: plan.outlines[2].id, exampleIndex: 1, focusOn: 'الحد المتغير',
+      });
+    }
+    expect(plan.outlines[2].pacing.examples[1].firstUse).toBeUndefined();
+  });
+  test.each(['quiz', 'attempt', 'duration', 'kind', 'forged link', 'premature recall'])(
+    'math-board-39 protects the pacing boundary for %s', async (scenario) => {
+      const plan = planned();
+      const turn = plan.outlines[1].pacing.thinkingPauses;
+      if (scenario === 'quiz') plan.outlines[3].pacing.thinkingPauses = turn;
+      if (scenario === 'attempt') plan.outlines.find((o: { id: string }) =>
+        o.id.startsWith('group-')).pacing.examples[0].thinkingPauses = turn;
+      if (scenario === 'duration') plan.outlines[1].pacing.targetDurationSeconds = 5;
+      if (scenario === 'kind') turn[0].kind = 'custom';
+      if (scenario === 'premature recall') plan.outlines[2].pacing.examples[1].postAttemptRecall = 'x';
+      if (scenario === 'forged link') plan.outlines[2].pacing.examples[0].firstUse = { answer: 'x' };
+      expect((await parse(plan, 'math-board-39')).success).toBe(false);
+    },
+  );
+  test('math-board-39 separates a worked demonstration from a check printed in the same unit', async () => {
+    const { readMathPlannerAnswer } = await import('@openmaic/generation');
+    const mixed = structuredClone(input);
+    const unit = mixed.unitMap.find((u) => u.id === 'check-1')!;
+    unit.element = 'worked_example';
+    unit.participation = 'none';
+    delete unit.items;
+    unit.embeddedChecks = [{
+      taskId: 'check', participation: 'required_attempt',
+      range: { startsWith: 'تحقق', endsWith: 'القيمة' }, items: ['1'],
+    }];
+    const plan = planned();
+    const pacing = plan.outlines[2].pacing;
+    const turn = [{ kind: 'relationship', decision: 'اختيار الجزأين' }];
+    const problems = () => readMathPlannerAnswer(plan, mixed, true, true).problems;
+    pacing.examples[0].thinkingPauses = turn;
+    expect(problems()).toEqual([]);
+    pacing.examples[1].thinkingPauses = turn;
+    expect(problems().join()).toContain('unauthorized thinking pauses');
+    pacing.examples[1].thinkingPauses = [];
+    pacing.thinkingPauses = turn;
+    expect(problems().join()).toContain('unauthorized thinking pauses');
+    pacing.thinkingPauses = [];
+    unit.participation = 'required_attempt';
+    expect(problems().join()).toContain('unauthorized thinking pauses');
+  });
+
+  test('keeps ordered shares, targets, and the separate invitation budget', async () => {
+    const plan = answer();
+    const result = await parse(plan);
+    expect(result.error).toBeUndefined();
+    expect(result.data!.outlines.map((o) => o.pacing)).toEqual(
+      plan.outlines.map((o: { pacing: unknown }) => o.pacing),
+    );
+  });
+  test.each([
+    [
+      'missing pacing',
+      (p: ReturnType<typeof answer>): void => {
+        delete p.outlines[0].pacing;
+      },
+    ],
+    [
+      'invalid duration',
+      (p: ReturnType<typeof answer>): void => {
+        p.outlines[1].pacing.targetDurationSeconds = -1;
+      },
+    ],
+    [
+      'unsafe mark',
+      (p: ReturnType<typeof answer>): void => {
+        p.outlines[1].pacing.highlight.x = 9;
+      },
+    ],
+    [
+      'missing item',
+      (p: ReturnType<typeof answer>): void => {
+        p.outlines[2].pacing.examples.pop();
+      },
+    ],
+    [
+      'invalid group depth',
+      (p: ReturnType<typeof answer>): void => {
+        p.outlines[2].pacing.examples[1].explanationDepth = 'detailed';
+      },
+    ],
+    [
+      'source drift',
+      (p: ReturnType<typeof answer>): void => {
+        p.outlines[2].pacing.examples[0].sourceContentUnitId = 'other';
+      },
+    ],
+    [
+      'double budget',
+      (p: ReturnType<typeof answer>): void => {
+        p.outlines[2].pacing.targetDurationSeconds = 70;
+      },
+    ],
+    [
+      'quiz hint',
+      (p: ReturnType<typeof answer>): void => {
+        p.outlines[3].pacing.highlight = { kind: 'text', target: 'answer' };
+      },
+    ],
+  ] as const)('rejects %s before dispatch', async (_, change) => {
+    const plan = answer();
+    change(plan);
+    expect((await parse(plan)).badAnswer).toBeDefined();
+  });
+});
+
 describe('the one planning call', () => {
   test('sends the pair, attaches the listed figures and reads the two-key answer', async () => {
     const input = v3Input();
@@ -773,5 +977,25 @@ describe('the one planning call', () => {
     );
     expect(legacy.user).toContain(LEGACY_REQUIREMENT);
     expect(legacy.system).not.toContain('# Kafuo Lesson Planner');
+  });
+});
+
+test('math-board-39 counts separate invitations once and reports excess without counting nested shares twice', async () => {
+  const { plannedLessonTime } = await import('../src/math-pacing.js');
+  const cue = {
+    targetDurationSeconds: 1498, explanationDepth: 'detailed' as const, focusOn: 'العلاقة',
+    highlight: null, thinkingPauses: [{ kind: 'prediction' as const, decision: 'توقع' }],
+  };
+  const result = plannedLessonTime([{
+    id: 's1', type: 'whiteboard-episode', title: 'المثال', description: 'الدرس', keyPoints: [], order: 1,
+    pacing: {
+      ...cue, attempt: { targetDurationSeconds: 7, explanationDepth: 'concise' },
+      examples: [{ ...cue, targetDurationSeconds: 100, sourceContentUnitId: 's', exampleGroupId: 'g1',
+        exampleIndex: 1, thinkingPauses: [{ kind: 'deeperReasoning', decision: 'برّر' }] }],
+    },
+  }]);
+  expect(result).toEqual({
+    targetSeconds: 1500, totalSeconds: 1505, excessSeconds: 5,
+    invitationSeconds: 7, includedExampleSeconds: 100, includedPauseSeconds: 20,
   });
 });

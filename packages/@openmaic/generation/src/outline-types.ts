@@ -289,8 +289,40 @@ export interface ImagePlan extends VisualTeachingNote {
   imageId: string;
 }
 
+export interface MathTiming {
+  targetDurationSeconds: number;
+  explanationDepth: 'detailed' | 'concise';
+}
+
+interface MathTeachingCue extends MathTiming {
+  /** v39 automatic turns. The kind fixes the player time, never a second stopwatch. */
+  thinkingPauses?: Array<{
+    kind: 'prediction' | 'relationship' | 'simpleCalculation' | 'deeperReasoning';
+    decision: string;
+  }>;
+  focusOn: string;
+  /** Semantic target only. Only the Writer knows the live object IDs and spoken cue. */
+  highlight: { kind: 'text' | 'math' | 'figure'; target: string } | null;
+}
+
+export interface MathScenePacing extends MathTeachingCue {
+  examples: Array<MathTeachingCue & {
+    sourceContentUnitId: string;
+    exampleIndex: number;
+    exampleGroupId: string;
+    /** Private reminder for a repeated solution after an engine-placed attempt only. */
+    postAttemptRecall?: string;
+    /** Derived from an earlier validated item. Never accepted from model output. */
+    firstUse?: { outlineId: string; exampleIndex: number; focusOn: string };
+  }>;
+  /** Separate time for the engine-inserted attempt, never for its solution. */
+  attempt?: MathTiming;
+}
+
 /** A generation-ready description of one course scene. */
 export interface SceneOutline {
+  /** Private math teaching brief, including each example's share of this scene. */
+  pacing?: MathScenePacing;
   id: string;
   type: SceneType;
   title: string;

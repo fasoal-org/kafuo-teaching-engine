@@ -647,6 +647,16 @@ function attemptFor(
     id: `${slide.id}${ATTEMPT_OUTLINE_SUFFIX}`,
     type: 'quiz',
     title: ATTEMPT_TITLE,
+    // A separate invitation. Never copy solution cues or highlighted givens to the attempt.
+    ...(slide.pacing?.attempt && {
+      pacing: {
+        targetDurationSeconds: slide.pacing.attempt.targetDurationSeconds,
+        explanationDepth: slide.pacing.attempt.explanationDepth,
+        focusOn: '',
+        highlight: null,
+        examples: [],
+      },
+    }),
     description: ATTEMPT_DESCRIPTION,
     keyPoints: [...items],
     order: slide.order,

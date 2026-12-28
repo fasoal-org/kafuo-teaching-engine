@@ -2,6 +2,7 @@ import { expect, it, vi } from 'vitest';
 import type { WhiteboardEpisodeContent } from '@openmaic/dsl';
 import {
   allowConceptMedia,
+  linkRestoredConcepts,
   restoreConceptDiagrams,
 } from '@/lib/server/teaching-package/whiteboard-episode/concept-diagrams';
 import { checkMeasuredEpisode } from '@/lib/server/teaching-package/whiteboard-episode/measured-layout';
@@ -162,19 +163,19 @@ it('places a protractor only at the matching named angle', async () => {
   expect((await restoreConceptDiagrams(original, [protractor], assets, [])).issue).toBeDefined();
 });
 
-it('keeps assessed and learner holds protected and accepts timed exposition only', () => {
+it.each(['math-board-36', 'math-board-37', 'math-board-38', 'math-board-39'])('protects assessed and learner holds on %s', (profile) => {
   const timed = new Map([
     ['turn', { type: 'pause', purpose: 'thinking', resume: 'auto', durationMs: 5000 }],
   ]);
-  expect(allowConceptMedia('math-board-36', undefined, timed)).toBe(true);
+  expect(allowConceptMedia(profile, undefined, timed)).toBe(true);
   expect(allowConceptMedia('math-board-35', undefined, timed)).toBe(false);
-  expect(allowConceptMedia('math-board-36', {}, timed)).toBe(false);
+  expect(allowConceptMedia(profile, {}, timed)).toBe(false);
   expect(
-    allowConceptMedia('math-board-36', undefined, new Map([['a', { type: 'activity' }]])),
+    allowConceptMedia(profile, undefined, new Map([['a', { type: 'activity' }]])),
   ).toBe(false);
   expect(
     allowConceptMedia(
-      'math-board-36',
+      profile,
       undefined,
       new Map([['a', { type: 'pause', resume: 'learner' }]]),
     ),
@@ -189,4 +190,41 @@ it.each([
   Object.assign(b.program.steps[1]!.ops[0]!, { text });
   const r = await restoreConceptDiagrams(b, [{ ...d, labels: ['1', '2', '3', '4'] }], assets, []);
   expect(!r.issue).toBe(ok);
+});
+
+it('persists only the exact restored source and keeps planned figures on resume', async () => {
+  const outline = {
+    type: 'whiteboard-episode',
+    teachingRole: 'explanation',
+    sourceFigureIds: ['src-2'],
+    sourceContentUnitIds: ['u'],
+  } as Parameters<typeof linkRestoredConcepts>[0];
+  const original = board(1600);
+  const { content } = await restoreConceptDiagrams(original, [d], assets, []);
+  const linked = linkRestoredConcepts(outline, content, [d], assets);
+  expect(linked.sourceFigureIds).toEqual(['src-2', 'src-8']);
+  expect(linkRestoredConcepts(linked, content, [d], assets)).toBe(linked);
+  expect(linkRestoredConcepts(outline, original, [d], assets)).toBe(outline);
+  expect(linkRestoredConcepts(outline, content, [{ ...d, sha256: '0'.repeat(64) }], assets)).toBe(
+    outline,
+  );
+  expect(linkRestoredConcepts(outline, content, [d], [...assets, ...assets])).toBe(outline);
+  expect(linkRestoredConcepts(outline, content, [{ ...d, blockId: 'other' }], assets)).toBe(
+    outline,
+  );
+  expect(linkRestoredConcepts(outline, content, [{ ...d, unitId: 'other' }], assets)).toBe(outline);
+});
+
+it('places a protractor for a uniquely named angle in the same step on a separate row', async () => {
+  const original = board(1600);
+  const row = original.program.steps[1]!;
+  const op = row.ops[0]!;
+  if (op.op !== 'write') throw new Error('fixture');
+  op.text = '∠ABC';
+  row.ops.push({ ...op, id: 'read', text: 'صفر المنقلة', y: 400 });
+  original.program.boardView!.bottom = 520;
+  const item = { ...d, purpose: 'protractor' as const, labels: [], angleName: 'ABC' };
+  expect((await restoreConceptDiagrams(original, [item], assets, [])).issue).toBeUndefined();
+  op.text = '∠ABC و ∠DEF';
+  expect((await restoreConceptDiagrams(original, [item], assets, [])).issue).toBeDefined();
 });

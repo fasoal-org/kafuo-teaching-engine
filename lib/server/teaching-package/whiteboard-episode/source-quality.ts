@@ -373,7 +373,7 @@ export function conflictingFigureFocus(program: WhiteboardEpisodeContent['progra
       if (!images.has(op.target)) continue;
       // Treat rounding jitter as the same target. A full-size region is
       // equivalent to highlighting the entire source image.
-      const { x, y, w, h } = op.focus ?? { x: 0, y: 0, w: 1, h: 1 };
+      const { x, y, w, h } = (op.op === 'laser' && op.part?.area) || op.focus || { x: 0, y: 0, w: 1, h: 1 };
       const id = JSON.stringify([op.target, ...[x, y, w, h].map((n) => Math.round(n * 1000))]);
       const features = images.get(id) ?? new Set<string>();
       images.set(id, features);

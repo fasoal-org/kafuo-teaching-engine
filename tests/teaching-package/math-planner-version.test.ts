@@ -91,6 +91,9 @@ describe('a new attempt', () => {
     expect(await admit({}, 'board-links-1', 'math-board-34')).toEqual(label);
     expect(await admit({}, 'board-links-1', 'math-board-35')).toEqual(label);
     expect(await admit({}, 'board-links-1', 'math-board-36')).toEqual(label);
+    expect(await admit({}, 'board-links-1', 'math-board-37')).toEqual(label);
+    expect(await admit({}, 'board-links-1', 'math-board-38')).toEqual(label);
+    expect(await admit({}, 'board-links-1', 'math-board-39')).toEqual(label);
     expect(await admit({}, null, 'math-board-33')).toEqual(label);
     expect(await admit({}, 'board-links-1', 'math-board-33')).toEqual(label);
     expect(await admit({}, 'board-links-1')).toEqual(label);
@@ -161,6 +164,9 @@ describe('a retained label', () => {
     expect(at(MATH_PLANNER_V3, 'math-board-34')).toEqual({ version: MATH_PLANNER_V3 });
     expect(at(MATH_PLANNER_V3, 'math-board-35')).toEqual({ version: MATH_PLANNER_V3 });
     expect(at(MATH_PLANNER_V3, 'math-board-36')).toEqual({ version: MATH_PLANNER_V3 });
+    expect(at(MATH_PLANNER_V3, 'math-board-37')).toEqual({ version: MATH_PLANNER_V3 });
+    expect(at(MATH_PLANNER_V3, 'math-board-38')).toEqual({ version: MATH_PLANNER_V3 });
+    expect(at(MATH_PLANNER_V3, 'math-board-39')).toEqual({ version: MATH_PLANNER_V3 });
     expect(at(MATH_PLANNER_V3, 'math-board-33')).toEqual({ version: MATH_PLANNER_V3 });
     expect(at('whiteboard-math-lesson-planner-v9')).toEqual({ refusal: 'unknown_version' });
     for (const [profile, change] of [

@@ -98,6 +98,12 @@ export interface WhiteboardInstructionFeatures {
   readonly mandatoryThinkingTurns?: boolean;
   /** Classify this episode's teaching, topical rules and actual learner turns together. */
   readonly scopedMathTeaching?: boolean;
+  /** Budget the entire lesson and vary narration by prior use of the method. */
+  readonly pacedMathExamples?: boolean;
+  /** Keep the spoken calculation in full while reducing repeated Writer narration. */
+  readonly explainEveryCalculation?: boolean;
+  /** The Planner owns method reuse, time and the main thinking decisions. */
+  readonly plannedMathTeaching?: boolean;
   /**
    * The profile's own approved mathematics board text, a file beside the baseline method.
    * Absent selects the baseline method. Null omits the subject skill from the
@@ -171,6 +177,9 @@ const mathBoard33 = { ...mathBoard32, arabicProofreading: true } as const;
 const mathBoard34 = { ...mathBoard33, conversationalTeaching: true } as const;
 
 const mathBoard35 = { ...mathBoard34, mandatoryThinkingTurns: true } as const;
+const mathBoard36 = { ...mathBoard35, scopedMathTeaching: true } as const;
+
+const mathBoard37 = { ...mathBoard36, pacedMathExamples: true } as const;
 
 const profiles: Readonly<Record<string, WhiteboardInstructionFeatures>> = {
   // Mechanism rehearsal: a labelled attempt that renders the baseline bytes.
@@ -234,7 +243,10 @@ const profiles: Readonly<Record<string, WhiteboardInstructionFeatures>> = {
   'math-board-33': mathBoard33,
   'math-board-34': mathBoard34,
   'math-board-35': mathBoard35,
-  'math-board-36': { ...mathBoard35, scopedMathTeaching: true },
+  'math-board-36': mathBoard36,
+  'math-board-37': mathBoard37,
+  'math-board-38': { ...mathBoard37, explainEveryCalculation: true },
+  'math-board-39': { ...mathBoard37, explainEveryCalculation: true, plannedMathTeaching: true },
 };
 
 /** The features of a known profile. Undefined for no label and for an unknown one. */

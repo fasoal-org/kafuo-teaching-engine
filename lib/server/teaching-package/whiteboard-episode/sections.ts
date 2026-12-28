@@ -40,6 +40,8 @@ export function exerciseSections(o: SceneOutline) {
     o.teachingRole !== 'explanation' ||
     count < 3 ||
     camera.length !== count ||
+    (o.pacing && o.pacing.examples.length !== count) ||
+    !!o.pacing?.thinkingPauses?.length ||
     o.predecessorEpisodeIds?.length ||
     o.narrationPoints?.length ||
     o.sourceContentUnitIds?.length !== 1 ||
@@ -65,6 +67,16 @@ export function exerciseSections(o: SceneOutline) {
     const sourceFigureIds = o.sourceFigureIds?.filter((id) => text.split(/[^\w-]+/).includes(id));
     return {
       ...o,
+      ...(o.pacing && {
+        pacing: {
+          ...(o.pacing.thinkingPauses && { thinkingPauses: [] }),
+          targetDurationSeconds: o.pacing.examples[i]!.targetDurationSeconds,
+          explanationDepth: o.pacing.examples[i]!.explanationDepth,
+          focusOn: o.pacing.examples[i]!.focusOn,
+          highlight: o.pacing.examples[i]!.highlight,
+          examples: [o.pacing.examples[i]!],
+        },
+      }),
       keyPoints: [point],
       cameraNeeds: [camera[i]!],
       narrationBeats,

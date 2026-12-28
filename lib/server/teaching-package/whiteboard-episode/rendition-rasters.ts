@@ -121,6 +121,8 @@ export async function readRenditionRasterDelivery(
             episode.program as unknown as WhiteboardProgram,
             steps as unknown as WhiteboardProgram['steps'],
             keptOps,
+            undefined,
+            'raster',
           ) as Pick<WhiteboardBridgeEpisode['program'], 'boardView' | 'boardLayouts'>)),
       },
       ...(rasters.size && { rasters: [...rasters.values()] }),

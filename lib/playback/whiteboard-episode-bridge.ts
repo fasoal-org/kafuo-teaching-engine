@@ -569,6 +569,8 @@ export interface WhiteboardWebNarrationRun {
   readonly timeline: NonNullable<WhiteboardBridgeEpisode['timeline']>;
   readonly windows: readonly WhiteboardWebSentenceWindow[];
   readonly canFinish: boolean;
+  /** A reviewed gap before an answer, measured on this clip's clock. */
+  readonly thinkingBreakMs?: number;
 }
 
 export interface WhiteboardWebPlayerOptions {
@@ -734,12 +736,20 @@ export function createWhiteboardWebPlayer(options: WhiteboardWebPlayerOptions) {
     mode = next;
     onPlayback(next);
   };
+  const breakAt = run.thinkingBreakMs;
+  let breakPending = false;
+  let breakTimer: ReturnType<typeof setTimeout> | undefined;
+  const cancelBreak = () => {
+    if (breakTimer !== undefined) clearTimeout(breakTimer);
+    breakTimer = undefined;
+  };
   const stopTicker = () => {
     if (interval === undefined) return;
     clearInterval(interval);
     interval = undefined;
   };
   const stop = () => {
+    cancelBreak();
     ++generation;
     active = false;
     stopTicker();
@@ -771,7 +781,22 @@ export function createWhiteboardWebPlayer(options: WhiteboardWebPlayerOptions) {
   const tick = () => {
     if (mode !== 'playing' || !active || !audio.isPlaying()) return;
     const reading = clock.emitClock();
-    if (reading) emitDue(reading.episodeTimeMs);
+    if (!reading) return;
+    emitDue(reading.episodeTimeMs);
+    if (breakPending && breakAt !== undefined && reading.clipTimeMs >= breakAt && mode === 'playing') {
+      breakPending = false;
+      // Never rewind a delayed clock tick into speech or resume on a different clip.
+      if (reading.clipTimeMs - breakAt > 150) return;
+      audio.pause();
+      stopTicker();
+      clock.emitPause();
+      const token = generation;
+      breakTimer = setTimeout(() => {
+        breakTimer = undefined;
+        if (!disposed && token === generation && mode === 'paused' && active) player.playPause();
+      }, 5000);
+      setMode('paused');
+    }
   };
   /** Put the board, and the next sentence to say, at a moment the recording will open at. */
   const openAt = (timeMs: number) => {
@@ -836,6 +861,8 @@ export function createWhiteboardWebPlayer(options: WhiteboardWebPlayerOptions) {
         if (left()) return;
         if (!goesOn) throw new Error('Audio unavailable');
       }
+      const openedAt = moved ? audio.getCurrentTime() : beginMs;
+      breakPending = breakAt !== undefined && openedAt < breakAt;
       if (!moved && !audio.seek(beginMs)) throw new Error('Audio unavailable');
       active = true;
       clock.emitRate(rate);
@@ -851,7 +878,7 @@ export function createWhiteboardWebPlayer(options: WhiteboardWebPlayerOptions) {
     }
   };
 
-  return {
+  const player = {
     get mode() {
       return mode;
     },
@@ -877,6 +904,7 @@ export function createWhiteboardWebPlayer(options: WhiteboardWebPlayerOptions) {
     },
     playPause() {
       if (disposed) return;
+      cancelBreak();
       if (mode === 'playing') {
         // An unresolved play is fenced just like a replaced scene.
         if (!active) stop();
@@ -898,6 +926,7 @@ export function createWhiteboardWebPlayer(options: WhiteboardWebPlayerOptions) {
       else void start(mode === 'paused' ? awaitingIndex : 0);
     },
     pause() {
+      cancelBreak();
       if (mode === 'playing') this.playPause();
     },
     next() {
@@ -925,6 +954,8 @@ export function createWhiteboardWebPlayer(options: WhiteboardWebPlayerOptions) {
         return;
       }
       if (!audio.seek(target)) return;
+      cancelBreak();
+      breakPending = breakAt !== undefined && target < breakAt;
       const { sentenceId } = run.windows[index]!;
       lastPlayed = index;
       nextIndex = index + 1;
@@ -997,6 +1028,7 @@ export function createWhiteboardWebPlayer(options: WhiteboardWebPlayerOptions) {
       clock.destroy();
     },
   };
+  return player;
 }
 
 export type WhiteboardWebPlayer = ReturnType<typeof createWhiteboardWebPlayer>;

@@ -720,3 +720,32 @@ describe('engine-placed attempt quizzes', () => {
     expect(reservedDiffPart).toBe(injectedDiffPart);
   });
 });
+
+it('math-board-37 and later send only the independent invitation budget to an inserted quiz', () => {
+  const solution: SceneOutline = {
+    ...OUTLINES[3]!,
+    pacing: {
+      targetDurationSeconds: 90,
+      explanationDepth: 'detailed',
+      focusOn: 'private',
+      highlight: { kind: 'figure', target: 'private label' },
+      thinkingPauses: [],
+      examples: [{
+        exampleIndex: 1, exampleGroupId: 'g1', sourceContentUnitId: 'a', explanationDepth: 'concise',
+        targetDurationSeconds: 80, focusOn: 'private', highlight: null, thinkingPauses: [],
+        firstUse: { outlineId: 'private', exampleIndex: 1, focusOn: 'private' },
+        postAttemptRecall: 'private method',
+      }],
+      attempt: { targetDurationSeconds: 7, explanationDepth: 'concise' },
+    },
+  };
+  const [quiz, after] = insertAttemptQuizzes([solution], BOOK);
+  expect(quiz?.pacing).toEqual({
+    ...solution.pacing!.attempt,
+    focusOn: '',
+    highlight: null,
+    examples: [],
+  });
+  expect(JSON.stringify(quiz)).not.toContain('private');
+  expect(after).toEqual({ ...solution, order: 2 });
+});

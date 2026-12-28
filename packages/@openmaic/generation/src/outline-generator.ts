@@ -14,6 +14,7 @@ import {
   sortDocumentImagesForVision,
 } from './outline-formatters.js';
 import { uniquifyMediaElementIds } from './outline-media.js';
+import { plannedLessonTime } from './math-pacing.js';
 import { whiteboardInstructionFeatures } from './whiteboard-instruction-profile.js';
 import { formatBlockingOutlineDiagnostics, type OutlineDiagnostic } from './outline-diagnostics.js';
 import {
@@ -953,9 +954,11 @@ function buildMathPlannerV3(
     flow.map((entry) => scenePolicyFor(entry)?.contentRoles),
     attachedFigures,
   );
+  const profile = whiteboardInstructionFeatures(context.whiteboardInstructionProfile);
   return buildMathPlannerPrompt(input, {
-    arabicProofreading: whiteboardInstructionFeatures(context.whiteboardInstructionProfile)
-      ?.arabicProofreading,
+    arabicProofreading: profile?.arabicProofreading,
+    pacedMathExamples: profile?.pacedMathExamples,
+    plannedMathTeaching: profile?.plannedMathTeaching,
     authoritativeLanguageDirective: context.authoritativeLanguageDirective,
     skillPolicyText: buildSkillPolicyText(context.teachingFlow),
     sacredText: context.sacredText,
@@ -1248,10 +1251,20 @@ export async function generateSceneOutlinesFromRequirements(
     // The V3 pair states its own output contract, so its answer is judged as written, before
     // any default, id or repair below can hide what is wrong with it. Unlike the checks after
     // it, this holds on the re-read of a last answer too: nothing later could make it usable.
+    const profile = whiteboardInstructionFeatures(context.whiteboardInstructionProfile);
     const v3Answer = context.mathPlannerV3
-      ? readMathPlannerAnswer(parsed, context.mathPlannerV3)
+      ? readMathPlannerAnswer(
+          parsed,
+          context.mathPlannerV3,
+          profile?.pacedMathExamples,
+          profile?.plannedMathTeaching,
+        )
       : undefined;
     if (v3Answer && v3Answer.problems.length > 0) return refuse(v3Answer.problems);
+    if (v3Answer && profile?.plannedMathTeaching) {
+      // A target miss is informational. Never retry, trim a protected task or block delivery.
+      logger.info('Math lesson time planned', plannedLessonTime(v3Answer.outlines));
+    }
 
     let languageDirective: string;
     let courseTitle: string | undefined;

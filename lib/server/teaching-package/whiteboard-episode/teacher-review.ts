@@ -8,6 +8,9 @@ import type { SceneGenerationIssue } from '@/lib/types/stage';
 import type { ExactFlowResult } from '../exact-flow';
 
 const messages = {
+  WB_REVIEW_DIAGRAM_FOCUS: 'تم تحديد الرسم بالكامل. راجع موضع الإشارة لو الشرح بيقصد جزء محدد.',
+  WB_REVIEW_DIAGRAM_CROP: 'راجع حدود الصورة الأصلية والحروف عند الأطراف. ما تضيفش أي حروف من غير مصدر واضح.',
+  WB_REVIEW_BOARD_LAYOUT: 'راجع مواضع الرسم وصفوف البرهان. تعذّر جمع العناصر بأمان في نفس اللقطة.',
   WB_REVIEW_QUIZ_SOURCE: 'راجع مصدر السؤال والرسم المرتبط بيه. السؤال غير متاح للتصحيح التلقائي.',
   WB_REVIEW_QUIZ_CONTENT: 'راجع السؤال ومفتاح الإجابة والحل. التصحيح التلقائي متوقف للسؤال غير المتحقق منه.',
   WB_REVIEW_QUIZ_STRUCTURE: 'بنية الاختبار غير صالحة للعرض. راجع المشهد قبل اعتماده.',

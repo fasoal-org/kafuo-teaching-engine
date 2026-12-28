@@ -332,7 +332,7 @@ import type { NormalizedSourceImage } from '@/lib/server/teaching-package/source
 import type { ScreenedSourceImages } from '@/lib/server/teaching-package/source-visual-compliance';
 import type { ComplianceVerdict } from '@/lib/server/visual-compliance/types';
 import type { GenerationCorrectionOptions } from '@/lib/server/classroom-generation';
-import { attachedPlannerFigures, MAX_PDF_CONTENT_CHARS } from '@openmaic/generation';
+import { attachedPlannerFigures, MAX_PDF_CONTENT_CHARS, whiteboardInstructionFeatures } from '@openmaic/generation';
 import type { AICallFn, OutlineDiagnostic } from '@openmaic/generation';
 import type {
   GenerationCheckpoint,
@@ -2400,7 +2400,7 @@ async function runKafuoAttempt(
             : {}),
           ...(mathLayout
             ? {
-                ...(coverageProfile === 'math-board-36' && {
+                ...(whiteboardInstructionFeatures(coverageProfile)?.scopedMathTeaching && {
                   bookPractice: (outline: SceneOutline) =>
                     isBookAttempt(outline, planOrigins, kafuo.bookStructure)
                       ? bookAttemptQuestions(outline, plannerV3.evidence(), kafuo.bookStructure ?? null)

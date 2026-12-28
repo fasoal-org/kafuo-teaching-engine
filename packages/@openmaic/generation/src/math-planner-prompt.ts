@@ -14,9 +14,10 @@
  * {@link readMathPlannerAnswer} reads the answer the same strict way: against the output
  * contract the System message states, before anything is filled in or repaired.
  */
+import { thinkingSeconds } from './math-pacing.js';
 import type { OutlineDiagnostic } from './outline-diagnostics.js';
 import type { PdfImage, SceneOutline } from './outline-types.js';
-import { loadPrompt, renderPrompt } from './prompts/loader.js';
+import { loadPrompt, loadPromptAsset, renderPrompt } from './prompts/loader.js';
 import { PROMPT_IDS } from './prompts/index.js';
 import { sacredTextVars, type SacredTextPromptContext } from './sacred-text-policy.js';
 
@@ -254,6 +255,8 @@ export interface MathPlannerV3Input {
 export interface MathPlannerPromptServices {
   /** From the retained instruction profile, never from supplied lesson text. */
   arabicProofreading?: boolean;
+  pacedMathExamples?: boolean;
+  plannedMathTeaching?: boolean;
   authoritativeLanguageDirective: string | undefined;
   skillPolicyText: string;
   sacredText: SacredTextPromptContext | undefined;
@@ -674,7 +677,35 @@ export function buildMathPlannerPrompt(
   ]) {
     need(variables[name] !== undefined, name, 'the template asks for a binding nobody supplies');
   }
-  const pair = renderPrompt(prompt, variables);
+  // Extend timing and the common fields before binding book data
+  // so matching text in a source, title or teacher guide remains untouched.
+  let systemPrompt = prompt.systemPrompt;
+  if (services.pacedMathExamples) {
+    const timing = /^Use about 30 minutes as a teaching-time reference\.[^\n]*$/m;
+    need(timing.test(systemPrompt), 'system.md', 'the lesson timing paragraph is missing');
+    const plan = services.plannedMathTeaching;
+    const asset = plan ? 'pacing-math-board-39.md' : 'pacing-math-board-37.md';
+    const pace = loadPromptAsset(
+      'templates/whiteboard-math-lesson-planner-v3/' + asset,
+      services.promptsDir,
+    );
+    need(text(pace), asset, 'the lesson pacing instructions are missing');
+    if (plan) {
+      systemPrompt = systemPrompt
+        .replace('Assume each idea is new.', 'Teach each idea fully at its first use in this lesson.')
+        .replace(
+          'Leave optional turns to the Writer and player without promising or scripting a stop.',
+          'Plan the main thinking decisions and their time. Leave wording and exact step placement to the Writer.',
+        );
+    }
+    const common = '### Every outline';
+    need(systemPrompt.includes(common), 'system.md', 'the outline contract is missing');
+    systemPrompt = systemPrompt.replace(timing, () => pace).replace(
+      common,
+      common + '\n\nInclude pacing as a required common field on every outline, including quizzes. Follow the pacing contract above.',
+    );
+  }
+  const pair = renderPrompt({ ...prompt, systemPrompt }, variables);
   // The passages were checked in the source. They count only as the message prints them.
   need(
     pair.user.includes(variables.pdfContent as string),
@@ -908,13 +939,157 @@ function episodeProblems(entry: Fields, opener: boolean): string[] {
   return checks.flatMap(([ok, code]) => (ok ? [] : [code]));
 }
 
-function quizProblems(entry: Fields): string[] {
+// The private brief never authorizes a new source, attempt or reveal.
+function pacingValidator(input: MathPlannerV3Input, planned: boolean) {
+  const seen = new Set<string>();
+  const byId = new Map(input.unitMap.map((unit) => [unit.id, unit]));
+  let nextGroup = 0;
+  const only = (row: Fields, keys: string[]) => Object.keys(row).every((key) => keys.includes(key));
+  const timing = ['targetDurationSeconds', 'explanationDepth'];
+  const cue = [...timing, 'focusOn', 'highlight'];
+  if (planned) cue.push('thinkingPauses');
+  const example = [...cue, 'sourceContentUnitId', 'exampleIndex', 'exampleGroupId'];
+  if (planned) example.push('postAttemptRecall');
+  const timed = (row: Fields) =>
+    count(row.targetDurationSeconds) &&
+    row.targetDurationSeconds > 0 &&
+    (row.explanationDepth === 'detailed' || row.explanationDepth === 'concise');
+  const short = (s: unknown) => text(s) && s.length <= 240;
+  function pauseSeconds(row: Fields, at: (reason: string) => void, forbidden: boolean) {
+    if (!planned) return 0;
+    const turns = row.thinkingPauses;
+    if (!Array.isArray(turns) || (forbidden && turns.length)) {
+      at('invalid or unauthorized thinking pauses');
+      return 0;
+    }
+    let seconds = 0;
+    for (const turn of turns) {
+      const duration = fields(turn) && thinkingSeconds(turn.kind);
+      if (!duration || !fields(turn) || !only(turn, ['kind', 'decision']) || !short(turn.decision)) {
+        at('invalid thinking decision');
+        continue;
+      }
+      seconds += duration;
+    }
+    return seconds;
+  }
+  const marked = (h: unknown) =>
+    fields(h) &&
+    only(h, ['kind', 'target']) &&
+    typeof h.kind === 'string' &&
+    ['text', 'math', 'figure'].includes(h.kind) &&
+    short(h.target);
+  return (entry: Fields, at: (reason: string) => void) => {
+    const p = entry.pacing;
+    if (
+      !fields(p) ||
+      !timed(p) ||
+      !only(p, [...cue, 'examples', 'attempt']) ||
+      !Array.isArray(p.examples)
+    )
+      return at('invalid scene pacing');
+    if (entry.type === 'quiz') {
+      if (
+        p.explanationDepth !== 'concise' ||
+        p.focusOn !== '' ||
+        p.highlight !== null ||
+        p.examples.length ||
+        'attempt' in p || 'thinkingPauses' in p
+      )
+        at('quiz pacing must be invitation only');
+      return;
+    }
+    if (!short(p.focusOn) || !marked(p.highlight)) at('invalid scene focus or highlight');
+    const ids = texts(entry.sourceContentUnitIds) ? entry.sourceContentUnitIds : [];
+    const units = ids.flatMap((id) => byId.get(id) ?? []);
+    const worked = entry.teachingRole === 'worked_example';
+    const exercise = worked && units.some((u) => u.group !== undefined);
+    const group = exercise ? input.exerciseGroups[nextGroup++] : undefined;
+    const attempt = exercise && units.some((u) => u.participation === 'engine_attempt');
+    const protectedTask = attempt || units.some(
+      (u) => u.participation === 'required_attempt' || u.participation === 'supporting_task',
+    ) || entry.teachingRole === 'orientation' || entry.teachingRole === 'summary' ||
+      (Array.isArray(entry.prerequisiteQuizOutlineIds) && entry.prerequisiteQuizOutlineIds.length > 0);
+    const embedded = units.some((u) => !!u.embeddedChecks?.length);
+    const scenePauses = pauseSeconds(p, at, protectedTask || embedded);
+    if (scenePauses >= Number(p.targetDurationSeconds)) at('no scene speech time');
+    if (
+      attempt
+        ? !(
+            fields(p.attempt) &&
+            only(p.attempt, timing) &&
+            timed(p.attempt) &&
+            p.attempt.explanationDepth === 'concise'
+          )
+        : 'attempt' in p
+    )
+      at('invalid attempt pacing');
+
+    if (group && p.examples.length !== group.items.length) at('exercise pacing count');
+    if (worked && !p.examples.length) at('missing worked example pacing');
+    let seconds = 0;
+    let previous = -1;
+    const covered = new Map<string, number>();
+    for (const [index, item] of p.examples.entries()) {
+      if (
+        !fields(item) ||
+        !only(item, example) ||
+        !timed(item) ||
+        !short(item.focusOn) ||
+        !marked(item.highlight) ||
+        !text(item.sourceContentUnitId) ||
+        !text(item.exampleGroupId) ||
+        !/^g[1-9]\d{0,5}$/.test(item.exampleGroupId) ||
+        item.exampleIndex !== index + 1
+      )
+        return at('invalid example pacing');
+      const pos = ids.indexOf(item.sourceContentUnitId);
+      if (
+        pos < 0 ||
+        pos < previous ||
+        (group && group.items[index]?.unitId !== item.sourceContentUnitId)
+      )
+        return at('example pacing source or order');
+      previous = pos;
+      covered.set(item.sourceContentUnitId, (covered.get(item.sourceContentUnitId) ?? 0) + 1);
+      const depth = seen.has(item.exampleGroupId) ? 'concise' : 'detailed';
+      if ('postAttemptRecall' in item &&
+          (!attempt || depth !== 'concise' || !short(item.postAttemptRecall)))
+        at('recall requires a repeated post-attempt solution');
+      if (item.explanationDepth !== depth) at('example depth must follow method order');
+      seen.add(item.exampleGroupId);
+      // A worked demonstration and its embedded independent check share one
+      // source ID. Only the leading printed example items can own a teaching turn.
+      const source = byId.get(item.sourceContentUnitId);
+      const demonstration = worked && !exercise && source?.assignedRole === 'worked_example' &&
+        source.participation === 'none' && !source.continues && !source.headingOf &&
+        covered.get(source.id)! <= Math.max(1, source.items?.length ?? 0);
+      if (pauseSeconds(item, at, protectedTask || (embedded && !demonstration)) >= Number(item.targetDurationSeconds))
+        at('no example speech time');
+      seconds += Number(item.targetDurationSeconds);
+    }
+    if (seconds + scenePauses > Number(p.targetDurationSeconds)) at('examples exceed scene duration');
+    if (worked && !exercise) {
+      for (const u of units) {
+        if (u.assignedRole !== 'worked_example' || u.continues || u.headingOf) continue;
+        const checks = (u.embeddedChecks ?? []).reduce(
+          (n, check) => n + Math.max(1, check.items.length),
+          0,
+        );
+        if ((covered.get(u.id) ?? 0) < Math.max(1, u.items?.length ?? 0) + checks)
+          return at('missing source item pacing');
+      }
+    }
+  };
+}
+
+function quizProblems(entry: Fields, paced: boolean): string[] {
   const points = entry.keyPoints;
   const config = entry.quizConfig;
   const known = fields(config);
   const types = known ? config.questionTypes : undefined;
   const checks: Array<[boolean, string]> = [
-    [Object.keys(entry).every((key) => QUIZ_FIELDS.includes(key)), 'unexpected_field'], // 241
+    [Object.keys(entry).every((key) => QUIZ_FIELDS.includes(key) || (paced && key === 'pacing')), 'unexpected_field'], // 241
     // 241: a reference opens the point. Which one it is, whether it is repeated and what a
     // point with no wording means is the server's judgement: it holds the pools.
     [
@@ -952,7 +1127,10 @@ function quizProblems(entry: Fields): string[] {
 export function readMathPlannerAnswer(
   answer: unknown,
   input: MathPlannerV3Input,
+  pacedMathExamples = false,
+  plannedMathTeaching = false,
 ): MathPlannerAnswer {
+  const checkPacing = pacedMathExamples ? pacingValidator(input, plannedMathTeaching) : undefined;
   const refused = (code: string): MathPlannerAnswer => ({
     problems: [`answer: ${code}`],
     outlines: [],
@@ -1006,7 +1184,8 @@ export function readMathPlannerAnswer(
     if (!texts(entry.keyPoints)) at('invalid keyPoints');
     if (!distinct(entry.sourceContentUnitIds) || entry.sourceContentUnitIds.length === 0)
       at('invalid sourceContentUnitIds'); // 217, 219
-    if (quiz) quizProblems(entry).forEach(at);
+    checkPacing?.(entry, at);
+    if (quiz) quizProblems(entry, pacedMathExamples).forEach(at);
     const { prerequisiteQuizOutlineIds: waitsFor, ...ungated } = entry;
     if (episode) episodeProblems(gated ? entry : ungated, index === 0).forEach(at);
     // 229: a gate waits for earlier quizzes of this answer. Whether it is delivered is judged at
@@ -1032,6 +1211,7 @@ export function readMathPlannerAnswer(
       });
     }
     for (const key of Object.keys(entry)) {
+      if (pacedMathExamples && key === 'pacing') continue;
       if (!episode || EPISODE_FIELDS.includes(key) || SERVER_FIELDS.includes(key)) continue;
       delete kept[key];
       // A field name is the model's own text too: only a plain identifier is repeated.
@@ -1047,5 +1227,24 @@ export function readMathPlannerAnswer(
     }
     outlines.push(kept as unknown as SceneOutline);
   });
+  if (plannedMathTeaching && pacedMathExamples && !problems.length) {
+    // Parallel Writers cannot rely on a transcript. Link only to the first validated
+    // occurrence of this method, without copying any solution, question or image.
+    const first = new Map<string, { outlineId: string; exampleIndex: number; focusOn: string }>();
+    for (const outline of outlines) {
+      const pacing = outline.pacing!;
+      outline.pacing = {
+        ...pacing,
+        examples: pacing.examples.map((item) => {
+          const prior = first.get(item.exampleGroupId);
+          if (prior) return { ...item, firstUse: { ...prior } };
+          first.set(item.exampleGroupId, {
+            outlineId: outline.id, exampleIndex: item.exampleIndex, focusOn: item.focusOn,
+          });
+          return item;
+        }),
+      };
+    }
+  }
   return { problems, outlines, dropped };
 }

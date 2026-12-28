@@ -162,6 +162,9 @@ import {
   type BoardReviewFinding,
 } from './teaching-package/whiteboard-episode/board-review';
 import { markIds } from './teaching-package/whiteboard-episode/pen-members';
+import { improveMathBoard } from './teaching-package/whiteboard-episode/math-board-continuity';
+import { focusMathLasers } from './teaching-package/whiteboard-episode/math-board-focus';
+import { separateMathDecision } from './teaching-package/whiteboard-episode/math-decision-pause';
 import { prepareTeacherBoard } from './teaching-package/whiteboard-episode/prepare-teacher-board';
 import { isQuizDefect, reviewQuizContent, sceneTypeFinding, unsupportedScenes, omitUnsupportedImages, planAdvice, teacherIssue, type TeacherCode } from './teaching-package/whiteboard-episode/teacher-review';
 import { figureForTeacher } from '@/lib/server/teaching-package/whiteboard-episode/source-advisory';
@@ -302,7 +305,7 @@ import {
   type LessonDigitStyle,
 } from '@/lib/server/teaching-package/learner-first-source';
 import type { ConceptDiagram } from './teaching-package/math-source-resolution';
-import { allowConceptMedia, restoreConceptDiagrams } from './teaching-package/whiteboard-episode/concept-diagrams';
+import { allowConceptMedia, linkRestoredConcepts, restoreConceptDiagrams } from './teaching-package/whiteboard-episode/concept-diagrams';
 import {
   BoardMeasurementError,
   checkMeasuredEpisode,
@@ -1917,6 +1920,8 @@ async function runBoardWriter(
       }
       if (teacherWarnings.size) result.teacherWarnings = [...teacherWarnings].map(teacherIssue);
       if (timingReview.length) result.timingReview = timingReview;
+      if (features?.scopedMathTeaching)
+        focusMathLasers(result.content.program, markApprovals);
       const focusConflict = conflictingFigureFocus(result.content.program);
       if (focusConflict)
         throw new WhiteboardWriterError(
@@ -6167,7 +6172,16 @@ export async function generateClassroom(
       return {
         ctx: params.sceneCtx,
         ...(whiteboardInstructionFeatures(quizProfile)?.conversationalTeaching
-          ? { mathQuizTeacher: { learnerLevel: input.learnerLevel } }
+          ? {
+              mathQuizTeacher: {
+                learnerLevel: input.learnerLevel,
+                ...(whiteboardInstructionFeatures(quizProfile)?.pacedMathExamples &&
+                  params.safeOutline.pacing && {
+                    targetDurationSeconds: params.safeOutline.pacing.targetDurationSeconds,
+                    explanationDepth: params.safeOutline.pacing.explanationDepth,
+                  }),
+              },
+            }
           : {}),
         agents,
         languageDirective,
@@ -6544,7 +6558,14 @@ export async function generateClassroom(
       // Save each concurrent sibling immediately. Replayed candidates still
       // go through layout, technical checks and the final classroom gates.
       await recoveryScene?.commit();
-      return { result, sceneIssues, holder };
+      return {
+        result,
+        sceneIssues,
+        holder,
+        boardAssets: new Set(allowedFigures.map((a) => a.servingPath)),
+        boardEvidence: evidence,
+        mathContinuity: whiteboardInstructionFeatures(profile)?.scopedMathTeaching === true,
+      };
     };
     // Only independent episodes may advance after a local defect. Route and storage failures stay fatal.
     let failedWriter: BoardDefect | undefined;
@@ -6816,7 +6837,20 @@ export async function generateClassroom(
                 if (recovered.issue) sceneIssues.push(recovered.issue);
               }
             }
-            const technical = await checkMeasuredEpisode(result.content, whiteboardPriorContents);
+            const boardReview = candidate.mathContinuity
+              ? await improveMathBoard(
+                  result.content,
+                  whiteboardPriorContents,
+                  candidate.boardAssets,
+                  candidate.boardEvidence,
+                )
+              : undefined;
+            if (boardReview) {
+              result.content = boardReview.content;
+              for (const code of boardReview.warnings) sceneIssues.push(teacherIssue(code));
+            }
+            const technical =
+              boardReview?.checked ?? (await checkMeasuredEpisode(result.content, whiteboardPriorContents));
             await recordSceneActionsIssues(
               [...new Set(technical.findings.map(({ code }) => code))],
               holder.actionsAttempt,
@@ -6827,9 +6861,14 @@ export async function generateClassroom(
             sceneIssues.push(...technical.findings.map((f) => boardLayoutIssue(f, result.content)));
 
             phase = 'actions';
-            const program = result.content.program;
-            const playable =
+            const planned =
               input.restorePlannerTurn?.(result, sceneId, safeOutline.id, outlines) ?? result;
+            const playable =
+              candidate.mathContinuity && !input.sacredText
+                ? separateMathDecision(planned, sceneId)
+                : planned;
+            result.content = playable.content;
+            const program = result.content.program;
             if (playable.questionWarning && !result.questionWarning)
               sceneIssues.push(playable.questionWarning);
             const actions = episodeActions(sceneId, playable);
@@ -8430,6 +8469,15 @@ export async function generateClassroom(
         };
         return clean;
       });
+    const diagrams = input.conceptDiagrams;
+    if (diagrams?.length) {
+      outlines = outlines.map((outline) => {
+        const scene = scenes.find((candidate) => candidate.outlineId === outline.id);
+        return scene?.content.type === 'whiteboard-episode'
+          ? linkRestoredConcepts(outline, scene.content, diagrams, sourceManifest)
+          : outline;
+      });
+    }
     persisted = await sink.persist(
       {
         id: stageId,

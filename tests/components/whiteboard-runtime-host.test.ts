@@ -61,7 +61,7 @@ const run: WhiteboardWebNarrationRun = {
   canFinish: true,
 };
 
-function harness(canFinish = true, initialRate?: number) {
+function harness(canFinish = true, initialRate?: number, thinkingBreakMs?: number) {
   let media = 0;
   let rate = 2;
   let playing = false;
@@ -98,7 +98,7 @@ function harness(canFinish = true, initialRate?: number) {
   const player = createWhiteboardWebPlayer({
     audio,
     episode,
-    run: { ...run, canFinish },
+    run: { ...run, canFinish, thinkingBreakMs },
     profile: whiteboardEpisodePlaybackProfile('whiteboard', 1)!,
     initialRate,
     send: (message) => sent.push(message),
@@ -413,5 +413,25 @@ describe('authorized episode playback', () => {
     finishOpening(true);
     await Promise.resolve();
     expect(sent.map(({ kind }) => kind)).toEqual(['pause', 'seek', 'pause']);
+  });
+});
+
+describe('reviewed thinking gap in a recording', () => {
+  it.each(['elapsed', 'manual pause', 'skip', 'dispose', 'seek'])('respects %s', async (action) => {
+    vi.useFakeTimers();
+    const { player, mediaAt, audio } = harness(true, 1, 60);
+    player.playPause();
+    await Promise.resolve();
+    mediaAt(65);
+    vi.advanceTimersByTime(50);
+    expect(player.mode).toBe('paused');
+    expect(audio.pause).toHaveBeenCalledTimes(1);
+    if (action === 'manual pause') player.pause();
+    if (action === 'skip') player.playPause();
+    if (action === 'dispose') player.destroy();
+    if (action === 'seek') player.seek(120);
+    vi.advanceTimersByTime(5100);
+    expect(audio.resume).toHaveBeenCalledTimes(['elapsed', 'skip'].includes(action) ? 1 : 0);
+    player.destroy();
   });
 });

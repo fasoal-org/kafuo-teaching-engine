@@ -486,6 +486,21 @@ export function createWhiteboardEpisodeCamera({
     if (!step) windows.set(entry.stepId, (step = new Map()));
     step.set(entry.opIndex, entry);
   }
+  // An inline reference can be followed immediately by the actual working line.
+  // Keep its geometry for holds, but don't flash distant pages for a fraction
+  // of a second. Use the same rule for playback, seeking and clip re-entry.
+  const inlineReferences = new Set<WhiteboardBridgeTimelineEntry>();
+  if (episode.program.boardView) {
+    const entries = episode.timeline?.entries ?? [];
+    const steps = new Map(episode.program.steps.map((step) => [step.id, step]));
+    for (const [i, entry] of entries.entries()) {
+      const next = entries[i + 1];
+      if (!next || next.sentenceId !== entry.sentenceId) continue;
+      const op = steps.get(entry.stepId)?.ops[entry.opIndex];
+      const gap = next.startMs - entry.startMs;
+      if (op?.op === 'refer' && gap >= 0 && gap < 1200) inlineReferences.add(entry);
+    }
+  }
   const stepOrder = new Map(episode.program.steps.map(({ id }, index) => [id, index]));
   // On direct entry, a completed board or an uncued title needs a view
   // even before the first measured word. Earlier episodes share this SVG.
@@ -592,6 +607,8 @@ export function createWhiteboardEpisodeCamera({
     for (const step of programs.at(-1)!.steps)
       for (const [opIndex, op] of step.ops.entries()) {
         if (started && !reaches(step.id, opIndex, op)) return views;
+        const timing = windows.get(step.id)?.get(opIndex);
+        if (timing && inlineReferences.has(timing)) continue;
         placeInk(ink, op);
         const semantic =
           op.op === 'mark'
@@ -937,6 +954,10 @@ export function createWhiteboardEpisodeCamera({
         op?.op === 'refer' || op?.op === 'transform' || before ? 'named' : 'own',
         framed.target.box,
       );
+      if (inlineReferences.has(timing)) {
+        if (held?.stepId === stepId) lateHold();
+        return;
+      }
       if (before) {
         // Right after a jump the window still shows the old view. A measured board plans
         // from the taught one, or the gesture would keep the old view.

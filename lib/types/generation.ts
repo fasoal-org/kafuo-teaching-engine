@@ -163,6 +163,7 @@ export interface SceneOutline extends Pick<
   | 'type'
   | 'teachingRole'
   | 'narrationBeats'
+  | 'pacing'
   | 'boardNeeds'
   | 'cameraNeeds'
   | 'sourceFigureIds'

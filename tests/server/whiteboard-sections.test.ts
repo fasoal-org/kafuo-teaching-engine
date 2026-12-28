@@ -339,3 +339,45 @@ it('preserves provisional timing positions through section merge and checkpoint 
   expect(replay.timingReview).toEqual(first.timingReview);
   expect(replay.content).toEqual(first.content);
 });
+
+it('math-board-37 scopes each independent Writer to its own time, depth and mark', () => {
+  const examples = keys.map((key, i) => ({
+    sourceContentUnitId: 'a',
+    exampleGroupId: 'g1',
+    exampleIndex: i + 1,
+    explanationDepth: i ? ('concise' as const) : ('detailed' as const),
+    targetDurationSeconds: i ? 20 : 70,
+    focusOn: key,
+    highlight: { kind: 'text' as const, target: key },
+  }));
+  const pacing: NonNullable<SceneOutline['pacing']> = {
+    examples,
+    explanationDepth: 'detailed',
+    targetDurationSeconds: 110,
+    focusOn: 'مقارنة',
+    highlight: { kind: 'text', target: 'التدريبات' },
+  };
+  const parts = exerciseSections({ ...outline, pacing });
+  const planned = { ...pacing, thinkingPauses: [{ kind: 'relationship' as const, decision: 'العلاقة' }] };
+  expect(exerciseSections({ ...outline, pacing: planned })).toEqual([]);
+  const split = exerciseSections({ ...outline, pacing: {
+    ...pacing, thinkingPauses: [], examples: examples.map((item, i) => ({
+      ...item, thinkingPauses: i === 1 ? planned.thinkingPauses : [],
+    })),
+  } });
+  expect(split.map((o) => o.pacing!.examples[0]!.thinkingPauses)).toEqual([[], planned.thinkingPauses, []]);
+  expect(parts).toHaveLength(3);
+  parts.forEach((part, i) => {
+    const { targetDurationSeconds, explanationDepth, focusOn, highlight } = examples[i]!;
+    expect(part.pacing).toEqual({
+      targetDurationSeconds,
+      explanationDepth,
+      focusOn,
+      highlight,
+      examples: [examples[i]],
+    });
+  });
+  expect(
+    exerciseSections({ ...outline, pacing: { ...pacing, examples: examples.slice(1) } }),
+  ).toEqual([]);
+});

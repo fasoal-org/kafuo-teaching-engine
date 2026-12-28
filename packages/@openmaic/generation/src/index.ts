@@ -438,7 +438,7 @@ export {
   whiteboardBoardCapabilities,
   whiteboardBoardFeatures,
 } from './whiteboard-board-capability.js';
-export { workedExampleGuidance } from './whiteboard-teacher.js';
+export { workedExampleGuidance, plannedExampleGuidance } from './whiteboard-teacher.js';
 export {
   whiteboardInstructionFeatures,
   whiteboardInstructionProfiles,
