@@ -189,6 +189,8 @@ export interface BoardPlacementContext {
   readonly guidedBoard?: boolean;
   /** New written content names its exact earlier sources, and the pen has group marks. */
   readonly boardLinks?: boolean;
+  /** The linked board this program is measured on and played by. Absent is the first one. */
+  readonly boardRevision?: 2;
   /** Board width in board units. The main placement is 1600. */
   readonly boardWidth?: number;
   /** Arrange independent groups by their measured sizes and stored relationships. */
@@ -684,7 +686,9 @@ async function placeBoard(raw: string, context: BoardPlacementContext): Promise<
       fail('/program/guidedBoard', 'guidedMarker');
     }
     if ('boardLinks' in root.program) rejectLink('/program/boardLinks', 'trusted');
-    if ('boardView' in root.program || 'boardLayouts' in root.program)
+    if (
+      ['boardView', 'boardLayouts', 'boardRevision'].some((key) => key in (root.program as object))
+    )
       rejectLink('/program/boardView', 'trusted');
     preparePenTargets(
       root.program,
@@ -693,7 +697,13 @@ async function placeBoard(raw: string, context: BoardPlacementContext): Promise<
       context.boardLinks === true,
     );
     if (context.guidedBoard) root.program.guidedBoard = true;
+    if (context.boardRevision) root.program.boardRevision = context.boardRevision;
   }
+  /** An Arabic board of the second revision: its rows, headings and prose read from the right. */
+  const arabicBoard =
+    context.boardRevision === 2 &&
+    /^ar(?:-|$)/i.test(String((root.program as { lang?: unknown })?.lang));
+  const readingEdge = context.adaptive === true && arabicBoard;
   const figures = context.semanticFigures
     ? await prepareFigures(rows, context.predecessorBoard)
     : undefined;
@@ -985,26 +995,39 @@ async function placeBoard(raw: string, context: BoardPlacementContext): Promise<
       }
       const nativeWidth = source!.width;
       const nativeHeight = source!.height;
-      const ratio =
+      const measured =
         nativeWidth &&
         nativeHeight &&
         Number.isFinite(nativeWidth) &&
         Number.isFinite(nativeHeight) &&
         nativeWidth > 0 &&
-        nativeHeight > 0
-          ? nativeWidth / nativeHeight
-          : 4 / 3;
+        nativeHeight > 0;
+      const ratio = measured ? nativeWidth / nativeHeight : 4 / 3;
       const aspect = Number.isFinite(ratio) && ratio > 0 ? ratio : 4 / 3;
       const w = Math.min(
         LAYOUT.imageMaxWidth,
         EDGE.right - EDGE.left,
         LAYOUT.imageMaxHeight * aspect,
+        // Avoid enlarging a small bitmap to fill the board. Keep a readable minimum
+        // for tiny sources and leave unknown dimensions and crop geometry unchanged.
+        context.adaptive && !row.crop && measured
+          ? Math.max(nativeWidth * 1.5, 380, aspect * 190)
+          : Infinity,
       );
       measure = { op: 'image', id, x: 0, y: 0, w, h: w / aspect, src: source!.ref };
     } else {
       measure = isMath
         ? { op: 'equation', id, x: 0, y: 0, size, anchor: 'start', latex: content }
-        : { op: 'write', id, x: 0, y: 0, size, anchor: 'middle', text: content };
+        : {
+            op: 'write',
+            id,
+            x: 0,
+            y: 0,
+            size,
+            // Prose of a revised board hangs from its reading edge, also inside a wrapped text.
+            anchor: readingEdge ? 'start' : 'middle',
+            text: content,
+          };
     }
     const node = {
       row,
@@ -1174,7 +1197,7 @@ async function placeBoard(raw: string, context: BoardPlacementContext): Promise<
         }) as TextOp;
   // Ink is measured as the player of this board draws it.
   const measureAll = (entries: Parameters<typeof measureBoardInk>[0]) =>
-    measureBoardInk(entries, context.adaptive);
+    measureBoardInk(entries, context.adaptive, arabicBoard);
   for (const element of elements) {
     if (element.kind === 'placed') {
       const node = element.node!;
@@ -1473,7 +1496,7 @@ async function placeBoard(raw: string, context: BoardPlacementContext): Promise<
           row.anchor = 'start';
         } else {
           row.text = node.content;
-          row.anchor = 'middle';
+          row.anchor = readingEdge ? 'start' : 'middle';
         }
       }
       row.x = node.ax;
@@ -1512,6 +1535,7 @@ async function placeBoard(raw: string, context: BoardPlacementContext): Promise<
         typeof program.lang === 'string'
           ? /^(?:ar|fa|he|ur)\b/i.test(program.lang)
           : arabic.test(nodes[0]!.content),
+      readingEdge,
       priorBottom,
       partial: boardWidth !== BOARD_WIDTH,
       repairTables: context.repairTables,
@@ -1522,7 +1546,10 @@ async function placeBoard(raw: string, context: BoardPlacementContext): Promise<
       measure: measureAll,
       fail: failPlan,
     });
-    for (const [node, { columns, rowHeight, stacked, cells, looks, blocks, room, scrollFirst }] of tables)
+    for (const [
+      node,
+      { columns, rowHeight, stacked, cells, looks, blocks, room, scrollFirst },
+    ] of tables)
       reveals!.setGrid(node.id, {
         columns,
         rowHeight,

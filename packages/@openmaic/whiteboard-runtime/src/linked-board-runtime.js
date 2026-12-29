@@ -968,6 +968,15 @@ function linkedSource({target:stored,versions},episodeId){
     return !!object.linked?.some(range=>range.episodeId===episodeId&&range.version===versions[i]);
   });
   let selector=target.text;
+  // linked-board-2:begin
+  // An authored slice can outlive its object. Follow the episode that supplied the link.
+  if(semanticEpisode(episodeId)?.program.boardRevision===2&&target.math!==undefined){
+    const data=document.documentElement.dataset;
+    data.wbTraceRevision='2';
+    try{selector=EXT.semantic.latex(target.math,document);}catch{selector='';}
+    finally{delete data.wbTraceRevision;}
+  }else
+  // linked-board-2:end
   if(target.math!==undefined)try{selector=EXT.semantic.latex(target.math,document);}catch{selector='';}
   const none={id:target.id,ids,target,version:versions[0],label:linkedLabel(selector),live:false,ink:[],boxes:[],away:false};
   if(!live)return none;
@@ -1126,3 +1135,42 @@ reconstructPrefix=async function(boundary,keepPrevious,preciseAt=null){
   linkedAim();linkedDrawTrace();
 };
 window.__wb.setView=setView;
+// linked-board-2:begin
+/* ───────── the pen on words that run from the right ───────── */
+// Its body lies right of the nib, on what was just written. There it is mirrored about the nib, so
+// the words stay in sight. The words decide, not the last symbol: a number or a formula inside them
+// never turns the pen over. Each stroke asks again, so a new line, a cell or a seek starts clean.
+// A seek rebuilds predecessor ink while another episode owns the clock. Classify
+// each write under its author's revision and language, even on a mixed board.
+const linked2Build=build;
+build=function(op,parent,step,...rest){
+  const program=semanticEpisode(S?.steps[step-1]?.episodeId)?.program;
+  const revised=program?.boardRevision===2;
+  const data=document.documentElement.dataset,prior=data.wbItemRows;
+  const arabic=revised&&/^ar(?:-|$)/i.test(program.lang);
+  data.wbItemRows=arabic?(op.op==='write'&&EXT.itemRows(op.text)?'item':'rtl'):'';
+  try{
+    const object=linked2Build(op,parent,step,...rest);
+    if(revised)object.g.setAttribute('data-wb-revision','2');
+    return object;
+  }finally{
+    if(prior===undefined)delete data.wbItemRows;else data.wbItemRows=prior;
+  }
+};
+let linked2Leftward=false;
+const linked2Reveal=revealBoardRuns;
+revealBoardRuns=function(text,k){linked2Leftward=text.getAttribute('direction')==='rtl';return linked2Reveal(text,k);};
+const linked2Paint=EXT.guided.paint;
+EXT.guided.paint=function(plan,count){
+  const point=linked2Paint(plan,count);
+  linked2Leftward=!!point&&plan.kind==='inline'&&plan.owner.firstElementChild?.dataset.wbInlineDirection==='rtl';
+  return point;
+};
+const linked2Pen=guidedPenDraw;
+guidedPenDraw=function(x,y,color){
+  linked2Pen(x,y,color);
+  const node=$('#pen');
+  if(linked2Leftward&&semanticEpisode(HOST_CLOCK?.clock.getState()?.episodeId)?.program.boardRevision===2)node.setAttribute('transform',node.getAttribute('transform').replace(/scale\(([^)]+)\)/,'scale(-$1 $1)'));
+  linked2Leftward=false;
+};
+// linked-board-2:end

@@ -150,14 +150,18 @@ describe('whiteboard episode op timeline', () => {
   it('lets the camera frame the first gesture after a hold within its own stroke', () => {
     const content = episode(
       step('before', [{ id: 'a', text: 'الرسم' }], [write('diagram')]),
-      step('after', [{ id: 'b', text: 'إذا لاحظنا الشكل' }], [
-        {
-          op: 'laser',
-          target: 'diagram',
-          part: { id: 'diagram' },
-          cue: { sentenceId: 'b', text: 'إذا' },
-        },
-      ]),
+      step(
+        'after',
+        [{ id: 'b', text: 'إذا لاحظنا الشكل' }],
+        [
+          {
+            op: 'laser',
+            target: 'diagram',
+            part: { id: 'diagram' },
+            cue: { sentenceId: 'b', text: 'إذا' },
+          },
+        ],
+      ),
     );
     content.program.penGestures = true;
     const clock = timeMap(content, [['a', 2000]], [['b', 1200]]);
@@ -178,15 +182,33 @@ describe('whiteboard episode op timeline', () => {
 
   it('reserves gesture time on each run clock without shortening ink across a hold', () => {
     const content = episode(
-      step('before', [{ id: 'a', text: 'نبدأ هنا' }], [
-        write('first'),
-        { op: 'laser', target: 'first', part: { id: 'first' }, cue: { sentenceId: 'a', text: 'هنا' } },
-        write('second'),
-      ]),
-      step('after', [{ id: 'b', text: 'والآن هنا' }], [
-        write('third'),
-        { op: 'laser', target: 'second', part: { id: 'second' }, cue: { sentenceId: 'b', text: 'هنا' } },
-      ]),
+      step(
+        'before',
+        [{ id: 'a', text: 'نبدأ هنا' }],
+        [
+          write('first'),
+          {
+            op: 'laser',
+            target: 'first',
+            part: { id: 'first' },
+            cue: { sentenceId: 'a', text: 'هنا' },
+          },
+          write('second'),
+        ],
+      ),
+      step(
+        'after',
+        [{ id: 'b', text: 'والآن هنا' }],
+        [
+          write('third'),
+          {
+            op: 'laser',
+            target: 'second',
+            part: { id: 'second' },
+            cue: { sentenceId: 'b', text: 'هنا' },
+          },
+        ],
+      ),
     );
     content.program.penGestures = true;
     const clock = timeMap(content, [['a', 9000]], [['b', 2400]]);
@@ -679,4 +701,51 @@ it('keeps a repeated writing and spotlight cue together even on sentence-only au
   expect(
     buildWhiteboardEpisodeTimeline(content, map).timeline.entries.map((e) => e.startMs),
   ).toEqual([0, 0]);
+});
+
+it('finishes a same-cue figure before framing its laser without moving the next cue or the audio', () => {
+  const text = 'draw B now';
+  const cue = (word: string) => ({ sentenceId: 'draw', text: word });
+  const members = Array.from({ length: 11 }, (_, i) => 'p' + i);
+  const paint = members.map((id) => write(id, cue('draw')));
+  const content = episode(
+    step(
+      's',
+      [{ id: 'draw', text }],
+      [
+        ...paint,
+        { op: 'laser', target: 'figure', part: { id: 'figure', members }, cue: cue('B') },
+        { op: 'refer', ids: members, cue: cue('now') },
+      ],
+    ),
+  );
+  content.program.penGestures = true;
+  content.program.guidedBoard = true;
+  const clock = timeMap(content, [['draw', 6500]]);
+  const words = ['draw', 'B', 'now'].map((word, index) => ({
+    start: text.indexOf(word),
+    end: text.indexOf(word) + word.length,
+    startMs: [0, 1234, 3803][index]!,
+    endMs: [400, 1500, 4120][index]!,
+    source: 'provider' as const,
+  }));
+  clock.runs[0]!.sentences[0]!.words = words;
+  const sources = new WeakMap();
+  const run = () =>
+    buildWhiteboardEpisodeWindows(content, clock, undefined, sources).timeline.entries;
+  const entries = run();
+  const laser = entries[11]!;
+  for (const ink of entries.slice(0, 11)) {
+    expect(ink.endMs - ink.startMs).toBeGreaterThanOrEqual(180);
+    expect(ink.endMs + 350).toBeLessThanOrEqual(laser.startMs);
+  }
+  expect(laser.endMs - laser.startMs).toBeGreaterThanOrEqual(180);
+  expect(laser.endMs).toBeLessThanOrEqual(entries[12]!.startMs);
+  expect(sources.has(laser)).toBe(false);
+  expect(sources.get(entries[0]!)).toBe('provider');
+  expect(entries[12]!.startMs).toBe(3803);
+  expect(words[1]!.startMs).toBe(1234);
+  expect(run()).toEqual(entries);
+  words[2]!.startMs = 1700;
+  expect(run).toThrow(/not visible/);
 });

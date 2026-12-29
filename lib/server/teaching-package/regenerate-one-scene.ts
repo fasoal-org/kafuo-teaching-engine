@@ -162,6 +162,7 @@ import { isAttemptCue, isStrongAttemptCue } from '@/lib/server/teaching-package/
 import { retitledExerciseSolution } from '@/lib/server/teaching-package/exercise-slide-title';
 import {
   normalizeQuizPoints,
+  normalizeBoardTitles,
   normalizeSceneDigits,
   packageDigitStyle,
 } from '@/lib/server/teaching-package/learner-first-source';
@@ -1227,6 +1228,7 @@ function learnerFirstNormalized(input: RegenerateOneSceneInput, candidate: AppSc
   const others = input.scenes.filter((scene) => scene.id !== input.scene.id);
   const style = packageDigitStyle(others as never, input.stage.language);
   const copy = structuredClone(candidate);
+  normalizeBoardTitles(copy as never, style);
   normalizeSceneDigits(copy as never, style);
   normalizeQuizPoints(copy as never);
   return copy;

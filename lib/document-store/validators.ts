@@ -107,6 +107,19 @@ function validateTeachingStage(value: Record<string, unknown>, errors: Validatio
       message: 'expected non-negative integer `flowIndex`',
     });
   }
+  if (stage.bookSection === undefined) return;
+  const section = objectValue(stage.bookSection);
+  if (
+    !section ||
+    !Number.isInteger(section.order) ||
+    (section.order as number) < 1 ||
+    (section.title !== undefined && (typeof section.title !== 'string' || !section.title.trim()))
+  ) {
+    errors.push({
+      path: '/teachingStage/bookSection',
+      message: 'expected an `order` from 1 and an optional non-empty `title`',
+    });
+  }
 }
 
 /**

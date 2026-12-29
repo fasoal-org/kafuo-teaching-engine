@@ -578,7 +578,7 @@ function parseNarration(
       `narration.ttsRoute.providerId ${JSON.stringify(providerId)} is not a Teaching Engine narration provider`,
     );
   }
-  const voice = teachingTtsCatalogVoice(providerId, voiceId);
+  const voice = teachingTtsCatalogVoice(providerId, voiceId, process.env.TEACHING_CARTESIA_AR_VOICE_ID);
   if (!voice) {
     throw invalid(
       `narration.ttsRoute.voiceId ${JSON.stringify(voiceId)} is not a catalogue voice of ${providerId}`,
@@ -602,7 +602,7 @@ function parseNarration(
 export function stageTtsRouteOf(request: KafuoGenerationRequest): StageTtsRoute | null {
   const route = request.narration?.ttsRoute;
   if (!route) return null;
-  const voice = teachingTtsCatalogVoice(route.providerId, route.voiceId);
+  const voice = teachingTtsCatalogVoice(route.providerId, route.voiceId, process.env.TEACHING_CARTESIA_AR_VOICE_ID);
   if (!voice) {
     throw new TeachingPackageError(
       'TTS_ROUTE_INVALID',

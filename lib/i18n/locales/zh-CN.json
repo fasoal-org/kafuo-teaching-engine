@@ -1093,6 +1093,7 @@
     "editLesson": "编辑课程",
     "prevPart": "上一部分",
     "nextPart": "下一部分",
+    "bookSection": "课本第 {{order}} 节",
     "checkpoint": "测验",
     "previewError": "无法打开白板。请重试或从课程页面打开预览。",
     "evidenceSaveFailed": "无法保存白板预览以供审核。",

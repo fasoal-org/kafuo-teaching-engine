@@ -47,6 +47,42 @@ export interface PlanStageAssignment {
   followedPrevious: number;
 }
 
+/** The parts of the printed lesson, from 1, that the placing units of an outline belong to. */
+function citedSections(outline: SceneOutline, map: BookPartMap): number[] {
+  const parts = new Set(
+    (outline.sourceContentUnitIds ?? []).flatMap((id) => {
+      const unit = map.units.get(String(id));
+      return unit && !unit.labelOnly ? [unit.partIndex] : [];
+    }),
+  );
+  return map.parts.flatMap(({ partIndex }, at) => (parts.has(partIndex) ? [at + 1] : []));
+}
+
+/**
+ * The outline of the lesson groups its parts by this. It never places anything. A check on an
+ * objective is no part of the printed lesson, so it names none. A part that cites more than one
+ * section belongs to the one its neighbours on both sides stand in, when it cites that one, and else to none.
+ */
+function withBookSections(outlines: SceneOutline[], map: BookPartMap): SceneOutline[] {
+  const cited = outlines.map((outline) =>
+    outline.teachingStage && outline.teachingStage.key !== OBJECTIVE_CHECK_STAGE
+      ? citedSections(outline, map)
+      : [],
+  );
+  const alone = (at: number) => (cited[at]?.length === 1 ? cited[at]![0] : undefined);
+  return outlines.map((outline, at) => {
+    const before = alone(at - 1);
+    const order =
+      alone(at) ??
+      (before !== undefined && before === alone(at + 1) && cited[at]!.includes(before)
+        ? before
+        : undefined);
+    return order === undefined
+      ? outline
+      : { ...outline, teachingStage: { ...outline.teachingStage!, bookSection: { order } } };
+  });
+}
+
 /**
  * Every outline with the stage the code assigns it (the header rules). A plan without a
  * book-part block, or a flow position that does not exist, leaves that outline as it is.
@@ -130,5 +166,5 @@ export function assignTeachingStages(
     }
     assigned.push(stage ? { ...outline, teachingStage: { ...stage } } : { ...outline });
   });
-  return { outlines: assigned, followedPrevious };
+  return { outlines: withBookSections(assigned, map), followedPrevious };
 }

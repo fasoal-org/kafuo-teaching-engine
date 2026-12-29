@@ -90,7 +90,9 @@ export function cleanWriterFields(
             (semanticMarks && key === 'penGestures') ||
             (guidedBoard && (key === 'guidedBoard' || key === 'guidedViewTops')) ||
             (boardLinks &&
-              ['boardLinks', 'fromSpan', 'boardView', 'boardLayouts'].includes(key))) &&
+              ['boardLinks', 'fromSpan', 'boardView', 'boardLayouts', 'boardRevision'].includes(
+                key,
+              ))) &&
           !emptyOps
         )
           continue;

@@ -15,6 +15,7 @@ import {
   type ClassroomWhiteboardWriterOptions,
 } from '@/lib/server/classroom-generation';
 import { resolveSpeechRegisterPolicy } from '@/lib/server/speech/register-policy';
+import { boardPlannerDirective } from '@/lib/server/speech/whiteboard-saudi';
 import type { QuestionScope } from '@/lib/server/teaching-package/whiteboard-episode/questions';
 import { sceneRecovery } from '@/lib/server/teaching-package/whiteboard-episode/recovery';
 import { resolveFlowSkillPolicies } from '@/lib/server/teaching-package/skill-policy';
@@ -556,6 +557,50 @@ const profilePins: Record<
       '6ddbada60fe46b5a25c9e1a8a794877d1a688623b97782a4dc6beae71c37c8e5',
     ],
   },
+  'math-board-42': {
+    episode: [
+      32370,
+      'e516637af2a9054ba1a7e63dbbc39c803b084553d31c19439f1e2b05529dc174',
+      '6ddbada60fe46b5a25c9e1a8a794877d1a688623b97782a4dc6beae71c37c8e5',
+    ],
+    episode_checks: [
+      33549,
+      '9eefdf1c65d50026f19d1c0dbbd487e48c4e92949f4b9c95422c7a77b540efc9',
+      '6ddbada60fe46b5a25c9e1a8a794877d1a688623b97782a4dc6beae71c37c8e5',
+    ],
+    episode_reports: [
+      32967,
+      '121c3b544946dafbe41f9e63c5ca46ccab7e26cd9b090b46b1dfbeca7a1404f4',
+      '6ddbada60fe46b5a25c9e1a8a794877d1a688623b97782a4dc6beae71c37c8e5',
+    ],
+    episode_checks_reports: [
+      34146,
+      '432879227af1fd9afad2cd7f9d0b02620d9c452a2f8e0e08d2eae177f3e4c35e',
+      '6ddbada60fe46b5a25c9e1a8a794877d1a688623b97782a4dc6beae71c37c8e5',
+    ],
+  },
+  'math-board-43': {
+    episode: [
+      32548,
+      '19988d1b3fb3b987719237c39127461027f46a7203c85d8fb3849a1cf4b3ec66',
+      '6ddbada60fe46b5a25c9e1a8a794877d1a688623b97782a4dc6beae71c37c8e5',
+    ],
+    episode_checks: [
+      33727,
+      '2047f280deea39204f16b65366b9fb8d2f00fb922fc21fe31c73a8914329d49b',
+      '6ddbada60fe46b5a25c9e1a8a794877d1a688623b97782a4dc6beae71c37c8e5',
+    ],
+    episode_reports: [
+      33145,
+      'df2dbbf16ae5ccec589d54a180125fbb421364ee10e9b81e8dbf0adf5e9eb050',
+      '6ddbada60fe46b5a25c9e1a8a794877d1a688623b97782a4dc6beae71c37c8e5',
+    ],
+    episode_checks_reports: [
+      34324,
+      'ec857c3dccfa2aad29085bffd35f6042eee8463970f1237a189d1a89e155dc03',
+      '6ddbada60fe46b5a25c9e1a8a794877d1a688623b97782a4dc6beae71c37c8e5',
+    ],
+  },
 };
 
 // Live Najdi baseline sizes, excluding the separate shared persona change.
@@ -576,7 +621,7 @@ it('preserves the baseline sizes outside the shared teacher update', async () =>
 });
 
 const pinnedProfiles = teachingProfiles.filter(
-  (name) => !['math-board-13', 'math-board-14', 'math-board-15', 'math-board-16', 'math-board-17', 'math-board-18', 'math-board-19', 'math-board-20', 'math-board-21', 'math-board-22', 'math-board-23', 'math-board-24', 'math-board-25', 'math-board-26', 'math-board-27', 'math-board-28', 'math-board-29', 'math-board-30', 'math-board-31', 'math-board-32', 'math-board-33', 'math-board-34', 'math-board-35', 'math-board-36', 'math-board-37', 'math-board-38', 'math-board-39'].includes(name),
+  (name) => !['math-board-13', 'math-board-14', 'math-board-15', 'math-board-16', 'math-board-17', 'math-board-18', 'math-board-19', 'math-board-20', 'math-board-21', 'math-board-22', 'math-board-23', 'math-board-24', 'math-board-25', 'math-board-26', 'math-board-27', 'math-board-28', 'math-board-29', 'math-board-30', 'math-board-31', 'math-board-32', 'math-board-33', 'math-board-34', 'math-board-35', 'math-board-36', 'math-board-37', 'math-board-38', 'math-board-39', 'math-board-40', 'math-board-41'].includes(name),
 );
 it.each(pinnedProfiles)('pins the %s instructions in every format', async (profile) => {
   const seen: Record<string, readonly [number, string, string]> = {};
@@ -1589,6 +1634,10 @@ it.each([
   'math-board-37',
   'math-board-38',
   'math-board-39',
+  'math-board-40',
+  'math-board-41',
+  'math-board-42',
+  'math-board-43',
 ])(
   'keeps the %s prompt, example and strict wire schema consistent',
   async (profile) => {
@@ -1957,7 +2006,9 @@ it.each(teachingProfiles)(
       for (const phrase of [
         'The joke is always on the maths or yourself, never on a student.',
         'what each step is, why we take it, and how to carry it out',
-        'Never assume you heard an answer.',
+        whiteboardInstructionFeatures(profile)!.guidedMathClarity
+          ? 'Finish together without assuming you heard an answer.'
+          : 'Never assume you heard an answer.',
         'The supplied textbook is your sole academic authority.',
         'التشكيل الجزئي',
       ])
@@ -3245,7 +3296,7 @@ describe('math-board-36 scoped final Writer', () => {
   });
 });
 
-it('math-board-39 keeps the final B+ instructions but scopes introductions and calculation time', async () => {
+it.each(['math-board-39', 'math-board-40'])('%s keeps the final B+ instructions but scopes introductions and calculation time', async (whiteboardInstructionProfile) => {
   const { scene, options } = mathFlowFixture('مثال: قياس الزاوية ABC يساوي ٧٣ تقريبًا.', 'زاوية من الكتاب');
   const highlight = { kind: 'figure' as const, target: 'الزاوية' };
   const pacing: NonNullable<SceneOutline['pacing']> = {
@@ -3259,7 +3310,7 @@ it('math-board-39 keeps the final B+ instructions but scopes introductions and c
   };
   const get = () => capture('MATH', 'episode_checks_reports', {
     ...scene, sourceContentUnitIds: ['line'], pacing,
-  }, { ...options, learnerFirst: true, whiteboardInstructionProfile: 'math-board-39' });
+  }, { ...options, learnerFirst: true, whiteboardInstructionProfile });
   const { system, user } = await get();
   expect(system).not.toMatch(/Assume each idea is new|Never compress for length|must introduce it as an example|25 minutes|Shorten routine arithmetic|For worked solutions state givens/);
   expect(system).toContain('Follow the planned first uses');
@@ -3279,4 +3330,134 @@ it('math-board-39 keeps the final B+ instructions but scopes introductions and c
   expect(read(next).transition).toContain('changed evidence');
   expect(next).toContain('Invite the class to try');
   expect(next).toContain('using the planned kind');
+  if (whiteboardInstructionProfile === 'math-board-39') {
+    expect(next).toContain('After the stop respond conditionally to a plausible first move');
+    expect(next).toContain('pick up a plausible partial answer conditionally');
+    expect(next).not.toContain('After the stop, use the decisive clue');
+    return;
+  }
+  expect(next).toContain('Use focusOn to connect visible evidence to the first mathematical move');
+  expect(next).toContain('Withhold the answer in speech, writing and highlighting');
+  expect(next).toContain('Keep every mandatory B+ turn');
+  expect(next).toContain('one plain-text span');
+  expect(next).toContain('mark its whole ID once');
+  expect(next).toContain('never copy it as a selector');
+  expect(next).toContain('Never assume or praise an unheard answer');
+  expect(next).toContain('Include questions, clues and explanations in those budgets');
+  expect(next).toContain('After the stop, use the decisive clue');
+  expect(next).not.toMatch(/Point out the evidence, invite|plausible partial answer|plausible first move/);
+});
+
+it('math-board-40 keeps guided help separate from independent attempts without a pacing brief', async () => {
+  const { scene, options } = mathFlowFixture('مثال: قياس الزاوية ABC يساوي ٧٣ تقريبًا.', 'زاوية من الكتاب');
+  const get = (whiteboardInstructionProfile: string, required = false) =>
+    capture('MATH', 'episode_checks_reports', scene, {
+      ...options, learnerFirst: true, whiteboardInstructionProfile,
+      questions: { required, requireAnswer: required, items: [], subject: 'MATH' },
+    });
+  const previous = await get('math-board-39');
+  const guided = await get('math-board-40');
+  const independent = await get('math-board-40', true);
+  for (const { system } of [guided, independent]) {
+    expect(system).toContain('Help anyone who cannot start by showing where to look');
+    expect(system).toContain('Use the planned question when it serves that purpose');
+    expect(system).toContain('Contrast cases when the plan calls for a choice');
+    expect(system).not.toMatch(/halfway there|Before each new difficulty|Contrast easily confused cases|plausible partial answer/);
+  }
+  expect(guided.user).toBe(previous.user);
+  expect(guided.system).toContain('Choose prediction or relationship (5s)');
+  expect(guided.system).toContain('After the stop, use the decisive clue');
+  expect(independent.system).toContain('Give no clues before an authorized reveal.');
+  expect(independent.system).not.toMatch(/Invite the class to try|After the stop, use the decisive clue/);
+  expect(previous.system).toContain('If they might be halfway there');
+  expect(previous.system).toContain('Contrast easily confused cases.');
+  expect(previous.system).toContain('pick up a plausible partial answer conditionally');
+});
+
+it('pins the math-board-41 writer delta and recovery inputs in every format', async () => {
+  const addition = readFileSync(
+    'packages/@openmaic/generation/templates/whiteboard-episode/clarity-math-board-41.md',
+    'utf8',
+  ).trim();
+  expect(hash(addition)).toBe('d9a1df42f3326188628afa1873bfa02427bd01eb3d1fc846a306f53320cb7b27');
+  for (const format of formats) {
+    const get = (whiteboardInstructionProfile: string) =>
+      capture(
+        'MATH',
+        format,
+        {},
+        {
+          whiteboardInstructionProfile,
+          ...(format.includes('checks') ? { questions: eligibleExplanation } : {}),
+        },
+      );
+    const earlier = await get('math-board-40');
+    const next = await get('math-board-41');
+    expect(earlier.system).not.toContain(addition);
+    const split = earlier.system.lastIndexOf('\n\n');
+    expect(split).toBeGreaterThan(0);
+    expect(next.system).toBe(
+      earlier.system.slice(0, split) + '\n\n' + addition + earlier.system.slice(split),
+    );
+    expect(next.user).toBe(earlier.user);
+    expect(next.keys[0]).toEqual([next.system, next.user]);
+    expect(earlier.keys[0]).toEqual([earlier.system, earlier.user]);
+  }
+});
+
+it('restores the math-board-42 speech rules and separates readings in every writer format', async () => {
+  for (const format of formats) {
+    const get = (whiteboardInstructionProfile: string) =>
+      capture('MATH', format, {}, {
+        whiteboardInstructionProfile,
+        ...(format.includes('checks') ? { questions: eligibleExplanation } : {}),
+      });
+    const before = await get('math-board-41');
+    const next = await get('math-board-42');
+    for (const phrase of [
+      '## Spoken Language — Server Policy (Highest Priority)',
+      '## Spoken Script — TTS-ready narration',
+      'Adding Saudi words to formal Arabic is insufficient.',
+      'then immediately resume Najdi',
+      "keep the book's formal Arabic wording intact",
+      'Give the statement its own sentence ID',
+      'Resume conversational Najdi in the very next teacher sentence.',
+      'preserving signs, subscripts, grouping, order and meaning',
+      'Written board content only:',
+    ]) expect(next.system.split(phrase), phrase).toHaveLength(2);
+    expect(next.user).toBe(before.user);
+    expect(next.keys[0]).toEqual([next.system, next.user]);
+    expect(next.keys.slice(1)).toEqual(before.keys.slice(1));
+  }
+});
+
+it('gives math-board-43 formal board statements and conversational Najdi throughout', async () => {
+  const policy = resolveSpeechRegisterPolicy({
+    language: 'ar', subjectCode: 'MATH', teachingModelVersion: 'g5.v16',
+  })!;
+  const directive = boardPlannerDirective(policy, 'math-board-43');
+  expect(boardPlannerDirective(policy, 'math-board-42')).toContain('then immediately resume Najdi');
+  for (const format of formats) {
+    const get = (whiteboardInstructionProfile: string) =>
+      capture('MATH', format, {}, {
+        whiteboardInstructionProfile,
+        ...(format.includes('checks') ? { questions: eligibleExplanation } : {}),
+      });
+    const next = await get('math-board-43');
+    const before = await get('math-board-42');
+    for (const text of [directive, next.system]) {
+      expect(text).toContain('Never recite the formal textbook statement');
+      expect(text).toContain('Preserve every condition, quantifier, exception');
+      expect(text).toContain('Put the exact textbook wording in formal Arabic on the board');
+      expect(text).toContain('Only sacred text or an explicitly protected quotation');
+      expect(text).not.toMatch(/then immediately resume Najdi|Read official|stating the definition aloud|shown, spoken|state the full conjecture verbatim|definitions and authorized quotations when reading/i);
+    }
+    expect(next.system).toContain('Explain every qualifier in conversational Najdi');
+    expect(next.system).toContain('Check each exact definition is displayed and fully explained in Najdi');
+    expect(next.system).not.toContain('Preserve all mandatory readings');
+    expect(next.system).toContain('## Spoken Script — TTS-ready narration');
+    expect(next.user).toBe(before.user);
+    expect(next.keys[0]).toEqual([next.system, next.user]);
+    expect(next.keys.slice(1)).toEqual(before.keys.slice(1));
+  }
 });

@@ -360,5 +360,24 @@ it('keeps a whiteboard opener at position zero even if its hook cites a mapped c
   expect(assignTeachingStages([opener], map(), FLOW).outlines[0]?.teachingStage).toEqual({
     flowIndex: 0,
     key: 'lesson_opener',
+    // The part of the book the hook cites. It moves the opener nowhere.
+    bookSection: { order: 1 },
   });
+});
+
+it('groups a return to the opening with its neighbours and gives a check quiz no section', () => {
+  const { outlines } = assignTeachingStages(
+    plan([
+      { teachingRole: 'orientation', sourceContentUnitIds: ['kc-1'] },
+      { sourceContentUnitIds: ['kc-2'] },
+      { sourceContentUnitIds: ['kc-1', 'ex-2'] },
+      { sourceContentUnitIds: ['ex-2'] },
+      { type: 'quiz', sourceContentUnitIds: ['kc-1'] },
+      { sourceContentUnitIds: ['kc-1', 'kc-2'] },
+    ]),
+    map(),
+    FLOW,
+  );
+  const sections = outlines.map((o) => o.teachingStage?.bookSection?.order);
+  expect(sections).toEqual([1, 2, 2, 2, undefined, undefined]);
 });

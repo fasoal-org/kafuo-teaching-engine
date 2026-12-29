@@ -276,6 +276,11 @@ export interface WhiteboardProgram {
   boardView?: WhiteboardBoardView;
   /** The same operations placed for other board widths. */
   boardLayouts?: WhiteboardBoardLayout[];
+  /**
+   * The revision of the linked board this program was measured on. Absent is the first one:
+   * its document never changes, so a saved lesson keeps looking the way it was approved.
+   */
+  boardRevision?: 2;
   /** The ordered steps. At least one; no upper limit. */
   steps: WhiteboardProgramStep[];
 }
@@ -1446,6 +1451,15 @@ export function diagnoseWhiteboardEpisode(content: unknown): WhiteboardEpisodeIs
     issues.push({
       path: '/program/guidedBoard',
       message: 'guidedBoard requires the saved penGestures capability',
+    });
+  if (
+    program.boardRevision !== undefined &&
+    (program.boardRevision !== 2 ||
+      program.guidedBoard !== true)
+  )
+    issues.push({
+      path: '/program/boardRevision',
+      message: 'boardRevision must be 2 and requires the saved guidedBoard capability',
     });
   if (resolveTextDirection(program.lang) === undefined) {
     issues.push({ path: '/program/lang', message: '`lang` must be a BCP-47 language tag' });

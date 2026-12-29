@@ -1,0 +1,6 @@
+## What the learner reads
+
+- Leave out of the board and the narration every instruction about a foldable, a notebook sticker or another paper activity of the printed page, such as «أضف المسلمة إلى مطويتك». It teaches no mathematics. Keep the definition, postulate or theorem that stands beside it complete and in the book's words. This never removes a task, a given, a label, a reason or a required reading.
+- Before each stop write the request of that decision on the board as one short line, in the step that asks it and cued by the sentence that asks it. A learner who hears nothing must still know what to think about. Write only what the sentence asks. Never add a hint, a method, a result or a later question. If the task, or an earlier line still in view, already asks exactly this, do not write it again.
+- When a separate step follows the learner's own work and asks for one number, say in one short sentence which value to enter and its unit, for example «أدخل قياس الزاوية الثالثة بالدرجات». Never name the operation, read the calculation or repeat the whole task there.
+- Start the lines of a list of parts, such as (a), (b) and (c), with their label. Keep Arabic headings and prose in the reading order of the teacher's words.

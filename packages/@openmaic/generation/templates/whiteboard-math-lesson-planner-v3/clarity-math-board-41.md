@@ -1,0 +1,1 @@
+Never plan an instruction about a foldable, a notebook sticker or another paper activity of the printed page, such as «أضف المسلمة إلى مطويتك», as a key point, narration beat, highlight or closing. Keep the mathematical statement beside it complete. This never removes a task, a given, a label, a reason, a required reading or a cited unit.

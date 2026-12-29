@@ -116,7 +116,8 @@ function operationStarts(
   timing: WhiteboardSentenceTiming,
   guided: boolean,
   extensions: ReadonlyMap<number, string>,
-  report?: (index: number, source: string) => void,
+  report: (index: number, source: string) => void,
+  gestureEnds: Map<number, number>,
 ) {
   const { startMs, words } = timing;
   const endMs = timing.speechEndMs ?? timing.endMs;
@@ -276,6 +277,47 @@ function operationStarts(
     for (let i = group.last + 1; i < stop; i++)
       starts[i] = last + ((group.at + available - last) * (i - group.last)) / (stop - group.last);
   }
+  // A grouped drawing can outlast the gap to a *different* spoken cue. Only
+  // recover an otherwise impossible preflight. Serialize the painted members
+  // of that one cue inside the figure + gesture window, never past another
+  // operation, the original gesture end, a speech boundary or a hold.
+  if (guided && hasGesture) {
+    for (const [g, group] of groups.entries()) {
+      const before = groups[g - 1];
+      if (!before || group.first !== group.last || before.last + 1 !== group.first) continue;
+      const op = step.ops[assigned[group.first]!]!;
+      const targets = new Set(gestureIds(op));
+      if (!targets.size || group.at - starts[before.last]! >= GESTURE_LEAD_MS + MIN_STROKE_MS)
+        continue;
+      const strokes = assigned.slice(before.first, group.first);
+      if (
+        before.sources.size !== strokes.length ||
+        !strokes.every((index) => {
+          const ink = step.ops[index]!;
+          return 'id' in ink && ink.op !== 'mark' && targets.has(ink.id);
+        })
+      )
+        continue;
+      const next = assigned[group.first + 1];
+      const nextLead =
+        next !== undefined && gestureIds(step.ops[next]!).length ? GESTURE_LEAD_MS : 0;
+      const stop = Math.min(
+        (starts[group.first + 1] ?? endMs) - nextLead,
+        group.at + (op.op === 'mark' ? markWindow(op) : LASER_MAX_MS),
+      );
+      let ready = before.at;
+      const inkStarts = strokes.map((_, k) => {
+        const start = Math.max(ready, starts[before.first + k]!);
+        ready = Math.ceil(start + MIN_STROKE_MS);
+        return start;
+      });
+      if (ready + GESTURE_LEAD_MS + MIN_STROKE_MS > stop) continue;
+      starts.splice(before.first, strokes.length, ...inkStarts);
+      starts[group.first] = ready + GESTURE_LEAD_MS;
+      gestureEnds.set(group.first, stop);
+      report(group.first, 'serialized');
+    }
+  }
   return starts;
 }
 
@@ -426,6 +468,7 @@ export function buildWhiteboardEpisodeWindows(
       const timing = timings.get(sentenceId)!;
       const speechEnd = timing.speechEndMs ?? timing.endMs;
       const sources: string[] = [];
+      const gestureEnds = new Map<number, number>();
       const starts = operationStarts(
         step,
         stepIndex,
@@ -437,6 +480,7 @@ export function buildWhiteboardEpisodeWindows(
         (i, source) => {
           sources[i] = source;
         },
+        gestureEnds,
       );
       assigned.forEach((opIndex, index) => {
         const op = step.ops[opIndex]!;
@@ -456,6 +500,7 @@ export function buildWhiteboardEpisodeWindows(
         if (op.op === 'spotlight') endMs = speechEnd;
         if (op.op === 'mark') endMs = Math.min(endMs, startMs + markWindow(op));
         if (op.op === 'laser') endMs = Math.min(speechEnd, startMs + LASER_MAX_MS);
+        endMs = Math.min(endMs, gestureEnds.get(index) ?? Infinity);
         const entry: WhiteboardOpTimelineEntry = {
           kind: 'op',
           stepId: step.id,

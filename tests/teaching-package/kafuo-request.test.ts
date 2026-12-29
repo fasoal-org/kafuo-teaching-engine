@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { teachingRouteForStage, buildTeachingTtsCatalog } from '@/lib/server/speech/teaching-route';
 
 import {
   assertConfiguredGenerationRouteAvailable,
@@ -647,6 +648,31 @@ describe('narration.ttsRoute (superadmin-configured route, plan §3.2)', () => {
     settingKey: 'teaching_tts.route.MATH',
   };
   const withRoute = (ttsRoute: unknown) => body({ narration: { ttsRoute } });
+
+  it('admits only the configured private Cartesia voice and preserves frozen routes', () => {
+    const voiceId = '12345678-abcd-4000-aaaa-000000000001';
+    const value = withRoute({ ...ROUTE, voiceId });
+    const original = parseKafuoGenerationRequest(withRoute(ROUTE));
+    const frozen = buildKafuoStartRequest(original.request, original.aggregate).kafuo.ttsRoute!;
+    try {
+      vi.stubEnv('TEACHING_CARTESIA_AR_VOICE_ID', '');
+      expect(() => parseKafuoGenerationRequest(value)).toThrow();
+      vi.stubEnv('TEACHING_CARTESIA_AR_VOICE_ID', voiceId);
+      const { request, aggregate } = parseKafuoGenerationRequest(value);
+      const route = buildKafuoStartRequest(request, aggregate).kafuo.ttsRoute!;
+      expect(canonicalRequestDigest(request)).not.toBe(canonicalRequestDigest(original.request));
+      expect(buildTeachingTtsCatalog().providers.find(p => p.id === 'cartesia-tts')?.voices)
+        .toContainEqual({ id: voiceId, name: 'kafuo-voice', language: 'ar', modelId: 'sonic-3.6' });
+      expect(teachingRouteForStage({ ttsRoute: route })).toMatchObject({
+        voiceId, providerId: 'cartesia-tts', modelId: 'sonic-3.6', language: 'ar',
+      });
+      expect(teachingRouteForStage({ ttsRoute: frozen })?.voiceId).toBe(REEM);
+      vi.stubEnv('TEACHING_CARTESIA_AR_VOICE_ID', 'invalid');
+      expect(() => teachingRouteForStage({ ttsRoute: route })).toThrow();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 
   it('absent stays absent: no field on the request and no route on the context', () => {
     const { request, aggregate } = parseKafuoGenerationRequest(body());

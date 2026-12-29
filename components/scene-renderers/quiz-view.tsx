@@ -87,6 +87,7 @@ import {
 import { useStageStore } from '@/lib/store/stage';
 import { stageFigurePath } from '@/lib/server/teaching-package/stage-figure-path';
 import { renderQuizMathText } from '@/lib/quiz/math-text';
+import { readProofScaffold } from '@/lib/quiz/proof-scaffold';
 import { writeDraftRecovery } from '@/lib/quiz/persistence';
 import { EditorQuizContext, type EditorQuizPreview } from '@/lib/quiz/editor-preview';
 import {
@@ -180,8 +181,46 @@ export const QuizMathText = memo(function QuizMathText({
   }
 });
 
+/** A question's words. A proof the learner completes keeps the two columns the book prints. */
+export function QuizQuestionText({ text }: { text: string }) {
+  const proof = useMemo(() => readProofScaffold(text), [text]);
+  if (!proof) return <QuizMathText text={text} allowDisplayMode />;
+  const cell = 'border border-gray-200 px-3 py-2 align-top text-start dark:border-gray-700';
+  return (
+    <div dir="rtl" data-testid="proof-scaffold">
+      <QuizMathText text={proof.stem} allowDisplayMode />
+      <table className="my-3 w-full table-fixed border-collapse">
+        <caption className="pb-1 text-start font-semibold">{proof.title}</caption>
+        <thead className="bg-gray-50 dark:bg-gray-800">
+          <tr>
+            {proof.columns.map((name, i) => (
+              <th
+                key={name}
+                scope="col"
+                className={cn(cell, 'font-semibold', i === 0 ? 'w-[68%]' : 'w-[32%]')}
+              >
+                {name}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {proof.rows.map(({ label, statement }) => (
+            <tr key={label}>
+              <td className={cn(cell, 'overflow-x-auto')}>
+                <bdi dir="ltr">({label})</bdi> <QuizMathText text={statement} />
+              </td>
+              <td className={cn(cell, 'text-gray-500 dark:text-gray-400')}>؟</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 /**
- * Whether this quiz runs under a learner grant: the server-derived stage-meta signal,
+ * Whether this quiz runs under a learner grant:the server-derived stage-meta signal,
  * or the learner-delivery question shape (a learner read always strips keys). Either
  * suffices; both are server-derived.
  */
@@ -1128,9 +1167,9 @@ function QuestionCard({
           >
             {index + 1}
           </span>
-          <div>
+          <div className="min-w-0 flex-1">
             <div className="text-sm font-medium text-gray-800 dark:text-gray-100 leading-relaxed">
-              <QuizMathText text={question.question} allowDisplayMode />
+              <QuizQuestionText text={question.question} />
               <AttemptFigures question={question} stageId={stageId} number={index + 1} />
             </div>
             <p className="text-xs text-gray-400 mt-0.5">

@@ -419,6 +419,10 @@ export interface WhiteboardBridgeProgram {
   boardLinks?: WhiteboardBridgeBoardLinks;
   boardView?: WhiteboardBridgeBoardView;
   boardLayouts?: WhiteboardBridgeBoardLayout[];
+  // linked-board-2:begin
+  /** The linked runtime revision this board was measured on. Absent is the first. */
+  boardRevision?: 2;
+  // linked-board-2:end
   // linked-board:end
 }
 
@@ -1795,6 +1799,9 @@ function parseProgram(value: unknown, expectedEpisodeId: string): WhiteboardBrid
   if (boardView === null || (boardView && value.guidedBoard !== true)) return null;
   const boardLayouts = value.boardLayouts === undefined ? undefined : parseBoardLayouts(value.boardLayouts, steps);
   if (boardLayouts === null || (boardLayouts && !boardView)) return null;
+  // linked-board-2:begin
+  if (value.boardRevision !== undefined && (value.boardRevision !== 2 || value.guidedBoard !== true)) return null;
+  // linked-board-2:end
   // linked-board:end
   return {
     episodeId: expectedEpisodeId,
@@ -1814,6 +1821,9 @@ function parseProgram(value: unknown, expectedEpisodeId: string): WhiteboardBrid
     ...(boardLinks ? { boardLinks } : {}),
     ...(boardView ? { boardView } : {}),
     ...(boardLayouts ? { boardLayouts } : {}),
+    // linked-board-2:begin
+    ...(value.boardRevision === 2 ? { boardRevision: 2 as const } : {}),
+    // linked-board-2:end
     // linked-board:end
   };
 }

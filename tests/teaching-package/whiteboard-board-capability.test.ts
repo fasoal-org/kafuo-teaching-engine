@@ -91,6 +91,10 @@ describe('what each subject may use', () => {
     expect(linked).toContain('math-board-37');
     expect(linked).toContain('math-board-38');
     expect(linked).toContain('math-board-39');
+    expect(linked).toContain('math-board-40');
+    expect(linked).toContain('math-board-41');
+    expect(linked).toContain('math-board-42');
+    expect(linked).toContain('math-board-43');
     expect(linked).not.toContain('math-board-22');
     expect(linked).not.toContain('math-board-12');
   });
@@ -262,8 +266,12 @@ describe('the Writer request', () => {
     ['MATH', 'math-board-37'],
     ['MATH', 'math-board-38'],
     ['MATH', 'math-board-39'],
+    ['MATH', 'math-board-40'],
+    ['MATH', 'math-board-41'],
+    ['MATH', 'math-board-42'],
+    ['MATH', 'math-board-43'],
   ])(
-    'gives %s the approved example as written, or the existing board',
+    'gives %s (%s) the approved example as written, or the existing board',
     async (subject, profile) => {
       const { episodeExample } = boardLinksPrompt().systemSections;
       for (const checks of [true, false])
@@ -271,6 +279,14 @@ describe('the Writer request', () => {
           const side = { checks, reports };
           const off = await request(subject, undefined, profile, side);
           const on = await request(subject, LABEL, profile, side);
+          if (profile === 'math-board-42') {
+            expect(on.system).toContain('then immediately resume Najdi');
+            expect(on.system).toContain('Give the statement its own sentence ID');
+          }
+          if (profile === 'math-board-43') {
+            expect(on.system).toContain('Never recite the formal textbook statement');
+            expect(on.system).not.toContain('then immediately resume Najdi');
+          }
           if (checks && reports) {
             expect(on.format).toMatch(/_linked_checks_reports$/);
             expect(on.system.split('\n').filter((row) => row === episodeExample)).toHaveLength(1);

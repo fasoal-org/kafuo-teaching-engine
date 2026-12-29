@@ -91,6 +91,16 @@ const withoutLinkedBoard = (source) =>
     '',
   );
 
+/**
+ * What only the second revision of the linked board has. The first one keeps its bytes, because
+ * saved lessons, their evidence and installed apps are bound to its digest.
+ */
+const withoutLinkedBoard2 = (source) =>
+  source.replace(
+    /^[ \t]*\/\/ linked-board-2:begin\n[\s\S]*?^[ \t]*\/\/ linked-board-2:end\n/gm,
+    '',
+  );
+
 /** @param {string | Buffer} data */
 function sha256(data) {
   return createHash('sha256').update(data).digest('hex');
@@ -361,10 +371,12 @@ function buildBridgeScript(
   semanticMarks = false,
   guidedBoard = false,
   linkedBoard = false,
+  linkedBoard2 = false,
 ) {
   const readSource = (name) => {
     let source = readFileSync(/* turbopackIgnore: true */ join(SRC_DIRECTORY, name), 'utf8');
     if (!semanticMarks) source = withoutSemanticMarks(source);
+    if (!linkedBoard2) source = withoutLinkedBoard2(source);
     if (!linkedBoard) source = withoutLinkedBoard(source);
     if (!guidedBoard) source = withoutGuidedBoard(source);
     if (!longHistory)
@@ -504,6 +516,7 @@ function buildWhiteboardExtensions(
   semanticMarks = false,
   guidedBoard = false,
   linkedBoard = false,
+  linkedBoard2 = false,
 ) {
   const modules = [
     'cues',
@@ -524,6 +537,7 @@ function buildWhiteboardExtensions(
     );
     if (!regions) ts = withoutRegions(ts);
     if (!semanticMarks) ts = withoutSemanticMarks(ts);
+    if (!linkedBoard2) ts = withoutLinkedBoard2(ts);
     if (!linkedBoard) ts = withoutLinkedBoard(ts);
     if (!guidedBoard) ts = withoutGuidedBoard(ts);
     if (!rtlLayout) {
@@ -551,8 +565,16 @@ function buildWhiteboardExtensions(
     'void fontReady.catch(() => {});',
     'window.__wb.setExtensionDriver({',
     '  fontReady,',
+    ...(linkedBoard2 ? ['  itemRows: linkedArabicItem,'] : []),
     ...(rtlLayout ? ['  fitEpisodes: fitWhiteboardEpisodes,'] : []),
-    `  textLayout: ${linkedBoard ? 'linkedTextLayout' : 'whiteboardTextLayout'}, arabicRuns: whiteboardArabicRuns,`,
+    ...(linkedBoard2
+      ? [
+          '  textLayout: (text, font) => {',
+          '    const layout = linkedTextLayout(text, font);',
+          '    return document.documentElement.dataset.wbItemRows === "item" ? { ...layout, direction: "rtl" } : layout;',
+          '  }, arabicRuns: whiteboardArabicRuns,',
+        ]
+      : [`  textLayout: ${linkedBoard ? 'linkedTextLayout' : 'whiteboardTextLayout'}, arabicRuns: whiteboardArabicRuns,`]),
     '  unseenReference: whiteboardForeignReference, replacement: whiteboardTransformReplacement,',
     ...(linkedBoard
       ? [
@@ -581,6 +603,7 @@ function extensionResources(
   semanticMarks = false,
   guidedBoard = false,
   linkedBoard = false,
+  linkedBoard2 = false,
 ) {
   const fontTag = '<link rel="stylesheet" href="kafuo-arabic-font.css">';
   const katexTag = '<script src="kafuo-katex.js"></script>';
@@ -645,6 +668,7 @@ function extensionResources(
           semanticMarks,
           guidedBoard,
           linkedBoard,
+          linkedBoard2,
         ),
       },
     ],
@@ -659,14 +683,14 @@ function extensionResources(
 
 /**
  * Builds the runtime document.
- * @param {{ patches?: Patch[], stepInk?: boolean, longHistory?: boolean, regions?:boolean, nativeEffects?: boolean, nativeRasters?: boolean, widgetInput?: boolean, rtlLayout?: boolean, semanticMarks?: boolean, guidedBoard?: boolean, linkedBoard?: boolean }} [options] `patches` replaces the contents of `patches/`
+ * @param {{ patches?: Patch[], stepInk?: boolean, longHistory?: boolean, regions?:boolean, nativeEffects?: boolean, nativeRasters?: boolean, widgetInput?: boolean, rtlLayout?: boolean, semanticMarks?: boolean, guidedBoard?: boolean, linkedBoard?: boolean, linkedBoard2?: boolean }} [options] `patches` replaces the contents of `patches/`
  *   (used by the tests to exercise ordering and refusal without writing patch files).
  * @returns {BuiltDocument}
  */
 export function buildDocument(options = {}) {
   const pristine = readVendoredFiles();
   const files = new Map(pristine);
-  const linkedBoard = options.linkedBoard === true;
+  const linkedBoard = options.linkedBoard === true || options.linkedBoard2 === true;
   const guidedBoard = linkedBoard || options.guidedBoard === true;
   const semanticMarks = guidedBoard || options.semanticMarks === true;
   if (semanticMarks) options = {...options, nativeRasters:true, regions:true, widgetInput:true};
@@ -745,6 +769,7 @@ export function buildDocument(options = {}) {
     semanticMarks,
     guidedBoard,
     linkedBoard,
+    options.linkedBoard2 === true,
   );
   located.push(...extensions.resources);
   inlined.push(...extensions.resources.map((resource) => resource.path));
@@ -804,7 +829,8 @@ export function buildDocument(options = {}) {
     if (at < 0 || page.indexOf(LINKED_RUNTIME_TAG, at + 1) >= 0)
       throw new Error('Missing or ambiguous linked runtime tag');
     const path = 'src/linked-board-runtime.js';
-    const content = linkedBoardSource();
+    const source = linkedBoardSource();
+    const content = options.linkedBoard2 === true ? source : withoutLinkedBoard2(source);
     new Function(content);
     located.push({ tag: LINKED_RUNTIME_TAG, path, element: 'script', at, content });
     inlined.push(path, 'src/ext/linked.ts');
@@ -829,6 +855,7 @@ export function buildDocument(options = {}) {
         semanticMarks,
         guidedBoard,
         linkedBoard,
+        options.linkedBoard2 === true,
       ),
     });
   }
@@ -886,7 +913,7 @@ function linkedBoardSource() {
 
 /**
  * Returns the cached approved runtime profile.
- * @param {'default' | 'native-effects' | 'native-rasters' | 'native-widget-input' | 'native-regions' | 'semantic-marks' | 'guided-board' | 'linked-board'} [profile]
+ * @param {'default' | 'native-effects' | 'native-rasters' | 'native-widget-input' | 'native-regions' | 'semantic-marks' | 'guided-board' | 'linked-board' | 'linked-board-2'} [profile]
  * @param {boolean} [rtlLayout]
  * @param {boolean} [longHistory]
  * @param {boolean} [stepInk]
@@ -898,14 +925,20 @@ export function getRuntimeDocument(
   longHistory = false,
   stepInk = false,
 ) {
-  if (profile === 'linked-board') {
+  if (profile === 'linked-board' || profile === 'linked-board-2') {
     const key = JSON.stringify([profile, rtlLayout, longHistory, stepInk]);
     // Local previews read the renderer outside the module graph. Replace a stale
     // document in place after an edit, without retaining past versions.
     const revision = process.env.NODE_ENV === 'development' ? sha256(linkedBoardSource()) : null;
     const cached = linkedDocuments.get(key);
     if (cached && cached.revision === revision) return cached.document;
-    const document = buildDocument({ linkedBoard: true, rtlLayout, longHistory, stepInk });
+    const document = buildDocument({
+      linkedBoard: true,
+      linkedBoard2: profile === 'linked-board-2',
+      rtlLayout,
+      longHistory,
+      stepInk,
+    });
     linkedDocuments.set(key, { revision, document });
     return document;
   }

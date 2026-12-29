@@ -1,5 +1,5 @@
 import { loadPromptAsset } from './prompts/loader.js';
-import { ARABIC_MATH_REVIEW } from './whiteboard-language.js';
+import { ARABIC_MATH_REVIEW, najdiDefinitionReview } from './whiteboard-language.js';
 
 /** Replace the three reviewed fixed sections of the final strict Writer prompt. */
 export function compactRemainingEpisodeSections(system: string, checksEnabled: boolean): string {
@@ -34,6 +34,15 @@ export function compactRemainingEpisodeSections(system: string, checksEnabled: b
     if (heading === '## Before returning') {
       // Preserve the profile's extra line through both exact compact variants.
       const review = ARABIC_MATH_REVIEW + '\n';
+      // Match the Writer's Najdi variant only at the fixed review heading.
+      const najdi = najdiDefinitionReview(from);
+      if (najdi !== from && updated.startsWith(najdi.split('\n- Mathematics:')[0]!, start)) {
+        from = najdi;
+        to = to.replace(
+          'Check exact definitions are shown, spoken and explained where introduced.',
+          'Check each exact definition is displayed and fully explained in Najdi where introduced.',
+        );
+      }
       const full = from.replace('- Verify live targets', review + '- Verify live targets');
       if (
         updated.startsWith(full, start) ||

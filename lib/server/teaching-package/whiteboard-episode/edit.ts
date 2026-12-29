@@ -440,6 +440,16 @@ export async function writeEditedWhiteboardEpisode(input: NativeSceneWriterInput
       boardReview,
     });
   }
+  // Placement, predecessor ink and evidence are bound to the saved
+  // renderer. Changing its revision requires a separately measured chain.
+  if (
+    previous?.content.type === 'whiteboard-episode' &&
+    previous.content.program.boardRevision !== answer.content.program.boardRevision
+  ) {
+    throw unavailable('A whiteboard edit cannot change the measured board revision', {
+      outlineId: safe.id,
+    });
+  }
   // A static edit cannot silently remove the saved teacher-pen capability,
   // even when changed skill bytes now select the historical writer.
   if (

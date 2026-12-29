@@ -301,6 +301,7 @@ import {
   normalizeDigits,
   normalizeDigitsInLatex,
   normalizeQuizPoints,
+  normalizeBoardTitles,
   normalizeSceneDigits,
   type LessonDigitStyle,
 } from '@/lib/server/teaching-package/learner-first-source';
@@ -1543,6 +1544,7 @@ async function runBoardWriter(
         penGestures: semanticMarks,
         guidedBoard,
         boardLinks,
+        boardRevision: boardLinks ? features?.boardRevision : undefined,
         boardView: boardLinks || options.boardPlanner === true,
         approvedMarkInstructions: approvedMarkInstructions(markApprovals),
         learnerChecks: !!options.questions,
@@ -1780,6 +1782,7 @@ async function runBoardWriter(
           semanticMarks,
           guidedBoard,
           boardLinks: linked,
+          boardRevision: linked ? features?.boardRevision : undefined,
           adaptive: linked || options.boardPlanner === true,
           repairTables: features?.scopedMathTeaching === true,
           onBoardPlan: (report) => {
@@ -5169,7 +5172,11 @@ export async function generateClassroom(
     // verified local media may cross into a Scene, including on correction/resume.
     const practice = new Map<
       string,
-      { questions: import('@/lib/types/stage').QuizQuestion[]; media: string[][] }
+      {
+        questions: import('@/lib/types/stage').QuizQuestion[];
+        printed: import('@/lib/types/stage').QuizQuestion[];
+        media: string[][];
+      }
     >();
     const unresolvedPractice = new Set<string>();
     if (input.bookPractice) {
@@ -5198,7 +5205,18 @@ export async function generateClassroom(
           });
           continue;
         }
-        practice.set(outline.id, { questions: source.questions, media });
+        if (source.undrawn.length)
+          log.warn('WB_SOURCE_REVIEW', {
+            outlineId: outline.id,
+            positions: source.undrawn,
+            reason: 'formula',
+          });
+        if (source.undrawn.length && teacherReview)
+          adviceById.set(
+            outline.id,
+            (adviceById.get(outline.id) ?? new Set<TeacherCode>()).add('WB_REVIEW_CHECK'),
+          );
+        practice.set(outline.id, { questions: source.questions, printed: source.printed, media });
       }
     }
     if (recovery) {
@@ -5237,7 +5255,12 @@ export async function generateClassroom(
             scene.content.type !== 'quiz' ||
             scene.content.questions.length !== original.questions.length ||
             scene.content.questions.some(
-              (q, i) => !matchesBookQuestion(q, original.questions[i]!, original.media[i]!),
+              (q, i) =>
+                !matchesBookQuestion(
+                  q,
+                  [original.questions[i]!, original.printed[i]!],
+                  original.media[i]!,
+                ),
             ) ||
             scene.actions?.length !== 1 ||
             speech?.type !== 'speech' ||
@@ -8318,7 +8341,14 @@ export async function generateClassroom(
         (input.sourceUnits ?? []).map((unit) => unit.text),
         input.language,
       );
+      // The outline names the same parts as the boards do, so it takes the same digits.
+      outlines = outlines.map((outline) =>
+        outline.type === 'whiteboard-episode'
+          ? { ...outline, title: normalizeDigits(outline.title, style) }
+          : outline,
+      );
       for (const scene of freshScenes) {
+        normalizeBoardTitles(scene as never, style);
         // Book turns are already weighted at construction. Preserve each
         // printed digit and symbol even in books that mix numeral systems.
         if (scene.outlineId && practice.has(scene.outlineId)) continue;

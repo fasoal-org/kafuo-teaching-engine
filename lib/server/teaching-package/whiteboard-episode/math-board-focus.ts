@@ -1,4 +1,5 @@
 import { whiteboardCueSpans, type WhiteboardOp, type WhiteboardProgram } from '@openmaic/dsl';
+import { WHITEBOARD_BRIDGE_ID_MAX } from '@/packages/@openmaic/whiteboard-runtime/src/host-protocol';
 import { resolveApprovedImageRegion, type MarkApprovalContext } from './mark-approvals';
 
 type Picture = Extract<WhiteboardOp, { op: 'image' }>;
@@ -10,6 +11,20 @@ const normalize = (s: string) =>
     .toLowerCase()
     .trim();
 const digits = ['صفر', 'واحد', 'اثنين', 'ثلاثة', 'اربعة', 'خمسة', 'ستة', 'سبعة', 'ثمانية', 'تسعة'];
+function namedFeature(text: string) {
+  const s = normalize(text)
+    .replace(/^(?:شوف(?:وا)?|انظر(?:وا)?(?: الي)?|لاحظ(?:وا)?|look at)\s+/u, '')
+    .replace(/^و(?=ال)/u, '');
+  const outer =
+    /^(?:الضلع(?:ان|ين) (?:غير المشترك(?:ان|ين)|الخارجي(?:ان|ين))|(?:non[- ]shared|outer) (?:sides|rays))(?=$|[\s.،,؛؟])/u;
+  if (outer.test(s)) return 'non-shared-sides';
+  if (/^(?:الضلع المشترك|(?:shared|common) (?:side|ray))(?=$|[\s.،,؛؟])/u.test(s))
+    return 'shared-ray';
+  if (
+    /^(?:علامة (?:المربع|الزاوية القائمة)|right[- ]angle (?:square|mark))(?=$|[\s.،,؛؟])/u.test(s)
+  )
+    return 'right-angle-mark';
+}
 function label(text: string) {
   const s = normalize(text);
   const m = /^(?:الزاوية|زاوية|angle|∠)\s*([a-z]{3}|\d+|[\p{Script=Arabic}]+)(?=$|[\s.،,؛؟])/u.exec(
@@ -22,6 +37,7 @@ function label(text: string) {
   }
   if (/^(?:الخط|المستقيم|المحور) الافقي|^horizontal (?:line|axis)/u.test(s)) return 'horizontal';
   if (/^(?:الخط|المستقيم|المحور) الراسي|^vertical (?:line|axis)/u.test(s)) return 'vertical';
+  return namedFeature(s);
 }
 
 // A cue can name a verified region, never supply geometry. A photo with no
@@ -35,8 +51,7 @@ export function focusMathLasers(p: WhiteboardProgram, approvals?: MarkApprovalCo
         op.op !== 'laser' ||
         op.focus ||
         !op.part ||
-        op.part.area ||
-        op.part.region ||
+        Object.keys(op.part).some((key) => key !== 'id') ||
         op.part.id !== op.target
       )
         continue;
@@ -44,7 +59,9 @@ export function focusMathLasers(p: WhiteboardProgram, approvals?: MarkApprovalCo
       if (!image) continue;
       const sentence = step.sentences.find((s) => s.id === op.cue.sentenceId);
       if (!sentence) continue;
-      const span = whiteboardCueSpans(sentence.text, op.cue.text)[(op.cue.occurrence ?? 1) - 1];
+      const spans = whiteboardCueSpans(sentence.text, op.cue.text);
+      // The cue contract selects the first occurrence when no index was given.
+      const span = spans[(op.cue.occurrence ?? 1) - 1];
       if (!span) continue;
       const key = label(sentence.text.slice(span.start).replace(/^و(?=الزاوية)/u, ''));
       if (!key) continue;
@@ -99,11 +116,12 @@ function middleRay(rays: Ray[]) {
   const first = rays[0];
   if (!first || rays.length !== 3 || rays.some((r) => r.x1 !== first.x1 || r.y1 !== first.y1))
     return;
+  if (rays.some((r) => r.x1 === r.x2 && r.y1 === r.y2)) return;
   return rays.find((r) => {
     const [a, b] = rays.filter((t) => t !== r).map((t) => delta(direction(t), direction(r)));
     return (
       a! * b! < 0 &&
-      Math.abs(a! - b!) < Math.PI - 0.02 &&
+      (Math.abs(a! - b!) < Math.PI - 0.02 || Math.abs(Math.abs(a! - b!) - Math.PI) < 1e-8) &&
       Math.min(Math.abs(a!), Math.abs(b!)) > 0.24
     );
   });
@@ -145,24 +163,19 @@ function pointName(s: string, available: Set<string>) {
 }
 export function focusSplitAngle(p: WhiteboardProgram) {
   const live = new Map<string, WhiteboardOp>();
+  const used = new Set(p.steps.flatMap((s) => s.ops.flatMap((o) => ('id' in o ? [o.id] : []))));
   let changed = false;
   for (const step of p.steps) {
     for (const [i, o] of step.ops.entries()) {
       if ('id' in o) live.set(o.id, o);
       if (o.op !== 'laser' || !o.part?.members || o.part.area || o.focus) continue;
+      if (Object.keys(o.part).some((k) => k !== 'id' && k !== 'members')) continue;
       const group = o.part.members.map((id) => live.get(id));
+      if (group.some((m) => !m)) continue;
       const rays = group.filter((r): r is Ray => r?.op === 'line');
       const middle = middleRay(rays);
       const text = step.sentences.find((s) => s.id === o.cue.sentenceId)?.text;
       if (!middle || !text) continue;
-      if (/(?:الجز[آا]ن|الحد المشترك|الضلع المشترك|shared ray|common side)/iu.test(text)) {
-        o.target = middle.id;
-        o.part = { id: middle.id };
-        changed = true;
-        continue;
-      }
-      const match = /الجزء\s+الأول\s+([^،,؛.]+)[،,]\s*(والثاني)\s+([^،,؛.]+)/u.exec(text);
-      if (!match || o.cue.text !== 'الجزء') continue;
       const labels = group.filter(
         (w): w is Extract<WhiteboardOp, { op: 'write' }> =>
           w?.op === 'write' && /^[A-Z]$/i.test(w.text),
@@ -172,7 +185,73 @@ export function focusSplitAngle(p: WhiteboardProgram) {
         return close.length === 1 ? close[0]!.text.toUpperCase() : undefined;
       };
       const centre = name(middle.x1, middle.y1);
-      if (!centre) continue;
+
+      const spans = whiteboardCueSpans(text, o.cue.text);
+      const span = spans[(o.cue.occurrence ?? 1) - 1];
+      if (!span) continue;
+      const phrase = normalize(text.slice(span.start));
+      const feature = namedFeature(phrase);
+      // Trace the two real strokes. The centre of their combined box is
+      // frequently empty and can even lie on the ray they do not share.
+      if (feature === 'non-shared-sides') {
+        const id = p.episodeId + '-outer-' + p.steps.indexOf(step) + '-' + i;
+        // A mark occupies the pen until the next operation. Do not convert
+        // an overlapping laser if another operation shares this sentence.
+        const next = step.ops[i + 1];
+        if (next && (!next.cue || next.cue.sentenceId === o.cue.sentenceId)) continue;
+        if (used.has(id) || id.length > WHITEBOARD_BRIDGE_ID_MAX || !p.penGestures) continue;
+        used.add(id);
+        step.ops[i] = {
+          op: 'mark',
+          style: 'trace',
+          persistence: 'temporary',
+          cue: o.cue,
+          id,
+          target: { id: o.part.id, members: rays.filter((r) => r !== middle).map((r) => r.id) },
+        };
+        changed = true;
+        continue;
+      }
+      // A label is evidence for the vertex only if a unique point is drawn
+      // at the exact common origin and its name is spoken on this cue.
+      const vertex =
+        /^(?:([a-z]+|[\p{Script=Arabic}]+) راس الزاوية|vertex ([a-z]))(?=$|[\s.،,؛؟])/u.exec(
+          phrase,
+        );
+      if (vertex) {
+        const names = new Set(labels.map((l) => l.text.toUpperCase()));
+        const points = group.filter(
+          (m) =>
+            m?.op === 'ellipse' &&
+            m.cx === middle.x1 &&
+            m.cy === middle.y1 &&
+            m.rx <= 10 &&
+            m.ry <= 10,
+        );
+        const point = points[0];
+        if (
+          !centre ||
+          pointName(vertex[1] ?? vertex[2]!, names) !== centre ||
+          points.length !== 1 ||
+          point?.op !== 'ellipse'
+        )
+          continue;
+        o.target = point.id;
+        o.part = { id: point.id };
+        changed = true;
+        continue;
+      }
+      if (
+        feature === 'shared-ray' ||
+        /(?:الجز[آا]ن|الحد المشترك|الضلع المشترك|shared ray|common side)/iu.test(text)
+      ) {
+        o.target = middle.id;
+        o.part = { id: middle.id };
+        changed = true;
+        continue;
+      }
+      const match = /الجزء\s+الأول\s+([^،,؛.]+)[،,]\s*(والثاني)\s+([^،,؛.]+)/u.exec(text);
+      if (!centre || !match || o.cue.text !== 'الجزء') continue;
       const parts = [match[1]!, match[3]!].map((t) => {
         const letters = normalize(t)
           .split(/\s+/)

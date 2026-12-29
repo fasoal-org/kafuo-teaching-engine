@@ -30,6 +30,12 @@ export function lessonTime(ms: number) {
 export interface LessonFlow {
   timing?: ReturnType<typeof lessonTiming>;
   reviewing: boolean;
+  /** The list of parts is open over the lesson, which waits for it. */
+  outlineOpen?: boolean;
+  /** An earlier part is on the board, so Play and Pause belong to it. */
+  onReplay?: (toggle: (() => void) | null) => void;
+  /** Position in the entire lesson, including a direct entry. */
+  firstPart?: boolean;
   auto: boolean;
   setAuto: (value: boolean) => void;
   setRate: (value: number) => void;

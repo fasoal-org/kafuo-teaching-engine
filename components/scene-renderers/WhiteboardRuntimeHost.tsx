@@ -10,6 +10,7 @@ import {
   type WhiteboardRuntimeMessage,
 } from '@/packages/@openmaic/whiteboard-runtime/src/host-protocol';
 import type { WhiteboardWebRuntimeArtifact } from '@/lib/playback/whiteboard-episode-bridge';
+import { withActiveEvidence } from '@/lib/whiteboard/whiteboard-active-evidence';
 import type { WhiteboardEvidenceReply } from '@/lib/whiteboard/whiteboard-evidence-capture';
 import {
   observeVerifiedWhiteboardDocument,
@@ -177,7 +178,7 @@ export function WhiteboardRuntimeHost(props: WhiteboardRuntimeHostProps) {
   const verifiedDocument =
     verified?.html === artifactHtml && verified.sha256 === sha256 ? verified.document : null;
   const verifiedHtml = useMemo(
-    () => verifiedDocument && frameWebBoard(verifiedDocument, measured),
+    () => verifiedDocument && frameWebBoard(withActiveEvidence(verifiedDocument), measured),
     [verifiedDocument, measured],
   );
   const html = useMemo(

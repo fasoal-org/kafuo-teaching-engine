@@ -1093,6 +1093,7 @@
     "editLesson": "Edit lesson",
     "prevPart": "Previous part",
     "nextPart": "Next part",
+    "bookSection": "課本第 {{order}} 節",
     "checkpoint": "Quiz",
     "previewError": "Could not open the board. Retry or open the preview from the lesson page.",
     "evidenceSaveFailed": "無法儲存白板預覽以供審核。",

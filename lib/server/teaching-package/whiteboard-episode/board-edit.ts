@@ -664,7 +664,10 @@ async function setLines(boards: readonly Board[], edits: readonly Edit[], refuse
     }
   }
   if (!asked.length) return;
-  await wrap(asked);
+  const itemRows = boards.some(
+    ({ after }) => after.boardRevision === 2 && /^ar(?:-|$)/i.test(after.lang),
+  );
+  await wrap(asked, itemRows);
   const wide = ({ op, maxWidth }: (typeof asked)[number]) =>
     (boardMeasurement(op)?.width ?? Infinity) > maxWidth + 1;
   // A word too long for the space around its own point may still fit in the whole room.
@@ -673,7 +676,7 @@ async function setLines(boards: readonly Board[], edits: readonly Edit[], refuse
     item.maxWidth = item.room!.right - item.room!.left;
     item.op.text = words(item.op.text);
   }
-  if (tight.length) await wrap(tight);
+  if (tight.length) await wrap(tight, itemRows);
   for (const item of asked) {
     const { op, source, room, at } = item;
     if (wide(item)) refuse('room', at);
@@ -689,13 +692,17 @@ async function setLines(boards: readonly Board[], edits: readonly Edit[], refuse
 }
 
 /** Arabic and inline mathematics are broken by the measuring page. Other words are broken here. */
-async function wrap(asked: readonly { op: Write; maxWidth: number }[]): Promise<void> {
+async function wrap(
+  asked: readonly { op: Write; maxWidth: number }[],
+  itemRows: boolean,
+): Promise<void> {
   const page = asked.filter(({ op }) => /[ء-ي]/u.test(op.text) || op.text.includes('\\('));
   const plain = asked.filter((item) => !page.includes(item));
   if (page.length)
     await measureBoardInk(
       page.map(({ op, maxWidth }) => ({ op, maxWidth, guidedBoard: true })),
       true,
+      itemRows,
     );
   if (!plain.length) return;
   const probe = (op: Write, text: string): Write => ({ ...op, text });

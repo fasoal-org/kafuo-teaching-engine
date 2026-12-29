@@ -257,6 +257,8 @@ export interface MathPlannerPromptServices {
   arabicProofreading?: boolean;
   pacedMathExamples?: boolean;
   plannedMathTeaching?: boolean;
+  guidedMathClarity?: boolean;
+  lessonClarity?: boolean;
   authoritativeLanguageDirective: string | undefined;
   skillPolicyText: string;
   sacredText: SacredTextPromptContext | undefined;
@@ -684,7 +686,10 @@ export function buildMathPlannerPrompt(
     const timing = /^Use about 30 minutes as a teaching-time reference\.[^\n]*$/m;
     need(timing.test(systemPrompt), 'system.md', 'the lesson timing paragraph is missing');
     const plan = services.plannedMathTeaching;
-    const asset = plan ? 'pacing-math-board-39.md' : 'pacing-math-board-37.md';
+    const clarity = plan && services.guidedMathClarity;
+    const asset = clarity
+      ? 'pacing-math-board-40.md'
+      : plan ? 'pacing-math-board-39.md' : 'pacing-math-board-37.md';
     const pace = loadPromptAsset(
       'templates/whiteboard-math-lesson-planner-v3/' + asset,
       services.promptsDir,
@@ -698,9 +703,38 @@ export function buildMathPlannerPrompt(
           'Plan the main thinking decisions and their time. Leave wording and exact step placement to the Writer.',
         );
     }
+    if (clarity) {
+      systemPrompt = systemPrompt
+        .replace(
+          "At the book's formal introduction, display the complete definition, rule or theorem verbatim in its own box before any dependent explanation or example. Then explain its meaning, each condition and both directions of an equivalence. Use the book's own case first. Teach an illustration inside a concept box once, with its concept.",
+          "At the book's formal introduction, display each complete definition, rule or theorem verbatim in its own box before dependent teaching. Explain its meaning, conditions and both directions of an equivalence. Where book order permits, teach each rule with its own supplied case before moving to the next. Teach each embedded illustration once with its concept.",
+        )
+        .replace(
+          'When a box introduces several new rules, ask whether students could know each rule and still be unsure which one to use. If there is a genuine choice, follow the box with a short episode on making that choice. Use at most two decision steps and cite only the last rule’s unit. For review or an obvious choice, teach selection within the relevant episode.',
+          'When a box introduces several new rules that learners could confuse, use the required short choice episode to distinguish them through the evidence that selects each rule. Use at most two decision steps and cite only the last rule’s unit. Later, recall only the relevant distinction when needed. For review or an obvious choice, teach selection within the relevant episode.',
+        )
+        .replace(
+          'When one feature separates easily confused cases, compare them side by side.',
+          'At the first relevant choice, show easily confused cases side by side and identify the deciding feature. Revisit the comparison only when the distinction changes.',
+        )
+        .replace(
+          'Establish the goal, why the method fits and the plan before solving. In later cases recall familiar steps briefly, retaining each significant written transformation and its reason. Show the plan for any multi-stage task. Restore full explanation wherever the conditions, representation or difficulty introduce a new decision.',
+          'Establish the goal and explain why the method fits at the permitted reveal. Show the plan for multi-stage tasks. On repeats, recall the applicable condition briefly and explain only the new decision in depth. Preserve every calculation, significant written transformation and reason.',
+        )
+        .replace(
+          'Shorten routine arithmetic only when the reasoning stays clear.',
+          'Preserve every calculation and its reason, including routine arithmetic.',
+        );
+    }
     const common = '### Every outline';
     need(systemPrompt.includes(common), 'system.md', 'the outline contract is missing');
-    systemPrompt = systemPrompt.replace(timing, () => pace).replace(
+    const clear =
+      services.lessonClarity &&
+      loadPromptAsset(
+        'templates/whiteboard-math-lesson-planner-v3/clarity-math-board-41.md',
+        services.promptsDir,
+      );
+    systemPrompt = systemPrompt.replace(timing, () => (clear ? [pace, clear].join('\n\n') : pace)).replace(
       common,
       common + '\n\nInclude pacing as a required common field on every outline, including quizzes. Follow the pacing contract above.',
     );

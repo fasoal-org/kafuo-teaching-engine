@@ -24,6 +24,19 @@ export function linkedTextLayout(text: string, fallbackFont: string) {
     font: PLAYPEN + ',"Kafuo Math",' + fallbackFont,
   };
 }
+// linked-board-2:begin
+/** Classify the whole write before either renderer wraps it or splits off its formulas. */
+export function linkedArabicItem(text: string): boolean {
+  const prose = text.replace(/\\\([\s\S]*?\\\)/gu, ' ');
+  const label = /^\s*\(?(?:[a-z]|\p{Script=Arabic}|\p{N}{1,2})\)/iu.exec(prose);
+  if (!label) return false;
+  // A point or segment name (A, AB) before the first word does not name a language.
+  const body = prose.slice(label[0].length);
+  const words = /\p{Script=Arabic}/u.test(body) ? body.replace(/\b[A-Z]{1,3}\b/gu, ' ') : body;
+  const first = words.match(/\p{Letter}/u)?.[0];
+  return !first || /\p{Script=Arabic}/u.test(first);
+}
+// linked-board-2:end
 // linked-board:end
 interface WhiteboardRevealRun {
   left: number;

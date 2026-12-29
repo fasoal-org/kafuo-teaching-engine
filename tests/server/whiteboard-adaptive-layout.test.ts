@@ -10,6 +10,7 @@ import {
 import type { BoardPlanReport } from '@/lib/server/teaching-package/whiteboard-episode/board-view';
 import { BOARD_PLAN_REASONS } from '@/lib/server/teaching-package/whiteboard-episode/layout-engine';
 import { visibleBoardProgram } from '@/lib/server/teaching-package/whiteboard-episode/learner-projection';
+import { parseWhiteboardEpisodeResponse } from '@openmaic/generation';
 import {
   compileReply,
   line,
@@ -368,7 +369,9 @@ describe('the board around the plan', () => {
     const { program, reports } = await plan(lesson);
     expect(whiteboardBoardWidths(program)).toContain(1600);
     expect(program.boardLayouts?.some(({ width }) => width === 760)).toBeFalsy();
-    expect(reports.find(({ width }) => width === 760)?.fallback).toContain(BOARD_PLAN_REASONS.margin);
+    expect(reports.find(({ width }) => width === 760)?.fallback).toContain(
+      BOARD_PLAN_REASONS.margin,
+    );
   });
 
   it('still stops when a frame has no place for its contents', async () => {
@@ -489,5 +492,157 @@ describe('the branch colours', () => {
     expect(of('result').at(-1)!.at(-1)).toBe('result');
     // The writer's words stay as they were: the engine never edits LaTeX for a colour.
     expect(JSON.stringify(program.steps)).not.toMatch(/textcolor|\\\\color/);
+  });
+});
+
+describe('explicit diagrams released together', () => {
+  const assets = [
+    { ref: 'landscape', width: 808, height: 324 },
+    { ref: 'detail', width: 592, height: 472 },
+    { ref: 'small', width: 257, height: 170 },
+  ];
+  const pic = (id: string, place = spot()) => ({ op: 'image', id, src: id, place });
+  const context = { approvedSourceAssets: assets };
+  it.each(['ar-SA', 'en'])('reserves both sides and follows each drawing in %s', async (lang) => {
+    const raw = reply(
+      [pic('landscape')],
+      [line('left', 'first', [part('landscape')], below('landscape'))],
+      [line('right', 'second', [part('detail')], below('detail'))],
+    );
+    raw.program.lang = lang;
+    raw.program.steps[0]!.sentences[0]!.parts.push({
+      text: 'next',
+      ops: [pic('detail', spot('column', 'landscape'))],
+    });
+    const p = await compileReply(raw, context);
+    expect(whiteboardBoardWidths(p)).toHaveLength(3);
+    for (const width of whiteboardBoardWidths(p)) {
+      const [a, b, c, d] = whiteboardProgramAt(p, width).steps.flatMap((s) => s.ops);
+      if (a?.op !== 'image' || b?.op !== 'image' || c?.op !== 'write' || d?.op !== 'write')
+        throw Error('missing ink');
+      expect(a.y).toBe(b.y);
+      expect(lang === 'en' ? a.x + a.w < b.x : b.x + b.w < a.x).toBe(true);
+      expect(Math.abs(c.x - a.x - a.w / 2)).toBeLessThan(1);
+      expect(Math.abs(d.x - b.x - b.w / 2)).toBeLessThan(1);
+      expect(c.y).toBeGreaterThan(a.y + a.h);
+      expect(d.y).toBeGreaterThan(b.y + b.h);
+    }
+  });
+  it('does not anticipate the next sentence or enlarge a small image to fill the board', async () => {
+    const a = await compileReply(reply([pic('small')]), context);
+    const b = await compileReply(
+      reply([pic('small'), pic('detail', spot('column', 'small'))]),
+      context,
+    );
+    for (const width of whiteboardBoardWidths(a)) {
+      const image = whiteboardProgramAt(a, width).steps[0]!.ops[0]!;
+      if (image.op !== 'image') throw Error('missing ink');
+      expect(image.w).toBeLessThanOrEqual(257 * 1.5);
+      expect(image.w / image.h).toBeCloseTo(257 / 170);
+      expect(whiteboardProgramAt(b, width).steps[0]!.ops[0]).toEqual(image);
+    }
+  });
+  it.each(['below', 'label'] as const)(
+    'uses a fresh full-width line when a calculation outgrows a comparison column (%s)',
+    async (relation) => {
+      const raw = reply(
+        [pic('landscape')],
+        [math('wide', 'a+'.repeat(27) + 'b=0', [part('landscape')], spot(relation, 'landscape'))],
+      );
+      raw.program.steps[0]!.sentences[0]!.parts.push({
+        text: 'also',
+        ops: [pic('detail', spot('column', 'landscape'))],
+      });
+      const p = await compileReply(raw, context);
+      expect(whiteboardBoardWidths(p)).toHaveLength(3);
+      for (const width of whiteboardBoardWidths(p)) {
+        const v = whiteboardProgramAt(p, width);
+        const [a, b, c] = v.steps.flatMap((s) => s.ops);
+        if (a?.op !== 'image' || b?.op !== 'image' || c?.op !== 'equation')
+          throw Error('incomplete comparison');
+        expect(c.y).toBeGreaterThan(Math.max(a.y + a.h, b.y + b.h));
+      }
+    },
+  );
+  it('passes a placed revision 2 board through the strict writer parser', async () => {
+    const input = reply([line('intro', 'المعطيات', null)]);
+    const program = await compileReply(input, { ...context, boardRevision: 2 });
+    const raw = JSON.stringify({ type: 'whiteboard-episode', formatVersion: 1, program });
+    const parsed = parseWhiteboardEpisodeResponse(raw, {
+      episodeId: program.episodeId, language: program.lang, guidedBoard: true, penGestures: true,
+      boardLinks: true, boardView: true, boardRevision: 2,
+    });
+    expect(parsed.content.program.boardRevision).toBe(2);
+    expect(parsed.content.program.boardLayouts).toEqual(program.boardLayouts);
+    await expect(compileReply({
+      ...input, program: Object.assign({}, input.program, { boardRevision: 2 }),
+    }, context)).rejects.toThrow();
+  });
+
+  it('moves the picture only for a readable explanation released with it', async () => {
+    const picture = pic('detail');
+    const imageWith = (words: string) => {
+      const input = reply([picture]);
+      input.program.steps[0]!.sentences[0]!.parts.push({
+        text: 'caption',
+        ops: [line('caption', words, null, below('detail'))],
+      });
+      return compileReply(input, { ...context, boardRevision: 2 });
+    };
+    const name = await imageWith('الشكل');
+    const wide = await imageWith('قياس الزاوية '.repeat(16).trim());
+    const text = await imageWith('المستقيمان متعامدان ولذلك نحدد الزوايا التي نعرف قياسها');
+    const later = await compileReply(
+      reply(
+        [picture],
+        [line('caption', 'وصف الرسم بالتفصيل بعد أن انتهينا من عرضه', null, below('detail'))],
+      ),
+      { ...context, boardRevision: 2 },
+    );
+    for (const width of whiteboardBoardWidths(name)) {
+      const [a, b, c, d] = [name, wide, text, later].map((program) =>
+        whiteboardProgramAt(program, width).steps.flatMap((step) => step.ops),
+      );
+      for (const item of [a!, b!, d!]) {
+        const [image, words] = item;
+        if (image?.op !== 'image' || words?.op !== 'write') throw Error('missing caption');
+        expect(Math.abs(image.x + image.w / 2 - width / 2)).toBeLessThan(1);
+        expect(words.y).toBeGreaterThanOrEqual(image.y + image.h);
+      }
+      const [image, words] = c!;
+      if (image?.op !== 'image' || words?.op !== 'write') throw Error('missing explanation');
+      if (width === 1600) {
+        expect(words.y).toBe(image.y);
+        expect(words.x).toBeGreaterThan(image.x + image.w);
+      }
+    }
+  });
+
+  it('fits the given, image and request without reading the answer', async () => {
+    const raw = reply([
+      line('head', 'title', null, { role: 'title' }),
+      pic('detail', spot('below', 'head')),
+      math('g', 'x=2', null, below('given')),
+      math('h', 'y=3', null, below('g')),
+      line('ask', 'find x+y', null, below('h')),
+    ]);
+    raw.program.steps[0]!.sentences[1]!.parts.push({
+      text: 'given',
+      ops: [line('given', 'as shown', null, below('detail'))],
+    });
+    const prefix = structuredClone(raw);
+    prefix.program.steps[0]!.sentences.splice(2);
+    const before = await compileReply(prefix, context);
+    const p = await compileReply(raw, context);
+    for (const width of whiteboardBoardWidths(p)) {
+      const v = whiteboardProgramAt(p, width);
+      expect(v.steps[0]!.ops.slice(0, 3)).toEqual(whiteboardProgramAt(before, width).steps[0]!.ops);
+      const img = v.steps[0]!.ops[1]!;
+      if (img.op !== 'image') throw Error('missing image');
+      const last = ink(v).at(-1)!;
+      expect(
+        v.boardView!.tops.some((top) => top <= img.y && top + v.boardView!.height >= last.bottom),
+      ).toBe(true);
+    }
   });
 });

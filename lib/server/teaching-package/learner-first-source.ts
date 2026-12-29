@@ -181,6 +181,23 @@ interface DigitScene {
 }
 
 /**
+ * The titles a board lesson shows in its header, outline and tabs, in the lesson's digit style.
+ * The board's own ink already has it. Identifiers, spoken words and source labels stay as they are.
+ */
+export function normalizeBoardTitles(
+  scene: DigitScene & { title?: string },
+  style: LessonDigitStyle,
+): void {
+  if (scene.type !== 'whiteboard-episode') return;
+  if (scene.title) scene.title = normalizeDigits(scene.title, style);
+  const { program } = (scene.content ?? {}) as {
+    program?: { title?: string; steps?: { title?: string }[] };
+  };
+  for (const titled of program ? [program, ...(program.steps ?? [])] : [])
+    if (titled.title) titled.title = normalizeDigits(titled.title, style);
+}
+
+/**
  * Quality plan W5 (g5.v10): one point per single- or multiple-choice question and two
  * per short answer, in place. The quiz prompt lets the model weigh questions by
  * difficulty, so item 208's Terra quizzes ran 1 to 12 points (Luna's were uniform).

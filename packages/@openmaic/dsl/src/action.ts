@@ -309,6 +309,11 @@ export interface ActivityAction extends ActionBase {
   type: 'activity';
   pattern: ActivityPattern;
   prompt: string;
+  /**
+   * Native Whiteboard only. What the entry box asks for, when `prompt` is the calculation or
+   * the whole task the key is bound to. It is shown and never graded: every check reads `prompt`.
+   */
+  entryPrompt?: string;
   inputType: ActivityInputType;
   /** The choices, for `choice` (and optionally labels for `true_false`). */
   options?: ActivityOption[];

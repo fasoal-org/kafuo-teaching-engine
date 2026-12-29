@@ -146,6 +146,8 @@ export interface TeachingScenePolicy {
 export interface TeachingStageRef {
   key: string;
   flowIndex: number;
+  /** The part of the printed lesson its cited units belong to. Absent when they name none or several. */
+  bookSection?: { order: number; title?: string };
 }
 
 /**
@@ -306,15 +308,17 @@ interface MathTeachingCue extends MathTiming {
 }
 
 export interface MathScenePacing extends MathTeachingCue {
-  examples: Array<MathTeachingCue & {
-    sourceContentUnitId: string;
-    exampleIndex: number;
-    exampleGroupId: string;
-    /** Private reminder for a repeated solution after an engine-placed attempt only. */
-    postAttemptRecall?: string;
-    /** Derived from an earlier validated item. Never accepted from model output. */
-    firstUse?: { outlineId: string; exampleIndex: number; focusOn: string };
-  }>;
+  examples: Array<
+    MathTeachingCue & {
+      sourceContentUnitId: string;
+      exampleIndex: number;
+      exampleGroupId: string;
+      /** Private reminder for a repeated solution after an engine-placed attempt only. */
+      postAttemptRecall?: string;
+      /** Derived from an earlier validated item. Never accepted from model output. */
+      firstUse?: { outlineId: string; exampleIndex: number; focusOn: string };
+    }
+  >;
   /** Separate time for the engine-inserted attempt, never for its solution. */
   attempt?: MathTiming;
 }

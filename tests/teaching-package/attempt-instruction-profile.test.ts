@@ -709,7 +709,30 @@ describe('the instruction profile in effect', () => {
     // No switch, or an empty one: keep the released default until rollout.
     for (const unset of [env(), env(''), env('  ')])
       expect(admissionWhiteboardProfile(unset)).toBe('math-board-32');
-    expect(whiteboardInstructionProfiles().at(-1)).toBe('math-board-39');
+    expect(whiteboardInstructionProfiles().slice(-3)).toEqual(['math-board-41', 'math-board-42', 'math-board-43']);
+    expect(admissionWhiteboardProfile(env('math-board-43'))).toBe('math-board-43');
+    expect(whiteboardInstructionFeatures('math-board-43')).toEqual({
+      ...whiteboardInstructionFeatures('math-board-41'),
+      omitSpokenSections: false,
+      najdiExplanations: true,
+    });
+    expect(admissionWhiteboardProfile(env('math-board-42'))).toBe('math-board-42');
+    expect(whiteboardInstructionFeatures('math-board-42')).toEqual({
+      ...whiteboardInstructionFeatures('math-board-41'),
+      omitSpokenSections: false,
+      separateBookReadings: true,
+    });
+    expect(admissionWhiteboardProfile(env('math-board-41'))).toBe('math-board-41');
+    expect(whiteboardInstructionFeatures('math-board-41')).toEqual({
+      ...whiteboardInstructionFeatures('math-board-40'),
+      lessonClarity: true,
+      boardRevision: 2,
+    });
+    expect(admissionWhiteboardProfile(env('math-board-40'))).toBe('math-board-40');
+    expect(whiteboardInstructionFeatures('math-board-40')).toEqual({
+      ...whiteboardInstructionFeatures('math-board-39'),
+      guidedMathClarity: true,
+    });
     expect(admissionWhiteboardProfile(env('math-board-39'))).toBe('math-board-39');
     expect(whiteboardInstructionFeatures('math-board-39')).toEqual({
       ...whiteboardInstructionFeatures('math-board-38'),

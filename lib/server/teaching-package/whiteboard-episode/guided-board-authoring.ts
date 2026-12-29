@@ -77,7 +77,7 @@ export function compileGuidedBoardAuthoring(
   if ('guidedBoard' in root.program) reject('/program/guidedBoard', 'marker');
   if ('guidedViewTops' in root.program) reject('/program/guidedViewTops', 'marker');
   if ('boardLinks' in root.program) rejectLink('/program/boardLinks', 'trusted');
-  for (const key of ['boardView', 'boardLayouts'])
+  for (const key of ['boardView', 'boardLayouts', 'boardRevision'])
     if (key in root.program) rejectLink('/program/' + key, 'trusted');
   const live = new Map<string, string>();
   const visible = new Set<string>();

@@ -139,9 +139,14 @@ export function allowConceptMedia(
 
 // A protractor and its single angle can occupy adjacent rows. Do not
 // take an angle from an unrelated example or guess between two names.
-function splitProtractorReference(p: WhiteboardProgram, name: string): Site | undefined {
+function splitProtractorReference(
+  p: WhiteboardProgram,
+  name: string,
+  before = p.steps.length,
+): Site | undefined {
   const candidates: Site[] = [];
   for (const [step, row] of p.steps.entries()) {
+    if (step >= before) break;
     const text = row.ops.map((o) =>
       o.op === 'write' ? o.text : o.op === 'equation' ? o.latex : '',
     );
@@ -190,10 +195,28 @@ function firstReference(p: WhiteboardProgram, d: ConceptDiagram): Site | undefin
   if (d.purpose === 'protractor' && d.angleName) return splitProtractorReference(p, d.angleName);
 }
 
+// Only use an earlier, unambiguous reference to this same approved concept.
+// No additional media is authorized here. A printed answer can follow the initial
+// angle and instrument, or a spoken panel named with the given in one sentence.
+function earlierReference(p: WhiteboardProgram, d: ConceptDiagram, printed: Site | undefined) {
+  if (!printed) return;
+  if (d.purpose === 'protractor' && d.angleName)
+    return splitProtractorReference(p, d.angleName, printed.step);
+  const spoken = spokenReference(p, d);
+  if (spoken && spoken.step < printed.step) {
+    const row = p.steps[spoken.step]!;
+    const op = row.ops.findIndex(
+      (o) =>
+        (o.op === 'write' || o.op === 'equation') && o.cue?.sentenceId === spoken.cue.sentenceId,
+    );
+    if (op >= 0 && !row.ops.some((o) => o.op === 'image')) return { step: spoken.step, op };
+  }
+}
+
 /** Reserve a band at the exact teaching cue. Translate only ink which has
  * not appeared yet. A board with an ambiguous split, partial placements,
  * or a time-dependent absolute transform stays untouched for staff review. */
-function insert(p: WhiteboardProgram, site: Site, asset: SourceVisualManifestEntry) {
+function insert(p: WhiteboardProgram, site: Site, asset: SourceVisualManifestEntry, early = false) {
   const step = p.steps[site.step]!;
   const cue = step.ops[site.op]!.cue;
   const id = 'book-' + asset.id + '-' + p.episodeId;
@@ -242,7 +265,21 @@ function insert(p: WhiteboardProgram, site: Site, asset: SourceVisualManifestEnt
         else previous = Math.max(previous, b.y + b.height);
       }),
     );
-    if (!Number.isFinite(next) || previous > next + 3) return false;
+    if (!Number.isFinite(next)) return false;
+    // A new spoken step may begin in the other column beside earlier prose.
+    // Move just the incoming step below that prose before reserving its image.
+    const gap = previous > next + 3 ? Math.ceil(previous - next + 24) : 0;
+    if (
+      gap &&
+      (!early ||
+        site.op !== 0 ||
+        view.tables?.length ||
+        view.windows?.length ||
+        at.steps.some((s) =>
+          s.ops.some((o) => 'id' in o && !['mark', 'image', 'write', 'equation'].includes(o.op)),
+        ))
+    )
+      return false;
     // Keep the instrument and its reading table in one viewport when
     // possible. Never shrink a diagram to fit a long tail of later steps.
     const room = view.height - (view.bottom - next) - 120;
@@ -250,8 +287,8 @@ function insert(p: WhiteboardProgram, site: Site, asset: SourceVisualManifestEnt
     const w = Math.min(view.width - 88, 900, ratio * limit, asset.width * 1.18);
     const h = w / ratio;
     if (w < 180 || h < 100) return false;
-    const dy = Math.ceil(h + 74);
-    const y = Math.ceil(next + 10);
+    const dy = Math.ceil(h + 74) + gap;
+    const y = Math.ceil(next + gap + 10);
     const placement = { x: (view.width - w) / 2, y, w, h };
     if ('steps' in view) {
       for (const [i, s] of p.steps.entries()) {
@@ -381,6 +418,26 @@ export async function restoreConceptDiagrams(
     ) {
       pending.add(d.blockId);
       continue;
+    }
+    const earlier = earlierReference(current.program, d, site);
+    if (
+      earlier &&
+      !current.program.steps.some((s) =>
+        s.ops.some((o) => o.op === 'image' && o.src === asset.servingPath),
+      )
+    ) {
+      try {
+        const candidate = structuredClone(current);
+        if (
+          insert(candidate.program, earlier, asset, true) &&
+          (await checkMeasuredEpisode(candidate, prior)).verdict === 'pass'
+        ) {
+          current = candidate;
+          continue;
+        }
+      } catch {
+        // Keep the original printed or recall path when the early layout is unsafe.
+      }
     }
     if (!site) {
       const ref = spokenReference(current.program, d);

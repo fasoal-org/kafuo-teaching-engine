@@ -1108,6 +1108,7 @@
     "editLesson": "Edit lesson",
     "prevPart": "Previous part",
     "nextPart": "Next part",
+    "bookSection": "Sección {{order}} del libro",
     "checkpoint": "Quiz",
     "previewError": "Could not open the board. Retry or open the preview from the lesson page.",
     "evidenceSaveFailed": "No se pudo guardar la vista previa del pizarrón para su revisión.",

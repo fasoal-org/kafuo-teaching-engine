@@ -450,6 +450,50 @@ describe('PlaybackChromeRoot hands the session’s runtime selection to its engi
     },
   );
 
+  it('routes Space to the foreground replay and identifies only the first part', async () => {
+    const board = { ...scene, type: 'whiteboard-episode', content: { type: 'whiteboard-episode' } };
+    const scenes = [board, { ...board, id: 'b' }];
+    const run = { audioId: 'clip', windows: [], timeline: { entries: [] } };
+    const mock = vi.spyOn(previewModule, 'useAuthorPreviewState').mockImplementation(
+      (source) =>
+        ({
+          preview: { scene: source, run },
+          failed: false,
+          loading: false,
+          retry: vi.fn(),
+        }) as unknown as ReturnType<typeof previewModule.useAuthorPreviewState>,
+    );
+    try {
+      store.setState({ stage: { id: 'stage-1', teachingMode: 'whiteboard' }, scenes });
+      await act(async () => {
+        root.render(createElement(PlaybackChromeRoot));
+        await settle();
+      });
+      const toggleReplay = vi.fn();
+      const live = vi.fn();
+      expect(lesson?.firstPart).toBe(true);
+      act(() => {
+        playback?.register({ playPause: live } as never);
+        lesson?.onReplay?.(toggleReplay);
+      });
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }));
+        await settle();
+      });
+      expect(toggleReplay).toHaveBeenCalledTimes(1);
+      expect(live).not.toHaveBeenCalled();
+      await act(async () => {
+        lesson?.onReplay?.(null);
+        playback?.register(null);
+        store.setState({ currentSceneId: 'b' });
+        await settle();
+      });
+      expect(lesson?.firstPart).toBe(false);
+    } finally {
+      mock.mockRestore();
+    }
+  });
+
   it('starts each next board once, holds at a quiz with the board still mounted, then resumes', async () => {
     const board = { ...scene, type: 'whiteboard-episode', content: { type: 'whiteboard-episode' } };
     const scenes = [

@@ -46,7 +46,7 @@ export function teachingRouteForStage(
 ): TeachingTtsRoute | null {
   if (!stage) return null;
   if (stage.ttsRoute != null) {
-    const configured = configuredTeachingTtsRoute(stage.ttsRoute);
+    const configured = configuredTeachingTtsRoute(stage.ttsRoute, process.env.TEACHING_CARTESIA_AR_VOICE_ID);
     if (!configured) throw new TeachingTtsRouteInvalidError();
     return configured;
   }
@@ -115,8 +115,8 @@ export interface TeachingTtsCatalog {
 /**
  * The catalogue the Kafuo admin panel picks from (plan §3.1): the routable
  * providers with their server availability, their Arabic and English voices,
- * and today's default table per subject code and language. Secret-free: no
- * key, base URL or env value is read into it.
+ * and today's default table per subject code and language. Only the optional
+ * voice UUID is included, never credentials or provider URLs.
  */
 export function buildTeachingTtsCatalog(): TeachingTtsCatalog {
   const providers = TEACHING_TTS_PROVIDER_IDS.map((id): TeachingTtsCatalogProvider => {
@@ -127,7 +127,7 @@ export function buildTeachingTtsCatalog(): TeachingTtsCatalog {
       available: status === 'ok',
       unavailableReason: status === 'ok' ? null : status,
       keyEnvVar: keyEnvVarOf(id),
-      voices: teachingTtsCatalogVoices(id),
+      voices: teachingTtsCatalogVoices(id, process.env.TEACHING_CARTESIA_AR_VOICE_ID),
     };
   });
   const defaults = SUBJECT_CODES.flatMap((subjectCode) =>

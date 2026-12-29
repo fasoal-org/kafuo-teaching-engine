@@ -52,6 +52,9 @@ export interface WhiteboardInstructionFeatures {
   readonly boardOnly?: boolean;
   /** Omit the two separate spoken-language and spoken-script Writer sections. */
   readonly omitSpokenSections?: boolean;
+  /** Separate verbatim book readings from the teacher's Najdi explanations. */
+  readonly separateBookReadings?: boolean;
+  readonly najdiExplanations?: boolean;
   /** Omit the separate Writer section prescribing topic signposting. */
   readonly omitTopicSignposting?: boolean;
   /** Use the deduplicated teaching and narration Writer section. */
@@ -104,6 +107,15 @@ export interface WhiteboardInstructionFeatures {
   readonly explainEveryCalculation?: boolean;
   /** The Planner owns method reuse, time and the main thinking decisions. */
   readonly plannedMathTeaching?: boolean;
+  /** Connect each decision to evidence and give concrete help after a guided hold. */
+  readonly guidedMathClarity?: boolean;
+  /**
+   * Board words follow the teacher's own: no book stickers about a foldable, a request the learner
+   * can read at every stop, and an entry box that asks for one value without naming the method.
+   */
+  readonly lessonClarity?: boolean;
+  /** The linked board revision a new lesson is measured on and played by. Absent is the first. */
+  readonly boardRevision?: 2;
   /**
    * The profile's own approved mathematics board text, a file beside the baseline method.
    * Absent selects the baseline method. Null omits the subject skill from the
@@ -181,6 +193,11 @@ const mathBoard36 = { ...mathBoard35, scopedMathTeaching: true } as const;
 
 const mathBoard37 = { ...mathBoard36, pacedMathExamples: true } as const;
 
+const mathBoard39 = { ...mathBoard37, explainEveryCalculation: true, plannedMathTeaching: true } as const;
+
+const mathBoard40 = { ...mathBoard39, guidedMathClarity: true } as const;
+const mathBoard41 = { ...mathBoard40, lessonClarity: true, boardRevision: 2 } as const;
+
 const profiles: Readonly<Record<string, WhiteboardInstructionFeatures>> = {
   // Mechanism rehearsal: a labelled attempt that renders the baseline bytes.
   'math-board-0': { teaching: false, drawing: false, thinkingStops: false },
@@ -246,7 +263,11 @@ const profiles: Readonly<Record<string, WhiteboardInstructionFeatures>> = {
   'math-board-36': mathBoard36,
   'math-board-37': mathBoard37,
   'math-board-38': { ...mathBoard37, explainEveryCalculation: true },
-  'math-board-39': { ...mathBoard37, explainEveryCalculation: true, plannedMathTeaching: true },
+  'math-board-39': mathBoard39,
+  'math-board-40': mathBoard40,
+  'math-board-41': mathBoard41,
+  'math-board-42': { ...mathBoard41, omitSpokenSections: false, separateBookReadings: true },
+  'math-board-43': { ...mathBoard41, omitSpokenSections: false, najdiExplanations: true },
 };
 
 /** The features of a known profile. Undefined for no label and for an unknown one. */

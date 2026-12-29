@@ -1,4 +1,5 @@
 import { boardLayoutIssue } from '@/lib/whiteboard/review-details';
+import { linkedArabicItem } from '../../../../packages/@openmaic/whiteboard-runtime/src/ext/cues';
 import { fitWhiteboardFrames } from '../../../../packages/@openmaic/whiteboard-runtime/src/ext/frames';
 import {
   createGuidedInlineRows,
@@ -176,10 +177,14 @@ async function measureInk(
   guided?: ReadonlySet<TextOp>,
   /** Ink the linked board draws, in its own mathematics faces and line height. */
   linked?: ReadonlySet<TextOp>,
+  /** Ink of the second linked board, which reads every row of a labelled item from the right. */
+  itemRows?: ReadonlySet<TextOp>,
 ) {
   if (!ops.length) return;
   const rows = ops.map((op, index) => ({
     linked: linked?.has(op) ?? false,
+    itemRows: itemRows?.has(op) ?? false,
+    listed: itemRows?.has(op) === true && op.op === 'write' && linkedArabicItem(op.text),
     size: op.size ?? (op.op === 'table' ? 32 : 40),
     table: op.op === 'table',
     wrap:
@@ -260,6 +265,8 @@ async function measureInBrowser(
   rows: {
     size: number;
     linked: boolean;
+    itemRows: boolean;
+    listed: boolean;
     table: boolean;
     wrap: { maxWidth: number; maxHeight: number | null } | null;
     cells: string[][];
@@ -344,6 +351,11 @@ async function measureInBrowser(
         document.body.append(math);
         return rows.map((row) => {
           const size = row.size;
+          document.documentElement.dataset.wbItemRows = row.listed
+            ? 'item'
+            : row.itemRows
+              ? 'rtl'
+              : '';
           if (linkedStyle) linkedStyle.sheet!.disabled = !row.linked;
           if (row.math) {
             math.style.fontSize = size + 'px';
@@ -458,9 +470,9 @@ async function measureInBrowser(
           // The same "start" can extend in opposite directions within one write.
           function setLine(value: string) {
             const ar = /\p{Script=Arabic}/u;
-            const rtl = ar.test(value.match(/\p{Letter}/u)?.[0] ?? '');
+            const rtl = row.listed || ar.test(value.match(/\p{Letter}/u)?.[0] ?? '');
             t.setAttribute('direction', rtl ? 'rtl' : 'ltr');
-            t.setAttribute('unicode-bidi', ar.test(value) ? 'embed' : 'normal');
+            t.setAttribute('unicode-bidi', row.listed || ar.test(value) ? 'embed' : 'normal');
             // A linked board draws every text in the bundled faces (linkedTextLayout).
             t.style.fontFamily =
               (row.linked ? 'Board,"Kafuo Math",' : ar.test(value) ? 'Board,' : '') +
@@ -554,6 +566,7 @@ async function measureInBrowser(
 export async function measureBoardInk(
   entries: readonly { op: TextOp; maxWidth?: number; guidedBoard?: boolean }[],
   linkedBoard = false,
+  itemRows = false,
 ) {
   const guided = new Set(entries.filter((entry) => entry.guidedBoard).map(({ op }) => op));
   const wraps = new Map<TextOp, number>();
@@ -564,6 +577,7 @@ export async function measureBoardInk(
     wraps,
     guided,
     linkedBoard ? new Set(entries.map(({ op }) => op)) : undefined,
+    itemRows ? new Set(entries.map(({ op }) => op)) : undefined,
   );
 }
 
@@ -586,18 +600,20 @@ export async function measureSavedBoards(
     outlineId?: string;
     guidedBoard?: boolean;
     linkedBoard?: boolean;
+    itemRows?: boolean;
     replacement?: Extract<WhiteboardOp, { op: 'transform' }>;
   }[] = [];
   const live = new Map<string, Drawing>();
   for (const { content, outlineId } of boards) {
     const guidedBoard = content.program.guidedBoard === true;
     const linkedBoard = Boolean(content.program.boardLinks || content.program.boardView);
+    const itemRows = content.program.boardRevision === 2 && arabicProgram(content);
     if (arabicProgram(content) || guidedBoard) {
       missing.push(
         ...ink(content)
           .filter(textOp)
           .filter((op) => !boardMeasurement(op) && (op.op !== 'write' || op.text.trim()))
-          .map((op) => ({ op, outlineId, guidedBoard, linkedBoard })),
+          .map((op) => ({ op, outlineId, guidedBoard, linkedBoard, itemRows })),
       );
     }
     for (const step of content.program.steps)
@@ -629,7 +645,14 @@ export async function measureSavedBoards(
               : undefined;
         if (!replacement) continue;
         if (guidedBoard && !boardReplacementMeasurement(op, replacement))
-          missing.push({ op: replacement, outlineId, guidedBoard, linkedBoard, replacement: op });
+          missing.push({
+            op: replacement,
+            outlineId,
+            guidedBoard,
+            linkedBoard,
+            itemRows,
+            replacement: op,
+          });
         live.set(op.target, replacement);
       }
   }
@@ -640,6 +663,7 @@ export async function measureSavedBoards(
       undefined,
       new Set(missing.filter((entry) => entry.guidedBoard).map(({ op }) => op)),
       new Set(missing.filter((entry) => entry.linkedBoard).map(({ op }) => op)),
+      new Set(missing.filter((entry) => entry.itemRows).map(({ op }) => op)),
     );
     for (const entry of missing)
       if (entry.replacement) registerBoardReplacementMeasurement(entry.replacement, entry.op);
@@ -806,7 +830,10 @@ export function refreshBoardLayoutIssues(scene: AppScene, checked: WhiteboardChe
     code === 'WHITEBOARD_LAYOUT_OVERLAP' || code === 'WHITEBOARD_OUT_OF_BOUNDS';
   const issues = [
     ...(scene.generationIssues ?? []).filter(
-      ({ code }) => !layoutCode(code) && code !== 'WB_REVIEW_OVERLAP' && code !== 'WHITEBOARD_MEASUREMENT_UNAVAILABLE',
+      ({ code }) =>
+        !layoutCode(code) &&
+        code !== 'WB_REVIEW_OVERLAP' &&
+        code !== 'WHITEBOARD_MEASUREMENT_UNAVAILABLE',
     ),
     ...checked.findings
       .filter(({ code }) => layoutCode(code))

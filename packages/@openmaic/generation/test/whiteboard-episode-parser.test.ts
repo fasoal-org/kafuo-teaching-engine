@@ -63,6 +63,23 @@ const outline: SceneOutline = {
 };
 
 describe('native episode response', () => {
+  it('accepts board revision 2 only after trusted linked placement', () => {
+    const value = response();
+    const trusted = { ...options, penGestures: true, guidedBoard: true, boardLinks: true };
+    const raw = (boardRevision?: number) => JSON.stringify({
+      ...value,
+      program: { ...value.program, penGestures: true, guidedBoard: true, boardRevision },
+    });
+    expect(parseWhiteboardEpisodeResponse(raw(), trusted).content.program.boardRevision).toBeUndefined();
+    expect(() => parseWhiteboardEpisodeResponse(raw(2), trusted)).toThrow(/board revision/);
+    expect(() => parseWhiteboardEpisodeResponse(raw(2), {
+      ...trusted, boardLinks: false, boardRevision: 2,
+    })).toThrow(/board revision/);
+    const current = { ...trusted, boardRevision: 2 as const };
+    expect(() => parseWhiteboardEpisodeResponse(raw(3), current)).toThrow();
+    expect(parseWhiteboardEpisodeResponse(raw(2), current).content.program.boardRevision).toBe(2);
+  });
+
   const image = { op: 'image', id: 'image', x: 0, y: 0, w: 40, h: 20, src: 'figure' };
   const overflow = { x: 0.9, y: 0.8, w: 0.2, h: 0.3 };
   it.each([

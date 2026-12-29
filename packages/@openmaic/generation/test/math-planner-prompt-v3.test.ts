@@ -158,6 +158,49 @@ describe('the rendered request', () => {
     expect(prior.system).not.toContain('thinkingPauses');
   });
 
+  test('math-board-42 preserves the math-board-41 planner messages', () => {
+    const before = build(input, { whiteboardInstructionProfile: 'math-board-41' });
+    const after = build(input, { whiteboardInstructionProfile: 'math-board-42' });
+    expect(after.system).toBe(before.system);
+    expect(after.user).toBe(before.user);
+  });
+
+  test('math-board-41 only adds the paper-activity rule to the pacing contract', () => {
+    const prior = build(input, { whiteboardInstructionProfile: 'math-board-40' });
+    const next = build(input, { whiteboardInstructionProfile: 'math-board-41' });
+    const added = next.system.split('\n').filter((line) => !prior.system.includes(line));
+    expect(next.user).toBe(prior.user);
+    expect(added).toHaveLength(1);
+    expect(added[0]).toContain('Never plan an instruction about a foldable');
+  });
+
+  test('math-board-40 ties choices to evidence and preserves protected tasks and pacing', () => {
+    const prior = build(input, { whiteboardInstructionProfile: 'math-board-39' });
+    const next = build(input, { whiteboardInstructionProfile: 'math-board-40' });
+    expect(next.user).toBe(prior.user);
+    expect(next.system).toContain('Reuse its exampleGroupId');
+    expect(next.system).toContain('simpleCalculation (10)');
+    expect(next.system).toContain('connect the decisive evidence to the first mathematical move');
+    expect(next.system).toContain('"math" for one mathematical expression');
+    expect(next.system).toContain('complete neutral request');
+    expect(next.system).toContain('reserve its revealing emphasis for after the stop');
+    expect(next.system).toContain('evidence available before its reveal');
+    expect(next.system).toContain('Keep all protected cues neutral');
+    expect(next.system).toContain('Never plan an additional prediction for them');
+    for (const [removed, replacement] of [
+      ["Use the book's own case first.", 'teach each rule with its own supplied case'],
+      ['follow the box with a short episode', 'evidence that selects each rule'],
+      ['compare them side by side', 'Revisit the comparison only when the distinction changes'],
+      ['Restore full explanation wherever', 'explain only the new decision in depth'],
+      ['Shorten routine arithmetic', 'Preserve every calculation and its reason'],
+    ] as const) {
+      expect(prior.system).toContain(removed);
+      expect(next.system).not.toContain(removed);
+      expect(next.system).toContain(replacement);
+      expect(prior.system).not.toContain(replacement);
+    }
+  });
+
   test('math-board-33 changes only the two approved Arabic Planner passages', () => {
     const next = build(input, { whiteboardInstructionProfile: 'math-board-33' });
     expect(build(input, { whiteboardInstructionProfile: 'math-board-34' })).toEqual(next);

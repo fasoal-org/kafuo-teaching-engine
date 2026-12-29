@@ -164,7 +164,7 @@ interface BoardRuntime {
 /** One browser for the widths of one board. It opens only for a board that has such a line. */
 export function boardRoutes() {
   let browser: Browser | undefined;
-  const page = async () => {
+  const page = async (profile: 'linked-board' | 'linked-board-2') => {
     const [{ chromium }, { getRuntimeDocument }] = await Promise.all([
       import('playwright-core'),
       import('@/packages/@openmaic/whiteboard-runtime/scripts/build-document.mjs'),
@@ -176,7 +176,7 @@ export function boardRoutes() {
     });
     const opened = await browser.newPage({ offline: true, viewport: { width: 1600, height: 900 } });
     opened.setDefaultTimeout(10_000);
-    await opened.setContent(getRuntimeDocument('linked-board', true, false, true).html);
+    await opened.setContent(getRuntimeDocument(profile, true, false, true).html);
     return opened;
   };
   return {
@@ -186,7 +186,11 @@ export function boardRoutes() {
       if (!looks.length) return undefined;
       let limit: ReturnType<typeof setTimeout> | undefined;
       try {
-        const opened = await page();
+        const opened = await page(
+          programs.some(({ boardRevision }) => boardRevision === 2)
+            ? 'linked-board-2'
+            : 'linked-board',
+        );
         // The page's own timeout does not bound a script that runs in it.
         limit = setTimeout(() => void opened.close(), LIMIT_MS);
         const found = await opened.evaluate(

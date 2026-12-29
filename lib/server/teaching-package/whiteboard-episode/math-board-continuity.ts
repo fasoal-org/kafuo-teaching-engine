@@ -6,7 +6,10 @@ import {
   type WhiteboardEpisodeContent,
   type WhiteboardOp,
 } from '@openmaic/dsl';
+import { writerBoardAt } from './board-replay';
 import { boardLayoutFrom, movePlace } from './board-view';
+import { boardMeasurement, layoutBox } from './checker';
+import { WHITEBOARD_CHECKER_CODES } from './checker-codes';
 import { diagramTouchesEdge } from './diagram-edge';
 import { frameUnlocatedLasers, focusSplitAngle } from './math-board-focus';
 import { checkMeasuredEpisode } from './measured-layout';
@@ -170,6 +173,110 @@ function translate(p: Program, start: number, dx: number, dy: number) {
   return true;
 }
 
+// A simultaneous reference and heading can mirror the whole previous exercise
+// over the pen. Keep each equation's own link and cue. Only omit the collective
+// preview if every item is immediately copied verbatim from the live board.
+function repeatsOpening(p: Program, prior: readonly WhiteboardEpisodeContent[]) {
+  const [ref, heading, ...rows] = p.steps[0]?.ops ?? [];
+  const links = p.boardLinks?.links;
+  if (
+    !links ||
+    ref?.op !== 'refer' ||
+    !ref.cue ||
+    heading?.op !== 'write' ||
+    heading.cue?.sentenceId !== ref.cue.sentenceId ||
+    heading.cue.text !== ref.cue.text ||
+    (heading.cue.occurrence ?? 1) !== (ref.cue.occurrence ?? 1) ||
+    rows[0]?.cue?.sentenceId !== ref.cue.sentenceId ||
+    rows.length < 2 ||
+    rows.length !== ref.ids.length ||
+    new Set(ref.ids).size !== rows.length ||
+    links.some((link) => link.id === heading.id)
+  )
+    return false;
+  const ids = new Set(ref.ids);
+  if (
+    !rows.every((row, i) => {
+      if (row.op !== 'equation' || !row.cue) return false;
+      const link = links.find((item) => item.id === row.id && item.version === 1);
+      const source = link?.sources[0];
+      return (
+        link?.sources.length === 1 &&
+        !link.span &&
+        source?.target.id === ref.ids[i] &&
+        Object.keys(source.target).length === 1 &&
+        source.versions.length === 1 &&
+        source.versions[0] === 0
+      );
+    })
+  )
+    return false;
+  const boardAt = writerBoardAt(
+    prior.map((c) => c.program),
+    (id) => ids.has(id),
+  );
+  return [p.boardView!, ...(p.boardLayouts ?? [])].every((view) => {
+    const live = boardAt(view.width);
+    return (
+      live &&
+      rows.every((row, i) => {
+        const obj = live.find((item) => item.id === ref.ids[i]);
+        return (
+          obj &&
+          !obj.needsMeasurement &&
+          !obj.replacement &&
+          !obj.marks?.length &&
+          obj.drawing.op === 'equation' &&
+          row.op === 'equation' &&
+          obj.drawing.latex === row.latex
+        );
+      })
+    );
+  });
+}
+
+// Only a transient whole-picture box is interchangeable with an unfocused
+// pointer. Preserve persistent annotations, part selectors and source links.
+function overview(op: WhiteboardOp) {
+  return op.op === 'mark' &&
+    op.style === 'box' &&
+    op.persistence === 'temporary' &&
+    !op.to &&
+    !op.sourceStep &&
+    Object.keys(op.target).length === 1
+    ? op.target
+    : undefined;
+}
+
+function resumeComparison(ops: WhiteboardOp[], aliases: Map<string, string>) {
+  const [ref, ...pointers] = ops;
+  if (
+    ref?.op !== 'refer' ||
+    ref.ids.length !== 2 ||
+    new Set(ref.ids).size !== 2 ||
+    !ref.ids.every((id) => aliases.has(id))
+  )
+    return false;
+  ref.ids = ref.ids.map((id) => aliases.get(id)!);
+  for (const op of pointers) {
+    const target = overview(op);
+    if (target && aliases.has(target.id)) {
+      target.id = aliases.get(target.id)!;
+      continue;
+    }
+    if (
+      op.op !== 'laser' ||
+      op.focus ||
+      !aliases.has(op.target) ||
+      (op.part && (op.part.id !== op.target || op.part.members))
+    )
+      break;
+    op.target = aliases.get(op.target)!;
+    if (op.part) op.part.id = op.target;
+  }
+  return true;
+}
+
 // A stand-alone comparison refers to two already taught objects. Only use
 // their own drawings, or the single unambiguous illustration of each step.
 function comparison(p: Program) {
@@ -192,6 +299,28 @@ function comparison(p: Program) {
     });
     const [a, b] = pair;
     if (!a || !b || a.src === b.src) continue;
+    const resume = p.steps[i + 1]?.ops ?? [];
+    // A second pass must never create a comparison of comparison copies.
+    // Resolve existing aliases only from this exact pair, never by URL alone.
+    if (
+      step.ops.at(-3) === a &&
+      step.ops.at(-2) === b &&
+      a.id.endsWith('-comparison') &&
+      b.id.endsWith('-comparison')
+    ) {
+      const aliases = new Map<string, string>();
+      for (const pic of [a, b]) {
+        const originals = earlier
+          .flatMap((s) => s.ops)
+          .filter(picture)
+          .filter(
+            (o) => o.id + '-comparison' === pic.id && o.src === pic.src && !o.crop && !pic.crop,
+          );
+        if (originals.length === 1) aliases.set(originals[0]!.id, pic.id);
+      }
+      if (aliases.size === 2 && resumeComparison(resume, aliases)) return true;
+      continue;
+    }
     const next = p.steps.findIndex((s, j) => j > i && s.ops.some((o) => 'y' in o));
     if (next < 0) continue;
     const first = p.steps[next]!.ops.find((o) => 'y' in o);
@@ -224,6 +353,119 @@ function comparison(p: Program) {
     if (copies.some((o) => o.w < 155 || o.h < 90)) return false;
     step.ops.splice(step.ops.length - 1, 0, ...copies);
     ref.ids = copies.map((o) => o.id);
+    resumeComparison(resume, new Map([a, b].map((pic, k) => [pic.id, copies[k]!.id])));
+    return true;
+  }
+  return false;
+}
+
+// A solution may start just after a whole-figure cue. Reuse only a
+// unique, already introduced source. An intervening diagram in a proof
+// is not the one requested by the final explicit reference.
+function carrySolutionFigure(p: Program, main: Program) {
+  const v = p.boardView!;
+  if (p.boardRevision !== 2 || v.windows?.length) return false;
+  const seen = new Map<string, Picture>();
+  for (const [i, step] of p.steps.entries()) {
+    const lead = step.ops[0];
+    const prior = p.steps[i - 1]?.ops;
+    if (step.ops.some(picture)) {
+      for (const op of step.ops) if (picture(op)) seen.set(op.id, op);
+      continue;
+    }
+    if (!lead?.cue || !prior?.length || !seen.size) continue;
+    const table = lead.op === 'rect' && v.tables?.some((t) => t.id === lead.id);
+    const ref = prior.at(-1)!;
+    let source: Picture | undefined;
+    if (table && ref.op === 'refer') {
+      const figures = ref.ids.flatMap((id) => seen.get(id) ?? []);
+      if (figures.length === 1) source = figures[0];
+    } else if (
+      lead.op === 'equation' &&
+      ref.op === 'write' &&
+      ref.groupId &&
+      ref.groupId === lead.groupId
+    ) {
+      // On the first layout pass a whole-image pointer is still a laser.
+      // Its temporary box is only created after the layout changes below.
+      const pointer = prior.at(-2) ?? ref;
+      const target =
+        p.penGestures &&
+        pointer.op === 'laser' &&
+        !pointer.focus &&
+        (!pointer.part ||
+          (pointer.part.id === pointer.target && Object.keys(pointer.part).length === 1))
+          ? { id: pointer.target }
+          : overview(pointer);
+      if (
+        target &&
+        p.boardLinks?.links.some(
+          (link) =>
+            link.id === ref.id &&
+            link.sources.length === 1 &&
+            link.sources[0]?.target.id === target.id &&
+            Object.keys(link.sources[0].target).length === 1,
+        )
+      )
+        source = seen.get(target.id);
+    }
+    if (!source || (lead.op !== 'rect' && lead.op !== 'equation')) continue;
+    const tail = p.steps.slice(i).flatMap((s) => s.ops);
+    if (tail.some((o) => picture(o) || unsafe(o))) continue;
+    // Make the structural decision once, across all sizes. A width that
+    // already fits must receive the same new operation at the same cue.
+    const id = source.id;
+    // Only retarget direct, single-object gestures. Composite marks and
+    // regional approvals are tied to the original object's geometry.
+    if (
+      tail.some((op) => {
+        if (op.op === 'laser' && op.target === id && op.part?.members) return true;
+        if (op.op !== 'mark' || overview(op)?.id === id) return false;
+        const targets =
+          op.style === 'brace'
+            ? op.targets
+            : op.style === 'distribution'
+              ? [op.target, ...op.destinations]
+              : [op.target, op.to];
+        return targets.some((target) => target?.id === id || target?.members?.includes(id));
+      })
+    )
+      continue;
+    const needsCopy = [main.boardView!, ...(main.boardLayouts ?? [])].some((size) => {
+      const placed = whiteboardProgramAt(main, size.width);
+      const original = placed.steps
+        .slice(0, i)
+        .flatMap((s) => s.ops)
+        .find((o): o is Picture => picture(o) && o.id === id);
+      return original && size.bottom! - original.y > size.height - 32;
+    });
+    if (!needsCopy) continue;
+    const room = v.height - (v.bottom! - lead.y) - 88;
+    const scale = Math.min(1, room / source.h, (v.width - 88) / source.w);
+    const h = source.h * scale,
+      w = source.w * scale;
+    if (w < 146 || h < 96 || lead.y <= source.y + source.h) continue;
+    const top = lead.y - 32;
+    const copy = {
+      ...source,
+      id: id + '-recap-' + p.episodeId,
+      cue: lead.cue,
+      x: (v.width - w) / 2,
+      y: lead.y,
+      w,
+      h,
+    };
+    if (!page(p, i, lead, top) || !translate(p, i, 0, Math.ceil(h) + 32)) return false;
+    for (const op of tail) {
+      const target = overview(op);
+      if (target?.id === id) target.id = copy.id;
+      if ((op.op === 'laser' || op.op === 'spotlight') && op.target === id) {
+        op.target = copy.id;
+        if (op.op === 'laser' && op.part) op.part.id = copy.id;
+      }
+      if (op.op === 'refer') op.ids = op.ids.map((key) => (key === id ? copy.id : key));
+    }
+    step.ops.unshift(copy);
     return true;
   }
   return false;
@@ -271,7 +513,10 @@ function keepDiagram(p: Program, context: Map<string, Picture>) {
     const dy = side ? 0 : Math.ceil(h + 32);
     const id = source.id + '-recap-' + p.episodeId;
     const at = step.ops.findIndex(
-      (o) => o === laser || (o.op === 'refer' && o.ids.includes(source.id)),
+      (o) =>
+        o === laser ||
+        overview(o)?.id === source.id ||
+        (o.op === 'refer' && o.ids.includes(source.id)),
     );
     if (at < 0 || step.ops.indexOf(start) < at) continue;
     const lead = step.ops[at]!;
@@ -291,13 +536,80 @@ function keepDiagram(p: Program, context: Map<string, Picture>) {
         op.target = id;
         if (op.part?.id === source.id) op.part.id = id;
       }
+      const target = overview(op);
+      if (target?.id === source.id) target.id = id;
       if (op.op === 'refer' && op.ids.includes(source.id))
         op.ids = op.ids.map((key) => (key === source.id ? id : key));
     }
     step.ops.splice(at, 0, copy);
-    return true;
+    return copy;
   }
   return false;
+}
+
+// The recap moves an entire solution towards the far edge. The checker treats
+// clipped text as advisory, so use its actual ink before accepting that shift.
+// Only the wide layout moves horizontally. Keep every narrower placement intact.
+function fitRecapNotes(content: WhiteboardEpisodeContent, image: Picture) {
+  const p = content.program;
+  const view = p.boardView!;
+  if (view.tables?.length || view.windows?.length) return;
+  const all = ordered(p);
+  const start = all.findIndex(({ op }) => picture(op) && op.id === image.id);
+  if (start < 0) return;
+  const tail = all.slice(start + 1);
+  if (tail.some(({ op }) => !line(op) && !['mark', 'refer', 'laser', 'transform'].includes(op.op)))
+    return;
+  const lines = tail.flatMap(({ op, i, j }) => {
+    if (!line(op) || !boardMeasurement(op)) return [];
+    const box = layoutBox(op);
+    return box ? [{ op, i, j, box }] : [];
+  });
+  if (lines.length !== tail.filter(({ op }) => line(op)).length) return;
+  const right = Math.max(...lines.map(({ box }) => box.x + box.width));
+  if (right <= view.width) return;
+  const copy = structuredClone(content);
+  const board = copy.program;
+  const left = image.x + image.w + 32;
+  const edge = view.width - 44;
+  const shift = Math.ceil(right - edge);
+  // Keep rows together when there is still room beside the picture.
+  if (lines.every(({ box }) => box.x - shift >= left)) {
+    for (const { i, j } of lines) {
+      const row = board.steps[i]!.ops[j]!;
+      if (line(row)) row.x -= shift;
+    }
+    return copy;
+  }
+  // Otherwise break only the measured side note on the same equation row.
+  // Move the subsequent rows as a unit without changing cues, size or text.
+  let dy = 0;
+  for (const [k, { op, i, j, box }] of lines.entries()) {
+    const row = board.steps[i]!.ops[j]!;
+    if (!line(row)) return;
+    row.y += dy;
+    if (box.x + box.width <= view.width) continue;
+    const above = lines[k - 1];
+    if (
+      op.op !== 'write' ||
+      above?.op.op !== 'equation' ||
+      above.i !== i ||
+      !op.groupId ||
+      op.groupId !== above.op.groupId ||
+      box.x < above.box.x + above.box.width ||
+      box.y >= above.box.y + above.box.height ||
+      box.y + box.height <= above.box.y ||
+      box.width > edge - left
+    )
+      return;
+    const nextY = Math.ceil(above.box.y + above.box.height + 32);
+    row.x += Math.round((left + edge - box.width) / 2 - box.x);
+    row.y = nextY + dy;
+    dy += nextY - box.y;
+  }
+  const v = board.boardView!;
+  v.bottom! += dy;
+  if (v.bottom! <= v.tops.at(-1)! + v.height - 24) return copy;
 }
 
 // When a question just overflows a page, recover space from its picture
@@ -377,6 +689,7 @@ export async function improveMathBoard(
   )
     return;
   let content = original;
+  let recap: Picture | undefined;
   const ops = p.steps.flatMap((s) => s.ops);
   if (ops.some((o) => o.op === 'image' && o.crop) || (await diagramTouchesEdge(p, evidence)))
     warnings.add('WB_REVIEW_DIAGRAM_CROP');
@@ -390,6 +703,11 @@ export async function improveMathBoard(
           if (picture(op) && approved.has(op.src) && wanted.has(op.id)) context.set(op.id, op);
         }
     const changes: ((board: Program, main: Program) => boolean)[] = [];
+    if (repeatsOpening(p, prior))
+      changes.push((board) => {
+        board.steps[0]!.ops.shift();
+        return true;
+      });
     if (
       ops.some(
         (o) => o.op === 'write' && /^(?:العبارات|العبارة|statements?)$/iu.test(o.text.trim()),
@@ -400,9 +718,14 @@ export async function improveMathBoard(
     if (ops.some(picture)) {
       if (p.boardView.tops.length > 1) changes.push(fitQuestion);
       changes.push(comparison);
+      if (p.boardRevision === 2) changes.push(carrySolutionFigure);
     }
     if (wanted.size && (context.size || ops.some(picture)))
-      changes.push((board) => keepDiagram(board, context));
+      changes.push((board) => {
+        const copy = keepDiagram(board, context);
+        if (copy && board.boardView!.width >= 1400) recap = copy;
+        return !!copy;
+      });
     for (const change of changes) {
       const next = atAllWidths(content, change);
       if (next) content = next;
@@ -416,7 +739,24 @@ export async function improveMathBoard(
   }
   if (content !== original) {
     const checked = await checkMeasuredEpisode(content, prior);
-    if (checked.verdict !== 'fail') return { content, warnings, checked };
+    if (checked.verdict !== 'fail') {
+      if (
+        recap &&
+        checked.findings.some((f) => f.code === WHITEBOARD_CHECKER_CODES.OUT_OF_BOUNDS)
+      ) {
+        const fitted = fitRecapNotes(content, recap);
+        if (fitted && isWhiteboardEpisodeContent(fitted)) {
+          try {
+            const retry = await checkMeasuredEpisode(fitted, prior);
+            if (retry.verdict === 'pass' && !retry.findings.length)
+              return { content: fitted, warnings, checked: retry };
+          } catch {
+            // Optional layout recovery must not invalidate an already checked board.
+          }
+        }
+      }
+      return { content, warnings, checked };
+    }
     warnings.add('WB_REVIEW_BOARD_LAYOUT');
   }
   return { content: original, warnings };

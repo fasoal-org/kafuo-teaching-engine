@@ -1,3 +1,6 @@
+/** What holds the time of a stop: an earlier part, a quiz over the board, the list of parts. */
+export type ThinkingHoldReason = 'review' | 'quiz' | 'outline';
+
 /**
  * The time of one optional thinking stop. A learner may ask for more time, which keeps the
  * stop open until they continue. Looking at an earlier part holds the time and gives the rest
@@ -11,9 +14,13 @@ export interface WhiteboardThinkingStop {
   /** The learner asked for more time: only they continue. */
   readonly keptOpen: boolean;
   keepOpen(): void;
-  /** Stop counting while the learner looks at an earlier part, then go on from there. */
-  pause(): void;
-  resume(): void;
+  /**
+   * Stop counting while the learner looks at an earlier part, then go on from there. A quiz
+   * or the open list of parts holds the time for its own reason, and it only goes on when
+   * nothing holds it any more.
+   */
+  pause(reason?: ThinkingHoldReason): void;
+  resume(reason?: ThinkingHoldReason): void;
   /** The stop ended or left the screen. */
   dispose(): void;
   subscribe(listener: () => void): () => void;
@@ -25,6 +32,7 @@ export function createWhiteboardThinkingStop(
   now: () => number = () => Date.now(),
 ): WhiteboardThinkingStop {
   const listeners = new Set<() => void>();
+  const holds = new Set<ThinkingHoldReason>();
   let left = durationMs;
   let startedAt = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -40,7 +48,7 @@ export function createWhiteboardThinkingStop(
     left = Math.max(0, left - (now() - startedAt));
   };
   const run = () => {
-    if (over || keptOpen || timer !== undefined) return;
+    if (over || keptOpen || holds.size > 0 || timer !== undefined) return;
     startedAt = now();
     timer = setTimeout(() => {
       timer = undefined;
@@ -63,13 +71,16 @@ export function createWhiteboardThinkingStop(
       keptOpen = true;
       tell();
     },
-    pause() {
-      if (over || timer === undefined) return;
+    pause(reason = 'review') {
+      if (over) return;
+      holds.add(reason);
+      if (timer === undefined) return;
       halt();
       tell();
     },
-    resume() {
-      if (over || keptOpen || timer !== undefined) return;
+    resume(reason = 'review') {
+      holds.delete(reason);
+      if (over || keptOpen || holds.size > 0 || timer !== undefined) return;
       run();
       tell();
     },

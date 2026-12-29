@@ -3,7 +3,11 @@ import { authoredPauseMs, optionalThinkingMs } from '@/lib/choreography/pause';
 import type { WhiteboardEvidenceScope } from '@/lib/whiteboard/post-whiteboard-evidence';
 import { whiteboardHostMessage } from '@/packages/@openmaic/whiteboard-runtime/src/host-protocol';
 import type { openAuthorWhiteboardRun } from './comparison-whiteboard-preview';
-import { createWhiteboardThinkingStop, type WhiteboardThinkingStop } from './thinking-stop';
+import {
+  createWhiteboardThinkingStop,
+  type ThinkingHoldReason,
+  type WhiteboardThinkingStop,
+} from './thinking-stop';
 import {
   buildResumeMessage,
   buildSeekMessage,
@@ -46,6 +50,8 @@ export interface WhiteboardAuthorPlayback {
 export interface WhiteboardAuthorPlayer extends WhiteboardWebPlayer {
   /** Open a recording this preview already reached, to hear a part of it again. */
   openReached(runIndex: number, signal: AbortSignal): Promise<string | null>;
+  /** Hold or give back the time of a pause while something else covers the board. */
+  suspendHold(reason: ThinkingHoldReason, suspended: boolean): void;
 }
 
 /** Use the standard Web player for each verified clip. Only the hold authority starts the next. */
@@ -70,6 +76,8 @@ export function createWhiteboardAuthorPlayer(
   let active: WhiteboardWebPlayer | undefined;
   let clearHold: (() => void) | undefined;
   let resumeHold: (() => void) | undefined;
+  let holdClock: WhiteboardThinkingStop | undefined;
+  const suspended = new Set<ThinkingHoldReason>();
   let armedRecheck: string | undefined;
   let rate = base.initialRate ?? 1;
   let reduced = false;
@@ -85,6 +93,7 @@ export function createWhiteboardAuthorPlayer(
     clearHold?.();
     clearHold = undefined;
     resumeHold = undefined;
+    holdClock = undefined;
   };
   const sequence = createWhiteboardPreviewRunSequence({
     identity,
@@ -161,15 +170,22 @@ export function createWhiteboardAuthorPlayer(
         },
         ...(thinking ? ([thinking] as const) : []),
       );
-      if (author.resumeHoldOnPlay) resumeHold = proceed;
+      if (
+        author.resumeHoldOnPlay &&
+        action.type === 'pause' &&
+        (action.resume === 'learner' || optionalMs > 0)
+      )
+        resumeHold = proceed;
       const deadline =
-        !thinking && action.type === 'pause' && action.resume === 'auto'
-          ? setTimeout(proceed, authoredPauseMs(action))
-          : undefined;
+        thinking ??
+        (action.type === 'pause' && action.resume === 'auto'
+          ? createWhiteboardThinkingStop(authoredPauseMs(action), proceed)
+          : undefined);
+      holdClock = deadline;
+      for (const reason of suspended) deadline?.pause(reason);
       clearHold = () => {
         settled = true;
-        thinking?.dispose();
-        if (deadline !== undefined) clearTimeout(deadline);
+        deadline?.dispose();
         hide();
       };
     },
@@ -223,6 +239,15 @@ export function createWhiteboardAuthorPlayer(
       } else if (resumeHold) resumeHold();
       else if (sequence.state === 'idle') sequence.start();
       else if (sequence.state === 'finished' || sequence.state === 'failed') restart();
+    },
+    suspendHold(reason, held) {
+      if (held) {
+        suspended.add(reason);
+        holdClock?.pause(reason);
+      } else {
+        suspended.delete(reason);
+        holdClock?.resume(reason);
+      }
     },
     pause() {
       if (active) active.pause();

@@ -12,6 +12,7 @@
  * its identity and place and nothing it teaches ({@link WHITEBOARD_EPISODE_LEARNER_REFUSAL}).
  */
 import { stageFigurePath } from './stage-figure-path';
+import { bookSectionOf } from '@/lib/whiteboard/book-section';
 import { isActivityAction, learnerActivityAction } from '@/lib/delivery/interactive-compatibility';
 import type { WhiteboardBridgeProgram } from '@/packages/@openmaic/whiteboard-runtime/src/host-protocol';
 
@@ -128,6 +129,10 @@ function learnerWhiteboardScene(
             holdOpen,
           )
         : '';
+  // Only the source-assigned section number is authorized. A matching
+  // step or scene title says nothing about the separate printed heading.
+  const section = bookSectionOf({ teachingStage: value.teachingStage });
+  if (program?.steps.length && section) scene.bookSection = { order: section.order };
   scene.content = program
     ? { type: 'whiteboard-episode', formatVersion: 1, program }
     : { ...WHITEBOARD_EPISODE_LEARNER_REFUSAL };
@@ -188,16 +193,17 @@ function sanitizeLearnerNode(
   }
   const copy: Record<string, unknown> = {};
   const quizScene = payload.type === 'quiz' || isQuizContent(payload.content);
+  const graded = typeof payload.id === 'string' && gradedQuizIds?.has(payload.id) === true;
   for (const [key, value] of Object.entries(payload)) {
     // A question is public, but its enclosing scene title can be the answer.
-    if (
-      quizScene &&
-      key === 'title' &&
-      !(typeof payload.id === 'string' && gradedQuizIds?.has(payload.id))
-    ) {
+    if (quizScene && key === 'title' && !graded) {
       copy.title = '';
       continue;
     }
+    // Ignore incoming aliases, even when the quiz was graded. Rebuild
+    // the single public field from the source assignment below. Recurse
+    // normally through teachingStage so nested activities lose their keys.
+    if (key === 'bookSection') continue;
     // Planner V3: these digests cover the answer key, and the options are known, so a learner
     // could work the key out from them.
     if (key === 'auditedQuestions') continue;
@@ -221,6 +227,10 @@ function sanitizeLearnerNode(
             isQuizContent(value)
           ? sanitizeLearnerNode(value, undefined, false, undefined, undefined, payload.stageId)
           : sanitizeLearnerNode(value);
+  }
+  if (quizScene || (typeof payload.stageId === 'string' && isRecord(payload.content))) {
+    const section = bookSectionOf({ teachingStage: payload.teachingStage });
+    if (section) copy.bookSection = { order: section.order };
   }
   return withoutActivityFallbackExplanation(copy);
 }

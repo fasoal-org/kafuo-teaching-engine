@@ -231,7 +231,12 @@ export function useLinkedBoard({
   /** Put the lesson back exactly as it was, once. */
   const restore = () => {
     latest.current.thinking?.stop.resume();
-    if (lessonReturn.take(latest.current.place) && playerRef.current?.mode === 'paused')
+    if (
+      !lesson?.outlineOpen &&
+      !lesson?.reviewing &&
+      lessonReturn.take(latest.current.place) &&
+      playerRef.current?.mode === 'paused'
+    )
       playerRef.current.playPause();
   };
   const closeReview = () => {
@@ -259,8 +264,12 @@ export function useLinkedBoard({
     before.current = null;
     trace.reset();
   }, [lessonReturn, place, trace]);
-  /** Nothing goes on by itself after this. */
-  const onInterrupted = useCallback(() => lessonReturn.drop(), [lessonReturn]);
+  // An interruption cancels the exact replay the outline was holding.
+  const heldReview = useRef<BoardReviewControls | null>(null);
+  const onInterrupted = useCallback(() => {
+    heldReview.current = null;
+    lessonReturn.drop();
+  }, [lessonReturn]);
   useEffect(() => {
     if (!enabled) return;
     const left = () => {
@@ -269,8 +278,41 @@ export function useLinkedBoard({
       reviewControls.current?.pause();
     };
     document.addEventListener('visibilitychange', left);
-    return () => document.removeEventListener('visibilitychange', left);
+    window.addEventListener('blur', onInterrupted);
+    return () => {
+      document.removeEventListener('visibilitychange', left);
+      window.removeEventListener('blur', onInterrupted);
+    };
   }, [enabled, onInterrupted]);
+
+  const outlineOpen = lesson?.outlineOpen === true;
+  const covered = lesson?.reviewing === true;
+  const wasPlaying = useRef(false);
+  useLayoutEffect(() => {
+    if (!outlineOpen && !covered) wasPlaying.current = reviewPlaying;
+  }, [outlineOpen, covered, reviewPlaying]);
+  useLayoutEffect(() => {
+    if (covered) {
+      onInterrupted();
+      reviewControls.current?.pause();
+    } else if (outlineOpen) {
+      heldReview.current = wasPlaying.current ? reviewControls.current : null;
+      reviewControls.current?.pause();
+    } else {
+      const prior = heldReview.current;
+      heldReview.current = null;
+      if (prior && prior === reviewControls.current && !document.hidden) prior.playPause();
+    }
+  }, [outlineOpen, covered, onInterrupted, review?.key]);
+  const onReplay = lesson?.onReplay;
+  const toggleReview = useCallback(() => {
+    if (!outlineOpen && !covered && review?.kind !== 'still') reviewControls.current?.playPause();
+  }, [outlineOpen, covered, review?.kind]);
+  useLayoutEffect(() => {
+    if (!review || !onReplay) return;
+    onReplay(toggleReview);
+    return () => onReplay(null);
+  }, [onReplay, review, toggleReview]);
 
   /* ───────── what the lesson player reports ───────── */
   const redraw = useRef(false);
@@ -330,7 +372,7 @@ export function useLinkedBoard({
 
   /* ───────── the trace ───────── */
   const tap = (point: { x: number; y: number }, top: number) => {
-    if (!board || review) return;
+    if (!board || review || outlineOpen || covered) return;
     const at = boardPointAt(board.size, board.window, point, top);
     if (at) trace.at(at.x, at.y, Math.min(200, TOUCH_REACH_PX / board.size.scale));
   };
@@ -344,6 +386,7 @@ export function useLinkedBoard({
       }
     : undefined;
   const onTraced = (message: WhiteboardRuntimeTraced) => {
+    if (outlineOpen || covered) return;
     const picked = pick;
     const result = trace.reply(message);
     if (result === 'missed') {
@@ -434,6 +477,7 @@ export function useLinkedBoard({
 
   /** The learner chose a moment. Any return that was still waiting is over. */
   const goTo = (requested: number) => {
+    if (outlineOpen || covered) return;
     if (!material || liveStart === null) return;
     const target = Math.max(0, Math.min(limitMs, requested));
     const moving = review ? reviewPlaying : latest.current.mode === 'playing';
@@ -474,7 +518,7 @@ export function useLinkedBoard({
   };
 
   const endReview = (end: WhiteboardReplayEnd) => {
-    if (!review) return;
+    if (!review || outlineOpen || covered) return;
     if (end === 'failed') {
       setSilent(true);
       lessonReturn.drop();
@@ -490,7 +534,12 @@ export function useLinkedBoard({
     latest.current.thinking?.stop.resume();
     // The learner listened up to the lesson's own place, so it simply goes on.
     const player = playerRef.current;
-    if (end === 'done' && player?.mode === 'paused' && (player.seekable || opening))
+    if (
+      end === 'done' &&
+      !document.hidden &&
+      player?.mode === 'paused' &&
+      (player.seekable || opening)
+    )
       player.playPause();
   };
   const leaveReview = () => {
@@ -699,7 +748,13 @@ export function useLinkedBoard({
                 .find((sentence) => sentence.id === id)?.text ?? '',
             )
           }
-          onPlaying={setReviewPlaying}
+          onPlaying={(playing) => {
+            if (playing && (outlineOpen || covered || document.hidden)) {
+              reviewControls.current?.pause();
+              return;
+            }
+            setReviewPlaying(playing);
+          }}
           onInterrupted={onInterrupted}
           onEnd={endReview}
         />
@@ -717,7 +772,7 @@ export function useLinkedBoard({
           disabled={disabled || review?.kind === 'still'}
           onPlayPause={() => {
             if (review) {
-              reviewControls.current?.playPause();
+              toggleReview();
               return;
             }
             // The learner starts the lesson themself, so nothing is given back later.

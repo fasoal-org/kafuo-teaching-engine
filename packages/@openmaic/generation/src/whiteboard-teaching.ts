@@ -9,6 +9,9 @@ import { mathTeachingStyle, minimalMathTeacher, teacherBehavior } from './whiteb
 import {
   ARABIC_MATH_BOARD_LANGUAGE,
   ARABIC_MATH_REVIEW,
+  NAJDI_MATH_READINGS,
+  NAJDI_MATH_EXPLANATIONS,
+  NAJDI_MATH_BOARD_LANGUAGE,
   whiteboardLanguagePolicy,
 } from './whiteboard-language.js';
 import { episodeContextBoundaries } from './context-boundaries.js';
@@ -372,14 +375,15 @@ export function whiteboardTeaching(
   const minimalTeacher =
     profile?.minimalPersona && najdiWhiteboard
       ? [
-          minimalMathTeacher(options.learnerLevel),
+          minimalMathTeacher(options.learnerLevel, profile.guidedMathClarity),
           profile.conversationalTeaching && !options.episodeContract?.workedExampleTurns
-            ? mathTeachingStyle
+            ? mathTeachingStyle(profile.guidedMathClarity)
             : '',
         ].filter(Boolean).join('\n\n')
       : '';
   // The approved linked board wording fits the concise board text, with either teacher.
   const arabicProofreading = !!minimalTeacher && profile?.arabicProofreading === true;
+  const najdiExplanations = !!minimalTeacher && profile?.najdiExplanations === true;
   const compactBoard = !!minimalTeacher || profile?.boardLinks === true;
   const historicalSaudiPolicy = useSaudi && !boardLanguage;
   const saudiExamples =
@@ -405,6 +409,10 @@ export function whiteboardTeaching(
     mathReview: math,
     minimalTeacher,
     omitSpokenSections: !!minimalTeacher && profile?.omitSpokenSections === true,
+    najdiExplanations,
+    spokenBookPolicy: najdiExplanations
+      ? NAJDI_MATH_EXPLANATIONS
+      : minimalTeacher && profile?.separateBookReadings ? NAJDI_MATH_READINGS : '',
     omitTopicSignposting: !!minimalTeacher && profile?.omitTopicSignposting === true,
     compactTeachingNarration: !!minimalTeacher && profile?.compactTeachingNarration === true,
     compactPlacementRules: compactBoard && profile?.compactPlacementRules === true,
@@ -423,6 +431,8 @@ export function whiteboardTeaching(
     pacedMathExamples: !!minimalTeacher && profile?.pacedMathExamples === true,
     explainEveryCalculation: !!minimalTeacher && profile?.explainEveryCalculation === true,
     plannedMathTeaching: !!minimalTeacher && profile?.plannedMathTeaching === true,
+    guidedMathClarity: !!minimalTeacher && profile?.guidedMathClarity === true,
+    lessonClarity: !!minimalTeacher && profile?.lessonClarity === true,
     compactSceneMathFlow: !!minimalTeacher && compactMathFlow && profile?.compactSceneMathFlow === true,
     compactEpisodeContract: !!minimalTeacher && profile?.compactEpisodeContract === true,
     unifiedTeacher: unifiedTeacher && !minimalTeacher,
@@ -434,7 +444,7 @@ export function whiteboardTeaching(
     arabicProofreading,
     arabicMathReview: arabicProofreading ? ARABIC_MATH_REVIEW + '\n' : '',
     boardLanguage: arabicProofreading
-      ? ARABIC_MATH_BOARD_LANGUAGE
+      ? (najdiExplanations ? NAJDI_MATH_BOARD_LANGUAGE : ARABIC_MATH_BOARD_LANGUAGE)
       : minimalTeacher
         ? 'Use formal academic Arabic for all written whiteboard content. Read official definitions and protected quotations verbatim. Keep humor away from sensitive or sacred passages. Give no clues before an authorized reveal.'
         : boardLanguage,

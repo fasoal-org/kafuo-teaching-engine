@@ -104,6 +104,42 @@ describe('DG5 activity panel', () => {
     expect(host.textContent).toContain('quiz.ambiguousNumber');
   });
 
+  it('freezes the native draft and its remaining deadline across a long cover', () => {
+    vi.useFakeTimers();
+    const action = numeric({ timer: { durationMs: 45000 } });
+    const onDone = vi.fn();
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const view = createRoot(host);
+    roots.push(view);
+    const present = (lecturePaused: boolean) => {
+      act(() =>
+        view.render(
+          createElement(ActivityPanel, {
+            event: { id: action.id, sceneId: 'board', action },
+            stageId: 's',
+            nativeQuestion: true,
+            lecturePaused,
+            onDone,
+          }),
+        ),
+      );
+      act(() => vi.advanceTimersByTime(0));
+    };
+    present(false);
+    typeInto(host.querySelector('input')!, '4');
+    act(() => vi.advanceTimersByTime(42000));
+    present(true);
+    act(() => vi.advanceTimersByTime(60000));
+    expect(host.querySelector('input')?.value).toBe('4');
+    present(false);
+    act(() => vi.advanceTimersByTime(2000));
+    expect(host.querySelector('input')?.value).toBe('4');
+    act(() => vi.advanceTimersByTime(2000));
+    expect(host.textContent).toContain('activity.feedback.timedOut');
+    expect(onDone).not.toHaveBeenCalled();
+  });
+
   it('a timed activity expires with no answer (never wrong)', () => {
     vi.useFakeTimers();
     const host = render(panel(numeric({ timer: { durationMs: 1000 } })));

@@ -61,6 +61,8 @@ export interface WhiteboardEpisodeParseOptions {
   readonly guidedBoard?: boolean;
   /** Set only after the trusted placement step stored the sources of new content. */
   readonly boardLinks?: boolean;
+  /** Only the linked board placement pass may supply a revision. */
+  readonly boardRevision?: 2;
   /** The trusted placement step may store the measured view of the board. */
   readonly boardView?: boolean;
   readonly predecessorObjectIds?: readonly string[];
@@ -328,6 +330,7 @@ function checkProgramFields(content: WhiteboardEpisodeContent): void {
       'guidedBoard',
       'guidedViewTops',
       'boardLinks',
+      'boardRevision',
       'boardView',
       'boardLayouts',
     ],
@@ -554,6 +557,11 @@ export function parseWhiteboardEpisodeResponse(
     invalid('/program/guidedBoard', 'Only the trusted placement step may enable guided board');
   if (content.program.boardLinks && options.boardLinks !== true)
     invalid('/program/boardLinks', 'Only the trusted placement step may store board links');
+  if (
+    content.program.boardRevision !== undefined &&
+    (options.boardLinks !== true || options.boardRevision !== content.program.boardRevision)
+  )
+    invalid('/program/boardRevision', 'Only the trusted placement step may set the board revision');
   if ((content.program.boardView || content.program.boardLayouts) && options.boardView !== true)
     invalid('/program/boardView', 'Only the trusted placement step may store a board view');
   if (content.program.penGestures && options.penGestures !== true)

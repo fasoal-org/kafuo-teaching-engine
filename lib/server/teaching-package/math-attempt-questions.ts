@@ -15,12 +15,14 @@ import {
   isChoiceInstruction,
   keyedExercisePartsOf,
 } from './attempt-quizzes';
+import { mapProofScaffold, readProofScaffold } from '@/lib/quiz/proof-scaffold';
 import { normalizeQuizPoints } from './learner-first-source';
 import { formatGuideAnswer, parseGuideLabel } from './guide-answers';
 import { recordConflict } from './math-planner-agreement';
 import { isEngineAttempt, type PlanOrigins } from './math-planner-counts';
 import { flat, type AssessmentEvidence } from './math-planner-evidence';
 import { folded, shortDigest, westernDigits } from './math-planner-items';
+import { hasMathCode, hasUndrawnMath, shownQuestion } from './math-planner-stem';
 import {
   attemptBookTexts,
   attemptText,
@@ -52,11 +54,16 @@ export type BookAttemptItem = {
 };
 
 export type BookAttempt = {
+  /** As the learner reads them: the printed words, with their formulas set apart. */
   questions: QuizQuestion[];
+  /** The same questions exactly as printed, which is how earlier lessons stored them. */
+  printed: QuizQuestion[];
   /** Private, including guide evidence. Never spread into a Scene or narration. */
   items: BookAttemptItem[];
   /** Positions in the assignment, not exercise numbers. */
   unresolved: number[];
+  /** Questions with a formula that cannot be drawn whole: they stay as printed, for review. */
+  undrawn: number[];
 };
 
 /**
@@ -90,12 +97,16 @@ export function bookSolutionConflicts(items: readonly BookAttemptItem[], text: s
 }
 
 /** Compare only engine-owned fields. Media is checked separately by callers
- * that have already verified a stage manifest and pass the expected paths. */
+ * that have already verified a stage manifest and pass the expected paths.
+ * `expected` holds each trusted form of one question, all built from the book. The stored
+ * text is never changed to fit one: a moved or missing formula mark fits none of them. */
 export function matchesBookQuestion(
   stored: unknown,
-  expected: QuizQuestion,
+  expected: QuizQuestion | readonly QuizQuestion[],
   paths?: readonly string[],
 ): boolean {
+  if ('length' in expected)
+    return expected.some((form) => matchesBookQuestion(stored, form, paths));
   if (!stored || typeof stored !== 'object') return false;
   const { attemptFigures = [], ...question } = stored as Record<string, unknown>;
   // Digit presentation, layout controls and JSON serialization may differ.
@@ -207,6 +218,41 @@ function asQuestion(item: BookAttemptItem): QuizQuestion | null {
   return { id, type: multiple ? 'multiple' : 'single', question, options, hasAnswer: false };
 }
 
+/** «direction — 7) …»: the number of an exercise, joined to the direction it stands under. */
+const JOINED_LABEL = /( — \(?\p{Nd}{1,3}\)?\s+)/u;
+
+const hasBareTex = ({ question, options }: QuizQuestion): boolean =>
+  [question, ...(options ?? []).map(({ label }) => label)].some(hasUndrawnMath);
+
+/** One printed piece with its formulas set apart, or null when one cannot be drawn whole. */
+function shownPiece(piece: string): string | null {
+  if (!hasMathCode(piece)) return piece;
+  const [, before, body, after] = /^(\s*)([\s\S]*?)(\s*)$/u.exec(piece)!;
+  const shown = shownQuestion(body!);
+  return shown === null ? null : before + shown + after;
+}
+
+/** The words before an exercise's own number, the number and the task are separate pieces. */
+function shownStem(text: string): string | null {
+  const [direction, label, ...task] = text.split(JOINED_LABEL);
+  if (label === undefined) return shownPiece(text);
+  const pieces = [shownPiece(direction!), label, shownPiece(task.join(''))];
+  return pieces.includes(null) ? null : pieces.join('');
+}
+
+/** The display form of a printed question. What cannot be drawn whole stays as printed. */
+export function asShown(printed: QuizQuestion): QuizQuestion {
+  const scaffold = readProofScaffold(printed.question);
+  const question = scaffold ? mapProofScaffold(scaffold, shownStem) : shownStem(printed.question);
+  return {
+    ...printed,
+    question: question ?? printed.question,
+    ...(printed.options && {
+      options: printed.options.map((o) => ({ ...o, label: shownPiece(o.label) ?? o.label })),
+    }),
+  };
+}
+
 function answerFor(item: BookAttemptItem, evidence: AssessmentEvidence, onlyNumber: boolean) {
   // A letter-only label is meaningful only for a single numbered exercise.
   const matches = (number: number | null, letter: string | null) =>
@@ -310,7 +356,7 @@ export function bookAttemptQuestions(
         book?.units.some((u) => u.element === 'exercise' && String(u.contentUnitId) === id),
       ))
   ) {
-    return { questions: [], items: [], unresolved: [0] };
+    return { questions: [], printed: [], items: [], unresolved: [0], undrawn: [] };
   }
   const { printed, texts, context } = printedAttempt(cited, evidence);
   const whole = wholeUnits(texts, printed);
@@ -360,7 +406,7 @@ export function bookAttemptQuestions(
     }
   }
   const selected = [...printed, ...whole, ...shared];
-  const result: BookAttempt = { questions: [], items: [], unresolved: [] };
+  const result: BookAttempt = { questions: [], printed: [], items: [], unresolved: [], undrawn: [] };
   const groups = new Set<string>();
   const points = outline.keyPoints.map(flat);
   for (const [i, point] of points.entries()) {
@@ -408,9 +454,21 @@ export function bookAttemptQuestions(
         if (!result.unresolved.includes(i)) result.unresolved.push(i);
         continue;
       }
+      const display = asShown(question);
+      // Different printed options can collapse to the same visible formula.
+      // Send the source to review before binding any letter to an answer.
+      if (
+        display.options &&
+        new Set(display.options.map(({ label }) => flat(label))).size !== display.options.length
+      ) {
+        if (!result.unresolved.includes(i)) result.unresolved.push(i);
+        continue;
+      }
       if (entry.inferredNumber) item.inferredNumber = true;
       else answerFor(item, evidence, onlyNumber && expanded.flat().length === 1);
-      result.questions.push(question);
+      result.printed.push(question);
+      if (hasBareTex(display)) result.undrawn.push(result.questions.length);
+      result.questions.push(display);
       result.items.push(item);
     }
   }
@@ -418,6 +476,7 @@ export function bookAttemptQuestions(
     result.unresolved.push(points.length);
   // Assembly sets these weights on every learner-first quiz. The pristine
   // copy used by resume, regeneration and review must be identical, too.
-  normalizeQuizPoints({ type: 'quiz', content: { questions: result.questions } });
+  for (const questions of [result.questions, result.printed])
+    normalizeQuizPoints({ type: 'quiz', content: { questions } });
   return result;
 }

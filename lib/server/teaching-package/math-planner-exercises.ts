@@ -152,7 +152,9 @@ export function readAttempt(
     if (source && source.questions.length && !source.unresolved.length) {
       const intact =
         questions.length === source.questions.length &&
-        questions.every((q, i) => matchesBookQuestion(q, source.questions[i]!));
+        questions.every((q, i) =>
+          matchesBookQuestion(q, [source.questions[i]!, source.printed[i]!]),
+        );
       if (!intact) return { lost: 0, pictured: 0, others: [], invalid: 1 };
       const conflicts = bookSolutionConflicts(source.items, solutionText).size;
       const pending = source.items.filter((item, i) => {

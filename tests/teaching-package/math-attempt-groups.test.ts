@@ -69,8 +69,12 @@ describe('compound exercise fields', () => {
     expect(result.questions).toHaveLength(21);
     expect(new Set(result.questions.map((q) => q.id)).size).toBe(21);
     expect(result.questions.slice(0, 4).map((q) => q.question)).toEqual(
+      formulas.map((f, i) => direction + ' — ' + (i + 1) + ') \\(' + f + '\\)'),
+    );
+    expect(result.printed.slice(0, 4).map((q) => q.question)).toEqual(
       formulas.map((f, i) => direction + ' — ' + (i + 1) + ') ' + f),
     );
+    expect(result.undrawn).toEqual([]);
     expect(result.items[12]).toMatchObject({
       statement: sport,
       inferredNumber: true,
@@ -215,4 +219,22 @@ describe('compound exercise fields', () => {
     ).toBe(false);
     expect(matchesBookQuestion({ ...stored, answer: ['12.5'] }, expected)).toBe(false);
   });
+});
+
+it('reviews collapsed visible choices and preserves subscript choices and blanks', () => {
+  const group = (options: string) =>
+    practice(new Map([['u', '4) اختر الإجابة الصحيحة: ' + options]])).result;
+  const collapsed = group(String.raw`a) x^2 b) \(x^2\)`);
+  expect(collapsed.unresolved).toEqual([0]);
+  expect(collapsed.questions).toHaveLength(0);
+  const valid = group('a) x_1 b) x_2');
+  expect(valid.unresolved).toEqual([]);
+  expect(valid.questions[0]?.options).toEqual([
+    { value: 'A', label: '\\(x_1\\)' },
+    { value: 'B', label: '\\(x_2\\)' },
+  ]);
+  expect(valid.printed[0]?.options?.[0]?.label).toBe('x_1');
+  expect(valid.undrawn).toEqual([]);
+  expect(group('a) ____ b) 2').undrawn).toEqual([]);
+  expect(group('a) x_1 c) x_2').unresolved).toEqual([0]);
 });

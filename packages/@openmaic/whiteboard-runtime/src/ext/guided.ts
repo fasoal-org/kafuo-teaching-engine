@@ -39,6 +39,14 @@ export function createGuidedInlineRows(
   outer.style.flexDirection = 'column';
   outer.style.alignItems = anchor === 'middle' ? 'center' : (anchor === 'end') === (baseDirection === 'rtl') ? 'flex-start' : 'flex-end';
   outer.style.direction = 'ltr'; // alignItems above uses physical edges; each row chooses its own bidi direction.
+  // linked-board-2:begin
+  // Both browser hosts and server measurement classify the original, unwrapped write.
+  const listed = doc.documentElement.dataset.wbItemRows === 'item';
+  if (listed) {
+    outer.dataset.wbInlineDirection = 'rtl';
+    outer.style.alignItems = anchor === 'middle' ? 'center' : anchor === 'end' ? 'flex-start' : 'flex-end';
+  }
+  // linked-board-2:end
   outer.style.width = 'max-content';
   outer.style.whiteSpace = 'pre';
   outer.style.fontFamily = '"Playpen Sans Arabic","Ink Free","Segoe Print",KaiTi,STKaiti,"Microsoft YaHei",cursive';
@@ -50,6 +58,12 @@ export function createGuidedInlineRows(
     row.dataset.wbInlineLine = String(index);
     row.dir = direction(runs);
     row.style.direction = row.dir;
+    // linked-board-2:begin
+    // A row of an Arabic sentence with an equation and its full stop only is still Arabic.
+    const wordless = !runs.some(run => run.kind === 'text' && /\p{Letter}/u.test(run.value));
+    if (listed || (wordless && baseDirection === 'rtl' && doc.documentElement.dataset.wbItemRows === 'rtl'))
+      row.dir = row.style.direction = 'rtl';
+    // linked-board-2:end
     row.style.display = 'block';
     row.style.width = 'max-content';
     row.style.whiteSpace = 'pre';

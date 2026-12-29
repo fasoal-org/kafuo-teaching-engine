@@ -7,6 +7,7 @@ import { buildCourseContext } from './prompt-formatters.js';
 import { buildPrompt, PROMPT_IDS } from './prompts/index.js';
 import { loadPromptAsset, processSnippets, renderPrompt } from './prompts/loader.js';
 import { compactBoardRules } from './whiteboard-compact-board.js';
+import { najdiDefinitionReview } from './whiteboard-language.js';
 import { whiteboardTeaching } from './whiteboard-teaching.js';
 import { compactMathFlowSection } from './whiteboard-math-flow.js';
 import { compactEpisodeNarrationRules } from './whiteboard-episode-guidance.js';
@@ -69,6 +70,7 @@ export interface WhiteboardWriterOptions
       | 'penGestures'
       | 'guidedBoard'
       | 'boardLinks'
+      | 'boardRevision'
       | 'boardView'
     > {
   readonly languageDirective?: string;
@@ -267,7 +269,12 @@ function episodePrompt(
           },
           variables,
         )
-      : buildPrompt(PROMPT_IDS.WHITEBOARD_EPISODE, variables);
+      : buildPrompt(
+          PROMPT_IDS.WHITEBOARD_EPISODE,
+          // Only the main spoken policy changes. The compact teaching section
+          // below still renders the separate written Arabic and proofreading rules.
+          board?.spokenBookPolicy ? { ...variables, boardLanguage: board.spokenBookPolicy } : variables,
+        );
   if (!prompt) {
     throw new WhiteboardWriterError(
       'WHITEBOARD_WRITER_PROMPT_UNAVAILABLE',
@@ -365,6 +372,15 @@ function episodePrompt(
     if (board.compactSceneMathFlow) {
       systemRules = compactMathFlowSection(systemRules, outline, options, board.scopedMathTeaching);
     }
+    if (board.najdiExplanations) {
+      // Adjust only static instruction text, never the book, task, or plan payload.
+      systemRules = najdiDefinitionReview(systemRules)
+        .replace('both in the box and when stating the definition aloud.', 'in the box. Explain every qualifier in conversational Najdi.')
+        .replace('Preserve the exact wording of textbook definitions and authorized quotations when reading them aloud.', 'Display exact textbook definitions and explain them in Najdi. Preserve protected quotations.')
+        .replace('State the new concept, rule or law as printed', 'Display the new concept, rule or law as printed on the board')
+        .replace('state the new concept, rule or law as printed', 'display the new concept, rule or law as printed on the board')
+        .replace('state the full conjecture verbatim from the book, then test it.', 'display the full conjecture verbatim from the book, explain it in Najdi, then test it.');
+    }
     if (board.explainEveryCalculation) {
       // The worked-example and learner-task flows both allow an arithmetic shortcut.
       // Remove only that legacy sentence, before attaching the plan and source data.
@@ -390,12 +406,18 @@ function episodePrompt(
       questionRules,
       board.pacedMathExamples &&
         loadPromptAsset(
-          board.plannedMathTeaching
-            ? 'templates/whiteboard-episode/pacing-math-board-39.md'
-            : board.explainEveryCalculation
-              ? 'templates/whiteboard-episode/pacing-math-board-38.md'
-              : 'templates/whiteboard-episode/pacing-math-board-37.md',
-        ).trim(),
+          board.guidedMathClarity
+            ? 'templates/whiteboard-episode/pacing-math-board-40.md'
+            : board.plannedMathTeaching
+              ? 'templates/whiteboard-episode/pacing-math-board-39.md'
+              : board.explainEveryCalculation
+                ? 'templates/whiteboard-episode/pacing-math-board-38.md'
+                : 'templates/whiteboard-episode/pacing-math-board-37.md',
+        ).trim().replace('Preserve all mandatory readings, exact quotations,', board.najdiExplanations
+          ? 'Preserve protected readings, exact written statements,'
+          : 'Preserve all mandatory readings, exact quotations,'),
+      board.lessonClarity &&
+        loadPromptAsset('templates/whiteboard-episode/clarity-math-board-41.md').trim(),
       JSON.stringify(data),
     ]
       .filter(Boolean)

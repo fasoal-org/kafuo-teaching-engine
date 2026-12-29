@@ -429,6 +429,11 @@ export function whiteboardMathText(
     const [base = '', first = '', second = ''] = kids.map(read);
     const raised = (text: string) => (text ? script(text, LINKED_RAISED, '^') : '');
     const lowered = (text: string) => (text ? script(text, LINKED_LOWERED, '_') : '');
+    // linked-board-2:begin
+    // Only a raised circle is a degree. A composition operator stays a circle.
+    if (node.localName === 'msup' && first === '\u2218' && root.closest('[data-wb-revision="2"]'))
+      return base + '°';
+    // linked-board-2:end
     if (node.localName === 'msup') return base + raised(first);
     if (node.localName === 'msub') return base + lowered(first);
     if (node.localName === 'msubsup') return base + lowered(first) + raised(second);
@@ -445,6 +450,9 @@ export function whiteboardMathText(
 /** The same for an authored part whose ink may no longer be on the board. */
 export function whiteboardLatexText(latex: string, document: Document): string {
   const sample = document.createElement('div');
+  // linked-board-2:begin
+  if (document.documentElement.dataset.wbTraceRevision === '2') sample.dataset.wbRevision = '2';
+  // linked-board-2:end
   sample.innerHTML = katex.renderToString(latex, {
     output: 'mathml',
     throwOnError: true,

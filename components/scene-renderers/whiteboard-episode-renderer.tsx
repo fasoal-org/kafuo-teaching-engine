@@ -112,6 +112,10 @@ export interface WhiteboardEpisodePlaybackContextValue {
     readonly durationMs: number;
     readonly onContinue: () => void;
   };
+  /** Set while the lesson waits on a pause that Play may end. Never for a graded answer. */
+  readonly releasePause?: () => void;
+  /** Takes the place inside the board where the card of a pause stands. */
+  readonly holdSlot?: (element: HTMLElement | null) => void;
   /** The recordings a learner was already given. Never what follows their place. */
   readonly replay?: WhiteboardReplayMaterial;
   /** A second player with the lesson's volume. Without one a released step is not replayed. */
@@ -340,6 +344,10 @@ function WhiteboardPdfButton({
   );
 }
 
+function HoldSlot({ attach }: { readonly attach: (element: HTMLElement | null) => void }) {
+  return <div ref={attach} className="contents" />;
+}
+
 function EpisodePlayer({
   context,
   episode,
@@ -390,6 +398,8 @@ function EpisodePlayer({
   // `null` for an older board. The player keeps the delivered program whatever the page shows.
   const board = useMeasuredBoard(viewport, episode, context.predecessors);
   const measured = board !== null;
+  // A part that goes on writing under earlier parts opens on their ink: a title over it hides it.
+  const blankStart = lesson?.firstPart === true && !context.predecessors?.length;
   useLayoutEffect(() => {
     const el = viewport.current;
     if (el)
@@ -566,7 +576,7 @@ function EpisodePlayer({
       camera.current?.frameReview();
     }
   }, [reviewing]);
-  const hold = context.hold;
+  const hold = linked.reviewing || reviewing ? undefined : context.hold;
   useLayoutEffect(() => {
     const followed = camera.current;
     // `cameraEpoch` brings this effect back when the camera is created after the hold.
@@ -652,6 +662,12 @@ function EpisodePlayer({
     player.current?.restart();
   };
   const playPause = () => {
+    if (lesson?.outlineOpen || reviewing) return;
+    if (linked.reviewing || reviewing || lesson?.outlineOpen) return;
+    if (context.releasePause) {
+      context.releasePause();
+      return;
+    }
     if (mode === 'finished') replayCount.current++;
     if (mode === 'playing' && review === 'idle' && lesson && !reviewing && !authorPlayback) {
       const text = reviewSentence(replayCount.current, observed.current, run, episode.program);
@@ -829,10 +845,17 @@ function EpisodePlayer({
           !fallback &&
           !audioFailed &&
           !interactive && (
-            <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-5 px-6 text-center">
-              <strong className="text-2xl font-bold text-slate-800 sm:text-4xl">
-                {episode.program.title}
-              </strong>
+            <div
+              className={cn(
+                'pointer-events-none absolute inset-0 flex flex-col items-center gap-5 px-6 text-center',
+                blankStart ? 'justify-center' : 'justify-end pb-6',
+              )}
+            >
+              {blankStart && (
+                <strong className="text-2xl font-bold text-slate-800 sm:text-4xl">
+                  {episode.program.title}
+                </strong>
+              )}
               <Button
                 aria-label={t('whiteboard.resumeLesson')}
                 className="pointer-events-auto relative z-10 size-14 rounded-full bg-teal-700 text-white shadow-md hover:bg-teal-800"
@@ -892,6 +915,12 @@ function EpisodePlayer({
           </Button>
         )}
         {!fallback && linked.reviewBoard}
+        {/* Last, so that the card of a pause stands over the board and never over the bar. */}
+        {context.holdSlot &&
+          context.artifact &&
+          board !== undefined &&
+          !fallback &&
+          !unreadable && <HoldSlot attach={context.holdSlot} />}
       </div>
       {linked.captions}
       {!reviewing &&

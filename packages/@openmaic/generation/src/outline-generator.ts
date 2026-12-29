@@ -959,6 +959,8 @@ function buildMathPlannerV3(
     arabicProofreading: profile?.arabicProofreading,
     pacedMathExamples: profile?.pacedMathExamples,
     plannedMathTeaching: profile?.plannedMathTeaching,
+    guidedMathClarity: profile?.guidedMathClarity,
+    lessonClarity: profile?.lessonClarity,
     authoritativeLanguageDirective: context.authoritativeLanguageDirective,
     skillPolicyText: buildSkillPolicyText(context.teachingFlow),
     sacredText: context.sacredText,

@@ -6,8 +6,8 @@
  * its purpose and may be ended early; a learner pause waits for "continue".
  *
  * A learner pause of a whiteboard episode is shown as the hold card (D11, D12): a heading,
- * the time spent so far and one button. The card copies no question text: the question is
- * the ink the hold's own step painted, which stays on the board. Its timers only display.
+ * the time spent so far and one button. Only the reached hold can supply a short question
+ * when the board does not already show it. Its timers only display.
  * They never continue the lesson, submit anything or reach a server.
  */
 import { useEffect, useState, type Ref } from 'react';
@@ -33,7 +33,16 @@ export interface HoldCardView {
   timerKey: string;
   /** Author preview only: which ungraded thinking pause of the scene this is. */
   staff?: { position: number; total: number };
+  /** The question that was just asked, when the board does not show it. */
+  question?: string;
 }
+
+/** The two pauses keep their own shape and share one look: a thinking stop and a turn to work. */
+const HOLD_CARD =
+  'rounded-2xl border border-teal-200 bg-white/95 shadow-md backdrop-blur dark:border-teal-800 dark:bg-gray-900/95';
+const HOLD_BUTTON =
+  'min-h-11 rounded-full bg-teal-700 px-4 text-sm font-semibold text-white hover:bg-teal-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-700';
+const HOLD_QUESTION = 'text-base font-semibold leading-relaxed text-gray-900 dark:text-gray-50';
 
 // One page load presents its first hold once. Not persisted anywhere.
 let presentedSinceLoad = false;
@@ -47,14 +56,15 @@ function navigationType(): string | undefined {
 }
 
 /** Seconds the card has been on screen while the page was visible. Display only. */
-function useElapsedSeconds(): number {
+function useElapsedSeconds(suspended: boolean): number {
+  const [clock] = useState(() => createHoldElapsedClock(() => Date.now()));
   const [seconds, setSeconds] = useState(0);
   useEffect(() => {
-    const clock = createHoldElapsedClock(() => Date.now());
-    if (document.hidden) clock.pause();
+    if (document.hidden || suspended) clock.pause();
+    else clock.resume();
     const read = () => setSeconds(clock.seconds());
     const visibility = () => {
-      if (document.hidden) clock.pause();
+      if (document.hidden || suspended) clock.pause();
       else clock.resume();
       read();
     };
@@ -64,7 +74,7 @@ function useElapsedSeconds(): number {
       clearInterval(timer);
       document.removeEventListener('visibilitychange', visibility);
     };
-  }, []);
+  }, [clock, suspended]);
   return seconds;
 }
 
@@ -143,13 +153,38 @@ export function ThinkingStopControls({
           </button>
         </>
       )}
-      <button
-        type="button"
-        onClick={onContinue}
-        className="min-h-11 rounded-full bg-teal-700 px-4 text-sm font-semibold text-white hover:bg-teal-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-700"
-      >
+      <button type="button" onClick={onContinue} className={HOLD_BUTTON}>
         {t('whiteboard.continueLesson')}
       </button>
+    </div>
+  );
+}
+
+/** The question of a thinking stop, beside its controls. It takes no taps from the board. */
+export function BoardHeldQuestion({
+  question,
+  cardRef,
+  dock,
+}: {
+  question: string;
+  cardRef?: Ref<HTMLDivElement>;
+  dock: WhiteboardHoldDock;
+}) {
+  return (
+    <div
+      ref={cardRef}
+      dir="auto"
+      role="status"
+      className={
+        (dock === 'top' ? 'top-3' : 'bottom-3') +
+        ' pointer-events-none absolute inset-x-0 z-30 mx-auto w-fit max-w-[min(92%,40rem)] px-4 py-2 text-center ' +
+        HOLD_CARD +
+        ' ' +
+        HOLD_QUESTION
+      }
+      data-testid="hold-question"
+    >
+      {question}
     </div>
   );
 }
@@ -233,6 +268,7 @@ function RemainingTime({
 }
 
 function HoldCard({
+  suspended,
   pause,
   card,
   onContinue,
@@ -244,9 +280,10 @@ function HoldCard({
   onContinue?: () => void;
   cardRef?: Ref<HTMLDivElement>;
   dock: WhiteboardHoldDock;
+  suspended: boolean;
 }) {
   const { t } = useI18n();
-  const seconds = useElapsedSeconds();
+  const seconds = useElapsedSeconds(suspended);
   const [sessionOnly] = useState(() => {
     const first = !presentedSinceLoad;
     presentedSinceLoad = true;
@@ -259,7 +296,8 @@ function HoldCard({
       // lift the question's ink over a card docked below: the same inset on either side.
       className={
         (dock === 'top' ? 'top-4' : 'bottom-4') +
-        ' absolute inset-x-0 z-30 mx-auto flex w-[min(92%,34rem)] flex-col gap-2 rounded-2xl border border-violet-200 bg-white/95 px-4 py-3 shadow-md backdrop-blur dark:border-violet-800 dark:bg-gray-900/95'
+        ' absolute inset-x-0 z-30 mx-auto flex max-h-[70%] w-[min(92%,34rem)] flex-col gap-2 overflow-y-auto px-4 py-3 ' +
+        HOLD_CARD
       }
       role="status"
       data-testid="dg5-authored-pause"
@@ -268,8 +306,8 @@ function HoldCard({
       data-resume={pause.resume}
     >
       <div className="flex flex-wrap items-center gap-2">
-        <PauseCircle className="h-4 w-4 shrink-0 text-violet-500" />
-        <strong className="text-sm font-semibold text-gray-900 dark:text-gray-50">
+        <PauseCircle className="h-4 w-4 shrink-0 text-teal-700" />
+        <strong className="text-base font-semibold text-gray-900 dark:text-gray-50">
           {t(card.heading === 'check' ? 'activity.hold.headingCheck' : 'activity.hold.headingTurn')}
         </strong>
         {card.staff && (
@@ -281,14 +319,19 @@ function HoldCard({
           </span>
         )}
       </div>
-      {card.generic && (
-        <p className="text-xs text-gray-700 dark:text-gray-200" data-testid="hold-generic-line">
+      {card.question && (
+        <p dir="auto" className={HOLD_QUESTION} data-testid="hold-question">
+          {card.question}
+        </p>
+      )}
+      {card.generic && !card.question && (
+        <p className="text-sm text-gray-700 dark:text-gray-200" data-testid="hold-generic-line">
           {t('activity.hold.generic')}
         </p>
       )}
       <div className="flex items-center justify-between gap-3">
         <span
-          className="flex items-center gap-1 text-xs tabular-nums text-gray-600 dark:text-gray-300"
+          className="flex items-center gap-1 text-sm tabular-nums text-gray-600 dark:text-gray-300"
           role="timer"
           aria-live="off"
           data-testid="hold-elapsed"
@@ -301,12 +344,8 @@ function HoldCard({
           {t('activity.hold.takeYourTime')}
         </span>
         {onContinue && (
-          <button
-            type="button"
-            onClick={onContinue}
-            className="rounded-full bg-violet-600 px-4 py-1.5 text-sm font-medium text-white hover:bg-violet-700"
-          >
-            {t('activity.continue')}
+          <button type="button" onClick={onContinue} className={HOLD_BUTTON}>
+            {t('whiteboard.continueLesson')}
           </button>
         )}
       </div>
@@ -315,6 +354,7 @@ function HoldCard({
 }
 
 export function AuthoredPausePanel({
+  suspended = false,
   pause,
   onContinue,
   card,
@@ -325,6 +365,7 @@ export function AuthoredPausePanel({
 }: {
   pause: AuthoredPauseEvent;
   onContinue?: () => void;
+  suspended?: boolean;
   /** A whiteboard learner pause: show the hold card. Absent → the compact panel. */
   card?: HoldCardView;
   /** An automatic pause: the time its owner has left, for display only. */
@@ -343,6 +384,7 @@ export function AuthoredPausePanel({
     return (
       <HoldCard
         key={card.timerKey}
+        suspended={suspended}
         pause={pause}
         card={card}
         onContinue={onContinue}
@@ -354,12 +396,12 @@ export function AuthoredPausePanel({
   const presentation = presentationKey ?? pause.id;
   return (
     <div
-      className="absolute inset-x-0 bottom-4 z-30 mx-auto flex w-fit items-center gap-3 rounded-full border border-violet-200 bg-white/95 px-4 py-2 shadow-md backdrop-blur dark:border-violet-800 dark:bg-gray-900/95"
+      className="absolute inset-x-0 bottom-4 z-30 mx-auto flex w-fit items-center gap-3 rounded-full border border-teal-200 bg-white/95 px-4 py-2 shadow-md backdrop-blur dark:border-teal-800 dark:bg-gray-900/95"
       role="status"
       data-testid="dg5-authored-pause"
       data-resume={pause.resume}
     >
-      <PauseCircle className="h-4 w-4 text-violet-500" />
+      <PauseCircle className="h-4 w-4 text-teal-700" />
       <span className="text-xs text-gray-700 dark:text-gray-200">
         {t(`activity.pause.${pause.purpose}`)}
       </span>
@@ -370,7 +412,7 @@ export function AuthoredPausePanel({
         <button
           type="button"
           onClick={onContinue}
-          className="rounded-full bg-violet-600 px-3 py-1 text-xs font-medium text-white hover:bg-violet-700"
+          className="rounded-full bg-teal-700 px-3 py-1 text-xs font-medium text-white hover:bg-teal-800"
         >
           {t(
             pause.resume === 'auto' && pause.purpose === 'thinking'

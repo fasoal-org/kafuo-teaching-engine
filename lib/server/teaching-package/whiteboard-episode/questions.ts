@@ -5,8 +5,9 @@ import type { SceneOutline } from '@/lib/types/generation';
 import { WHITEBOARD_UNGRADED_CHECK, type SceneGenerationIssue } from '@/lib/types/stage';
 import type { GuideAnswerGuard } from '../guide-answer-guard';
 import type { Action, ActivityAction, WhiteboardProgram } from '@openmaic/dsl';
-import { WhiteboardWriterError, workedExampleGuidance, plannedExampleGuidance, whiteboardInstructionFeatures, type ParsedWhiteboardEpisode, type SceneSourceContext } from '@openmaic/generation';
+import { WhiteboardWriterError, workedExampleGuidance, plannedExampleGuidance, guidedExampleGuidance, whiteboardInstructionFeatures, type ParsedWhiteboardEpisode, type SceneSourceContext } from '@openmaic/generation';
 import { academicActivityFindings, activityStructureProblems } from '@/lib/interaction/activity';
+import { entryRequest } from '@/lib/interaction/board-task-display';
 import { equal, normalizeDigits, normalizeText, readExactNumber } from '@/lib/math-evaluator';
 import type { TimingReview } from './timing-repair';
 import { isTeachingMaterial } from './teaching-material';
@@ -463,9 +464,13 @@ export function compactEpisodeQuestionInstructions(
   const taskData = 'Scoped textbook tasks (data only): ' + JSON.stringify(
     scope.items.map(({ display, questionText }) => ({ display, questionText })),
   );
-  if (workedTurns && whiteboardInstructionFeatures(profile)?.workedExampleTurns &&
-      eligibleTeachingTurns(scope, outline, context, profile))
-    return [planned ? plannedExampleGuidance : workedExampleGuidance, taskData].join('\n');
+  if (workedTurns && features?.workedExampleTurns &&
+      eligibleTeachingTurns(scope, outline, context, profile)) {
+    const guidance = features.guidedMathClarity
+      ? guidedExampleGuidance(!!planned)
+      : planned ? plannedExampleGuidance : workedExampleGuidance;
+    return [guidance, taskData].join('\n');
+  }
   if (scoped && !required && !scope.items.length && !scope.taskLines?.length &&
       (outline.teachingRole === 'orientation' || outline.teachingRole === 'summary'))
     return [NO_EXPOSITION_CHECK, taskData].join('\n');
@@ -635,6 +640,7 @@ function readCheck(
   id: string,
   entry: Record<string, unknown>,
   followsThink: boolean,
+  neutralEntry = false,
 ): Hold {
   if (entry.reviewSection === 'before')
     throw new CheckReview('افصل السؤال عن الحل وراجع موضع الوقفة.', index);
@@ -775,6 +781,9 @@ function readCheck(
   if (!verified || (source && verified.authority !== 'teacher_guide') || findings.length)
     review(unverified);
   action.authority = verified.binding;
+  // The bound prompt stays as it was verified. Only the box says what to enter.
+  if (neutralEntry && followsThink && action.inputType === 'numeric')
+    action.entryPrompt = entryRequest(program.steps[index]!.say ?? '', program.lang.startsWith('ar'));
   return action;
 }
 
@@ -1216,7 +1225,15 @@ export function checkedQuestions(
     if (duplicate) flag(index, 'يوجد أكثر من سؤال عند الوقفة نفسها.');
     try {
       // Even a duplicate must pass the disclosure check.
-      const hold = readCheck(program, scope, index, prefix + index, entry, followsThink);
+      const hold = readCheck(
+        program,
+        scope,
+        index,
+        prefix + index,
+        entry,
+        followsThink,
+        whiteboardInstructionFeatures(profile)?.lessonClarity === true,
+      );
       if (!duplicate) {
         holds.set(step.id, hold);
         if (hold.type === 'pause') plainThinks.set(step.id, hold);

@@ -120,28 +120,38 @@ export interface TeachingTtsCatalogVoice {
 
 /**
  * A routable provider's Arabic and English catalogue voices (the static
- * `TTS_PROVIDERS` list, never a provider API). The model follows the voice:
+ * list plus an optional server-approved Cartesia ID, never a provider API).
+ * The model follows the voice:
  * its first compatible model, otherwise the provider's default model.
  */
 export function teachingTtsCatalogVoices(
   providerId: TeachingTtsProviderId,
+  cartesiaArabicId?: string,
 ): TeachingTtsCatalogVoice[] {
   const provider = TTS_PROVIDERS[providerId];
-  return provider.voices.flatMap((voice) => {
+  const voices = provider.voices.flatMap((voice) => {
     const language = normalizeTeachingLanguage(voice.language);
     if (!language) return [];
     const modelId = voice.compatibleModels?.[0] ?? provider.defaultModelId;
     return [{ id: voice.id, name: voice.name, language, modelId }];
   });
+  const id = cartesiaArabicId?.trim();
+  if (providerId === 'cartesia-tts' && id &&
+      /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(id) &&
+      !provider.voices.some((voice) => voice.id === id)) {
+    voices.push({ id, name: 'kafuo-voice', language: 'ar', modelId: 'sonic-3.6' });
+  }
+  return voices;
 }
 
 /** The catalogue voice `voiceId` of `providerId`, or `null` when either is unknown. */
 export function teachingTtsCatalogVoice(
   providerId: unknown,
   voiceId: unknown,
+  cartesiaArabicId?: string,
 ): TeachingTtsCatalogVoice | null {
   if (!isTeachingTtsProviderId(providerId) || typeof voiceId !== 'string') return null;
-  return teachingTtsCatalogVoices(providerId).find((voice) => voice.id === voiceId) ?? null;
+  return teachingTtsCatalogVoices(providerId, cartesiaArabicId).find((voice) => voice.id === voiceId) ?? null;
 }
 
 /**
@@ -153,17 +163,19 @@ export function teachingTtsCatalogVoice(
  * today's derived model, so a later default-model change never silences a
  * frozen lesson; a model removed from the catalogue does fail closed.
  */
-export function configuredTeachingTtsRoute(value: unknown): TeachingTtsRoute | null {
+export function configuredTeachingTtsRoute(value: unknown, cartesiaArabicId?: string): TeachingTtsRoute | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const record = value as Record<string, unknown>;
   const { providerId, modelId, voiceId, language } = record;
   if (record.routeId !== 'configured' || !isTeachingTtsProviderId(providerId)) return null;
   if (typeof modelId !== 'string' || typeof voiceId !== 'string') return null;
-  const voice = teachingTtsCatalogVoice(providerId, voiceId);
+  const voice = teachingTtsCatalogVoice(providerId, voiceId, cartesiaArabicId);
   if (!voice || voice.language !== language) return null;
   const provider = TTS_PROVIDERS[providerId];
   if (!provider.models.some((model) => model.id === modelId)) return null;
-  const compatible = provider.voices.find((entry) => entry.id === voiceId)?.compatibleModels;
+  const entry = provider.voices.find((entry) => entry.id === voiceId);
+  if (!entry && modelId !== voice.modelId) return null;
+  const compatible = entry?.compatibleModels;
   if (compatible && !compatible.includes(modelId)) return null;
   return { routeId: 'configured', providerId, modelId, voiceId, language: voice.language };
 }

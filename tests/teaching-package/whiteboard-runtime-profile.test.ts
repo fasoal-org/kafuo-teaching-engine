@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
 import { whiteboardRuntimeDocumentForScenes } from '@/lib/server/teaching-package/whiteboard-episode/runtime-profile';
+import { getRuntimeDocument } from '@/packages/@openmaic/whiteboard-runtime/scripts/build-document.mjs';
+import {
+  parseWhiteboardHostMessage,
+  whiteboardHostMessage,
+} from '@/packages/@openmaic/whiteboard-runtime/src/host-protocol';
 import type { AppScene } from '@/lib/types/stage';
 
 const existingDigest = '015d2440d21924d0d3ba4abd77cba9b843777d1e17c83e85b557a9a428ef3ac0';
@@ -26,6 +31,46 @@ describe('Whiteboard runtime negotiated from the exact Stage', () => {
     const next = await whiteboardRuntimeDocumentForScenes([other, guided]);
     expect(next.sha256).not.toBe(prior.sha256);
     expect((await whiteboardRuntimeDocumentForScenes([episode])).sha256).toBe(prior.sha256);
+  });
+  it('plays a lesson on the linked board it was measured on, and keeps that through delivery', async () => {
+    const linked = episodeWith({ op: 'write' });
+    if (linked.content.type !== 'whiteboard-episode') throw new Error('Invalid episode fixture');
+    Object.assign(linked.content.program, {
+      lang: 'ar-SA',
+      penGestures: true,
+      guidedBoard: true,
+      boardLinks: { v: 1, links: [] },
+    });
+    const revised = structuredClone(linked);
+    if (revised.content.type !== 'whiteboard-episode') throw new Error('Invalid episode fixture');
+    revised.content.program.boardRevision = 2;
+    const first = await whiteboardRuntimeDocumentForScenes([linked]);
+    expect(first.sha256).toBe(getRuntimeDocument('linked-board', true).sha256);
+    const second = await whiteboardRuntimeDocumentForScenes([linked, revised]);
+    expect(second.sha256).toBe(getRuntimeDocument('linked-board-2', true).sha256);
+    const load = (boardRevision: unknown) =>
+      parseWhiteboardHostMessage(
+        whiteboardHostMessage('load', {
+          episodes: [
+            {
+              episodeId: 'e',
+              program: {
+                episodeId: 'e',
+                title: 't',
+                lang: 'ar-SA',
+                penGestures: true,
+                guidedBoard: true,
+                boardRevision,
+                steps: [
+                  { id: 's', title: 't', say: 'x', sentences: [{ id: 'n', text: 'x' }], ops: [] },
+                ],
+              } as never,
+            },
+          ],
+        }),
+      );
+    expect(load(2)).toMatchObject({ episodes: [{ program: { boardRevision: 2 } }] });
+    expect(load(3)).toBeNull();
   });
   it('negotiates a profile without crashing on incomplete programs before validation', async () => {
     const partial = {

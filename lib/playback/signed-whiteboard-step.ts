@@ -649,6 +649,8 @@ export function startSignedWhiteboardAutoPause(
   continueThinking?: () => void,
   /** The time of an optional stop, for the learner who asks for more of it. */
   onThinking?: (stop: WhiteboardThinkingStop | null) => void,
+  /** What was left of this same stop when a quiz covered its board. */
+  left?: Pick<WhiteboardThinkingStop, 'remainingMs' | 'keptOpen'>,
 ): () => void {
   if (pause.action.resume !== 'auto' || (!reached && pause.autoPauseRemainingMs === null))
     return () => {};
@@ -657,9 +659,10 @@ export function startSignedWhiteboardAutoPause(
     // The signed cursor is learner-controlled for this interval. Never prefetch the
     // solution or start the deadline before both narration and ink have finished.
     if (!reached || !continueThinking) return () => {};
-    const stop = createWhiteboardThinkingStop(optionalMs, () => {
+    const stop = createWhiteboardThinkingStop(left?.remainingMs ?? optionalMs, () => {
       if (readGrantLearnerKeyCookie() === learnerKey) continueThinking();
     });
+    if (left?.keptOpen) stop.keepOpen();
     onThinking?.(stop);
     return () => {
       stop.dispose();

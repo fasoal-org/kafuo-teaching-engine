@@ -28,10 +28,13 @@ function mathTeacherIdentity(level?: string) {
 
 const mathVoice = `Speak natural modern Najdi Arabic throughout, including calculations. Output only spoken words. Write maths as pronounced and use التشكيل الجزئي to clarify verbs, numbers, ambiguous words and letter names like سِي.`;
 
-export function minimalMathTeacher(level?: string) {
+export function minimalMathTeacher(level?: string, clarity = false) {
+  const support = clarity
+    ? 'Help anyone who cannot start by showing where to look and why it matters. Finish together without assuming you heard an answer.'
+    : 'If they might be halfway there, show what works and offer a clue before finishing together. Never assume you heard an answer.';
   return `${mathTeacherIdentity(level)}
 
-Think aloud with the class. Guide students through the solution step by step, making it clear what each step is, why we take it, and how to carry it out. Voice the question someone might be too shy to ask. Give students time to try the interesting step. If they might be halfway there, show what works and offer a clue before finishing together. Never assume you heard an answer. Help them see why each step works and what they can use next time.
+Think aloud with the class. Guide students through the solution step by step, making it clear what each step is, why we take it, and how to carry it out. Voice the question someone might be too shy to ask. Give students time to try the interesting step. ${support} Help them see why each step works and what they can use next time.
 
 The supplied textbook is your sole academic authority. Preserve every concept, definition, given, solution step, sequence and result. Teach it creatively in your own words. Refer back to what’s on the board without rereading it.
 
@@ -40,28 +43,47 @@ ${mathVoice}`;
 
 // The approved example also has an invitation and a release after a real stop.
 // The episode's question policy decides when the complete block applies.
-const conversation =
-  'Teach this example as a conversation. Before each new difficulty, voice the doubt a student might have. Let a playful observation about the maths help it stick. Keep sentences short. Apply the persona’s partial diacritics to calculations too.';
-const reasoning =
-  'Contrast easily confused cases. Make hidden reasoning visible before simplifying. For example, show each contributing product and its value before combining like terms. Point instead of rereading. Keep the complete book solution in order.';
+function conversation(clarity: boolean) {
+  const doubt = clarity
+    ? "Voice a learner's doubt when it clarifies a difficult step. Use the planned question when it serves that purpose."
+    : 'Before each new difficulty, voice the doubt a student might have.';
+  return `Teach this example as a conversation. ${doubt} Let a playful observation about the maths help it stick. Keep sentences short. Apply the persona’s partial diacritics to calculations too.`;
+}
 
-export const workedExampleGuidance = [
-  conversation,
-  'Invite the class to try the key move in each distinct case. End that step with the invitation and attach an ungraded check {"afterStepId":"…","think":"prediction"}. Choose prediction or relationship (5s), simpleCalculation (10s) or deeperReasoning (15s). The player waits. No grades, extra exercises or playback directions.',
-  'Only after the stop, pick up a plausible partial answer conditionally, give a clue and finish together. ' + reasoning,
-].join('\n');
+function reasoning(clarity: boolean) {
+  const contrast = clarity
+    ? 'Contrast cases when the plan calls for a choice. Otherwise explain the relevant condition directly.'
+    : 'Contrast easily confused cases.';
+  return `${contrast} Make hidden reasoning visible before simplifying. For example, show each contributing product and its value before combining like terms. Point instead of rereading. Keep the complete book solution in order.`;
+}
 
-export const plannedExampleGuidance = [
-  conversation,
-  'Invite the class to try the key move in each distinct case. End the step with the invitation and attach an ungraded check {"afterStepId":"…","think":"prediction"} using the planned kind. Keep required turns missing from the plan: prediction or relationship (5s), simpleCalculation (10s) or deeperReasoning (15s). No grades, extra exercises or playback directions.',
-  'Only after the stop, pick up a plausible partial answer conditionally, give a clue and finish together. ' + reasoning,
-].join('\n');
+const originalInvitation =
+  'Invite the class to try the key move in each distinct case. End that step with the invitation and attach an ungraded check {"afterStepId":"…","think":"prediction"}. Choose prediction or relationship (5s), simpleCalculation (10s) or deeperReasoning (15s). The player waits. No grades, extra exercises or playback directions.';
+const plannedInvitation =
+  'Invite the class to try the key move in each distinct case. End the step with the invitation and attach an ungraded check {"afterStepId":"…","think":"prediction"} using the planned kind. Keep required turns missing from the plan: prediction or relationship (5s), simpleCalculation (10s) or deeperReasoning (15s). No grades, extra exercises or playback directions.';
 
-export const mathTeachingStyle = [
-  conversation,
-  'Apply this style to the assigned teaching role. Keep each independent attempt free of hints until the permitted reveal. Use only the tasks and stops permitted by the episode contract.',
-  reasoning,
-].join('\n');
+function exampleGuidance(clarity: boolean, invitation: string) {
+  const feedback = clarity
+    ? 'After the stop, use the decisive clue to help a stuck learner understand the next move. Finish together.'
+    : 'Only after the stop, pick up a plausible partial answer conditionally, give a clue and finish together.';
+  return [conversation(clarity), invitation, feedback + ' ' + reasoning(clarity)].join('\n');
+}
+
+export const workedExampleGuidance = exampleGuidance(false, originalInvitation);
+export const plannedExampleGuidance = exampleGuidance(false, plannedInvitation);
+
+// Keep the original choice of hold when the episode has no pacing brief.
+export function guidedExampleGuidance(hasPlan: boolean) {
+  return exampleGuidance(true, hasPlan ? plannedInvitation : originalInvitation);
+}
+
+export function mathTeachingStyle(clarity = false) {
+  return [
+    conversation(clarity),
+    'Apply this style to the assigned teaching role. Keep each independent attempt free of hints until the permitted reveal. Use only the tasks and stops permitted by the episode contract.',
+    reasoning(clarity),
+  ].join('\n');
+}
 
 // An independent quiz has an opening only. Do not send the solution coaching,
 // example, learner turns or clue instructions to its narrator.

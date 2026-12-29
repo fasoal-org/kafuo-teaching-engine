@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Captions,
@@ -32,8 +32,13 @@ export function BoardPartTabs({
   readonly label: string;
   readonly onSelect: (part: BoardPart) => void;
 }) {
-  if (parts.length < 2) return null;
   const active = parts.findLastIndex((part) => part.open && part.startMs <= activeMs);
+  const current = useRef<HTMLButtonElement>(null);
+  // The names keep their room and the row scrolls, so the part that is on now is brought in view.
+  useEffect(() => {
+    current.current?.scrollIntoView({ block: 'nearest', inline: 'center' });
+  }, [active, parts.length]);
+  if (parts.length < 2) return null;
   return (
     <nav
       aria-label={label}
@@ -43,13 +48,14 @@ export function BoardPartTabs({
       {parts.map((part, index) => (
         <button
           key={part.stepId}
+          ref={index === active ? current : undefined}
           type="button"
           dir="auto"
           title={part.title}
           disabled={!part.open}
           aria-current={index === active ? 'step' : undefined}
           onClick={() => onSelect(part)}
-          className="min-h-9 min-w-0 flex-1 truncate rounded-lg px-3 text-sm font-semibold text-slate-600 outline-offset-2 hover:bg-white/70 focus-visible:outline-2 focus-visible:outline-teal-700 disabled:cursor-not-allowed disabled:opacity-45 aria-[current=step]:bg-white aria-[current=step]:text-teal-900 aria-[current=step]:shadow-sm"
+          className="min-h-9 min-w-20 max-w-64 shrink-0 grow truncate rounded-lg px-3 text-sm font-semibold text-slate-600 outline-offset-2 hover:bg-white/70 focus-visible:outline-2 focus-visible:outline-teal-700 disabled:cursor-not-allowed disabled:opacity-45 aria-[current=step]:bg-white aria-[current=step]:text-teal-900 aria-[current=step]:shadow-sm"
         >
           {part.title}
         </button>

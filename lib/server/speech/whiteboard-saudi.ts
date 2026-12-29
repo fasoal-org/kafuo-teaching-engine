@@ -15,7 +15,10 @@ export function currentBoardRegister(policy: SpeechRegisterPolicy | null, profil
 export function boardPlannerDirective(policy: SpeechRegisterPolicy, profile?: string) {
   // The native Planner supplies its own terminal period.
   return (
-    whiteboardLanguagePolicy(currentBoardRegister(policy, profile)).replace(/\.$/, '') ||
+    whiteboardLanguagePolicy(
+      currentBoardRegister(policy, profile),
+      whiteboardInstructionFeatures(profile)?.najdiExplanations,
+    ).replace(/\.$/, '') ||
     policy.directive
   );
 }

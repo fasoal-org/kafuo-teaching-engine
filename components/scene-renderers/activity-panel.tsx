@@ -24,7 +24,7 @@
  */
 import { BoardHelpOffer, answerHelpReason } from './board-help-offer';
 import { boardTaskDisplay, independentBoardNumber } from '@/lib/interaction/board-task-display';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Clock, HelpCircle, Lightbulb, SkipForward, Timer } from 'lucide-react';
 
 import type { SlideAssistance } from '@openmaic/dsl';
@@ -541,25 +541,26 @@ function ActivityPanelBody({
   }, [binding, state.phase, state.widgetDraft, widgetInput]);
 
   // The timer runs only while the lecture plays (pause, question, reload: stopped).
-  useEffect(() => {
-    // Applied from a task (not synchronously in the effect body): the lecture mode is an
-    // external signal this panel follows.
+  useLayoutEffect(() => {
+    // Capture the boundary when the cover commits, before a delayed task can count hidden time.
+    const now = Date.now();
     const handle = setTimeout(
-      () => dispatch({ type: lecturePaused ? 'stopTimer' : 'startTimer', now: Date.now() }),
+      () => dispatch({ type: lecturePaused ? 'stopTimer' : 'startTimer', now }),
       0,
     );
     return () => clearTimeout(handle);
   }, [dispatch, lecturePaused]);
 
   useEffect(() => {
-    if (!state.timer || state.timer.since === null || state.phase !== 'answering') return;
+    if (lecturePaused || !state.timer || state.timer.since === null || state.phase !== 'answering')
+      return;
     const handle = setInterval(() => {
       const at = Date.now();
       setNow(at);
       dispatch({ type: 'tick', now: at });
     }, TICK_MS);
     return () => clearInterval(handle);
-  }, [dispatch, state.phase, state.timer]);
+  }, [dispatch, lecturePaused, state.phase, state.timer]);
 
   // Leaving while open (a question to the teacher, a jump): the draft and the frozen time
   // are kept for the return (WP5-T3).
@@ -1457,6 +1458,7 @@ function ActivityPanelBody({
   // Only a fresh, recorded success with no instructional text to read can
   // continue unattended. The parent still verifies the signed release.
   const rewardTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const rewardLeft = useRef(3000);
   const canFollowReward =
     autoContinueReward &&
     nativeQuestion &&
@@ -1470,24 +1472,26 @@ function ActivityPanelBody({
     !explanation &&
     decision.kind === 'continue';
   const doneRef = useRef(onDone);
-  useEffect(() => {
+  useLayoutEffect(() => {
     doneRef.current = onDone;
   }, [onDone]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (
       !canFollowReward ||
       document.hidden ||
       window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
     )
       return;
+    const started = Date.now();
     const cancel = () => clearTimeout(rewardTimer.current);
     rewardTimer.current = setTimeout(() => {
       if (!document.hidden) doneRef.current(action.id);
-    }, 3000);
+    }, rewardLeft.current);
     document.addEventListener('visibilitychange', cancel);
     window.addEventListener('blur', cancel);
     return () => {
       cancel();
+      rewardLeft.current = Math.max(0, rewardLeft.current - (Date.now() - started));
       document.removeEventListener('visibilitychange', cancel);
       window.removeEventListener('blur', cancel);
     };

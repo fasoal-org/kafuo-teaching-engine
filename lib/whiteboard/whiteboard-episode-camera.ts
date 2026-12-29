@@ -4,6 +4,8 @@ import {
   whiteboardEpisodeGeometryAt,
   whiteboardEpisodeTeachingTarget,
   whiteboardMarkSelectors,
+  whiteboardTargetIds,
+  whiteboardContentTarget,
   type TeachingTarget,
   type WhiteboardCue,
   type WhiteboardEpisodeMeasuredBox,
@@ -56,6 +58,8 @@ export interface WhiteboardEpisodeCameraCueTarget {
   guidedViewTops?: readonly number[];
   /** Safe view starts of a measured board. A view stays while its work is still in it. */
   boardTops?: readonly number[];
+  /** First safe page of this episode, after any earlier work. */
+  episodeTop?: number;
 }
 
 /** Resolve an authored cue against its own frame for the existing Camera to follow. */
@@ -161,6 +165,18 @@ export function resolveWhiteboardEpisodeCameraCue(
     target.elementIds.length > 1
       ? target.elementIds.map((id) => ({ elementIds: [id], box: geometry.objects.get(id)!.box }))
       : undefined;
+  // A final question about a proof and one distant premise must finish
+  // on the proof. Keep both views when they cannot be framed together.
+  if (
+    program?.boardView &&
+    op.op === 'refer' &&
+    orderedTargets?.length === 2 &&
+    program.steps.find((s) => s.id === position.stepId)?.ops.at(-1) === op &&
+    program.boardView.tables?.some((t) => t.id === op.ids[0]) &&
+    !program.boardView.tables.some((t) => t.id === op.ids[1])
+  ) {
+    orderedTargets.reverse();
+  }
   return {
     target,
     ...(geometry.op.cue ? { cue: geometry.op.cue } : {}),
@@ -172,7 +188,7 @@ export function resolveWhiteboardEpisodeCameraCue(
           guidedContext,
           liveInk: [...geometry.objects.values()].map((o) => o.box),
           ...(guidedViewTops.length ? { guidedViewTops } : {}),
-          ...(boardTops.length ? { boardTops } : {}),
+          ...(boardTops.length ? { boardTops, episodeTop: program?.boardView?.tops[0] } : {}),
         }
       : {}),
   };
@@ -232,6 +248,29 @@ export function boardViewTop(
     if (nearest === undefined || Math.abs(top - start) < Math.abs(nearest - start)) nearest = top;
   }
   return nearest;
+}
+
+// When returning from a quoted theorem, prefer a page belonging to the
+// current exercise. An overlapping page of an earlier exercise can carry
+// different values for the same symbols. Explicit older targets still work.
+function measuredPage(
+  start: number,
+  box: Box,
+  height: number,
+  frame: WhiteboardEpisodeCameraCueTarget,
+) {
+  const { episodeTop, boardTops = [] } = frame;
+  if (episodeTop !== undefined && start < episodeTop && box.y >= episodeTop) {
+    const clean = boardViewTop(
+      episodeTop,
+      box.y,
+      box.y + box.height,
+      height,
+      boardTops.filter((y) => y >= episodeTop),
+    );
+    if (clean !== undefined) return clean;
+  }
+  return boardViewTop(start, box.y, box.y + box.height, height, boardTops);
 }
 
 function guidedTargets(
@@ -345,7 +384,7 @@ export function planWhiteboardEpisodeViews(
     let top = start;
     return guidedTargets(target, viewportHeight).map(({ box }) => {
       const page = target.boardTops
-        ? boardViewTop(top, box.y, box.y + box.height, viewportHeight, target.boardTops)
+        ? measuredPage(top, box, viewportHeight, target)
         : guidedPageTop(box.y, box.y + box.height, viewportHeight, target.guidedViewTops);
       top =
         page !== undefined && (target.boardTops || page + viewportHeight <= extent)
@@ -442,6 +481,61 @@ function placeInk(
     const band = authoredBand(op);
     if (band) ink.set(op.id, { op, band });
   }
+}
+
+/** Keep the scale, passing only through clear gaps at both edges of the window. */
+function referenceTop(
+  current: number,
+  height: number,
+  active: Box,
+  sources: readonly string[],
+  ink: ReadonlyMap<string, { band: AuthoredBand }>,
+  proof?: { band: AuthoredBand; tops: readonly number[] },
+): number | undefined {
+  let first = active.y;
+  let bottom = first + active.height;
+  for (const id of sources) {
+    const band = ink.get(id)?.band;
+    if (!band) return;
+    first = Math.min(first, band.y);
+    bottom = Math.max(bottom, band.y + band.h);
+  }
+  if (first >= current && bottom <= current + height - VIEW_FOOT) return current;
+  // On returning from a distant premise, a gap just above the linked
+  // rows can hide the figure on the same measured page as the proof.
+  if (proof) {
+    const page = boardViewTop(
+      current,
+      Math.min(first, proof.band.y),
+      Math.max(bottom, proof.band.y + proof.band.h),
+      height,
+      proof.tops,
+    );
+    if (page !== undefined) return page;
+  }
+  const low = Math.max(0, bottom + VIEW_FOOT - height);
+  const high = Math.max(0, first - VIEW_FOOT);
+  if (low > high || first < 0) return;
+  const up = current > high;
+  // Make room for subsequent algebra without reading any future cue.
+  // If the extra room would cut live ink, retain the old nearest safe gap.
+  const edges = [...ink.values()].flatMap(({ band: { y, h } }) => [
+    { start: y, end: y + h },
+    { start: y - height, end: y + h - height },
+  ]);
+  edges.sort((a, b) => (up ? b.end - a.end : a.start - b.start));
+  const gap = (start: number) => {
+    let top = start;
+    for (const edge of edges) {
+      if (top > edge.start && top < edge.end) {
+        top = up ? edge.start - VIEW_FOOT : edge.end + VIEW_FOOT;
+        if (top < low || top > high) return;
+      }
+    }
+    return top;
+  };
+  if (up) return gap(high);
+  return gap(Math.min(high, low + height / 4)) ?? gap(low);
 }
 
 type CameraCueReply = Extract<WhiteboardRuntimeMessage, { kind: 'camera-cue' }>;
@@ -566,6 +660,86 @@ export function createWhiteboardEpisodeCamera({
       (boardView?.tables ?? []).map((table) => [table.id, table] as const),
     ),
   );
+  // Resolve exact versions once, in paint order. A reused id, a transform,
+  // or a wide table with its own camera must not inherit a previous band.
+  const references = new Map<WhiteboardOp, string[]>();
+  const current = programs.at(-1);
+  if (current?.guidedBoard && current.boardView) {
+    const links = new Map(
+      current.boardLinks?.links.map((link) => [link.version + ':' + link.id, link.sources]),
+    );
+    const versions = new Map<string, number>();
+    const live = new Map<string, number>();
+    const pictures = new Map<string, Extract<WhiteboardOp, { op: 'image' }>>();
+    for (const step of current.steps) {
+      const local = new Set<string>();
+      for (const [opIndex, op] of step.ops.entries()) {
+        if (op.op === 'erase') {
+          if ('ids' in op) for (const name of op.ids) live.delete(name);
+          else live.clear();
+          continue;
+        }
+        if (op.op === 'transform') live.delete(op.target);
+        const id = whiteboardContentTarget(op);
+        if (!id) continue;
+        const version = (versions.get(id) ?? 0) + 1;
+        versions.set(id, version);
+        if (op.op === 'write' || op.op === 'equation') {
+          const previous = step.ops[opIndex - 1];
+          const from = windows.get(step.id)?.get(opIndex - 1);
+          const to = windows.get(step.id)?.get(opIndex);
+          const sources = links.get(version + ':' + id);
+          let ids: string[] = [];
+          if (
+            previous?.op === 'refer' &&
+            from &&
+            inlineReferences.has(from) &&
+            previous.cue?.sentenceId === from.sentenceId &&
+            op.cue?.sentenceId === from.sentenceId &&
+            to?.sentenceId === from.sentenceId &&
+            to.startMs >= from.startMs &&
+            to.startMs - from.startMs < 1200
+          ) {
+            ids = previous.ids;
+          } else if (
+            sources?.every(({ target, versions }) =>
+              whiteboardTargetIds(target).every((name, i) => live.get(name) === versions[i]),
+            )
+          ) {
+            ids = sources.flatMap(({ target }) => whiteboardTargetIds(target));
+          }
+          if (ids.length && ids.every((name) => name !== id && live.has(name))) {
+            // A recap already painted in this step is also used by the pen.
+            // Keep semantic link IDs intact. Never substitute a different crop,
+            // a reused ID, or an ambiguous copy for the referenced picture.
+            references.set(
+              op,
+              ids.map((name) => {
+                const src = pictures.get(name);
+                if (!src?.groupId || live.get(name) !== 1 || local.has(name)) return name;
+                const copies = [...local].filter((key) => {
+                  const copy = pictures.get(key);
+                  return (
+                    live.get(key) === 1 &&
+                    copy?.groupId === src.groupId &&
+                    copy?.src === src.src &&
+                    JSON.stringify(copy.crop) === JSON.stringify(src.crop)
+                  );
+                });
+                return copies.length === 1 ? copies[0]! : name;
+              }),
+            );
+          }
+        }
+        if (op.op === 'image') {
+          local.add(id);
+          pictures.set(id, op);
+        }
+        if (authoredBand(op) && !tables.has(id)) live.set(id, version);
+        else live.delete(id);
+      }
+    }
+  }
   /**
    * Where a row or a column of a table stands, from the table's own measures, as the page takes
    * them. In parts a row has a place in each. Null for any other part of the board.
@@ -594,6 +768,7 @@ export function createWhiteboardEpisodeCamera({
    */
   const boardViews = (
     reaches: (stepId: string, opIndex: number, op: WhiteboardOp) => boolean,
+    onPreview?: (top: number, previous: number) => void,
   ): number[] => {
     const ink: Parameters<typeof placeInk>[0] = new Map();
     // `boardTops` belong to the last program: the taught one, after the boards before it.
@@ -606,7 +781,35 @@ export function createWhiteboardEpisodeCamera({
     let started = false;
     for (const step of programs.at(-1)!.steps)
       for (const [opIndex, op] of step.ops.entries()) {
-        if (started && !reaches(step.id, opIndex, op)) return views;
+        // During a short diagram reference between two equations, the pen
+        // can otherwise start below the fold. Pre-frame only the next line's
+        // geometry, keeping the already painted equation fully visible.
+        const preview = started && !reaches(step.id, opIndex, op);
+        const prior = step.ops[opIndex - 2];
+        const ref = step.ops[opIndex - 1];
+        if (preview) {
+          const at = windows.get(step.id)?.get(opIndex - 1);
+          const image = ref?.op === 'refer' && ref.ids.length === 1 ? ink.get(ref.ids[0]!) : null;
+          const band = authoredBand(op);
+          if (
+            !at ||
+            !inlineReferences.has(at) ||
+            ref?.op !== 'refer' ||
+            !reaches(step.id, opIndex - 1, ref) ||
+            prior?.op !== 'equation' ||
+            op.op !== 'equation' ||
+            !op.groupId ||
+            prior.groupId !== op.groupId ||
+            op.cue?.text !== ref.cue?.text ||
+            (op.cue?.occurrence ?? 1) !== (ref.cue?.occurrence ?? 1) ||
+            image?.op.op !== 'image' ||
+            image.band.y + image.band.h > top ||
+            references.get(op)?.[0] !== ref.ids[0] ||
+            !band ||
+            band.y + band.h <= top + height - VIEW_FOOT
+          )
+            return views;
+        }
         const timing = windows.get(step.id)?.get(opIndex);
         if (timing && inlineReferences.has(timing)) continue;
         placeInk(ink, op);
@@ -635,15 +838,55 @@ export function createWhiteboardEpisodeCamera({
             ),
           }),
         });
-        if (!framed) continue;
+        if (!framed) {
+          if (preview) return views;
+          continue;
+        }
         started = true;
         bottom = Math.max(bottom, framed.target.box.y + framed.target.box.height);
         for (const { box } of guidedTargets(framed, height)) {
-          const page = boardViewTop(top, box.y, box.y + box.height, height, framed.boardTops ?? []);
+          const page = measuredPage(top, box, height, framed);
           if (page !== undefined) shownTo = Math.max(shownTo, page + height);
         }
         const extent = Math.max(shownTo, bottom + height * 0.4);
-        views = planWhiteboardEpisodeViews(top, framed, height, extent);
+        const sources = references.get(op);
+        const view = current?.boardRevision === 2 ? current.boardView : undefined;
+        const table =
+          sources && (op.op === 'write' || op.op === 'equation')
+            ? view?.tables?.find(({ cells }) =>
+                [op.id, ...sources].every((id) => cells.some((cell) => cell.id === id)),
+              )
+            : undefined;
+        const frame = table && ink.get(table.id);
+        const shared =
+          sources &&
+          referenceTop(
+            top,
+            height,
+            framed.target.box,
+            sources,
+            ink,
+            view && frame?.op.op === 'rect' ? { band: frame.band, tops: view.tops } : undefined,
+          );
+        const next =
+          shared === undefined ? planWhiteboardEpisodeViews(top, framed, height, extent) : [shared];
+        if (preview) {
+          const line = prior && authoredBand(prior);
+          const from = next[0];
+          if (
+            line &&
+            from !== undefined &&
+            from > top &&
+            line.y >= from &&
+            line.y + line.h <= top + height &&
+            framed.target.box.y + framed.target.box.height <= from + height
+          ) {
+            onPreview?.(from, top);
+            return next;
+          }
+          return views;
+        }
+        views = next;
         top = views.at(-1) ?? top;
       }
     return views;
@@ -662,6 +905,7 @@ export function createWhiteboardEpisodeCamera({
     stepId: string,
     opIndex: number,
     framed: WhiteboardEpisodeCameraCueTarget,
+    measured: CameraCueReply['boxes'],
   ): number[] | null => {
     if (!framed.boardTops) return null;
     const targets = guidedTargets(framed, height);
@@ -670,6 +914,19 @@ export function createWhiteboardEpisodeCamera({
       const step = stepOrder.get(id)!;
       return step < at || (step === at && index <= opIndex);
     });
+    // A live write normally reports only its own box. If the renderer also
+    // measured a source, never let an authored estimate overrule the real ink.
+    const op = current?.steps[at]?.ops[opIndex];
+    const sources = op && references.get(op);
+    const top = views[0];
+    if (
+      sources &&
+      top !== undefined &&
+      measured.some(
+        ({ id, y, h }) => sources.includes(id) && (y < top - 1 || y + h > top + height + 1),
+      )
+    )
+      return null;
     const shows = (top: number, { box }: TeachingTarget) =>
       box.height > height || (box.y >= top - 1 && box.y + box.height <= top + height + 1);
     return views.length === targets.length && targets.every((target, i) => shows(views[i]!, target))
@@ -945,7 +1202,7 @@ export function createWhiteboardEpisodeCamera({
         guidedBottom = Math.max(guidedBottom, framed.target.box.y + framed.target.box.height);
         for (const { box } of guidedTargets(framed, height)) {
           const page = framed.boardTops
-            ? boardViewTop(taught, box.y, box.y + box.height, height, framed.boardTops)
+            ? measuredPage(taught, box, height, framed)
             : guidedPageTop(box.y, box.y + box.height, height, framed.guidedViewTops);
           if (page !== undefined) guidedExtent = Math.max(guidedExtent, page + height);
         }
@@ -954,7 +1211,48 @@ export function createWhiteboardEpisodeCamera({
         op?.op === 'refer' || op?.op === 'transform' || before ? 'named' : 'own',
         framed.target.box,
       );
+      // The last two freshly painted images and their explicit joint
+      // reference form one comparison. Don't pan back to the old copy
+      // just because the preceding explanation shared this step.
+      const ops = episode.program.steps[step]!.ops;
+      if (
+        boardTops &&
+        op?.op === 'refer' &&
+        opIndex === ops.length - 1 &&
+        opIndex >= 2 &&
+        op.ids.length === 2 &&
+        op.ids[0] !== op.ids[1] &&
+        framed.target.box.height <= height &&
+        ops
+          .slice(-3, -1)
+          .every(
+            (item) =>
+              item.op === 'image' &&
+              item.cue?.sentenceId === timing.sentenceId &&
+              op.ids.includes(item.id),
+          )
+      ) {
+        const { y, height: h } = framed.target.box;
+        spans.set(stepId, { own: { top: y, bottom: y + h } });
+      }
       if (inlineReferences.has(timing)) {
+        const next = ops[opIndex + 1];
+        if (!holding && !exploring && !paused && next?.op === 'equation') {
+          // A rejected preview returns the previous authored view, which
+          // can differ from the measured one. Only accept an explicit match.
+          boardViews(
+            (id, index) => {
+              const at = stepOrder.get(id)!;
+              return at < step || (at === step && index <= opIndex);
+            },
+            (top, previous) => {
+              if (Math.abs(previous - taught) > 1) return;
+              due = [{ top, atMs: timing.startMs }];
+              currentMs = Math.max(currentMs, timing.startMs);
+              pump();
+            },
+          );
+        }
         if (held?.stepId === stepId) lateHold();
         return;
       }
@@ -962,7 +1260,7 @@ export function createWhiteboardEpisodeCamera({
         // Right after a jump the window still shows the old view. A measured board plans
         // from the taught one, or the gesture would keep the old view.
         const from = framed.boardTops ? taught : shown;
-        const top = (cueViews(stepId, opIndex, framed) ??
+        const top = (cueViews(stepId, opIndex, framed, reply.boxes) ??
           planWhiteboardEpisodeViews(from, framed, height, availableExtent()))[0]!;
         // Preflight is measured on the decoder clock ahead of a gesture. Its
         // view must be sent now, never queued for the gesture's spoken word.
@@ -978,7 +1276,7 @@ export function createWhiteboardEpisodeCamera({
         return;
       }
       const views =
-        cueViews(stepId, opIndex, framed) ??
+        cueViews(stepId, opIndex, framed, reply.boxes) ??
         planWhiteboardEpisodeViews(taught, framed, height, availableExtent());
       // The runtime sampled this cue on the audio clock. Preserve the author's
       // order and distribute the remaining targets within that same C2 window.

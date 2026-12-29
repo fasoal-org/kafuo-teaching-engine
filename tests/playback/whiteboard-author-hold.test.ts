@@ -51,7 +51,7 @@ const content = {
 
 function player(action: PauseAction, presentHold = vi.fn((..._hold: unknown[]) => vi.fn())) {
   const onPlayback = vi.fn();
-  createWhiteboardAuthorPlayer(
+  const controller = createWhiteboardAuthorPlayer(
     { onPlayback, send: vi.fn(), onAudioFailure: vi.fn(), run: {} } as never,
     {
       content,
@@ -69,9 +69,10 @@ function player(action: PauseAction, presentHold = vi.fn((..._hold: unknown[]) =
       } as never,
       openRun: vi.fn(),
       presentHold,
+      resumeHoldOnPlay: true,
     },
   );
-  return { presentHold, onPlayback, onHold: sequence.options!.onHold };
+  return { controller, presentHold, onPlayback, onHold: sequence.options!.onHold };
 }
 
 afterEach(() => vi.useRealTimers());
@@ -223,6 +224,30 @@ describe('a moment that is chosen while the next recording is fetched', () => {
 });
 
 describe('the staff preview hold', () => {
+  it('reserves staff Play for learner pauses and explicitly optional thinking', () => {
+    vi.useFakeTimers();
+    const authored: PauseAction = {
+      id: 'pause',
+      type: 'pause',
+      purpose: 'thinking',
+      resume: 'auto',
+      durationMs: 5000,
+    };
+    for (const allowContinue of [false, true]) {
+      const { controller, onHold } = player({
+        ...authored,
+        ...(allowContinue && { allowContinue: true }),
+      });
+      const resume = vi.fn(() => true);
+      onHold({ entry: { kind: 'pause', actionId: 'pause', runBoundary: 1 }, resume });
+      controller.playPause();
+      expect(resume).toHaveBeenCalledTimes(allowContinue ? 1 : 0);
+      vi.advanceTimersByTime(5000);
+      expect(resume).toHaveBeenCalledTimes(1);
+      controller.destroy();
+    }
+  });
+
   it('ends an automatic pause exactly once while the card is on screen', () => {
     vi.useFakeTimers();
     const action: PauseAction = {

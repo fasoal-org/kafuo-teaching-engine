@@ -44,7 +44,7 @@ const ADMISSION_DEFAULT: string | null = null;
 
 /** These profiles use the same V3 contract. The attempt pins its exact wording. */
 export function supportsMathPlannerV3Profile(profile: unknown): boolean {
-  return profile === 'math-board-32' || profile === 'math-board-33' || profile === 'math-board-34' || profile === 'math-board-35' || profile === 'math-board-36' || profile === 'math-board-37' || profile === 'math-board-38' || profile === 'math-board-39';
+  return profile === 'math-board-32' || profile === 'math-board-33' || profile === 'math-board-34' || profile === 'math-board-35' || profile === 'math-board-36' || profile === 'math-board-37' || profile === 'math-board-38' || profile === 'math-board-39' || profile === 'math-board-40' || profile === 'math-board-41' || profile === 'math-board-42' || profile === 'math-board-43';
 }
 
 /**

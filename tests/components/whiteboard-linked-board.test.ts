@@ -19,17 +19,21 @@ type Review = {
   onEnd: (end: WhiteboardReplayEnd) => void;
   onInterrupted: () => void;
 };
-const opened = vi.hoisted(() => ({ review: null as unknown, paused: 0 }));
+const opened = vi.hoisted(() => ({ review: null as unknown, paused: 0, toggled: 0 }));
 vi.mock('@/components/whiteboard/BoardReview', async () => {
   const { useImperativeHandle } = await import('react');
   return {
     BoardReview: (props: { ref?: never }) => {
       opened.review = props;
-      useImperativeHandle(props.ref, () => ({
-        playPause: () => {},
-        pause: () => opened.paused++,
-        seek: () => {},
-      }));
+      useImperativeHandle(
+        props.ref,
+        () => ({
+          playPause: () => opened.toggled++,
+          pause: () => opened.paused++,
+          seek: () => {},
+        }),
+        [],
+      );
       return null;
     },
   };
@@ -201,6 +205,10 @@ function lesson(mode: 'playing' | 'paused', { wide = false, before = false, chro
     asked,
     pans,
     show,
+    cover: async (conditions: { reviewing?: boolean; outlineOpen?: boolean }) => {
+      Object.assign(options.context.lesson!, conditions);
+      await show();
+    },
     touch,
     press,
     button,
@@ -218,10 +226,36 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   opened.review = null;
   opened.paused = 0;
+  opened.toggled = 0;
 });
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+it('restores only the same uninterrupted review when the outline closes', async () => {
+  const it = lesson('playing', { chrome: true });
+  await it.show();
+  await it.touch(picked);
+  await it.press('whiteboard.trace.hear');
+  const review = it.review() as Review & { onPlaying: (playing: boolean) => void };
+  await act(async () => review.onPlaying(true));
+  await it.cover({ outlineOpen: true });
+  expect(opened.paused).toBe(1);
+  await act(async () => review.onPlaying(false));
+  await it.cover({ outlineOpen: false });
+  expect(opened.toggled).toBe(1);
+  await act(async () => review.onPlaying(true));
+  await it.cover({ outlineOpen: true });
+  await act(async () => review.onInterrupted());
+  await it.cover({ outlineOpen: false });
+  expect(opened.toggled).toBe(1);
+  await it.cover({ reviewing: true });
+  expect(opened.paused).toBe(3);
+  await it.cover({ reviewing: false });
+  expect(opened.toggled).toBe(1);
+  expect(it.calls).not.toContain('resume');
+  await it.close();
 });
 
 it('gives the lesson back once after a step that was heard in full', async () => {

@@ -151,6 +151,8 @@ const JOINED_OUTSIDE = new RegExp(
   'u',
 );
 const CODE = /\\|[\^{}]|(?<!_)_(?!_)/u;
+export const hasMathCode = (text: string): boolean => CODE.test(text);
+export const hasUndrawnMath = (text: string): boolean => hasMathCode(text.replace(SET_APART, ''));
 /** «$5»: money, and no mark of a formula. */
 const PRICE = /(?<![\p{Nd}$])\$(?=\p{Nd})/gu;
 

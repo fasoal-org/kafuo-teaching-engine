@@ -184,6 +184,8 @@ export interface TeachingStageRef {
   key: string;
   /** Zero-based authoritative flow position, derived by TE. */
   flowIndex: number;
+  /** The part of the printed lesson its cited units belong to. Absent when they name none or several. */
+  bookSection?: { order: number; title?: string };
 }
 
 /**

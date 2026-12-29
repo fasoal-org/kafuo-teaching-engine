@@ -15,6 +15,10 @@ import {
   compileGuidedBoardAuthoring,
   normalizeGuidedWriteText,
 } from '@/lib/server/teaching-package/whiteboard-episode/guided-board-authoring';
+import {
+  normalizeDigits,
+  normalizeDigitsInLatex,
+} from '@/lib/server/teaching-package/learner-first-source';
 import { compilePenTargets } from '@/lib/server/teaching-package/whiteboard-episode/pen-targets';
 
 const eq = {
@@ -212,6 +216,50 @@ describe('guided inline math and exact pen selectors', () => {
     expect(() =>
       compilePenTargets(make({ math: '6', occurrence: 2 }), { episodeId: 'e' }),
     ).toThrow();
+  });
+  it('repairs only one complete, unambiguous live math span on a linked guided mark', () => {
+    const angle = String.raw`m\angle 3`;
+    const question = String.raw`أوجد \(m\angle 3\)، وبرّر خطوات حلّك.`;
+    const check = (
+      text: string,
+      value: string,
+      occurrence?: number,
+      linked = true,
+      style: 'western' | 'arabic-indic' = 'western',
+    ) => {
+      const target = { id: 'label', text: value, occurrence };
+      compilePenTargets(
+        [
+          { row: { ...write, text }, path: '/0' },
+          { row: { op: 'mark', style: 'underline', id: 'u', target }, path: '/1' },
+        ],
+        {
+          episodeId: 'e',
+          guidedBoard: true,
+          boardLinks: linked,
+          normalizeText: (value) => normalizeDigits(value, style),
+          normalizeLatex: (value) => normalizeDigitsInLatex(value, style),
+        },
+      );
+      return target;
+    };
+    expect(check(question, angle.replace('3', '٣'))).toEqual({ id: 'label', math: angle });
+    // Arabic-Indic lessons retain the exact LaTeX digits, even in mixed prose.
+    expect(() =>
+      check(question.replace('3', '٣'), angle, undefined, true, 'arabic-indic'),
+    ).toThrow();
+    expect(check(question, angle, undefined, true, 'arabic-indic')).toMatchObject({ math: angle });
+    expect(check(question, angle)).toEqual({ id: 'label', math: angle });
+    expect(check(question, angle, 1)).toEqual({ id: 'label', math: angle, occurrence: 1 });
+    expect(check(prose, 'x')).toMatchObject({ math: 'x' });
+    expect(check('x ' + prose, 'x')).toMatchObject({ text: 'x' });
+    expect(() => check('x x ' + prose, 'x')).toThrow();
+    expect(() => check(question, angle, 2)).toThrow();
+    expect(() => check(question, angle, undefined, false)).toThrow();
+    expect(() => check(question, '3')).toThrow();
+    expect(() => check(question + question, angle, 1)).toThrow();
+    expect(() => check(question, String.raw`أوجد \(m\angle 3\)`)).toThrow();
+    expect(() => check(question, 'الرائعة')).toThrow();
   });
   it('gates saved guided marker and inline parser without altering historical text', () => {
     const result = compile(write);

@@ -36,6 +36,8 @@ export interface BoardInput {
   height: number;
   margin: number;
   rtl: boolean;
+  /** Headings and prose keep one right edge in each column instead of a centre of their own. */
+  readingEdge?: boolean;
   /** Where the earlier board ends, or nothing. */
   priorBottom: number;
   /** Keep what could be placed when a later line has no place at this width. */
@@ -223,6 +225,7 @@ export async function planBoard(board: BoardInput): Promise<BoardPlan> {
   const least = leastSize(board.width);
 
   // ---- What is out together. A sentence is released as one.
+  const step = (n: Node) => n.path.split('/')[3];
   const said = rows.map(({ row, path }, t) => {
     const cue = row.cue as { sentenceId?: unknown } | null | undefined;
     return typeof cue?.sentenceId === 'string'
@@ -231,6 +234,20 @@ export async function planBoard(board: BoardInput): Promise<BoardPlan> {
   });
   const ends = rows.map((_, t) => t);
   for (let t = rows.length - 2; t >= 0; t--) if (said[t] === said[t + 1]) ends[t] = ends[t + 1]!;
+
+  // A given and its illustration released together should leave room for the question.
+  // Look only inside the released sentence. A later answer must never affect this size.
+  const captioned = new Set<Node>();
+  for (const row of nodes) {
+    const pic = row.targetElement?.node;
+    if (
+      pic?.kind === 'image' &&
+      row.relation === 'below' &&
+      row.kind === 'write' &&
+      row.t <= ends[pic.t]!
+    )
+      captioned.add(pic);
+  }
 
   // ---- Every way to set each text, measured in one batch.
   const wraps = [0.75, 0.62, 0.54, 0.46, 0.36, 0.28]
@@ -537,12 +554,22 @@ export async function planBoard(board: BoardInput): Promise<BoardPlan> {
   };
   const shelfBox = (shelf: Shelf) => union(shelf.nodes.flatMap((node) => boxOf(node) ?? []));
   const trackBox = (track: Track) => union(track.shelves.flatMap((shelf) => shelfBox(shelf) ?? []));
+  // A title above explicitly compared equations spans the work. Only the columns'
+  // own ink consumes horizontal space alongside them. Discover this at the column
+  // cue, never by looking forward from the title into an unreleased sentence.
+  const sharedTitles = new Set<Node>();
+  const columnBox = (track: Track) =>
+    union(
+      track.shelves.flatMap((shelf) =>
+        sharedTitles.has(shelf.lead) ? [] : (shelfBox(shelf) ?? []),
+      ),
+    );
   /** The room of a column between its neighbours as they stand. */
   const span = (track: Track) => {
     const own = { left: track.left, right: track.right };
     const at = track.band?.tracks.indexOf(track) ?? -1;
     track.band?.tracks.forEach((other, i) => {
-      const box = i === at ? undefined : trackBox(other);
+      const box = i === at ? undefined : columnBox(other);
       if (box && i < at) own.left = Math.max(own.left, right(box) + COLUMN_GAP);
       if (box && i > at) own.right = Math.min(own.right, box.x - COLUMN_GAP);
     });
@@ -562,6 +589,10 @@ export async function planBoard(board: BoardInput): Promise<BoardPlan> {
     };
     if (node.measure.op === 'image') {
       const own = look(node.measure);
+      if (captioned.has(node) && own.h > board.height * 0.4) {
+        const cap = widthOf(own) * ((board.height * 0.4) / own.h);
+        if (cap >= COLUMN) width = Math.min(width, cap);
+      }
       if (widthOf(own) <= width) return whole(node.size, [own]);
       const scale = width / widthOf(own);
       if (node.kind === 'figure' || scale < 0.4) return undefined;
@@ -612,6 +643,12 @@ export async function planBoard(board: BoardInput): Promise<BoardPlan> {
       }
       const from = track.start ?? track.centre - Math.max(fit.w, track.reserve) / 2;
       return inside(from);
+    }
+    if (board.readingEdge && !drawnNode(node)) {
+      // A frame, or the space under one term, has a reading width of its own.
+      const bounded = track.frame || track.band?.kind === 'branch';
+      const edge = bounded ? track.centre + track.reading / 2 : at.right;
+      return inside(Math.min(edge, at.right) - fit.w);
     }
     if (node.role === 'title' || drawnNode(node)) return inside(track.centre - fit.w / 2);
     const above = followed(node);
@@ -794,6 +831,17 @@ export async function planBoard(board: BoardInput): Promise<BoardPlan> {
         box,
         [
           previous && !opens ? shelfBox(previous) : undefined,
+          // If only the title has to scroll away, keep the picture and its givens together.
+          // A revised board keeps the picture through all the work on it that one view can hold.
+          ...track.shelves.flatMap(({ lead }) =>
+            (
+              board.readingEdge
+                ? lead.kind === 'image' && lead.group === node.group
+                : captioned.has(lead) && lead.group === node.group && step(lead) === step(node)
+            )
+              ? [boxOf(lead)]
+              : [],
+          ),
           ...linksOf(node, end).map((link) => boxOf(link.node)),
         ],
         node.t,
@@ -867,8 +915,18 @@ export async function planBoard(board: BoardInput): Promise<BoardPlan> {
       if (track.band.kind !== 'side') return undefined;
       return track.band.tracks.find((other) => other !== track);
     }
-    const box = trackBox(track);
-    if (!box || slots < 2) return undefined;
+    // A title over the picture has a line of its own. It takes no space beside the picture.
+    const box = board.readingEdge
+      ? union(
+          track.shelves.flatMap((shelf) =>
+            shelf.lead.role === 'title' ? [] : (shelfBox(shelf) ?? []),
+          ),
+        )
+      : trackBox(track);
+    return box && sideAt(box);
+  };
+  const sideAt = (box: Box): Track | undefined => {
+    if (slots < 2) return undefined;
     const after = area.right - right(box) - COLUMN_GAP;
     const before = box.x - COLUMN_GAP - area.left;
     // Prose is read first, from the language's own side.
@@ -907,9 +965,86 @@ export async function planBoard(board: BoardInput): Promise<BoardPlan> {
     return found && { ...found, join: () => joinSide(track, side) };
   };
 
+  // Use the measured line breaks and ink, including marks and formula widths. A short
+  // name fits below its picture, even when its source contains a long TeX command.
+  const prose = (node: Node, fit: Fit) =>
+    node.kind === 'write' && node.role !== 'title' && (fit.lines > 1 || fit.w >= COLUMN);
+  const readableSide = (node: Node, found?: Seat) =>
+    !!found && !found.fit.scroll && found.fit.lines <= 3 && prose(node, found.fit);
+  /** Test the same side seat the next write will use before committing a shifted picture. */
+  const withExplanation = (node: Node, end: number, drawing: Seat) => {
+    const mate = nodes.find((other) => other.t > node.t && other.t <= end);
+    if (
+      node.kind !== 'image' ||
+      mate?.kind !== 'write' ||
+      mate.targetElement?.node !== node ||
+      (mate.relation !== 'below' && mate.relation !== 'label')
+    )
+      return false;
+    const side = sideAt({
+      x: drawing.x,
+      y: drawing.y,
+      width: drawing.fit.w,
+      height: drawing.fit.h,
+    });
+    if (!side) return false;
+    const candidate = seat(mate, side, end, { top: drawing.y, gap: 0 });
+    return !!candidate && readableSide(mate, candidate) && candidate.y < drawing.y + drawing.fit.h;
+  };
+  /** Prose about a picture reads beside it where the board has a comfortable column left. */
+  const explain = (node: Node, target: Node, end: number) => {
+    if (!board.readingEdge || target.kind !== 'image' || node.kind !== 'write') return false;
+    const found = inSide(node, target, end);
+    if (!found || !readableSide(node, found) || found.y >= bottom(boxOf(target)!)) return false;
+    found.join();
+    commit(node, found, end);
+    return true;
+  };
+
   const isOpen = (track: Track) =>
     last !== undefined &&
     (last.track === track || (track.band !== undefined && last.track.band === track.band));
+
+  // Reserve both columns before the first picture is committed. Only two consecutive
+  // images explicitly compared in the same released sentence can share this decision.
+  // Keep their actual column bounds for following captions and calculations.
+  const reserved = new Map<Node, Seat>();
+  const pair = (node: Node, end: number) => {
+    if (node.kind !== 'image' || node.t >= end) return false;
+    const mate = nodes.find((n) => n.t === node.t + 1);
+    if (mate?.kind !== 'image' || mate.relation !== 'column' || mate.targetElement?.node !== node)
+      return false;
+    const width = Math.floor((room - COLUMN_GAP) / 2);
+    const column = (left: number): Track => ({
+      left,
+      right: left + width,
+      centre: left + width / 2,
+      reserve: Math.min(reserve, width * 0.62),
+      reading: width,
+      shelves: [],
+    });
+    const left = column(area.left),
+      right = column(area.right - width);
+    const first = seat(node, rtl ? right : left, end, {
+      top: low,
+      gap: gapFor(last?.shelf, node, true),
+    });
+    if (!first) return false;
+    const second = seat(mate, rtl ? left : right, end, { top: first.y, gap: 0 });
+    if (
+      !second ||
+      second.y !== first.y ||
+      [first, second].some(({ fit }) => fit.w < 155 || fit.h < 100)
+    )
+      return false;
+    const band: Band = { kind: 'column', tracks: [left, right], top: first.y };
+    left.band = right.band = band;
+    bands.push(band);
+    tracks.push(left, right);
+    reserved.set(mate, second);
+    commit(node, first, end);
+    return true;
+  };
 
   /** A new group: beside, under or after the work it comes from. */
   const start = (node: Node, end: number) => {
@@ -929,7 +1064,6 @@ export async function planBoard(board: BoardInput): Promise<BoardPlan> {
     const options: (Seat & { join?: () => void })[] = [];
     const single = from.length === 1 ? from[0]! : undefined;
     const link = links[0];
-    const step = (n: Node) => n.path.split('/')[3];
 
     // Beside the drawing, table or text that it explains.
     const anchor =
@@ -1027,7 +1161,7 @@ export async function planBoard(board: BoardInput): Promise<BoardPlan> {
     // After everything, in the middle of the board.
     if (!options.length || options.every((option) => option.cost > 200)) {
       const track: Track = { ...area, centre: middle, reserve, reading, shelves: [] };
-      if (drawnNode(node) && slots > 1) {
+      if (drawnNode(node) && slots > 1 && !board.readingEdge) {
         // Its explanation reads beside it, from the language's own side.
         const kept = room * 0.35;
         const wide = fitTo(node, room - kept - COLUMN_GAP, end);
@@ -1035,15 +1169,27 @@ export async function planBoard(board: BoardInput): Promise<BoardPlan> {
           track.centre = rtl ? area.left + (room - kept) / 2 : area.right - (room - kept) / 2;
       }
       const gap = gapFor(last?.shelf, node, true);
-      const found =
+      let found =
         seat(node, track, end, { top: low, gap }) ??
         seat(node, track, end, { top: low, gap, scroll: true });
-      if (found)
+      if (board.readingEdge && node.kind === 'image' && slots > 1 && found) {
+        // Test the usable width after scaling the picture. Keep the centred seat when the
+        // adjacent work is a label, is too tall or can only be read under the drawing.
+        const free = room - found.fit.w - COLUMN_GAP;
+        if (free >= COLUMN) {
+          const centre = rtl ? area.left + found.fit.w / 2 : area.right - found.fit.w / 2;
+          const trial = seat(node, { ...track, centre }, end, { top: low, gap });
+          if (trial && withExplanation(node, end, trial)) found = trial;
+        }
+      }
+      if (found) {
+        const chosen = found.track;
         options.push({
           ...found,
           cost: costOf(found, links, options.length ? 1 : 0),
-          join: () => tracks.push(track),
+          join: () => tracks.push(chosen),
         });
+      }
     }
     const best = options.reduce<(typeof options)[number] | undefined>(
       (a, b) => (!a || b.cost < a.cost - 1e-6 ? b : a),
@@ -1070,10 +1216,13 @@ export async function planBoard(board: BoardInput): Promise<BoardPlan> {
   const compare = (node: Node, target: Node, end: number) => {
     const track = trackOf.get(target)!;
     if (track.frame) return follow(node, track, end, true);
+    const heading = followed(target);
+    if (node.math && target.math && heading?.role === 'title' && trackOf.get(heading) === track)
+      sharedTitles.add(heading);
     const known = track.band?.kind === 'column' ? track.band : undefined;
     const box = trackBox(track)!;
     const beside = known ? (rtl ? known.tracks[0]! : known.tracks.at(-1)!) : track;
-    const edge = trackBox(beside) ?? box;
+    const edge = columnBox(beside) ?? box;
     const open = rtl
       ? { left: area.left, right: edge.x - COLUMN_GAP }
       : { left: right(edge) + COLUMN_GAP, right: area.right };
@@ -1089,7 +1238,7 @@ export async function planBoard(board: BoardInput): Promise<BoardPlan> {
         reading: reach,
         shelves: [],
       };
-      const top = known?.top ?? trackBox(track)!.y;
+      const top = known?.top ?? edge.y;
       const found = seat(node, next, end, { top, gap: 0 });
       if (found && found.y - top < 2 * EM) {
         const band = known ?? { kind: 'column' as const, tracks: [track], top };
@@ -1113,8 +1262,14 @@ export async function planBoard(board: BoardInput): Promise<BoardPlan> {
   const follow = (node: Node, track: Track, end: number, fresh: boolean) => {
     if (track.frame) return inside(node, track.frame, end);
     let found = under(node, track, end, fresh);
-    if (!found && node.measure.op === 'write' && track.right - track.left < room) {
-      found = seat(node, newTrack(), end, { top: low, gap: GROUP_GAP, scroll: true });
+    if (
+      track.right - track.left < room &&
+      ((!found && node.measure.op === 'write') ||
+        // Work too wide for the space beside a picture takes the whole board under both.
+        (board.readingEdge && !found && drawnNode(node)) ||
+        (track.band?.kind === 'column' && (!found || found.fit.scroll)))
+    ) {
+      found = seat(node, newTrack(), end, { top: low, gap: GROUP_GAP, scroll: true }) ?? found;
     }
     return place(node, found, end);
   };
@@ -1122,7 +1277,8 @@ export async function planBoard(board: BoardInput): Promise<BoardPlan> {
   /** In the row of its target, or on the next line of the same column. */
   const beside = (node: Node, target: Node, end: number) => {
     if (drawnNode(target)) {
-      if (node.relation === 'label') return caption(node, target, end);
+      if (node.relation === 'label')
+        return explain(node, target, end) ? undefined : caption(node, target, end);
       const found = inSide(node, target, end);
       if (!found) return follow(node, trackOf.get(target)!, end, false);
       found.join();
@@ -1154,8 +1310,13 @@ export async function planBoard(board: BoardInput): Promise<BoardPlan> {
     const track = trackOf.get(target)!;
     const at = span(track);
     const fit = fitTo(node, comfortable(node, at.right - at.left), end);
-    if (!fit) return tooWide(node);
-    const x = clamp(box.x + (box.width - fit.w) / 2, at.left, at.right - fit.w);
+    if (!fit)
+      return track.band?.kind === 'column' ? follow(node, track, end, false) : tooWide(node);
+    // A name stays centred under its picture. A sentence starts at the edge of its column.
+    const sentence = board.readingEdge && prose(node, fit) && track.band?.kind !== 'column';
+    const x = sentence
+      ? at.right - fit.w
+      : clamp(box.x + (box.width - fit.w) / 2, at.left, at.right - fit.w);
     const from = { x, y: bottom(box) + CLEARANCE + 2, width: fit.w, height: fit.h };
     const y = clear(from, obstacles(node.element, track.frame));
     return place(node, y === undefined ? undefined : { track, fit, x, y, cost: 0 }, end);
@@ -1408,6 +1569,9 @@ export async function planBoard(board: BoardInput): Promise<BoardPlan> {
     if (!element.node) return draw(element, t);
     const { node } = element;
     const target = node.targetElement;
+    const paired = reserved.get(node);
+    if (paired) return commit(node, paired, end);
+    if (node.relation === 'next' && pair(node, end)) return;
     if (node.relation === 'next') return start(node, end);
     if (node.relation === 'inside') return inside(node, target!, end);
     if (!target?.node) {
@@ -1425,7 +1589,19 @@ export async function planBoard(board: BoardInput): Promise<BoardPlan> {
       );
     }
     if (node.relation === 'column') return compare(node, target.node, end);
-    if (node.relation === 'below') return follow(node, trackOf.get(target.node)!, end, false);
+    if (node.relation === 'below') {
+      // A closing note attached to the shared title follows the longer side,
+      // including when a narrow board had to stack the two sides.
+      if (node.kind === 'write' && node.role === 'note' && sharedTitles.has(target.node)) {
+        const found = seat(node, newTrack(), end, {
+          top: low,
+          gap: gapFor(last?.shelf, node, false),
+        });
+        if (found) return commit(node, found, end);
+      }
+      if (explain(node, target.node, end)) return;
+      return follow(node, trackOf.get(target.node)!, end, false);
+    }
     return beside(node, target.node, end);
   };
   const tableSize = (table: ProgressiveTable) => {

@@ -9,6 +9,7 @@
  * where the hold sits, the card is the generic one and the camera is left as it is.
  */
 import type { WhiteboardProgram, WhiteboardProgramStep } from '@openmaic/dsl';
+import { heardQuestion } from './heard-question';
 
 export type WhiteboardHoldHeading = 'check' | 'turn';
 
@@ -24,6 +25,8 @@ export interface WhiteboardHoldCard {
   inkIds: string[];
   /** Live objects the hold's step referred to or pointed at. They may be older ink. */
   namedIds: string[];
+  /** What the learner is asked now, as it was said, when the board does not show it itself. */
+  question?: string;
 }
 
 /** A book check is named by its own learner-visible scene title. */
@@ -91,14 +94,18 @@ export function releasedHoldStep(
  * card is generic, nothing is targeted and no mark is looked up.
  */
 export function authorPreviewHold(input: {
-  program: Pick<WhiteboardProgram, 'steps'>;
+  program: Pick<WhiteboardProgram, 'steps' | 'boardView'>;
   sceneTitle: string | null | undefined;
   released: WhiteboardReleasedPrefix | null | undefined;
   /** The scene's ungraded-check marks, by step. Staff only. */
   marks?: readonly { stepId: string }[];
 }): { card: WhiteboardHoldCard; staff?: { position: number; total: number } } {
   const step = releasedHoldStep(input.program, input.released);
-  const card = describeWhiteboardHold({ sceneTitle: input.sceneTitle, step });
+  const card = describeWhiteboardHold({
+    sceneTitle: input.sceneTitle,
+    program: input.program,
+    step,
+  });
   const marks = input.marks ?? [];
   const mark = step ? marks.findIndex(({ stepId }) => stepId === step.id) : -1;
   return {
@@ -110,7 +117,10 @@ export function authorPreviewHold(input: {
 /** Describe the card from the hold's own step. Pass no step for the generic card. */
 export function describeWhiteboardHold(input: {
   sceneTitle: string | null | undefined;
-  step?: Pick<WhiteboardProgramStep, 'id' | 'ops'>;
+  /** Retained for callers supplying the full program. Only the reached step is read. */
+  program?: Pick<WhiteboardProgram, 'steps' | 'boardView'>;
+  step?: Pick<WhiteboardProgramStep, 'id' | 'ops'> &
+    Partial<Pick<WhiteboardProgramStep, 'sentences'>>;
 }): WhiteboardHoldCard {
   const heading = whiteboardHoldHeading(input.sceneTitle);
   const { step } = input;
@@ -124,6 +134,8 @@ export function describeWhiteboardHold(input: {
     else if (op.op !== 'erase') inkIds.push(op.id);
   }
   for (const id of inkIds) named.delete(id);
+  const asked = { id: step.id, ops: step.ops, sentences: step.sentences ?? [] };
+  const question = heardQuestion(asked);
   return {
     heading,
     hasInk: inkIds.length > 0,
@@ -131,6 +143,7 @@ export function describeWhiteboardHold(input: {
     stepId: step.id,
     inkIds,
     namedIds: [...named],
+    ...(question ? { question } : {}),
   };
 }
 
@@ -147,7 +160,7 @@ export function signedWhiteboardHoldCard(input: {
     versionId: string;
     cursorVersion: number;
     lastVisibleSentenceId: string;
-    program: Pick<WhiteboardProgram, 'steps'>;
+    program: Pick<WhiteboardProgram, 'steps' | 'boardView'>;
   } | null;
 }): WhiteboardHoldCard {
   const { delivered, pause } = input;
@@ -158,7 +171,11 @@ export function signedWhiteboardHoldCard(input: {
     delivered.cursorVersion === pause.cursorVersion
       ? whiteboardHoldStep(delivered.program, delivered.lastVisibleSentenceId)
       : undefined;
-  return describeWhiteboardHold({ sceneTitle: input.sceneTitle, step });
+  return describeWhiteboardHold({
+    sceneTitle: input.sceneTitle,
+    program: delivered?.program,
+    step,
+  });
 }
 
 /** A vertical span on the board, in the camera's own units. */

@@ -63,7 +63,7 @@ describe('the learner hold card', () => {
     expect(host.querySelector('[data-testid="hold-generic-line"]')).toBeNull();
     const buttons = host.querySelectorAll('button');
     expect(buttons).toHaveLength(1);
-    expect(buttons[0]!.textContent).toBe('activity.continue');
+    expect(buttons[0]!.textContent).toBe('whiteboard.continueLesson');
     act(() => vi.advanceTimersByTime(65_000));
     expect(panel.textContent).toContain('activity.hold.elapsed {"time":"1:05"}');
     // Time alone never continues the lesson.
@@ -85,6 +85,30 @@ describe('the learner hold card', () => {
     expect(host.querySelector('[data-testid="hold-generic-line"]')!.textContent).toBe(
       'activity.hold.generic',
     );
+  });
+
+  it('counts only visible time across outline and tab suspensions', () => {
+    vi.useFakeTimers();
+    const view = (suspended: boolean) =>
+      createElement(AuthoredPausePanel, {
+        pause: learner,
+        card,
+        suspended,
+      });
+    const { host, rerender } = mount(view(false));
+    act(() => vi.advanceTimersByTime(2200));
+    rerender(view(true));
+    act(() => vi.advanceTimersByTime(45000));
+    expect(host.textContent).toContain('"time":"0:02"');
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    rerender(view(false));
+    act(() => vi.advanceTimersByTime(4000));
+    expect(host.textContent).toContain('"time":"0:02"');
+    hidden.mockReturnValue(false);
+    act(() => document.dispatchEvent(new Event('visibilitychange')));
+    act(() => vi.advanceTimersByTime(1000));
+    expect(host.textContent).toContain('"time":"0:03"');
+    hidden.mockRestore();
   });
 
   it('starts the time again for a new presentation of the hold', () => {

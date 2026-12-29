@@ -163,24 +163,23 @@ it('places a protractor only at the matching named angle', async () => {
   expect((await restoreConceptDiagrams(original, [protractor], assets, [])).issue).toBeDefined();
 });
 
-it.each(['math-board-36', 'math-board-37', 'math-board-38', 'math-board-39'])('protects assessed and learner holds on %s', (profile) => {
-  const timed = new Map([
-    ['turn', { type: 'pause', purpose: 'thinking', resume: 'auto', durationMs: 5000 }],
-  ]);
-  expect(allowConceptMedia(profile, undefined, timed)).toBe(true);
-  expect(allowConceptMedia('math-board-35', undefined, timed)).toBe(false);
-  expect(allowConceptMedia(profile, {}, timed)).toBe(false);
-  expect(
-    allowConceptMedia(profile, undefined, new Map([['a', { type: 'activity' }]])),
-  ).toBe(false);
-  expect(
-    allowConceptMedia(
-      profile,
-      undefined,
-      new Map([['a', { type: 'pause', resume: 'learner' }]]),
-    ),
-  ).toBe(false);
-});
+it.each(['math-board-36', 'math-board-37', 'math-board-38', 'math-board-39'])(
+  'protects assessed and learner holds on %s',
+  (profile) => {
+    const timed = new Map([
+      ['turn', { type: 'pause', purpose: 'thinking', resume: 'auto', durationMs: 5000 }],
+    ]);
+    expect(allowConceptMedia(profile, undefined, timed)).toBe(true);
+    expect(allowConceptMedia('math-board-35', undefined, timed)).toBe(false);
+    expect(allowConceptMedia(profile, {}, timed)).toBe(false);
+    expect(allowConceptMedia(profile, undefined, new Map([['a', { type: 'activity' }]]))).toBe(
+      false,
+    );
+    expect(
+      allowConceptMedia(profile, undefined, new Map([['a', { type: 'pause', resume: 'learner' }]])),
+    ).toBe(false);
+  },
+);
 it.each([
   ['الزوايا ١ و٢ و٣ و٤', true],
   ['الزوايا ١ و٢ و٣ و٤ و٥', false],
@@ -227,4 +226,52 @@ it('places a protractor for a uniquely named angle in the same step on a separat
   expect((await restoreConceptDiagrams(original, [item], assets, [])).issue).toBeUndefined();
   op.text = '∠ABC و ∠DEF';
   expect((await restoreConceptDiagrams(original, [item], assets, [])).issue).toBeDefined();
+});
+
+it('shows the authorized instrument with the initial angle, keeping earlier parallel prose fixed', async () => {
+  const p = board(1600);
+  const first = p.program.steps[0]!;
+  const a = first.ops[0]!;
+  if (a.op !== 'write') throw Error('fixture');
+  a.text = '∠ABC';
+  first.ops.push({ ...a, id: 'zero', text: 'صفر المنقلة', y: 150 });
+  const answer = p.program.steps[1]!.ops[0]!;
+  if (answer.op !== 'write') throw Error('fixture');
+  answer.text = 'المنقلة وقياس ∠ABC';
+  const head = {
+    ...first,
+    id: 'title',
+    sentences: [{ id: 'title', text: 'definition' }],
+    ops: [
+      {
+        ...a,
+        id: 'title',
+        text: 'definition',
+        x: 1050,
+        cue: { sentenceId: 'title', text: 'definition', occurrence: 1 },
+      },
+    ],
+  };
+  p.program.steps.unshift(head);
+  p.program.boardView!.opens = [{ step: 'title', sentence: 'title' }];
+  const item = { ...d, purpose: 'protractor' as const, labels: [], angleName: 'ABC' };
+  const { content } = await restoreConceptDiagrams(p, [item], assets, []);
+  expect(content.program.steps[0]).toEqual(head);
+  expect(content.program.steps[1]!.ops[0]?.op).toBe('image');
+  expect(content.program.steps[2]!.ops).toHaveLength(1);
+  expect((await restoreConceptDiagrams(content, [item], assets, [])).content).toBe(content);
+});
+
+it('shows a complete spoken panel with the given before the written result and falls back if unsafe', async () => {
+  const p = board(1600);
+  const row = p.program.steps[0]!;
+  row.sentences[0]!.text = 'المثال عن الزاويتين واحد واثنين';
+  const { content } = await restoreConceptDiagrams(p, [d], assets, []);
+  expect(content.program.steps[0]!.ops[0]?.op).toBe('image');
+  expect(content.program.steps[1]!.ops).toHaveLength(1);
+  vi.mocked(checkMeasuredEpisode).mockRejectedValueOnce(new Error('bad placement'));
+  const fallback = await restoreConceptDiagrams(p, [d], assets, []);
+  expect(fallback.content.program.steps[1]!.ops[0]?.op).toBe('image');
+  row.sentences[0]!.text = 'المثال عن الزاويتين واحد وثلاثة';
+  expect((await restoreConceptDiagrams(p, [d], assets, [])).content.program.steps[0]).toEqual(row);
 });

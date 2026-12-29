@@ -1135,6 +1135,153 @@ describe('saved guided board pages', () => {
     expect(planWhiteboardEpisodeViews(1080, target(4), 900, 1980)).toEqual([1080, 180, 1080]);
   });
 
+  it('returns from a citation without bringing the previous example into the new case', () => {
+    const active = { ...target(0), boardTops: [0, 180, 1080], episodeTop: 180 };
+    expect(planWhiteboardEpisodeViews(0, active, 900, 1980)).toEqual([180]);
+    const earlier = {
+      ...active,
+      target: { ...active.target, box: { ...active.target.box, y: 90 } },
+    };
+    expect(planWhiteboardEpisodeViews(180, earlier, 900, 1980)).toEqual([0]);
+  });
+
+  it('reserves space for linked algebra without stepping down again on the next line', () => {
+    const page: WhiteboardProgram = {
+      ...planned,
+      boardView: { v: 1, width: 1600, height: 900, tops: [0, 900], tones: [], bottom: 1800 },
+      boardLinks: {
+        v: 1,
+        links: ['work', 'result'].map((id) => ({
+          id,
+          version: 1,
+          sources: [{ target: { id: 'given' }, versions: [1] }],
+        })),
+      },
+      steps: [
+        {
+          ...planned.steps[0]!,
+          ops: [
+            { op: 'write', id: 'given', x: 120, y: 620, text: 'given', cue },
+            { op: 'equation', id: 'work', x: 120, y: 960, latex: 'x=1', cue },
+            { op: 'equation', id: 'result', x: 120, y: 1060, latex: 'x=1', cue },
+          ],
+        },
+      ],
+    };
+    const sent: WhiteboardHostMessage[] = [];
+    const camera = createWhiteboardEpisodeCamera({
+      episode: {
+        episodeId: page.episodeId,
+        program: page,
+        timeline: {
+          entries: [0, 600, 1200].map((startMs, opIndex) => ({
+            kind: 'op',
+            stepId: 'step',
+            sentenceId: cue.sentenceId,
+            opIndex,
+            startMs,
+            endMs: startMs + 300,
+          })),
+        },
+      },
+      programs: [page],
+      send: (m) => sent.push(m),
+      onView: vi.fn(),
+      viewHeight: 900,
+    });
+    const start = (ms: number) => {
+      camera.start(ms, cue.sentenceId);
+      return sent.findLast((m) => m.kind === 'view')!.top;
+    };
+    const first = start(700);
+    expect(first).toBeGreaterThan(228);
+    expect(first).toBeLessThan(600);
+    expect(start(1300)).toBe(first);
+    camera.dispose();
+  });
+
+  it.each([true, false])(
+    'uses the final pair for a hold only if both images are named (%s)',
+    (matches) => {
+      const ids = ['old', 'left', 'right'];
+      const drawing = ids.map((id, i) => ({
+        op: 'image' as const,
+        id,
+        src: '/api/classroom-media/sample/media/' + id + '.png',
+        x: i === 2 ? 850 : 70,
+        y: i === 0 ? 120 : 1120,
+        w: 400,
+        h: 320,
+        cue,
+      }));
+      const page: WhiteboardProgram = {
+        ...planned,
+        boardView: { v: 1, width: 1600, height: 900, tops: [0, 900], tones: [], bottom: 1800 },
+        steps: [
+          {
+            ...planned.steps[0]!,
+            ops: [
+              ...drawing,
+              { op: 'refer', ids: matches ? ['left', 'right'] : ['old', 'right'], cue },
+            ],
+          },
+        ],
+      };
+      const sent: WhiteboardHostMessage[] = [];
+      const camera = createWhiteboardEpisodeCamera({
+        episode: {
+          episodeId: page.episodeId,
+          program: page,
+          timeline: {
+            entries: page.steps[0]!.ops.map((_, opIndex) => ({
+              kind: 'op',
+              stepId: 'step',
+              sentenceId: cue.sentenceId,
+              opIndex,
+              startMs: opIndex * 500,
+              endMs: opIndex * 500 + 400,
+            })),
+          },
+        },
+        programs: [page],
+        send: (m) => sent.push(m),
+        onView: vi.fn(),
+        viewHeight: 900,
+      });
+      camera.start(0);
+      const requestId = sent.findLast((m) => m.kind === 'camera-follow')!.requestId;
+      const latest = () => sent.findLast((m) => m.kind === 'view')!;
+      const ack = () => {
+        const { top, height, requestId } = latest();
+        camera.painted(whiteboardRuntimeMessage('view-painted', { top, height, requestId }));
+      };
+      ack();
+      for (let opIndex = 0; opIndex <= 3; opIndex++) {
+        camera.cue(
+          whiteboardRuntimeMessage('camera-cue', {
+            episodeId: page.episodeId,
+            stepId: 'step',
+            opIndex,
+            requestId,
+            height: 1800,
+            phase: 'after',
+            boxes: drawing.slice(0, opIndex + 1).map(({ id, x, y, w, h }) => ({ id, x, y, w, h })),
+          }),
+        );
+        camera.tick(opIndex * 500 + 400);
+        const first = latest();
+        ack();
+        // A split reference has a second painted frame before the hold.
+        if (latest() !== first) ack();
+      }
+      camera.setPaused(true);
+      expect(camera.hold('step')).toBe(true);
+      if (matches) expect(latest().top).toBe(900);
+      else expect(latest().top).toBeLessThan(900);
+      camera.dispose();
+    },
+  );
+
   it('reserves the whole destination page before its first line and restores it on seek', () => {
     const sent: WhiteboardHostMessage[] = [];
     const camera = createWhiteboardEpisodeCamera({
@@ -1190,21 +1337,122 @@ describe('saved guided board pages', () => {
     camera.dispose();
   });
 
+  it.each(['linked', 'inline', 'erased', 'moved', 'measured', 'stale', 'unrelated', 'crowded'])(
+    'keeps only verified nearby evidence with the line on live entry and seek (%s)',
+    (kind) => {
+      const page: WhiteboardProgram = {
+        ...planned,
+        boardView: { v: 1, width: 1600, height: 900, tops: [0, 900], tones: [], bottom: 1800 },
+        ...(kind !== 'unrelated' &&
+          kind !== 'inline' && {
+            boardLinks: {
+              v: 1,
+              links: [
+                {
+                  id: 'work',
+                  version: 1,
+                  sources: [{ target: { id: 'given' }, versions: [kind === 'stale' ? 2 : 1] }],
+                },
+              ],
+            },
+          }),
+        steps: [
+          {
+            ...planned.steps[0]!,
+            ops: [
+              { op: 'write', id: 'given', text: 'a', x: 200, y: 600, cue },
+              kind === 'inline'
+                ? { op: 'refer', ids: ['given'], cue }
+                : kind === 'moved'
+                  ? { op: 'transform', kind: 'geometric', target: 'given', dx: 30, cue }
+                  : kind === 'erased'
+                    ? { op: 'erase', ids: ['given'], cue }
+                    : {
+                        op: 'rect',
+                        id: 'other',
+                        x: 50,
+                        y: 40,
+                        w: 200,
+                        h: kind === 'crowded' ? 580 : 30,
+                        cue,
+                      },
+              { op: 'equation', id: 'work', x: 1200, y: 1160, latex: 'a=1', cue },
+            ],
+          },
+        ],
+      };
+      const sent: WhiteboardHostMessage[] = [];
+      const camera = createWhiteboardEpisodeCamera({
+        episode: {
+          episodeId: page.episodeId,
+          program: page,
+          timeline: {
+            entries: [0, 600, 900].map((startMs, opIndex) => ({
+              kind: 'op',
+              stepId: 'step',
+              sentenceId: cue.sentenceId,
+              opIndex,
+              startMs,
+              endMs: startMs + 200,
+            })),
+          },
+        },
+        programs: [page],
+        send: (m) => sent.push(m),
+        onView: vi.fn(),
+        viewHeight: 900,
+      });
+      camera.start(950, cue.sentenceId);
+      const top = sent.findLast((m) => m.kind === 'view')!.top;
+      if (kind === 'linked' || kind === 'inline' || kind === 'measured') {
+        expect(top).toBeLessThanOrEqual(588);
+        expect(top + 900).toBeGreaterThanOrEqual(1215);
+      } else expect(top).toBe(900);
+      camera.start(0, cue.sentenceId);
+      const view = sent.findLast((m) => m.kind === 'view')!;
+      camera.painted(
+        whiteboardRuntimeMessage('view-painted', {
+          requestId: view.requestId!,
+          top: view.top,
+          height: 900,
+        }),
+      );
+      camera.cue(
+        whiteboardRuntimeMessage('camera-cue', {
+          episodeId: page.episodeId,
+          stepId: 'step',
+          opIndex: 2,
+          phase: 'after',
+          requestId: sent.findLast((m) => m.kind === 'camera-follow')!.requestId,
+          height: 1800,
+          boxes: [
+            { id: 'work', x: 1200, y: 1168, w: 90, h: 47 },
+            ...(kind === 'measured' ? [{ id: 'given', x: 200, y: 50, w: 100, h: 50 }] : []),
+          ],
+        }),
+      );
+      expect(sent.findLast((m) => m.kind === 'view')!.top).toBe(kind === 'measured' ? 900 : top);
+      camera.dispose();
+    },
+  );
+
   it('stays on the working page during an inline reference but follows a longer one', () => {
     const page: WhiteboardProgram = {
       ...planned,
       boardView: { v: 1, width: 1600, height: 900, tops: [0, 1000], tones: [], bottom: 1900 },
-      steps: [{
-        ...planned.steps[0]!,
-        ops: [
-          { op: 'write', id: 'a', x: 40, y: 100, text: 'a', cue },
-          { op: 'write', id: 'b', x: 40, y: 1200, text: 'b', cue },
-          { op: 'refer', ids: ['a'], cue },
-          { op: 'write', id: 'c', x: 40, y: 1300, text: 'c', cue },
-          { op: 'refer', ids: ['a'], cue },
-          { op: 'write', id: 'd', x: 40, y: 1400, text: 'd', cue },
-        ],
-      }],
+      steps: [
+        {
+          ...planned.steps[0]!,
+          ops: [
+            { op: 'write', id: 'a', x: 40, y: 100, text: 'a', cue },
+            { op: 'write', id: 'b', x: 40, y: 1200, text: 'b', cue },
+            { op: 'refer', ids: ['a'], cue },
+            { op: 'write', id: 'c', x: 40, y: 1300, text: 'c', cue },
+            { op: 'refer', ids: ['a'], cue },
+            { op: 'write', id: 'd', x: 40, y: 1400, text: 'd', cue },
+          ],
+        },
+      ],
     };
     const sent: WhiteboardHostMessage[] = [];
     const camera = createWhiteboardEpisodeCamera({
@@ -1213,8 +1461,12 @@ describe('saved guided board pages', () => {
         program: page,
         timeline: {
           entries: [100, 1500, 3100, 3550, 5200, 8000].map((startMs, opIndex) => ({
-            kind: 'op' as const, stepId: page.steps[0]!.id, sentenceId: cue.sentenceId,
-            opIndex, startMs, endMs: startMs + 200,
+            kind: 'op' as const,
+            stepId: page.steps[0]!.id,
+            sentenceId: cue.sentenceId,
+            opIndex,
+            startMs,
+            endMs: startMs + 200,
           })),
         },
       },
@@ -1229,6 +1481,71 @@ describe('saved guided board pages', () => {
     expect(sent.findLast((m) => m.kind === 'view')!.top).toBe(0);
     camera.dispose();
   });
+
+  it.each([true, false])(
+    'starts a downward page change during a related diagram cue only (%s)',
+    (related) => {
+      const page: WhiteboardProgram = {
+        ...planned,
+        boardView: {
+          v: 1,
+          width: 1600,
+          height: 900,
+          tops: [0, 900, 1400],
+          tones: [],
+          bottom: 2300,
+        },
+        steps: [
+          {
+            ...planned.steps[0]!,
+            ops: [
+              { op: 'image', id: 'source', src: 'img', x: 40, y: 40, w: 350, h: 200, cue },
+              { op: 'equation', id: 'prior', latex: 'x=4', groupId: 'wbg_1', x: 40, y: 1640, cue },
+              { op: 'refer', ids: ['source'], cue },
+              {
+                op: 'equation',
+                id: 'answer',
+                latex: 'y=x',
+                groupId: related ? 'wbg_1' : 'wbg_2',
+                x: 40,
+                y: 1860,
+                cue,
+              },
+            ],
+          },
+        ],
+      };
+      const sent: WhiteboardHostMessage[] = [];
+      const camera = createWhiteboardEpisodeCamera({
+        episode: {
+          episodeId: page.episodeId,
+          program: page,
+          timeline: {
+            entries: [100, 1100, 2200, 2650].map((startMs, opIndex) => ({
+              kind: 'op' as const,
+              stepId: 'step',
+              sentenceId: cue.sentenceId,
+              opIndex,
+              startMs,
+              endMs: startMs + 400,
+            })),
+          },
+        },
+        programs: [page],
+        send: (m) => sent.push(m),
+        onView: vi.fn(),
+        viewHeight: 900,
+      });
+      const at = (ms: number) => {
+        camera.start(ms, cue.sentenceId);
+        return sent.findLast((m) => m.kind === 'view')!.top;
+      };
+      expect(at(2000)).toBe(900);
+      expect(at(2300)).toBe(related ? 1400 : 900);
+      expect(at(2800)).toBe(1400);
+      camera.dispose();
+    },
+  );
 
   it('opens the view of a later recording, whose times start at zero again', () => {
     const twoRuns: WhiteboardProgram = {
@@ -1377,6 +1694,54 @@ describe('saved guided board pages', () => {
       };
       return { camera, jump, sent };
     };
+
+    it('returns to the measured proof and figure after citing a distant premise on revision two', () => {
+      const cue = at('two');
+      const proof: WhiteboardProgram = {
+        ...board,
+        boardView: {
+          ...board.boardView!,
+          bottom: 1800,
+          tables: [
+            {
+              id: 'proof',
+              lines: [],
+              columns: [{ left: 20, top: 1230, width: 700 }],
+              rowHeight: 80,
+              cells: [
+                { id: 'a', row: 5, column: 0 },
+                { id: 'b', row: 6, column: 0 },
+              ],
+            },
+          ],
+        },
+        boardLinks: {
+          v: 1,
+          links: [{ id: 'b', version: 1, sources: [{ target: { id: 'a' }, versions: [1] }] }],
+        },
+        steps: [
+          {
+            ...board.steps[1]!,
+            ops: [
+              { op: 'write', id: 'given', x: 40, y: 120, text: 'given', cue },
+              { op: 'image', id: 'diagram', src: 'img', x: 40, y: 1030, w: 350, h: 170, cue },
+              { op: 'rect', id: 'proof', x: 20, y: 1230, w: 700, h: 560, cue },
+              { op: 'write', id: 'a', x: 40, y: 1670, text: 'a', cue },
+              { op: 'refer', ids: ['given'], cue },
+              { op: 'write', id: 'b', x: 40, y: 1750, text: 'b', cue },
+            ],
+          },
+        ],
+      };
+      const times = proof.steps[0]!.ops.map((_, i) => ['second', i, 'two', i * 1500] as const);
+      const legacy = open(900, times as never, proof);
+      expect(legacy.jump(7700, 'two')).toBeGreaterThan(1200);
+      legacy.camera.dispose();
+      const revised = open(900, times as never, { ...proof, boardRevision: 2 });
+      expect(revised.jump(6200, 'two')).toBe(0);
+      expect(revised.jump(7700, 'two')).toBe(1000);
+      revised.camera.dispose();
+    });
 
     it('gives a learner their own place back, also on a board of another width', () => {
       const paint = (
@@ -1550,7 +1915,8 @@ describe('saved guided board pages', () => {
         played.jump(0, 'two');
         paint();
         const views = ops.map((op, i) => {
-          const row = op.op === 'mark' && 'target' in op ? (op.target as { row: number }).row : null;
+          const row =
+            op.op === 'mark' && 'target' in op ? (op.target as { row: number }).row : null;
           played.camera.cue(
             whiteboardRuntimeMessage('camera-cue', {
               requestId: played.sent.findLast((message) => message.kind === 'camera-follow')!

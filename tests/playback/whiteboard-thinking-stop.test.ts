@@ -51,6 +51,19 @@ it('gives the rest of the time back after a look at an earlier part', () => {
   expect(done).toHaveBeenCalledTimes(1);
 });
 
+it('runs again only when everything that covered the board is gone', () => {
+  const done = vi.fn();
+  const stop = createWhiteboardThinkingStop(5000, done);
+  stop.pause('quiz');
+  stop.pause('outline');
+  stop.resume('outline');
+  vi.advanceTimersByTime(60_000);
+  expect(done).not.toHaveBeenCalled();
+  stop.resume('quiz');
+  vi.advanceTimersByTime(5000);
+  expect(done).toHaveBeenCalledTimes(1);
+});
+
 it('does nothing after the stop left the screen', () => {
   const done = vi.fn();
   const stop = createWhiteboardThinkingStop(5000, done);

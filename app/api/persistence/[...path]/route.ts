@@ -1456,6 +1456,7 @@ async function staffPreviewWhiteboardDelivery(
 ): Promise<
   | {
       programs: ReturnType<typeof authorizedWhiteboardSceneProjections>;
+      runtimeDigest?: string;
       gradedQuizIds?: ReadonlySet<string>;
       /** The current board, while its stop still waits for the learner. */
       openHoldSceneId?: string;
@@ -1713,6 +1714,12 @@ async function staffPreviewWhiteboardDelivery(
     }
     const delivery = {
       programs,
+      // Select from the full approved stage even when only a legacy prefix is visible.
+      ...(scenes.some(
+        ({ content }) =>
+          content.type === 'whiteboard-episode' &&
+          (content.program.guidedBoard || content.program.boardLinks || content.program.boardView),
+      ) && { runtimeDigest: runtime }),
       gradedQuizIds: new Set(checkpoint.quizAttemptProof?.sceneIds),
       ...(currentProof?.position.sentenceBoundary?.holdOpen && {
         openHoldSceneId: checkpoint.currentSceneId,
@@ -1938,9 +1945,10 @@ async function staffPreviewWhiteboardDelivery(
   }
 }
 
-function withWhiteboardRasters(
+function withWhiteboardRuntimeAssets(
   body: unknown,
-  rasters: ReadonlyMap<string, readonly WhiteboardLearnerRaster[]>,
+  rasters?: ReadonlyMap<string, readonly WhiteboardLearnerRaster[]>,
+  runtimeDigest?: string,
 ): unknown {
   if (!isRecord(body)) return body;
   function attach(scene: unknown): unknown {
@@ -1953,8 +1961,16 @@ function withWhiteboardRasters(
       !isRecord(scene.content.program)
     )
       return scene;
-    const assets = rasters.get(scene.id);
-    return assets ? { ...scene, content: { ...scene.content, rasters: assets } } : scene;
+    const assets = rasters?.get(scene.id);
+    if (!assets && !runtimeDigest) return scene;
+    return {
+      ...scene,
+      content: {
+        ...scene.content,
+        ...(assets && { rasters: assets }),
+        ...(runtimeDigest && { runtimeDigest }),
+      },
+    };
   }
   return Array.isArray(body.scenes) ? { ...body, scenes: body.scenes.map(attach) } : attach(body);
 }
@@ -2177,8 +2193,12 @@ async function withLearnerDelivery(
   if (whiteboardDelivery?.leadingPause) {
     overlaid = withLeadingWhiteboardPause(overlaid, whiteboardDelivery.leadingPause);
   }
-  if (whiteboardDelivery?.rasters) {
-    overlaid = withWhiteboardRasters(overlaid, whiteboardDelivery.rasters);
+  if (whiteboardDelivery?.rasters || whiteboardDelivery?.runtimeDigest) {
+    overlaid = withWhiteboardRuntimeAssets(
+      overlaid,
+      whiteboardDelivery.rasters,
+      whiteboardDelivery.runtimeDigest,
+    );
   }
   // Expandable whiteboard (plan §4.10, §4.14): the decision that kept the board also names
   // the session's player runtime, on this same response. Set only here, on a projected 2xx
@@ -2191,7 +2211,11 @@ async function withLearnerDelivery(
   const headers = new Headers(response.headers);
   headers.delete('content-length');
   headers.delete('etag');
-  if (whiteboardDelivery?.rasters || whiteboardDelivery?.leadingPause)
+  if (
+    whiteboardDelivery?.rasters ||
+    whiteboardDelivery?.runtimeDigest ||
+    whiteboardDelivery?.leadingPause
+  )
     headers.set('cache-control', 'private, no-store');
   setLectureBoardRuntime(headers, boardRead);
   return new Response(JSON.stringify(overlaid), { status: response.status, headers });

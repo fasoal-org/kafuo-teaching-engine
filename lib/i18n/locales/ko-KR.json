@@ -1108,6 +1108,7 @@
     "editLesson": "Edit lesson",
     "prevPart": "Previous part",
     "nextPart": "Next part",
+    "bookSection": "교과서 {{order}}번째 부분",
     "checkpoint": "Quiz",
     "previewError": "Could not open the board. Retry or open the preview from the lesson page.",
     "evidenceSaveFailed": "검토용 화이트보드 미리보기를 저장하지 못했습니다.",

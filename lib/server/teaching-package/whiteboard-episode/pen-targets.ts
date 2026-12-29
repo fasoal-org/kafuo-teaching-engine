@@ -155,6 +155,45 @@ function savedSelector(t: WhiteboardMarkTarget, context: BoardPlacementContext) 
   return undefined;
 }
 
+// Correct a selector type only when the live write proves the whole expression.
+// Prose (even ambiguous prose) takes precedence. Never reinterpret a link or
+// transfer an occurrence number between two different sets of matches.
+function repairInlineMark(
+  t: WhiteboardMarkTarget,
+  ink: Row,
+  path: string,
+  guidedInk: ReadonlySet<string>,
+  context: BoardPlacementContext,
+) {
+  if (
+    !context.guidedBoard ||
+    !context.boardLinks ||
+    !guidedInk.has(t.id) ||
+    ink.op !== 'write' ||
+    typeof t.text !== 'string' ||
+    !t.text.trim() ||
+    (t.occurrence !== undefined && t.occurrence !== 1) ||
+    Object.keys(t).some((key) => !['id', 'text', 'occurrence'].includes(key))
+  )
+    return false;
+  const runs = whiteboardInlineMathRuns(String(ink.text));
+  const math = (context.normalizeLatex?.(t.text) ?? t.text).trim();
+  if (!runs?.some((run) => run.kind === 'math' && run.value.trim() === math)) return false;
+  const saved = context.normalizeText?.(t.text) ?? t.text;
+  if (
+    runs.some(
+      (run) =>
+        run.kind === 'text' &&
+        [t.text, saved].some((text) => selectorRanges(run.value, { text }, true).length > 0),
+    )
+  )
+    return false;
+  validateSelector({ id: t.id, math }, [ink], path, guidedInk, true);
+  delete t.text;
+  t.math = math;
+  return true;
+}
+
 // This is called in paint order after expansion. It never consumes future
 // answers, accepts a model-supplied region, or guesses the location of ink.
 export function compilePenTargets(rows: Entry[], context: BoardPlacementContext) {
@@ -171,7 +210,7 @@ export function compilePenTargets(rows: Entry[], context: BoardPlacementContext)
   const used = new Set([...live.keys(), ...attached.keys()]);
   const markNames = new Set(attached.keys());
   // One selector against the ink that is live at this moment, with its approved region.
-  const resolve = (t: WhiteboardMarkTarget, path: string) => {
+  const resolve = (t: WhiteboardMarkTarget, path: string, mark = false) => {
     const inks = physicalTargets(t).map((key) => live.get(key) ?? reject(path, 'target'));
     if (!inks.length) reject(path, 'target');
     const ink = inks[0]!;
@@ -181,9 +220,13 @@ export function compilePenTargets(rows: Entry[], context: BoardPlacementContext)
       // The board text may be saved in the lesson's digit style. On the linked board an
       // exact selector that misses is read once more in that same style, never loosened.
       const saved = context.boardLinks ? savedSelector(t, context) : undefined;
-      if (!saved) throw error;
-      validateSelector({ ...t, ...saved }, inks, path, guidedInk, true);
-      Object.assign(t, saved);
+      try {
+        if (!saved) throw error;
+        validateSelector({ ...t, ...saved }, inks, path, guidedInk, true);
+        Object.assign(t, saved);
+      } catch (miss) {
+        if (!mark || !repairInlineMark(t, ink, path, guidedInk, context)) throw miss;
+      }
     }
     if (t.region !== undefined) {
       try {
@@ -215,7 +258,7 @@ export function compilePenTargets(rows: Entry[], context: BoardPlacementContext)
     });
     if (op === 'mark' || op === 'laser') {
       for (const t of penTargets(row)) {
-        const { inks, ink } = resolve(t, path);
+        const { inks, ink } = resolve(t, path, op === 'mark');
         if (
           row.style === 'trace' &&
           !t.path &&
